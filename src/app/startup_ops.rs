@@ -6045,6 +6045,7 @@ mod tests {
                 .unwrap();
             app.prepare_pdf_visible_adoption(
                 &pdf,
+                None,
                 super::MainListInstallBoundary::UseInstallerBoundary,
             );
             assert!(!app.direct_media_reader_active());

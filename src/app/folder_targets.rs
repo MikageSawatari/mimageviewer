@@ -331,9 +331,12 @@ impl App {
         if escape {
             // The owner disappears on cancel. Keep later modeless windows in
             // this pass from receiving the same Escape after the modal is gone.
-            ctx.input_mut(|input| {
-                input.consume_key(input.modifiers, egui::Key::Escape);
-            });
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
+        if enter {
+            // Enter is intentionally rejected here, including on Start. It
+            // must not turn into OK in preferences drawn later in this pass.
+            Self::consume_dialog_key(ctx, egui::Key::Enter);
         }
         let appending = match request.purpose {
             FolderTargetPurpose::AutoTag => matches!(

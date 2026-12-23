@@ -1106,6 +1106,8 @@ pub(crate) mod tests {
         app.final_composite_cache.insert(
             key,
             FinalCompositeEntry {
+                colorize_input_only: false,
+                ai_colorize_conditions: None,
                 colorize_applicability: None,
                 colorize_stats: None,
                 ai_colorize: Default::default(),

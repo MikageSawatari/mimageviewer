@@ -282,6 +282,28 @@ impl Drop for MusicSpectrumState {
 }
 
 impl MusicSpectrumState {
+    /// Deterministic decoded analysis for actual music-view PNG tests; no worker/PCM owner.
+    #[cfg(all(test, windows))]
+    pub(crate) fn install_snapshot_analysis_for_test(&mut self) {
+        let samples: Vec<f32> = (0..48_000)
+            .flat_map(|i| {
+                let t = i as f32 / 48_000.0;
+                let sample = [130.81, 164.81, 196.0, 261.63]
+                    .into_iter()
+                    .map(|hz| (std::f32::consts::TAU * hz * t).sin() * 0.18)
+                    .sum::<f32>();
+                [sample, sample]
+            })
+            .collect();
+        let analysis = SpectrumAnalyzer::new(SPECTRUM_BANDS).analyze(&samples, 48_000, 0.5);
+        assert!(analysis.bands.iter().any(|value| *value > 0.0));
+        self.spectrum_visual.adopt_analysis_at(&analysis.bands, 0.5);
+        self.note_min_midi = analysis.note_min_midi;
+        self.bands = analysis.bands;
+        self.notes = analysis.notes;
+        self.pitch_probabilities = analysis.pitch_probabilities;
+    }
+
     /// 状態を丸ごと破棄してワーカーを止める。開くファイルが変わった / 音楽ビューを閉じたら呼ぶ。
     pub fn clear(&mut self) {
         self.cancel_worker();

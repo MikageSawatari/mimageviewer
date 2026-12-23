@@ -2954,7 +2954,6 @@ impl App {
         self.pdf_enumerate_pending = None;
         self.zip_enumerate_pending = None;
         self.pdf_password_request = None;
-        self.pdf_password_pending_save = None;
         self.pdf_password_input.clear();
         self.pdf_password_error = None;
         self.pdf_password_save = false;
@@ -2990,7 +2989,6 @@ impl App {
             self.pdf_enumerate_pending = None;
             self.zip_enumerate_pending = None;
             self.pdf_password_request = None;
-            self.pdf_password_pending_save = None;
             // The request is bundle-owned, but the dialog editor is App-global.
             // A sibling's surviving prompt still owns its current input/error.
             if self.pdf_password_dialog_path().is_none() {

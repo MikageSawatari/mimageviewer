@@ -38,6 +38,10 @@ impl Default for HqSetup {
 }
 
 impl HqSetup {
+    pub(crate) fn modal_open(&self) -> bool {
+        matches!(self.dialog, Some(Phase::Confirm))
+    }
+
     pub(crate) fn admission(&self) -> hq::Admission {
         self.admission
     }
@@ -254,73 +258,80 @@ fn draw_dialog(ctx: &egui::Context, phase: &Phase, progress: &InstallProgress) -
         .default_height((screen.height() - 32.0).min(340.0))
         .max_height((screen.height() - 32.0).max(120.0))
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
-            ui.style_mut().spacing.scroll =
-                super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - footer).max(20.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| match phase {
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match phase {
                     Phase::Confirm => {
-                        ui.label(
-                            "写真・イラストの拡大と JPEG ノイズ除去の追加モデルを取得します。",
-                        );
-                        ui.label(format!("取得する大きさ: {}", hq::download_size_label()));
-                        ui.label("取得元: mImageViewer の GitHub Releases");
-                        ui.label(
-                            "LICENSE と NOTICE も一緒に取得します。画像は PC の外へ出ません。",
-                        );
-                        ui.label(
-                            "取得後に「高画質にする」を選ぶと、高画質モードへ切り替わります。",
-                        );
+                        if ui.button("ダウンロード").clicked() {
+                            action = Action::Download;
+                        }
+                        if ui.button("今はしない").clicked() {
+                            action = Action::Close;
+                        }
                     }
-                    Phase::Running => super::model_addon::draw_progress(ui, progress),
+                    Phase::Running => {
+                        if ui.button("キャンセル").clicked() {
+                            action = Action::Cancel;
+                        }
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
+                    }
                     Phase::Done => {
-                        ui.label("高画質モードを選べるようになりました。");
+                        if ui.button("高画質にする").clicked() {
+                            action = Action::Enable;
+                        }
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
                     }
-                    Phase::Cancelled => {
-                        ui.label("取得をキャンセルしました。AI の設定は変わっていません。");
-                    }
-                    Phase::Error(message) => {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "追加モデルを取得できませんでした",
-                        );
-                        ui.label(message);
+                    _ => {
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
                     }
                 });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match phase {
-                Phase::Confirm => {
-                    if ui.button("ダウンロード").clicked() {
-                        action = Action::Download;
-                    }
-                    if ui.button("今はしない").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Phase::Running => {
-                    if ui.button("キャンセル").clicked() {
-                        action = Action::Cancel;
-                    }
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Phase::Done => {
-                    if ui.button("高画質にする").clicked() {
-                        action = Action::Enable;
-                    }
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                _ => {
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            ui.style_mut().spacing.scroll =
+                super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(footer.body_height_at_least(ui, 20.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match phase {
+                        Phase::Confirm => {
+                            ui.label(
+                                "写真・イラストの拡大と JPEG ノイズ除去の追加モデルを取得します。",
+                            );
+                            ui.label(format!("取得する大きさ: {}", hq::download_size_label()));
+                            ui.label("取得元: mImageViewer の GitHub Releases");
+                            ui.label(
+                                "LICENSE と NOTICE も一緒に取得します。画像は PC の外へ出ません。",
+                            );
+                            ui.label(
+                                "取得後に「高画質にする」を選ぶと、高画質モードへ切り替わります。",
+                            );
+                        }
+                        Phase::Running => super::model_addon::draw_progress(ui, progress),
+                        Phase::Done => {
+                            ui.label("高画質モードを選べるようになりました。");
+                        }
+                        Phase::Cancelled => {
+                            ui.label("取得をキャンセルしました。AI の設定は変わっていません。");
+                        }
+                        Phase::Error(message) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                "追加モデルを取得できませんでした",
+                            );
+                            ui.label(message);
+                        }
+                    })
             });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -771,4 +782,39 @@ mod tests {
         assert_eq!(app.feedback_toasts_for_test.len(), 1);
         assert_eq!(app.feedback_toasts_for_test[0].0, hq::VERIFICATION_NOTICE);
     }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            Phase::Confirm,
+            Phase::Running,
+            Phase::Done,
+            Phase::Cancelled,
+            Phase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.hq_setup.dialog = Some(phase);
+            let blocking = app.hq_setup.modal_open();
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_hq_model_setup,
+                |app| app.hq_setup.modal_open(),
+                blocking,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Phase::Error("Long error message. ".repeat(200)),
+        &InstallProgress::Idle,
+    );
 }

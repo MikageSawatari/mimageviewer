@@ -208,6 +208,23 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
 
+§1.1148 の左欄固定は `NativeChromePolicy.left_locked` を viewer context から投影し、
+`ToggleLeftPanelLock` の往復で変更する。左欄の一時表示は presenter が所有し、解除時だけ
+操作元に応じて復元する。幅は `ui_helpers::side_panel_reserve` を共有し、
+`VideoVisualLayout.side_panels_reserved` から映像・入力・プレビューの左原点と幅へ反映する。
+`resolve_side_panel_frame` は今の入力と指定幅から左右の可視・予約を一括して求める。
+V・360 の状態変更後は新しい入力から予約を解決して1回の映像更新へ渡す。
+描画後の予約突き合わせとは入口を分ける。呼び出し口は `NativePanelReachFrame` の描画済み矩形を HUD と共有し、描画後に可否を読み直さない。
+タイル・移動プレビューでも左右の予約は保つ。右の可視・予約は従来の条件のまま、左の可視性だけを描画分岐で外す。
+移動プレビューの初回から同じ映像矩形を使う。Esc の固定判定は場面に依存しない。
+描画・移動プレビュー・HUD 入力範囲・映像予約は同じフレーム値を使う。
+resize・DPI・初期適用・policy 更新もこの関数を使い、resize の描画後の答えを採用して映像を 1 回更新する。
+子 overlay の resize 失敗時も映像更新を1回試してから元のエラーを返し、従来の更新位置を保つ。
+タッチ解除の owner は native_touch の widget release から求め、Touch イベントの有無では判定しない。
+シークストリップ中の呼び出し口は上バーの下〜ストリップ上端の共通矩形に収め、取っ手・バー・発火帯・HUD に同じ制約を使う。
+音楽の中央領域も左右予約に対応し、動画の音声モードを動画の予約禁止より先に判定する。
+実装に対する自動検証・実機確認は未実施。正本は [左欄固定の設計](fullscreen-left-panel-lock-plan.md) §5・6・12。
+
 §1.1046 (実装済み・統括のテストとレビュー待ち): 次の書庫の直接読み判定・変換結果は、
 `render_update_before_frame` の `service_archive_convert` で回収・採用し、native backdrop の
 早期 return に依存させない。EPUB/PDF の文書ダイアログは静止画全画面 callback に描く既存経路があるが、
@@ -802,7 +819,13 @@ un-hide して映像が出ている間は発火させる。新しい動画への
 同じ量を渡し、切替中のプレビューだけがパネルの下へ潜らないようにする。**場所を占めるかは
 `right_panel_reserves_space` (= 固定中かつ `right_panel_visible`) が唯一の答えを出す** —
 ヘルプ / 360 / 通常動画拡大 / 外部ドラッグ / VST / メタデータ無し / 速度ポップアップでは占めない
-(占めると右に空白の帯だけが残る)。固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
+(占めると右に空白の帯だけが残る)。シークプレビュー中は、有効な左右の固定パネルの可視性・予約・映像の矩形を保つ
+([§1.1253](video-scrub-keeps-panels-1253-plan.md))。固定していない欄は従来どおり消える。
+見本は既存の操作バーの Area に描き、ダイアログ・一覧・メニューがない間だけ、表示中のストリップ、操作バーの順に前へ出す。
+見本が消えたら、固定した欄を前へ戻す (以前は欄が出直すときに前へ出ていた)。
+固定かつ可視の欄と見本が重なる部分は、ピン・しおりより先に左右別のクリック・ドラッグ判定を登録し、下の欄や動画へ抜かさない。
+ホイールは実描画の見本の矩形、および `layer_id_at` がストリップの層を返す位置では欄へ送らず、従来の動画・ストリップの経路へ渡す。
+固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
 解除、window ごとに独立) は静止画と共通で、
 [fullscreen-side-panel-mode-plan.md §6.6](fullscreen-side-panel-mode-plan.md) を正本とする。
 callout は実際にクリックする UI なので、表示中の bar rect だけを HUD region に含める。
@@ -957,11 +980,17 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
   カーソルを書かず隠さず、外部 window の `WM_SETCURSOR` に任せる。
   polling は Owned + client rect 内だけ合成の移動と activation zone の前面化を行う。
   Owned + 外側は何もしない。Released + 内側は現ポインタを保ち、合成の移動・前面化・消去を
-  行わない。Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
+  行わない。非接触中の Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
   raw_hover_pos (暗転 HUD の実座標)、速度ホイールの端数を消し、PointerGone と dirty を発行する。
   HUD がある間の汎用 MouseLeave は Owned / Released なら、暗転処理や端数リセットより前に
   無視する。HUD がない経路と App への汎用 MouseLeave 転送、HUD の leave を egui へ流さない
   規則は維持する。
+- §1.1247: 接触中は、最後に知ったマウスの client 物理 px と完全一致する MouseMove を、
+  暗転処理・端数処理の前で無視する。比較は overlay の入口 1 か所で行い、pointer_pos から復元しない。
+  最後のマウス座標を書くのは MouseMove と非接触中の polling (所有・窓の内外を問わない) だけ。
+  接触の事実は NativeTouchAdapter の recognizer から読み、タッチはマウス座標を書かない。
+  polling の消去は接触中も端数・raw_hover_pos を消すが、pointer_pos を保ち PointerGone を入れず、
+  実際に消したときだけ dirty にする。動いたマウス・ボタン・ホイールと activation zone の戻り値は維持する。
 - 解除時の窓判定にも `WindowFromPoint` / `SendMessage` の同期 hit-test を使わない。
   幾何だけでは同じ rect 上の VST editor を区別できず、同期 hit-test は過去の pump 固まりと
   同時に起きた経緯がある。OS の離脱通知なら region と z 順を OS 自身が判断できる。
@@ -3308,21 +3337,23 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
 
 `present()` は毎フレームの先頭でフレーム実寸・SAR・orientation を見て分岐する:
 
-- **解像度不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
+- **表示面の寸法と種類がともに不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
   再利用。SAR / orientation だけ変わった場合は `update_video_visual_transform` で transform を
   作り直す (swap chain content は正しいので中間状態は生じない)。
-- **解像度変更** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
+- **表示面の寸法か種類が変わったとき** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
   原子的に差し替える**。手順:
   1. `create_video_swap_chain` で新 swap chain + backbuffer を生成 (まだ visual には繋がない)。
   2. 最初の正しいフレームを新 backbuffer へ copy。
-  3. 新 swap chain を `Present` (= 新 swap chain は「正しいフレーム投入済み」状態)。
-  4. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
+  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 300 ms)。
+     待つ間は旧 swap chain が付いたままなので、旧フレームが見え続ける。
+  4. 新 swap chain を `Present`。
+  5. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
      **1 回の `Commit`** で適用。DComp は 1 Commit のバッチを原子的に適用するので、
      compositor から見ると「旧 swap chain + 旧 transform (整合)」→「新 swap chain
-     (フレーム投入済み) + 新 transform (整合)」と一気に切り替わる。
-  5. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
+     (描き終えたフレームを提出済み) + 新 transform (整合)」と一気に切り替わる。
+  6. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
      Commit が DWM 側の表示 tick まで反映されるのを待つ。
-  6. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
+  7. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
      移して遅延破棄。
 
 **なぜ原子的差し替えか**: 旧実装は同一 swap chain に `ResizeBuffers` をかけていたが、
@@ -3336,13 +3367,24 @@ swap chain `Present` は compositor に原子的にラッチされないため�
 新 content が旧 transform で 1 refresh 見えることがあったため、黒フレームを挿入せず
 `DwmFlush` だけを追加して DWM 側の反映まで同期する。
 
+**なぜ描き終えるのを待つか (§1.1257)**: `Present` が返っても、GPU が描き終えたとは限らない。以前は待たずに
+付け替えていた。観測 (2026-12-24、サブ PC2 の録画、一時停止中のシーク): 差し替えの直後に後ろの余白の色が
+1〜3 コマ見えることが 20 回中 20 回あり、待つようにした試験用の版では 20 回中 0 回。
+推定: 描き終えていない新しい面に、付け替えた時点でまだ何も出ていなかった。
+保証するのは描く命令が終わったところまでで、DWM がその絵を採ったことまでは保証しない。
+時間切れ、またはイベントを使えないときは、ログを残して以前と同じ順番で進む (イベントの後始末は下の設計書 §8.4)。
+待った後にデバイスの喪失を確かめ、失われていれば `Present` の失敗と同じ `Err` を返して旧 surface のまま残す。
+待ちの実測は、一時停止中のシークで 30〜122 ms、再生中で 0〜13 ms、多くは 4 ms 以下 (サブ PC2)。
+待つのは動画の描画スレッドだけで、UI スレッドと窓のメッセージの処理は待たない。
+設計と比べの記録は [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md)。
+
 **旧 surface の遅延破棄**: `SetContent` 切替後も DComp/DWM がしばらく旧 content を参照
 しうるため、旧 swap chain を即 drop せず `retired_video_surfaces` に数世代分残す。
 `RetiredVideoSurface` の Drop が swap chain + frame-latency waitable を解放する。
 
 `video_surface_swap` perf イベントに `surface_width/height` / `sar` /
 `rotation_degrees` / `reflected` / `geom_ms` /
-`commit_sync_ms` / `retired_len` を記録する。
+`commit_sync_ms` / `retired_len` / `draw_wait_result` / `draw_wait_ms` を記録する。`geom_ms` は差し替え全体の時間で、描き終えるのを待つ分を含む。
 
 動画→動画 source swap では native presenter HWND / DComp tree を維持するため、
 `App::open_fullscreen` は既存 presenter HWND がある場合にメイン HWND を再 cloak しない。
@@ -3694,6 +3736,13 @@ TS/PSはO_eff基準、正の開始時刻を持つMKVも再生側と同じ原点0
 「動画→音声モード」は、どちらも同じ再生エンジンを使い、映像面を egui の音楽ビュー overlay
 (波形 / スペクトラム / 各種パネル) に差し替える。ユーザー視点の画面構成は
 [spec.md](spec.md) § 4.3、解析ワーカーは [async-architecture.md](async-architecture.md) を参照。
+
+egui の音楽ビューの背景クリックは、音声ファイルと動画→音声モードで同じ枝 (`plan_fs_canvas_click` の
+`fs_music_view_active`) が `ToggleVideo` に変える。`is_video` では分けない。上下のバー・左右パネル・モーダル・
+開いているポップアップは、それぞれの下に置いた受け皿の widget が egui の当たり判定で押下を受け取るので、
+背景へは届かない。ポップアップは押した時点で閉じるので、離した時点の開閉状態を見て判定してはならない。
+波形の widget の中でシーク先が無い所 (時刻の列・行の間・最終行の下) も、同じ関数で切り替える。
+設計は [music-click-1211-plan.md](music-click-1211-plan.md)。
 
 `VideoToggleAudioMode` の意味は `App::toggle_video_audio_mode` が単独で所有する。native key、
 native HUD event、egui 動画入力、egui 音楽ビューの各入口はこの helper へ合流し、現在状態から
@@ -4640,7 +4689,7 @@ source-swap / `fs_cache` evict で旧 `VideoPlayer` を drop するときは、�
 Buffering に残る。既に同じ動画の仮 gain 適用前 scan が進行中に再生 intent が来た場合は、
 `NormalizeScanState.was_playing=true` に更新して playback / preroll を抑止したまま
 scan 完了または仮 gain 適用後に再開する。仮 gain 適用後のバックグラウンド scan は再生 intent
-を再度横取りしない。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
+を再度横取りしない。仮 gain で実際に再生を戻した時点で `was_playing` を false にして再開の印を使い切る。別動画の scan が残っている場合は現在の再生対象を優先し、古い scan を
 cancel して旧対象の UI state を `OnUnmeasured` へ戻してから、現在動画の scan を開始する。
 auto-scan 抑止などで deferred scan を開始できない場合だけ、保険として再生 intent と
 preroll suspension を復帰し、未補正でも再生不能にしない。

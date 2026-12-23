@@ -82,7 +82,15 @@ impl Slot {
     }
 }
 #[derive(Default)]
+pub(super) struct BookmarkThumbnailRetention {
+    pub(super) generation: u64,
+    pub(super) container: std::path::PathBuf,
+    pub(super) pages: HashSet<usize>,
+}
+
+#[derive(Default)]
 pub(crate) struct ThumbnailRequests {
+    pub(super) bookmark_retention: Option<BookmarkThumbnailRetention>,
     entries: HashMap<usize, Slot>,
     upload_order: VecDeque<(usize, ThumbnailRequestId)>,
     legacy_count: usize,

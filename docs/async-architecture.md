@@ -1,5 +1,24 @@
 # 非同期・並列アーキテクチャ
 
+## ファイル改名の変更先退避 (§1.1227)
+
+単体ファイルは `RenamePending` の `Parking` → `Shell` の順に進む。
+UI 確定時に DB 段が残る移行元をドライブを省いたキーで照合し、worker は残存行を
+読み取りだけで確認後、完全一致と `::` の行を「前の項目」へ移す。
+書庫の章を持つ本の構成・見開きのずれだけは `/` 配下も移す。章の読書位置はドライブを保持するため、共有キーを残す場合も移す。
+実物・別表記・固定ドライブの保護範囲を結果に含め、UI のメモリ失効も同じ範囲にする。
+通常の移行の衝突規則と journal、フォルダ改名は変えない。
+
+worker は未読親の `mimageviewer.dat` を読むだけ。UI は採用時点の読み込み済み内容を
+優先して変更先の控えだけを改名し、既存 writer へ積んで直ちに Shell worker を始める。
+待機中は対象の親と予測変換キャッシュの親の owner を一覧切り替えでも保持する。
+バックアップ両 OFF では控えを読まず、書かず、削除しない。
+準備 worker の起動失敗・異常終了では Shell を始めず、部分失敗は既存の警告とログに載せる。
+計測は `rename/park_stale_destination`。移行完了後のタグ失効は対象範囲を外して各 context の
+現在一覧を再取得し、XMP の先読みには触らない。詳細は [設計 v7](rename-stale-destination-plan.md)。
+Shell 成功時に採用済みのメモリは、journal に保存しない job の印で完了時の再移行を省く。起動時の回復 job は従来どおり移行する。
+タグは論理パスと変換キャッシュの範囲をまとめ、完了時に context ごとに一度だけ取得する。ドラッグ後の編集画面再構築では取得しない。
+
 ## AI 着色サービス (§1.1020)
 
 App の process 共通 holder は Sana / LightV6 ごとに独立した `SanaColorizeService` を持つ。
@@ -1633,6 +1652,24 @@ file-local fallback する。close / 動画切替 / fullscreen 終了の cancel 
 
 通常 PDF と固定済み EPUB の列挙は呼出元で合流登録し、新しい実行要求だけ `pdf-enumerate-nav` スレッドを起こす。未固定 EPUB の admission は専用の背景スレッドで source stat・DB 照合・登録・エンコードを行う。固定表 mutex はメモリ検索・挿入だけを保護し、stat・DB 照合中は保持しない。同じ実読込パスへの追加 waiter はスレッドを増やさない。
 
+直接 open と Smart の PDF を開く途中のパスワードは `PdfOpenPassword` が値と由来 (`Entered` / `Saved` /
+`Session`) を一緒に持ち、表示中の `pdf_current_password` は一覧の採用時だけ更新する
+(§1.1242 / §1.1244)。列挙の失敗・取消・採用拒否で現セッションを失わず、入力値と保存値を
+試した拒否だけを「正しくありません」と知らせる。由来は文言と成功時の保存処理を決める。
+失敗・取消は保存行を変えない。入力値と保存指定は要求の `PdfOpenPassword` に
+`Entered { save }` として保持する。列挙 pending、`retained_source`、採用準備と
+`FirstDisplayAction::Pdf` が値を所有し、context の入力記録や退避・復元は設けない。
+共通成功処理は `Entered { save: true }` を保存し、`Entered { save: false }` では
+異なる保存値がある場合だけ消す。その他の由来では触らない。後段の `pdf_meta` はその状態を使う。
+再入力は明示した override を使うため、古い保存値を残しても自動的に繰り返さない。
+採用済み仮ページの検証失敗 (`CommittedVerification`) では、その PDF の現在値を消す。
+隣の本の先読みは worker が保存値のみを解決し、成功時の `pdf_meta.password_required` は
+保存値があれば `true` とする。保存値なしの負のメタ情報と、既存サムネイルによる skip は保つ。
+入力待ちのモーダルは既存のままとし、ページ数キャッシュによる即時採用も維持する。
+コレクションの再入力は `PdfPages` payload に入力値を添え、共通物理採用と prepared PDF の
+両経路へ override を渡す。履歴の子も由来を保つ。採用前の現在値の書換えは行わない。
+再生窓を独立させる採用でも、入力値は pending / FirstDisplayAction と一緒に採用先へ渡る。
+
 ナビゲーション preflight（物理 staged／履歴、コレクション候補、PDF パスワード再開）の
 PDF 列挙も、利用者が採用を待つため同じナビ用列挙（Critical）と実行中要求の合流を使う。
 v4.2.0 の staged 化で背景用の同期列挙（Normal）を通るようになり、旧本の可視サムネイル
@@ -1785,7 +1822,7 @@ ZIP 自動/pin 代表を `process_load_request` の `RawThumbHandoff::DedicatedW
 
 | キュー | 型 | 内容 |
 | --- | --- | --- |
-| `reload_queue` | `Arc<Mutex<Vec<LoadRequest>>>` | 通常サムネイル要求 (Image/ZipImage/PdfPage に加え、PdfFile のフォルダ代表画も IPC 待ちのためここに振る)。**スクロール中 / visible 待ち中は `prefetch_allowed_now` gate で `req.priority=false` の prefetch enqueue が抑制され、queue 内の既存 prefetch も `q.retain` で prune される** (= PDF pool に prefetch が流れる前に止めて in-flight 占有を防ぐ、docs/prefetch-suppression-during-scroll-plan.md) |
+| `reload_queue` | `Arc<Mutex<Vec<LoadRequest>>>` | 通常サムネイル要求 (Image/ZipImage/PdfPage に加え、PdfFile のフォルダ代表画も IPC 待ちのためここに振る)。PdfPage / PdfFile と固定代表・検索代表は最終読込パスの `PdfCredential` を保持する。優先・keep・idle upgrade・色判定とも UI の要求構築で復号せず、worker がキャッシュ未取得で PDF を実際に読む境界だけで解決し、その読込内の描画・自動切り出し・寸法取得で使い回す。非 PDF は資格情報なし。同じ PDF の検証済みセッション値、保存値、別 PDF のセッション値という既存の選択順を保つ。直接開く処理等の store の復号済み控えは従来どおりで、worker 要求間の新しい控えは設けない。**スクロール中 / visible 待ち中は `prefetch_allowed_now` gate で `req.priority=false` の prefetch enqueue が抑制され、queue 内の既存 prefetch も `q.retain` で prune される** (= PDF pool に prefetch が流れる前に止めて in-flight 占有を防ぐ、docs/prefetch-suppression-during-scroll-plan.md) |
 | RAW half handoff (`raw_thumb_develop`) | viewer context ごとの `ItemsGenerationMap<RawThumbPending>` と既存 `reload_queue` | thumbnail worker は前面ならhalfをsubmitして `ThumbMsg` を送らず次の要求へ進む。Local非前面は `AwaitingForeground { display_px }` 一通知と `gen_done` +1で終端し、ticketを作らない。executor は現像枠を返してから画像付き `LoadRequest::RawHalfDeveloped` を queue へ戻し、thumbnail worker が縮小、cache、画像と finalized の 2 通、`gen_done` を担当する。同 idx の新旧 submission ID を照合し、旧完了が新 ticket を外さない。keep 範囲外、items generation、folder 変更、mounted context の pause/park、drop は ticket を cancel し canceled `ThumbMsg` を送る。queue 済み follow-up が keep 外で skip されても `gen_done` を進める |
 | `heavy_io_queue` | `Arc<Mutex<Vec<LoadRequest>>>` | Folder/ZipFile/ConvertibleArchive/ZipDir 要求 (本物の同期 I/O または ZIP 内 prefix の代表解決)。Folder の再帰 pin 伝播で行う既存 catalog の read-only open / exact-row WebP lookup もここで実行し、UI スレッドへ SQLite cold open を持ち込まない。reload_queue と同じ prefetch suppression gate を共有 |
 | `pdf_pool.queue` | `Arc<(Mutex<JobQueue>, Condvar)>` | PDF ワーカーへのレンダ/列挙要求。`critical` / `high_normal` / `normal` VecDeque + `normal_in_flight` + `workers_busy` + `in_flight_started_at: Vec<Option<Instant>>` (起動時の設定数で固定、worker_id index) を同一 Mutex で保護。起動失敗した worker_id は詰めないため、実際に起動した数ではなく設定数で Vec を確保する。dispatcher は `critical → high_normal → normal` の順で pop する。Critical は従来どおり lane cap の影響を受けない。**`CRITICAL_RESERVATION_ACTIVE` (v1.0.0 から常時 ON)** のとき HighNormal + Normal の in-flight は `max(worker_count - 1, 1)`、Normal の開始だけは `max(worker_count - 2, 1)` までに制限する。これにより最低 1 ワーカーを Critical 用に予約しつつ、Normal 先読みが積まれても HighNormal 用にさらに 1 枠を残す。正式 pool の設定範囲は 3〜10 で、3 / 4 / 10 worker 時も同じ式から HighNormal / Normal cap がそれぞれ 2 / 1、3 / 2、9 / 8 になる。1〜2 の clamp は純関数の防御性と旧構成の回帰テスト用で、初期化結果としては公開しない。HighNormal は `req.priority=true` の可視セルと、`promote_fullscreen_to_high_normal` で昇格した現在 PDF ページ用 (= 画面外先読みより先に処理)。**Viewer-context epoch**: App/bundleの非Clone writerがpublishし、各jobはimmutable owner/generation ticketに従う。UIはatomic＋容量1wakeだけ、pool内maintenanceがNormal/HighNormalをpruneし、popも同じstale predicateを使う。UnscopedとCritical laneはqueued prune対象外。**`CancelWaitPolicy::HarvestOnCancel`** (thumbnail PDF render の cache-savable 経路のみ) では cancel が立っても in-flight IPC の reply を待ち、PDFium が既に処理した render 結果を harvest して cache 保存に進ませる (= 再エントリ時の再 render 地獄を防ぐ)。`promote_to_high_normal` はスクロール後の現可視 PDF サムネを同じ HighNormal lane へ昇格する。 **Open admission gate (2026-08-21)**: lane cap とは別に、**同時に走る文書 open を 3 件 (うち背景 HighNormal/Normal が使えるのは 2 件) に制限する**。open はディスク律速、render は CPU 律速で性質が正反対なため、1 つの並列度で両方を縛らない。ワーカーが既に保持している文書への要求は open を必要としないので **枠を消費せず常に通る** (= ページ送りの定常状態は影響を受けない)。親は `worker_documents: Vec<Option<PdfDocumentIdentity>>` で各ワーカーの保持文書を追跡し、open が要る job は `MSG_OPEN` を 1 往復送ってから本要求を送る。**枠は MSG_OPEN の往復だけを覆い、render 中は保持しない**。さらに上位 lane に「どのワーカーも保持していない文書」の job が待っている間、下位 lane の open は開始しない (前面優先)。判定は `decide_open_admission` / `higher_priority_open_pending` / `decide_lane_dispatch` の純関数で、実行時の待ち時間やストレージ種別には適応させない。 |
@@ -3474,6 +3511,13 @@ poll、context退避／復帰、変換終端は同じBoxを移し、owner、moda
 Appサイズ上限と通常stackでのcapture回帰を維持し、poll／context移譲のallocation保持も検査する。
 
 ### 書庫変換のモーダルと viewer context（§1.1078 段1・§1.1065）
+
+`service_mounted_document_open_dialogs` は mounted context の書庫変換・EPUB 変換・
+PDF password の窓を描く（§1.1259）。別ウィンドウの loading shell /
+holdover / backstop / 本文で同じ入口を使い、書庫の描画先は既存の
+`archive_convert_dialog_viewport()` に任せる。書庫は App に一つであり、
+`ContextAsyncOwner` には登録しない。worker の結果回収は ROOT の
+`service_archive_convert` に一回だけ残し、mounted 描画からは回収しない。
 
 App 全体で一つの `ArchiveConvertState` が scan / password retry / conversion の worker と token を所有する。
 completion は採用先の viewer context と受理済み要求を持ち、ROOT service はその所有 context で検査・採用・終端を行う。

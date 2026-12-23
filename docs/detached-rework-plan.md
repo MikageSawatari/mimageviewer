@@ -1464,6 +1464,128 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (構造的修正に合意、テスト・実機確認済み。パスワードの窓の実機は未確認)
+
+範囲は殻の Esc の判定（後述）と、`App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
+本文側の個別呼び出しを削る2行の製品コード変更。mounted context の文書 open の窓
+（書庫変換・EPUB 変換・PDF password）を、本文の有無によらない同じ入口で描く。
+準備中の loading shell / holdover と backstop は既にこの入口を呼ぶが、書庫だけが
+本文の `fullscreen_idx` に依存していたため、所有 viewport に窓が描かれなかった。
+描画責任の欠落を既存の共通境界で直すもので、症状パッチを加える変更ではない。
+構造的修正であることに、設計担当 (ClaudeCode) と Astra の独立レビューが合意した
+（2026-12-24、`1dce4d4ae` の差分に対する AGREE。agy の第3の意見も ACCEPT）。
+
+レビューの指摘で、loading shell と holdover の Esc の判定を `dialog_escape_pressed` に揃えた。
+殻は Esc を直接読んでいたため、窓の中のパスワード欄で IME の変換を取り消す Esc でも、
+開く要求を別ウィンドウごと取り消し得た（PDF password の窓では以前からある経路）。
+判定を共通の1つに揃えるだけで、OS の × と、窓が無いときの Esc の動きは変わらない。
+Astra の再確認（2026-12-24、`8e24512ff`）は、この追加分も含めて AGREE、製品コードへの指摘なし。
+残った指摘はテスト2件（backstop の前提と IME の frame をまたぐ状態）で、テスト側を直した。
+
+触れた viewport 経路は loading shell・holdover・backstop・非 embedded 本文からの
+mounted dialog 呼び出し。`archive_convert_dialog_viewport()` の所有 context 判定、
+`fullscreen_idx`・`embedded`・生存/描画済み述語の条件は変更しない。
+ROOT の結果回収 `service_archive_convert` と既存の ROOT 直接描画は維持する。
+書庫変換は App に一つのままで、`ContextAsyncOwner` への登録、新しい状態・bool・
+Option・pending、遅延・再試行・追加 repaint・reset・fallback は加えない。
+既存のモーダル受付で組み合わせを制限し、取消の新しい調停機構も作らない。
+
+静的な呼び出し監査: loading shell / holdover は分岐末尾で return、本文は
+`fullscreen_idx` がある場合の `!embedded` 内、backstop は同 frame 描画済みなら return。
+ROOT は通常の `render_main_conversion_dialogs` または early-return ごとの直接描画。
+`external_view_dialog.rs` の mounted 呼び出し2か所はテストで、直接描画と同 pass に
+重ねていない。描画先の不一致は既存の `archive_convert_dialog_viewport()` で除外する。
+
+`archive_modal_1078_tests.rs::section1259` に immediate viewport の描画先/回数、
+実際の detached open の確認/変換中/password/error、確認・取消ボタン、shell の
+Esc/viewport close と dialog 自身の×、主一覧と履歴の保持、二重終端、主/別窓の受付競合と再受付、
+本文ありの主/別窓 modal の回帰を追加した。worker transport と段階だけを固定し、
+実際の要求 owner と既存の終端を使う。描画回数は Window の source label を数え、
+loading canvas のパス表示では成功しない形にした。
+メインの入力の持ち主も検査する。変換の窓が描かれる viewport と `modal_dialog_block_reason()` の
+`archive_convert` が同時に成り立ち、終わると両方なくなること、別ウィンドウが書庫・EPUB・PDF password の
+どの窓を持つときも、メインの矢印キー・ダブルクリックで開く操作・新しい open が同じように止まることを見る。
+メインの入力の規則は変えていない。
+
+直す前の版の実機の観測（サブ PC2、2026-12-24、master `2e8a711ad` の exe）: 「複数ウィンドウ」で
+未変換の 7z を開くと、確認・変換中・エラーの窓は別ウィンドウにもメインにも出ず「読込中...」のまま。
+Esc と × で閉じられた。その間もメインの1回クリックの選択は効き、ダブルクリックと矢印キーは効かなかった。
+ログは `all keyboard input is now held by a dialog: archive_convert`。パスワードの窓は試していない。
+
+直した版の実機の観測（サブ PC2、2026-12-24、`c16f43d2e` の exe、v660-m）: 「複数ウィンドウ」で未変換の 7z を開くと、
+確認・変換中・エラーの窓が別ウィンドウの中に1つ出て、メインには出なかった。確認の窓の「キャンセル」、Esc、別ウィンドウの ×、
+「変換して開く」、エラーの「閉じる」がどれも効き、変換後は同じ別ウィンドウで本が開いた。閉じた後の6回とも、メインの
+クリックの選択と矢印キーが効いた。窓が出ている間のメインは、1回クリックで選べ、ダブルクリックでは何も開かない（前回と同じ）。
+見ていないこと: 変換中の「キャンセル」、「次回から表示しない」、別ウィンドウを複数開いた場合、フル機能ウィンドウ、
+窓が出ている間のメインの矢印キー、パスワードの窓（IME の変換を取り消す Esc を含む）。
+
+テスト（2026-12-24）: 下の filter 1,477 件（GPU 以外、`f33bd7366`）は 1,475 件成功、残る2件は検査側の前提の不備
+（本文の入力記録の登録漏れ、ページも holdover も無い窓を backstop に描かせていた）で、直した `fff058695` で
+`section1259` の6件がすべて成功。GPU の22件も成功。製品コードは `722722bce` から同じ。
+変異はサブ PC で2本。描画を本文だけに戻すと描画の4件が「最初の frame に窓が無い」で落ち、殻の Esc を直接読みに
+戻すと IME の Esc の検査が落ちる。
+backstop は、ページも holdover も無い窓では何も描かずに戻る（既存の仕様、変更なし）。準備中の窓に変換の窓を
+描くのは loading shell / holdover である。
+関連 nextest filter は `test(section1259) | test(section1078) | test(section1463) | test(section1936)`。
+
+更新履歴の案（v6.6 に入る場合。文面は公開前に利用者が確認する）:
+
+- 「ビューワモード」が「複数ウィンドウ」のとき、7z・LZH・ソリッド圧縮の RAR など変換が必要な書庫を開くと、変換の確認・進み具合・パスワード入力・エラーの画面が出ず、別ウィンドウが「読込中...」のままになることがあった問題を修正しました。どの画面も、開いた別ウィンドウの中に表示します。
+- 複数ウィンドウで開く途中のパスワード入力欄（書庫・PDF）で、日本語入力の変換を <kbd>Esc</kbd> で取り消すと、別ウィンドウごと閉じることがある問題を修正しました。
+
+マニュアルの直しは不要と判断した。`books.html`「書庫の中の本を読む」と `tut-archive.html` は、変換中の進み具合と
+取消、パスワードとエラーの確認を表示すると既に書いており、直した動きがその説明に合う。変換の画面が出る場所を
+ウィンドウの種類で分けた説明や、この問題を書いた `known-issues.html` の項目は無い。
+パスワード欄の件はコードの読みとレビューの指摘で、実機で起きたという報告は無い。
+
+### 2026-12-23: §1.1247 動画タッチ中の静止マウス通知 (実機未確認・レビュー待ち)
+
+正本 `video-touch-pointer-1247-plan.md` §3 に従い、共用の動画 overlay の MouseMove 入口と
+polling 専用消去、NativeTouchAdapter の読み取り専用述語を変更した。
+接触中の静止マウス通知がタッチのポインターを上書きする所有境界を修正するため、
+マウスだけが書く client 物理 px を比較し、接触中の polling はポインターを消さない。
+detached の述語・viewport・窓の寿命・context の取り付け・placement は変更しない。
+時間窓・再試行・追加 repaint・detached 状態による症状回避は追加しない。
+設計の段階で、独立レビュー (GPT-6.3 Astra) と「症状パッチではなく構造的修正」に合意した。実機未確認、実装のレビュー待ち。
+
+### 2026-12-23: §1.1235 連結読みの配置寸法の記憶 (独立レビュー ACCEPT・構造的修正に合意・実機未確認)
+
+- 範囲: `src/ui_fullscreen.rs` の連結読みの配置 (`permitted_continuous_reading_layout`・`continuous_reading_layout_with_canonical`・
+  測定の記憶と照合)。通常の窓と別ウィンドウが共用する。detached の述語・viewport の生成/配送/寿命・context の mount/swap・registry は変更しない。
+  記憶は従来どおり context ごとの `spread_display_units_cache` にあり、新しい共有状態は無い。
+- 構造的な変更である理由: 測定の identity を画像提示の許可から分け、「同じ unit の配置寸法は許可の有無で変わらない」を、寸法を決める関数と
+  確定済み参照の所有者をそれぞれ 1 つにして成り立たせた。繰り返しの上限・待ち・再描画・前の絵を出す処理は足していない。
+- 凍結用の配置 (`detached_continuous_frozen_pages_for_snapshot`) は全ページを渡すため、記憶を書かないようにした。以前は ZIP・PDF で凍結のたびに
+  全ページ分が記憶を通り、窓の測定記録を入れ替えていた。
+- 合意: 独立レビュー (GPT-6.3 Astra / high、実装者とは別のセッション) が 3 回目 (`8bf2b190a`) で ACCEPT、3 回とも構造的修正であることに合意
+  (1・2 回目は寸法の食い違いが残るため REJECT)。設計担当 (ClaudeCode Opus 5.6) も同意する。別ウィンドウでの実機確認は未実施。
+
+### 2026-12-23: §1.1148 段階 D・E (構造的修正の合意済み・別ウィンドウの実機はサブ PC2 が確認)
+
+動画 policy の左固定と映像の左右予約、共通音楽描画の左原点・左右予約を追加。
+既存 context の `fs_info_panel` を使い、viewport の作成・切り替え・終了、registry には触れない。
+音声表示を動画の右予約禁止より先に判定する。描画と確保・入力に同じ値を渡す構造的変更であり、
+rect 一致・時間待ち・再生成・追加の detached 状態による症状回避は加えていない。
+設計担当 (ClaudeCode Opus 5.6) と独立レビュー (Codex GPT-6.3 Astra / high、1〜4 回目とも) の双方が、
+症状パッチではなく構造的修正であることに合意した。
+別ウィンドウの実機 (サブ PC2 の Claude): 「動画・音声は別ウィンドウで再生」の窓での固定は期待どおり (2026-12-23、master ed3d19d40)。
+F12 の別ウィンドウでは、固定したままのシークで欄と映像が動かず、元の画面も変わらなかった (2026-12-24、master 2e8a711ad)。
+
+### 2026-12-23: §1.1206 (5) 並べ替え要求の色保持方針の伝搬 (検証・独立レビュー待ち)
+
+`FolderOpenScanPurpose::CurrentViewOrderRefresh` が持つ型付きの色保持方針を、
+`poll_detached_physical_folder_open` の既存の完了分岐でも共通の採用処理へ渡す。
+同じ要求値を渡す機械的な変更であり、detached の述語・owner 照合・viewport・
+状態遷移は変更しない。症状を抑える条件・時間待ち・状態は追加しない。
+利用者の指定により実装担当は独立レビューを呼ばず、統括へ引き継ぐ。
+
+### 2026-12-23: §1.1161 音楽 VST シェルからの復帰 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
+
+- 修正2回目: メインの音楽シェルを覆う状態からの `open_fullscreen_from_fs_navigation` で、通常離脱による旧viewportの解放を先に行う。続くopenの即時終了と次の初回描画の既存Visible+Focusをつなぎ、連続再生で旧presenterを捨てる際の入力所有権の空白をなくす。detachedの入口は対象外。状態・時間窓は追加しない。
+- 対象はメイン全画面だけの音楽 VST シェル。音楽 viewport の初回 Focus 発行・観測の既存 hook を音声モードと共通の入口にし、Returning の入力所有権を exact focus acknowledgement で返す。異なる viewport id や main 以外の投影 context の hook は音楽シェルを進めない。
+- 症状パッチではなく、既存の動画→音声モードと同じ handoff への統一。presenter を先に捨ててメインへ入力所有権が戻る遷移自体を変更する。時間窓・retry・追加 repaint・detached 状態/geometry の変更は追加しない。detached の描画先・所有権・音声モード自体の段階遷移は変更しない。
+- 構造的修正へのレビューの合意: Codex (Astra、4 回目で ACCEPT) と設計担当 ClaudeCode が合意。agy も 1 回目で合意 (直した版は見ていない)。実機は未確認。順序の詳細は [music-integration-plan.md](music-integration-plan.md) §5.9。
+
 ### 2026-12-23: §1.1198 ランダム再生の context 所有
 
 - `SlideshowShuffle` と再生列 revision は全 viewer 共通の再生状態として bundle の swap・fork・park に従う。detached 専用 flag・pending は追加しない。停止時は投影中 context の要求・lock だけを取り消す。
@@ -10307,3 +10429,77 @@ vendorでは構造の探索とnative読みを分け、scheduler配線のheadless
 既存の Ctrl 移動入口と FolderNavMode / DeferredFsReopen の要求 payload に Last を載せる。独立静止画窓は既存の物理 DFS 述語と still-only を共用し、操作した mounted context の要求だけを扱う。ui_fullscreen のルーティング、app の受理分類・結果処理・着地、archive modal の共通 match を変更。detached 述語、viewport の生成・配送・寿命、context の mount / swap は変更しない。受理済み要求の位置を既存 owner で運ぶ構造であり、症状への遅延・再試行・状態追加ではない。この判断について設計レビューと実装レビューの双方で合意を取る (本記録は合意済みを意味しない)。
 修正5: Lastはタイル状態に触れない (出荷済み§1.1040と同じ)。修正4の即時Last用の復帰も撤去する。hydration継続が復帰指定trueを渡してもLastの共通着地で完了し、通常同期の後段へ進まない。Lastで動画に着いてもタイル表示が続かない既知の制限と、通常同期で兄弟窓のタイルを解除する既存問題を残す。所有者の判定は作らず、closeの判定、detached移動述語、viewport生成/配送/寿命、mount/swapは変更しない。双方のレビューでこの範囲の合意を取る (修正後の合意済みを意味しない)。
 合意 (2026-12-21 追記): 修正5の範囲が症状パッチではなく構造的な追加であることに、実装の独立レビュー4回目 (GPT-6.3 Astra / high、ACCEPT_WITH_CHANGES) と設計担当 (ClaudeCode Opus 5.5) が合意した。記録は [prev-book-edge-1069-plan.md](prev-book-edge-1069-plan.md) の「実装レビュー」。
+
+### 2026-12-23: §1.1148 画像・本の左固定 — 独立レビュー指摘への修正
+
+合意 (2026-12-23): 画像・本の範囲が症状パッチではなく構造的な変更であること、および保持の管理の正しさの双方に、
+独立レビュー (GPT-6.3 Astra / high、対象 `bd98dd7eb`、ACCEPT) と設計担当 (ClaudeCode Opus 5.6) が合意した。
+どちらもコードを読んだ判断で、コンパイル・テストの結果は設計書 §12 に別に記録する。
+
+範囲: `app.rs` のブックマーク保持・本 identity・左欄の資格、
+`app/thumbnail_requests.rs` の context 所有の保持理由、`ui_adjustment_panel.rs` と
+`ui_view_trim.rs` の編集部品 ID、`ui_fullscreen.rs` の解除入力・再描画判定、および
+代替描画 (backstop) と移動中の左欄の確保・描画、先読み・ページ内スクロールの資格の呼び出し元と回帰テスト。
+幅・viewport の inner_rect によるブックマーク保持と、その専用の毎フレーム処理は撤去した。
+
+構造的な変更である理由: 保持理由は世代・本 identity・保持ページだけを既存の context ごとの要求管理に置く。
+以前の keep_set や投影の差集合で専有を決めない。固定した一覧の描画だけが作り、0 件でも identity を記録する。
+保持がある場合だけ全画面描画の冒頭で固定または開き・タブ・場面・世代・本を確認し、外れたら一度退役させる。
+操作ごとの解放呼び出しを撤去し、全画面終了だけ直接手放す。幅だけの一時抑制では退役させない。
+2026-12-23 の統括判断で保持を簡素化した。固定した一覧の描画ではページを `owner.pages` へ足すだけにし、削除分も手放す時まで残す (上限は本のページ数、1 件約 1 MB の計算値)。
+今の本・世代の保持があれば一覧の確定状態に関係なくそれを保持投影へ答える。一覧との差分解放・保護ページの再照合・読み込み完了 bool は撤去し、新しい状態は足さない。
+固定解除後の一時表示で追加したページも、今の本・世代の既存保持へ足す。保持の新規作成は固定中だけに限定する。
+退役は描画冒頭の既存比較と全画面終了だけに戻す。main は既存投影へ任せ、ほかの窓は移動・ホバー・シークと
+`fullscreen_page_layout.page_indices()` の全ページ (Single・Spread・Continuous) を保護して解放する。
+ほかの複製に触れず、毎フレームの一覧走査・HashSet 再構築は加えない。
+固定していない従来の一時表示だけでは新しい保持理由を作らず、master の退役経路を維持する。
+保持判定は本 identity のみを使い、ページ順の再構築と回転 DB の読み取りを行わない。
+
+左欄の資格は分析中だけ表紙補完も含む表示構成の読み取り専用 peek で見開きを調べる一つの述語へ集約した。
+描画・Esc・移動の引き継ぎ・先読み・ページ内スクロールがこの資格を共有する。付箋 admission 用 peek は変更しない。
+タッチ表示の記録は編集対象ではなく fullscreen_idx で照合する。
+画像の編集部品は context と page_path_key、本全体の表示トリムは context と本の保存キーを
+使い、アプリ共通設定の部品をページの ID で包まない。フレーム後の変化は同じ矩形の
+確保幅・表示との比較で判定する。新しい待ち・再試行・一括再構築・viewport の作成や
+切り替え・終了処理の変更は加えていない。
+
+### 2026-12-24: §1.1257 映像の表示面を、描き終えてから付け替える (実機はサブ PC2 が確認)
+
+正本: [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md) §8。
+変更は、本体の表示と別ウィンドウが共有する描画の芯の差し替えの経路 (`render_core.rs` の `present_with_surface_swap`) に限る。
+新しい表示面へ描いた後、GPU が描き終えるのを待ってから `Present` して付け替える。
+detached の述語・viewport・窓の寿命・placement・App の状態には触れない。新しい状態・再試行・追加の再描画も無い。
+300 ms は待ちが終わらないときの打ち切りで、黒が消えるまで時間を空けるためのものではない。
+独立レビュー (Astra) は、設計と実装の両方で「症状パッチではなく、順番を正す構造的な直し」に合意し、実装を ACCEPT とした。設計担当 (ClaudeCode Opus 5.6) も同意する。
+製品版の実機 (サブ PC2 の Claude、2026-12-24、v660-k): 全画面の一時停止中の差し替えで、黒も灰も 0/20。
+全画面と別ウィンドウの行き来 5 往復では、黒も灰も出ず、映像は毎回出た。表示先を替えるたびに新しい描画の芯で差し替えが 1 回あり、足した待ちは 0.10〜0.58 ms。
+別ウィンドウの大きさの変更 3 回でも黒と灰は 0 だが、差し替えのログが無く、この直しの経路は通っていない。
+
+### 2026-12-24: §1.1253 シーク中も固定欄と映像の大きさを保つ
+
+正本: [video-scrub-keeps-panels-1253-plan.md](video-scrub-keeps-panels-1253-plan.md) §2。
+変更は共有動画 overlay の左右の可視判定、既存 HUD / ストリップの前後、固定かつ可視の欄と見本の重なりの入力、ホイールの所有判定に限定した。
+欄の矩形は描画と同じ関数を小さい共有関数で組み立てる。見本の入力判定は左右別 ID で、ピン・しおりより先に置く。
+前面化は実際の見本を描いたフレームだけに集約し、表示中のストリップ、操作バーの順とする。
+しおり名編集・一括しおり・ヘルプ・下部の速度/その他/音声トラック/ストリップ設定・上部の投影/その他・初回案内・VST・輪のメニュー/案内・
+タイル一覧・移動プレビュー・ノーマライズ進捗・egui Popup (補正の ComboBox やコンテキストメニュー) を確認し、それらの間は前面化しない。
+タグ選択は右の欄の中に描く内容なので除外しない (除外すると、タグを付けながらのシークで見本が欄に隠れる)。
+フレーム開始時に開いていたものと、そのフレームで開いたものの両方を除く (ローカルな描画判定のみ)。
+
+detached の述語・viewport・窓の寿命・placement・App の状態には触れない。別の機能の正本に沿う overlay の変更で、
+detached の症状パッチではない。overlay の中に、見本のために層を前へ出したという印 (`preview_raised_over_panels`) を 1 つ持ち、
+見本が消えた後に固定欄を前へ戻す。新しい永続状態、待ち時間、再試行、repaint は追加していない。
+設計と実装の両方で、独立レビュー (Astra) が ACCEPT とし、「症状パッチではなく構造的修正である」に合意した。
+関連テスト 2175 件が成功 (サブ PC)。直しを外した 4 本は、どれも対応するテストが失敗した。サブ PC2 (12-24、master 2e8a711ad) では、
+つまむ・載せる・左だけ・右だけ・別ウィンドウのどれでも、欄も映像の端も動かなかった。ストリップの画像の無い端では見本が出ず、欄が前に来る (前の版と同じ)。
+
+既存テストの変更 (これ以外の期待は変更しない):
+
+- `left_panel_lock_native_visibility_and_reservation_share_draw_snapshot`: 見本の開始後も左固定の可視・予約を保つ。
+- `left_panel_lock_native_gate_matrix`: 見本を固定欄の抑止条件から外す。他の抑止条件は維持。
+- `left_panel_lock_native_frame_resolves_both_sides_before_resize_dpi_and_preview`: 狭い窓で右固定の可視・予約を見本中も保つ。
+- `left_panel_lock_native_toast_stays_above_reappearing_and_pressed_panel`: 欄の再出現を作る条件を見本からヘルプへ替える。通知の前後とクリックの期待は変えない。
+
+追加テストは `src/video/native_presenter/left_panel_lock_tests.rs` の `scrub_keeps_panels_1253_*`。
+画像は同ファイルの `gpu_tests::scrub_keeps_panels_1253_snapshot_both_locked_preview_over_left` (既存 GPU group の対象)、
+PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固定で左欄に重なる見本を本番 painter で描く。

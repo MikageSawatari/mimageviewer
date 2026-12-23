@@ -100,8 +100,27 @@ pub(crate) fn with_ai_colorize_directml_available_for_test<T>(run: impl FnOnce()
 mod fade;
 pub(crate) use fade::{AiColorizeFade, AiColorizeLastPaint};
 mod materials;
-pub(super) use materials::same_ai_colorize_result;
+pub(super) use materials::{new_material_supersedes_held, same_ai_colorize_result};
 mod prefetch;
+
+/// Inference identity, independent of final-stage mix and composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AiColorizeConditions {
+    model: AiColorizeInputKind,
+    tags: crate::ai::sana_colorize::tags::AiColorizeTags,
+}
+
+impl AiColorizeConditions {
+    pub(crate) fn from_params(params: &crate::adjustment::AdjustParams) -> Option<Self> {
+        if !params.colorize.is_enabled() {
+            return None;
+        }
+        params.colorize.method.ai_model().map(|model| Self {
+            model,
+            tags: params.colorize.ai_tags,
+        })
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) enum EntryAiColorize {
@@ -645,6 +664,28 @@ impl App {
         assert!(self.sana_colorize.service.set(Ok(service)).is_ok());
     }
 
+    #[cfg(test)]
+    pub(crate) fn install_ai_colorize_service_for_kind_for_draw_test(
+        &mut self,
+        kind: AiColorizeInputKind,
+        service: Arc<SanaColorizeService>,
+    ) -> bool {
+        self.sana_colorize
+            .install_service_for_kind_for_test(kind, service)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_final_effects_for_draw_test(&mut self, idx: usize) {
+        self.cancel_final_effects_for_idx(idx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn final_effect_cancelled_for_draw_test(&self, key: &FinalCompositeKey) -> bool {
+        self.final_effect_pending[key]
+            .cancel
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn ai_colorize_display_pending(&self, idx: usize) -> bool {
         self.ai_colorize_entry_candidates(idx)
             .into_iter()
@@ -855,6 +896,19 @@ impl App {
         ctx: &egui::Context,
         key: FinalCompositeKey,
     ) -> Option<SubscriptionPriority> {
+        // Reuse context-local inference even after the service LRU has evicted
+        // it. All display/prepared/prefetch producers bind their plan here.
+        if matches!(plan.ai_colorize, AiColorizeStage::Run { .. })
+            && key.edit_key == self.current_edit_result_key(key.edit_key.idx)
+            && plan.colorize == self.effective_params(key.edit_key.idx).colorize
+            && let Some(result) = self.passthrough_ai_colorize_result(key.edit_key.idx)
+        {
+            plan.ai_colorize = AiColorizeStage::Reuse {
+                result,
+                mix: plan.colorize.ai_mix,
+                compose: plan.colorize.method.ai_compose().expect("AI compose"),
+            };
+        }
         let priority = if let AiColorizeStage::Run {
             service,
             wait: AiColorizeWait::NonBlocking { priority, waker },

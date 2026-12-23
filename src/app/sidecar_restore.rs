@@ -314,7 +314,7 @@ pub(super) enum FirstDisplayAction {
     WarmPdf,
     Pdf {
         pages: crate::pdf_loader::PdfEnumerateResult,
-        password: Option<String>,
+        password: Option<super::PdfOpenPassword>,
     },
 }
 
@@ -2999,10 +2999,12 @@ impl App {
                         .take()
                         .expect("checking owns flush reservations");
                     let mut proof_candidate = worker.proof_candidate;
-                    if let Err(error) = reservations.resolve_in_place(
+                    let retained_parents = self.rename_retained_sidecar_parents();
+                    if let Err(error) = reservations.resolve_in_place_retaining(
                         &mut self.sidecars,
                         worker.flush,
                         state.common.clear_sidecar_cache_after_flush,
+                        &retained_parents,
                     ) {
                         self.report_sidecar_restore_flush_failure(error);
                         state.common.warning = Some(
@@ -3603,10 +3605,12 @@ impl App {
                         .take()
                         .expect("checking owns flush reservations");
                     self.retire_sidecar_probe_proofs(worker.proof_candidate);
-                    if let Err(error) = reservations.resolve_in_place(
+                    let retained_parents = self.rename_retained_sidecar_parents();
+                    if let Err(error) = reservations.resolve_in_place_retaining(
                         &mut self.sidecars,
                         worker.flush,
                         state.common.clear_sidecar_cache_after_flush,
+                        &retained_parents,
                     ) {
                         self.report_sidecar_restore_flush_failure(error);
                         true

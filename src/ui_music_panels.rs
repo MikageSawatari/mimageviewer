@@ -1691,6 +1691,7 @@ impl App {
         _full_rect: egui::Rect,
         _fs_idx: usize,
         _show_panel: bool,
+        _left_locked: bool,
     ) {
     }
 
@@ -1702,6 +1703,7 @@ impl App {
         full_rect: egui::Rect,
         fs_idx: usize,
         show_panel: bool,
+        left_locked: bool,
     ) {
         let Some(path) = self.fs_music_source_for_idx(fs_idx) else {
             return;
@@ -1730,10 +1732,11 @@ impl App {
         let mut title_edit = self.music_bookmark_title_edit.take();
         let mut bulk = self.music_bulk_bookmark_dialog.take();
         let mut commands: Vec<NativeOverlayCommand> = Vec::new();
-        let explicit_open = music_side_panel_close_visible(
-            self.settings.fullscreen_side_panel_mode,
-            self.music_left_panel_open,
-        );
+        let explicit_open = !left_locked
+            && music_side_panel_close_visible(
+                self.settings.fullscreen_side_panel_mode,
+                self.music_left_panel_open,
+            );
         let mut close_left_requested = false;
         // 音楽ビューではサムネを出さないので空の texture マップを渡す
         // (show_thumbnails=false で未参照)。
@@ -1756,8 +1759,71 @@ impl App {
                     ui.painter().rect_filled(panel_rect, 0.0, PANEL_BG);
                     let header = egui::Rect::from_min_max(
                         panel_rect.min + egui::vec2(8.0, 4.0),
-                        egui::pos2(panel_rect.right() - 32.0, panel_rect.top() + 30.0),
+                        egui::pos2(
+                            panel_rect.right() - if explicit_open { 60.0 } else { 32.0 },
+                            panel_rect.top() + 30.0,
+                        ),
                     );
+                    let lock_rect = egui::Rect::from_min_size(
+                        panel_rect.right_top()
+                            + egui::vec2(if explicit_open { -58.0 } else { -30.0 }, 6.0),
+                        egui::vec2(24.0, 24.0),
+                    );
+                    let lock_response = ui.interact(
+                        lock_rect,
+                        ui.scope_id().with("music_left_lock"),
+                        egui::Sense::click(),
+                    );
+                    if self.fs_info_panel.left_locked || lock_response.hovered() {
+                        ui.painter().rect_filled(
+                            lock_rect,
+                            4.0,
+                            if self.fs_info_panel.left_locked {
+                                egui::Color32::from_rgba_unmultiplied(90, 110, 150, 220)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                            },
+                        );
+                    }
+                    crate::ui_fullscreen::draw_icons::draw_seek_lock_icon(
+                        ui.painter(),
+                        lock_rect.center(),
+                        8.0,
+                        self.fs_info_panel.left_locked,
+                    );
+                    if lock_response
+                        .hover_tip_dark(crate::ui_helpers::media_left_panel_lock_hint(
+                            self.fs_info_panel.left_locked,
+                            self.viewer_chrome_surface().is_f11_fullscreen()
+                                && self.settings.fullscreen_chrome_suppression.info,
+                            left_locked,
+                            false,
+                        ))
+                        .clicked()
+                    {
+                        self.fs_info_panel.left_locked = !self.fs_info_panel.left_locked;
+                        if !self.fs_info_panel.left_locked {
+                            let touch =
+                                crate::touch_correlation::observe_primary_pointer_provenance(ctx);
+                            self.music_left_panel_open = if touch
+                                .correlated_primary_release_positions()
+                                .any(|p| lock_rect.contains(p))
+                            {
+                                crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
+                            } else if self.settings.fullscreen_side_panel_mode.normalized()
+                                == crate::settings::FsSidePanelMode::ClickToShow
+                            {
+                                crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                            } else {
+                                crate::ui_helpers::MetadataPanelOpenState::Closed
+                            };
+                            self.music_left_panel_active = ctx.input(|i| {
+                                i.pointer
+                                    .latest_pos()
+                                    .is_some_and(|p| panel_rect.contains(p))
+                            });
+                        }
+                    }
                     draw_music_left_panel_tabs(ui, header, &mut panel_session);
                     let body_rect = egui::Rect::from_min_max(
                         panel_rect.min + egui::vec2(0.0, 34.0),
@@ -2362,6 +2428,7 @@ impl App {
         rect: egui::Rect,
         fs_idx: usize,
         navigation_rects: [egui::Rect; 2],
+        content_rect: egui::Rect,
     ) {
         use crate::video::normalize_types::NormalizeProgressSnapshot;
         use std::sync::atomic::Ordering;
@@ -2379,7 +2446,15 @@ impl App {
             })
             .unwrap_or_default();
 
-        if draw_music_normalize_progress(ui, ctx, rect, fs_idx, navigation_rects, &progress) {
+        if draw_music_normalize_progress(
+            ui,
+            ctx,
+            rect,
+            content_rect,
+            fs_idx,
+            navigation_rects,
+            &progress,
+        ) {
             self.handle_cancel_normalize_scan(ctx, fs_idx);
         } else if !self.music_bookmark_modal_open() {
             let prev = self
@@ -3010,7 +3085,11 @@ impl App {
         let Some(frame) = self.music_hud_runtime.frame.as_ref() else {
             return false;
         };
-        if self.music_vst_shell.is_some() || self.video_audio_vst_active_for(frame.fs_idx) {
+        if self
+            .music_vst_shell
+            .is_some_and(|shell| shell.covers_music_view())
+            || self.video_audio_vst_active_for(frame.fs_idx)
+        {
             return false;
         }
         frame.pass == ctx.cumulative_pass_nr()
@@ -3897,10 +3976,20 @@ fn draw_music_falling_control(
 }
 
 #[cfg(windows)]
+fn music_normalize_panel_rect(rect: egui::Rect, content_rect: egui::Rect) -> egui::Rect {
+    let width = 420.0_f32.min((content_rect.width() - 40.0).max(120.0));
+    egui::Rect::from_center_size(
+        egui::pos2(content_rect.center().x, rect.center().y),
+        egui::vec2(width, 110.0),
+    )
+}
+
+#[cfg(windows)]
 fn draw_music_normalize_progress(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     rect: egui::Rect,
+    content_rect: egui::Rect,
     fs_idx: usize,
     navigation_rects: [egui::Rect; 2],
     progress: &crate::video::normalize_types::NormalizeProgressSnapshot,
@@ -3925,9 +4014,7 @@ fn draw_music_normalize_progress(
     );
 
     // 中央パネル
-    let panel_w = 420.0_f32.min((rect.width() - 40.0).max(120.0));
-    let panel_h = 110.0_f32;
-    let panel_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(panel_w, panel_h));
+    let panel_rect = music_normalize_panel_rect(rect, content_rect);
     painter.rect_filled(
         panel_rect,
         10.0,
@@ -4226,6 +4313,7 @@ pub fn draw_music_normalize_snapshot_fixture(ui: &mut egui::Ui) {
     let _ = draw_music_normalize_progress(
         ui,
         &ctx,
+        rect,
         rect,
         0,
         nav,
@@ -6498,5 +6586,68 @@ mod playback_overflow_tests {
                 assert!((remainder - expected_remainder).abs() < 1e-5);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+    for (left, right) in [(0.0, 0.0), (292.0, 0.0), (0.0, 430.0), (292.0, 430.0)] {
+        let content = egui::Rect::from_min_max(
+            full.min + egui::vec2(left, 60.0),
+            full.max - egui::vec2(right, 100.0),
+        );
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(full),
+                ..Default::default()
+            },
+            |ctx| {
+                ctx.root_ui(|root| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(root, |ui| {
+                            draw_music_normalize_progress(
+                                ui,
+                                ctx,
+                                full,
+                                content,
+                                0,
+                                [egui::Rect::NOTHING; 2],
+                                &Default::default(),
+                            );
+                        });
+                })
+            },
+        );
+        let panel = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == egui::Color32::from_rgba_unmultiplied(20, 20, 24, 236) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("actual modal box");
+        assert!(content.contains_rect(panel));
+        assert_eq!(
+            panel.center(),
+            egui::pos2(content.center().x, full.center().y)
+        );
+        if left == 0.0 && right == 0.0 {
+            assert_eq!(
+                panel,
+                egui::Rect::from_center_size(full.center(), egui::vec2(420.0, 110.0))
+            );
+        }
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == full && r.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120))));
+        crate::egui_output::discard_headless_output(output);
     }
 }

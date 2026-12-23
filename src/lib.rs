@@ -2441,6 +2441,7 @@ pub fn run(session: &mut GuiRunSession) -> PreparedRunExit {
                 app.show_feedback_toast("ウィンドウの入力を開始できませんでした".to_owned());
             }
             app.install_previous_run_notice(previous_run_report, &cc.egui_ctx);
+            ai::failure_notice::install(&cc.egui_ctx);
             app.install_diagnostic_checkpoint(diagnostic_checkpoint, cc.wgpu_render_state.as_ref());
             match collection_install.clone() {
                 Ok((client, events)) => {

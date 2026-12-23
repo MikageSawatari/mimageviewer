@@ -308,6 +308,8 @@ mod tests {
             DISPLAY_IMAGE_TEXTURE_OPTIONS,
             true,
         );
+        entry.ai_colorize_conditions =
+            crate::app::sana_colorize::AiColorizeConditions::from_params(app.effective_params(idx));
         entry.ai_colorize = ai_colorize;
         app.final_composite_cache.insert(key, entry);
         key

@@ -5569,9 +5569,38 @@ struct StillSeekGeometry {
     drag_step_width: f32,
 }
 
+/// Immutable geometry and presentation selected before this frame's pointer input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SidePanelLayout {
+    left: crate::ui_helpers::LeftPanelPresentation,
+    left_rect: Option<egui::Rect>,
+    reserve: crate::ui_helpers::SidePanelReserve,
+    right_visible: bool,
+    media_rect: egui::Rect,
+    seek_height: f32,
+}
+
+impl SidePanelLayout {
+    fn left_visible(self) -> bool {
+        self.left != crate::ui_helpers::LeftPanelPresentation::Hidden
+    }
+
+    fn left_transient(self) -> bool {
+        self.left == crate::ui_helpers::LeftPanelPresentation::Transient
+    }
+
+    fn shows_adjustment_target_outline(self, pointer: Option<egui::Pos2>) -> bool {
+        self.left_transient()
+            || (self.left == crate::ui_helpers::LeftPanelPresentation::Locked
+                && pointer
+                    .is_some_and(|point| self.left_rect.is_some_and(|rect| rect.contains(point))))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FsNavigationGapLayout {
     media_rect: egui::Rect,
+    left_panel: Option<egui::Rect>,
     panel: Option<(bool, f32)>,
 }
 
@@ -5740,6 +5769,15 @@ impl StillSeekGeometry {
         let right =
             (full_rect.right() - right_panel_width).clamp(full_rect.left(), full_rect.right());
         egui::Rect::from_min_max(egui::pos2(full_rect.left(), top), egui::pos2(right, bottom))
+    }
+
+    fn media_rect_with_side_panels(
+        self,
+        full_rect: egui::Rect,
+        reserve: crate::ui_helpers::SidePanelReserve,
+    ) -> egui::Rect {
+        let vertical = self.media_rect(full_rect, 0.0);
+        reserve.media_rect(vertical)
     }
 
     fn panel_rect(self, full_rect: egui::Rect) -> egui::Rect {
@@ -8849,14 +8887,21 @@ impl MusicViewFrameUiState {
         right_open_state: crate::ui_helpers::MetadataPanelOpenState,
         modal_open: bool,
         right_locked: bool,
+        left_locked: bool,
     ) -> Self {
         Self {
-            left_panel_visible: music_left_panel_visible_from_inputs(
-                mode,
-                left_hover_active,
-                left_open_state,
-                modal_open,
-            ),
+            left_panel_visible: crate::ui_helpers::resolve_left_panel_presentation(
+                !modal_open,
+                left_locked,
+                false,
+                true,
+                music_left_panel_visible_from_inputs(
+                    mode,
+                    left_hover_active,
+                    left_open_state,
+                    modal_open,
+                ),
+            ) != crate::ui_helpers::LeftPanelPresentation::Hidden,
             right_panel_visible: music_right_panel_visible_from_inputs(
                 mode,
                 right_hover_active,
@@ -12922,7 +12967,6 @@ impl App {
             || self.local_adjust_mode
             || self.conceal_mode
             || self.sns_split.is_some()
-            || self.adjustment_mode.is_open()
             || self.analysis_mode;
         if original_preview_active || (!self.export_crop_mode && earlier_tool) {
             return None;
@@ -19363,21 +19407,35 @@ fn merge_continuous_hidden_ranges(ranges: &mut Vec<std::ops::Range<usize>>) {
     *ranges = merged;
 }
 
+#[cfg(test)]
+thread_local! {
+    static CONTINUOUS_RETAINED_IDENTITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug)]
 struct ContinuousUnitMeasurement {
     items_generation: u64,
     mode: SpreadMode,
+    specified_scale: bool,
     composed: Option<(
         crate::book_scope::BookScopeKey,
         crate::book_composition::CompositionToken,
     )>,
     identities: Vec<(
+        usize,
         crate::book_resume_db::PageIdentity,
         crate::book_composition::PresentationRole,
         crate::book_composition::PresentationSlot,
         crate::book_composition::PresentationSlice,
     )>,
-    sources: Vec<ContinuousSpecifiedFitReferenceSource>,
+    sources: Vec<ContinuousPageMeasurementSource>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ContinuousPageMeasurementSource {
+    // None preserves the visible path's unrotated, current viewport fallback.
+    size: Option<egui::Vec2>,
+    auto_content_bbox: Option<egui::Rect>,
 }
 
 impl SpreadDisplayUnitsCache {
@@ -21256,6 +21314,8 @@ struct FsWheelFrameResult {
     close: bool,
     primary_click_close: bool,
     wheel_navigation_produced: bool,
+    // Denied by default, including every early input return.
+    music_background_click_allowed: bool,
     deferred: Option<FsWheelFrameProposal>,
 }
 
@@ -21299,6 +21359,7 @@ struct FsWheelFrameProposal {
     click_anchor: Option<crate::plane_view::PlaneViewAnchor>,
     secondary_action: FsSecondaryAction,
     side_panel_click_chrome: FullscreenSidePanelClickChrome,
+    side_panel_layout: Option<SidePanelLayout>,
     full_rect: egui::Rect,
     default_image_rect: egui::Rect,
     plane_cover: Option<crate::plane_view::PlaneCoverInput>,
@@ -21514,6 +21575,7 @@ enum FsCanvasClickAction {
     None,
     CloseViewer,
     ResetTransform,
+    // 音楽画面の背景・波形の余白にも使う再生 / 一時停止。
     ToggleVideo(usize),
     DismissOverflow,
     PageSide(i32),
@@ -23977,11 +24039,12 @@ impl App {
         seek_geometry: StillSeekGeometry,
         enabled: bool,
         touch_chrome_latched: bool,
+        left_visible: bool,
     ) {
         if !enabled || !touch_chrome_latched {
             return;
         }
-        let left_open = self.adjustment_mode.is_open();
+        let left_open = left_visible;
         let right_open = self.metadata_panel_click_shown()
             || self.fs_info_panel.hover_active
             || self.fullscreen_tag_picker_open;
@@ -24020,6 +24083,7 @@ impl App {
         ctx: &egui::Context,
         full_rect: egui::Rect,
         enabled: bool,
+        left_locked: bool,
     ) {
         if !enabled
             || self.settings.fullscreen_side_panel_mode.normalized()
@@ -24038,6 +24102,9 @@ impl App {
             crate::ui_helpers::PanelEdge::Left,
             crate::ui_helpers::PanelEdge::Right,
         ] {
+            if edge == crate::ui_helpers::PanelEdge::Left && left_locked {
+                continue;
+            }
             let edge_rect = panel_callout_edge_rect(full_rect, edge);
             if !crate::ui_helpers::callout_hit(edge_rect, pointer) {
                 continue;
@@ -24163,20 +24230,42 @@ impl App {
         touch_observed: bool,
         left_panel_visible: bool,
         right_panel_visible: bool,
+        left_locked: bool,
+        central_width: f32,
     ) {
         if !enabled {
             return;
         }
+        let max_width = music_visualization_side_margin(central_width);
         let handle_rects = visible_music_touch_panel_handle_rects(
             full_rect,
             touch_observed,
             left_panel_visible,
             right_panel_visible,
-        );
+        )
+        .map(|r| {
+            if !r.is_positive() || max_width < MUSIC_TOUCH_PANEL_HANDLE_MIN_WIDTH_PT {
+                egui::Rect::NOTHING
+            } else if r.center().x < full_rect.center().x {
+                egui::Rect::from_min_max(
+                    r.min,
+                    egui::pos2(r.left() + r.width().min(max_width), r.bottom()),
+                )
+            } else {
+                egui::Rect::from_min_max(
+                    egui::pos2(r.right() - r.width().min(max_width), r.top()),
+                    r.max,
+                )
+            }
+        });
         // A sticky touch observation is not an input-mode switch: mouse callouts must keep
         // working. Suppress a callout only on the same edge as a positive handle rect, where
         // drawing both hit targets would let one mouse click open and toggle the panel.
-        let callout_enabled_edges = music_panel_callout_edges_without_touch_handles(handle_rects);
+        let mut callout_enabled_edges =
+            music_panel_callout_edges_without_touch_handles(handle_rects);
+        if left_locked {
+            callout_enabled_edges[0] = false;
+        }
         if touch_observed {
             let mut left = None;
             let mut right = None;
@@ -27661,7 +27750,7 @@ impl App {
         still_info_panel_lock_effective(
             true,
             StillInfoPanelLockInputs {
-                is_video,
+                is_video: is_video && !self.fs_music_view_active(fs_idx),
                 video_tile_active: self.video_tile_mode_running(),
                 local_adjust_active: self.local_adjust_mode,
                 sns_split_active: self.sns_split.is_some(),
@@ -27695,6 +27784,7 @@ impl App {
             seek_eligible,
             strip_has_content,
             info_panel_eligible: self.still_info_panel_eligible_for_idx(fs_idx, false),
+            left_panel_eligible: self.still_left_panel_eligible(fs_idx, false),
         })
     }
 
@@ -27735,6 +27825,91 @@ impl App {
             .unwrap_or(0.0)
     }
 
+    pub(crate) fn unlock_still_left_panel(&mut self, ctx: &egui::Context, touch: bool) {
+        if touch {
+            if let Some(fs_idx) = self.fullscreen_idx {
+                set_still_touch_chrome_latch(
+                    ctx,
+                    StillTouchChromeLatch {
+                        fs_idx,
+                        session_started_at: self.fullscreen_opened_at(),
+                    },
+                    true,
+                );
+            }
+            self.open_still_side_panel_by_touch(StillSidePanelAction::OpenAdjustment);
+            // Opening keeps an earlier mouse owner; the unlock belongs to this release.
+            self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
+        } else {
+            self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        }
+    }
+
+    pub(crate) fn still_left_panel_presentation_for_rect(
+        &self,
+        full_rect: egui::Rect,
+        fs_idx: usize,
+        is_video: bool,
+        _is_spread_double: bool,
+        seek_height: f32,
+    ) -> crate::ui_helpers::LeftPanelPresentation {
+        let right = self.locked_info_panel_reserved_width_for_eligibility(
+            full_rect,
+            seek_height,
+            self.still_info_panel_eligible_for_idx(fs_idx, is_video),
+        );
+        let left = adjustment_panel_rect_with_seek_height(full_rect, seek_height).width();
+        crate::ui_helpers::resolve_left_panel_presentation(
+            self.still_left_panel_eligible(fs_idx, is_video),
+            self.fs_info_panel.left_locked,
+            self.viewer_chrome_surface().is_f11_fullscreen()
+                && self.settings.fullscreen_chrome_suppression.info,
+            crate::ui_helpers::left_panel_reserved_width(full_rect.width(), left, right) > 0.0,
+            self.adjustment_mode.is_open(),
+        )
+    }
+
+    fn still_side_panel_layout(
+        &self,
+        full_rect: egui::Rect,
+        fs_idx: usize,
+        is_video: bool,
+        is_spread_double: bool,
+        seek: StillSeekGeometry,
+    ) -> SidePanelLayout {
+        let left = self.still_left_panel_presentation_for_rect(
+            full_rect,
+            fs_idx,
+            is_video,
+            is_spread_double,
+            seek.total_height,
+        );
+        let left_rect = (left != crate::ui_helpers::LeftPanelPresentation::Hidden)
+            .then(|| adjustment_panel_rect_with_seek_height(full_rect, seek.total_height));
+        let reserve = crate::ui_helpers::SidePanelReserve {
+            left: if left == crate::ui_helpers::LeftPanelPresentation::Locked {
+                left_rect.map_or(0.0, |rect| rect.width())
+            } else {
+                0.0
+            },
+            right: self.locked_info_panel_reserved_width_for_eligibility(
+                full_rect,
+                seek.total_height,
+                self.still_info_panel_eligible_for_idx(fs_idx, is_video),
+            ),
+        };
+        SidePanelLayout {
+            left,
+            left_rect,
+            reserve,
+            right_visible: self.still_info_panel_eligible_for_idx(fs_idx, is_video)
+                && self.fullscreen_info_panel_visible_for_idx(Some(fs_idx), is_video)
+                && metadata_panel_rect_with_seek_height(full_rect, seek.total_height).is_positive(),
+            media_rect: seek.media_rect_with_side_panels(full_rect, reserve),
+            seek_height: seek.total_height,
+        }
+    }
+
     fn fs_navigation_gap_layout(
         &self,
         full_rect: egui::Rect,
@@ -27743,6 +27918,7 @@ impl App {
         let FsNavigationChromeContinuation::Still(chrome) = chrome else {
             return FsNavigationGapLayout {
                 media_rect: full_rect,
+                left_panel: None,
                 panel: None,
             };
         };
@@ -27753,8 +27929,30 @@ impl App {
             seek_geometry.total_height,
             chrome.info_panel_eligible,
         );
+        let left_rect =
+            adjustment_panel_rect_with_seek_height(full_rect, seek_geometry.total_height);
+        let left = if chrome.left_panel_eligible
+            && self.fs_info_panel.left_locked
+            && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                && self.settings.fullscreen_chrome_suppression.info)
+        {
+            crate::ui_helpers::left_panel_reserved_width(
+                full_rect.width(),
+                left_rect.width(),
+                reserved_width,
+            )
+        } else {
+            0.0
+        };
         FsNavigationGapLayout {
-            media_rect: seek_geometry.media_rect(full_rect, reserved_width),
+            media_rect: seek_geometry.media_rect_with_side_panels(
+                full_rect,
+                crate::ui_helpers::SidePanelReserve {
+                    left,
+                    right: reserved_width,
+                },
+            ),
+            left_panel: (left > 0.0).then_some(left_rect),
             panel: chrome
                 .info_panel_eligible
                 .then_some((lock_effective, seek_geometry.total_height)),
@@ -27781,6 +27979,9 @@ impl App {
             self.draw_fs_display_unit_holdover(ui, ctx, layout.media_rect, unit);
         } else {
             paint_fullscreen_loading_placeholder(ui, layout.media_rect, "読込中...", "");
+        }
+        if let Some(rect) = layout.left_panel {
+            self.draw_adjustment_panel_navigation_shell(ui, rect);
         }
         if let Some((lock_effective, seek_height)) = layout.panel {
             self.draw_metadata_panel_navigation_shell(
@@ -27844,6 +28045,14 @@ impl App {
         is_video: bool,
         seek_geometry: StillSeekGeometry,
     ) -> egui::Rect {
+        if self.fs_music_view_active(fs_idx) {
+            let reserve = self.music_side_panel_reserve(full_rect, fs_idx);
+            return if is_video {
+                reserve.media_rect(full_rect)
+            } else {
+                seek_geometry.media_rect_with_side_panels(full_rect, reserve)
+            };
+        }
         let right_panel_width =
             if !is_video && self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
                 self.locked_info_panel_reserved_width_for_eligibility(
@@ -27869,6 +28078,10 @@ impl App {
                 self.settings.fullscreen_fixed_bar_gap_px,
                 right_panel_width,
             )
+        } else if self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
+            let panels =
+                self.still_side_panel_layout(full_rect, fs_idx, false, false, seek_geometry);
+            seek_geometry.media_rect_with_side_panels(full_rect, panels.reserve)
         } else {
             seek_geometry.media_rect(full_rect, right_panel_width)
         }
@@ -28284,6 +28497,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn draw_fullscreen_seek_overlay_with_geometry(
         &mut self,
         ui: &mut egui::Ui,
@@ -28294,6 +28508,31 @@ impl App {
         side_panel_visible: bool,
         touch_chrome_latched: bool,
         overflow_pointer_input: FsFrontPointerFrameInput,
+    ) -> Option<usize> {
+        self.draw_fullscreen_seek_overlay_with_geometry_with_layout(
+            ui,
+            ctx,
+            full_rect,
+            fs_idx,
+            seek_geometry,
+            side_panel_visible,
+            touch_chrome_latched,
+            overflow_pointer_input,
+            None,
+        )
+    }
+
+    fn draw_fullscreen_seek_overlay_with_geometry_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        fs_idx: usize,
+        seek_geometry: StillSeekGeometry,
+        side_panel_visible: bool,
+        touch_chrome_latched: bool,
+        overflow_pointer_input: FsFrontPointerFrameInput,
+        frame_layout: Option<SidePanelLayout>,
     ) -> Option<usize> {
         self.fs_seek_overlay_visible = false;
         self.poll_still_seek_rotations();
@@ -28327,7 +28566,8 @@ impl App {
             ),
             full_rect.right_bottom(),
         );
-        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let navigator_exclusion =
+            self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, frame_layout);
         let bottom_hover = ctx.input(|i| {
             i.pointer.hover_pos().is_some_and(|pos| {
                 bottom_band.contains(pos) && fullscreen_edge_hover_allowed(pos, navigator_exclusion)
@@ -29234,9 +29474,9 @@ impl App {
                 self.capture_current_detached_viewport_registration(vp_ctx);
                 if self.sidecar_restore_blocks_projected_context() {
                     Self::consume_sidecar_restore_viewport_input(vp_ctx);
-                } else if vp_ctx.input(|input| {
-                    input.viewport().close_requested() || input.key_pressed(egui::Key::Escape)
-                }) {
+                } else if vp_ctx.input(|input| input.viewport().close_requested())
+                    || self.dialog_escape_pressed(vp_ctx)
+                {
                     cancel = true;
                 }
                 egui::CentralPanel::default()
@@ -29296,7 +29536,7 @@ impl App {
                             "ui_fullscreen::detached_loading_shell_visible_commit",
                             "viewport_command=Focus",
                         );
-                        self.mark_video_audio_music_viewport_focus_requested(fs_id);
+                        self.mark_music_viewport_focus_requested(fs_id);
                     }
                 }
                 // This is deliberately after `show_viewport_immediate`: the loading callback is
@@ -29358,7 +29598,7 @@ impl App {
                 // クローズ要求を受け付けて保留中の遷移をキャンセルする。
                 if !self.sidecar_restore_blocks_projected_context()
                     && (ctx.input(|i| i.viewport().close_requested())
-                        || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+                        || self.dialog_escape_pressed(ctx))
                 {
                     cancel = true;
                 }
@@ -29685,6 +29925,9 @@ impl App {
                         }
                         DetachedBackstopStillDraw::None => {}
                     }
+                    if let Some(rect) = layout.left_panel {
+                        self.draw_adjustment_panel_navigation_shell(ui, rect);
+                    }
                     if let Some((lock_effective, seek_height)) = layout.panel {
                         self.draw_metadata_panel_navigation_shell(
                             ui,
@@ -29961,6 +30204,7 @@ impl App {
         &mut self,
         root_ui: &mut egui::Ui,
     ) -> FullscreenViewerPassOutcome {
+        self.reconcile_bookmark_thumbnail_retention();
         let mut outcome = FullscreenViewerPassOutcome::default();
         let ctx = &root_ui.ctx().clone();
         let mut fs_render_perf = fs_render_perf_start_with(
@@ -30564,10 +30808,7 @@ impl App {
                     // とみなし、アプリ側の処理を抑制する（ページ送り・パン開始など）。
                     let focused_observation = ctx.input(|i| i.viewport().focused);
                     #[cfg(windows)]
-                    self.observe_video_audio_music_viewport_focus(
-                        ctx.viewport_id(),
-                        focused_observation,
-                    );
+                    self.observe_music_viewport_focus(ctx.viewport_id(), focused_observation);
                     let focused_now = focused_observation.unwrap_or(true);
                     if focused_now && !self.fs_prev_focused {
                         self.fs_focus_regained_at = Some(std::time::Instant::now());
@@ -30625,6 +30866,7 @@ impl App {
 
                     let central_t0 = std::time::Instant::now();
                     let mut music_view_frame_ui = MusicViewFrameUiState::default();
+                    let mut still_frame_side_panels = None;
                     let canvas_color = if item_uses_static_image_canvas(
                         self.items.get(fs_idx),
                         self.fs_music_view_active(fs_idx),
@@ -30641,6 +30883,16 @@ impl App {
                         crate::cvd_sim::mark_indicator_surface(ui.ctx(), ui.layer_id());
                         if self.viewer_mutation_modal_active() { ui.disable(); }
                         let full_rect = ui.max_rect();
+                        let left_still_visible = self.fullscreen_idx.is_some_and(|idx| {
+                            self.page_overview.session().is_none() && self.still_left_panel_presentation_for_rect(
+                                full_rect, idx, matches!(self.items.get(idx), Some(GridItem::Video(_))), false, 0.0)
+                                != crate::ui_helpers::LeftPanelPresentation::Hidden
+                        });
+                        if !left_still_visible {
+                            self.finish_adjustment_drag_context_boundary();
+                            self.persist_pending_view_trim_state();
+                        }
+
                         crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
                             free: full_rect,
                             obstacles: Vec::new(),
@@ -30964,9 +31216,15 @@ impl App {
                         let depth_export_requested = depth_panel.as_ref().is_some_and(|panel| panel.export_requested);
                         let still_seek_geometry =
                             self.still_seek_geometry_for_idx(full_rect, fs_idx, state.is_video);
-                        let resolved_fullscreen_media_rect = self.fullscreen_media_rect_with_geometry(
-                            full_rect, fs_idx, state.is_video, still_seek_geometry,
+                        let side_panel_layout = self.still_side_panel_layout(
+                            full_rect, fs_idx, state.is_video, is_spread_double, still_seek_geometry,
                         );
+                        let resolved_fullscreen_media_rect = if !state.is_video
+                            && self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
+                            side_panel_layout.media_rect
+                        } else {
+                            self.fullscreen_media_rect_with_geometry(full_rect, fs_idx, state.is_video, still_seek_geometry)
+                        };
                         self.record_next_canonical_native_demand(ui);
                         if key_action.close {
                             close_fs = true;
@@ -30998,7 +31256,7 @@ impl App {
 
                         // ── ホイール & クリック ──
                         let mut similar_preview_navigator_input = None;
-                        let mut wheel_result = self.handle_fs_wheel_and_click_frame(
+                        let mut wheel_result = self.handle_fs_wheel_and_click_frame_with_layout(
                             ui,
                             ctx,
                             cursor_active,
@@ -31018,6 +31276,7 @@ impl App {
                             true,
                             overflow_pointer_input.clone(),
                             &overflow_touch_excluded,
+                            Some(side_panel_layout),
                         );
                         if let Some(request) = wheel_result.script_slot.take() {
                             self.collect_fs_script_request_value(&mut script_frame, request);
@@ -31112,6 +31371,8 @@ impl App {
                         self.retire_fs_page_scroll_animation(ctx);
                         self.fullscreen_page_layout.drawn_unit = None;
                         if self.paint_viewer_presentation_interlude(ui, full_rect, ctx, detached, canvas_color) {
+                            self.finish_adjustment_drag_context_boundary();
+                            self.persist_pending_view_trim_state();
                             self.discard_fs_script_request(&mut script_frame,
                                 "描画の末尾に到達しなかったため実行できませんでした");
                             return;
@@ -31120,6 +31381,9 @@ impl App {
                         // ── 分析/補正モード: 見開き中は無効 ──
                         // 分析モードは画像エリアを左側に制限する（右パネルと重ならないよう）。
                         // 補正モードは左パネルを画像の上にオーバーレイする（画像位置は移動しない）。
+                        if !state.is_video && self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
+                            still_frame_side_panels = Some(side_panel_layout);
+                        }
                         if !continuous {
                             let pages: Vec<_> = if display_permission_allowed {
                                 display_composition.pages_in_reading_order().iter().map(|page| page.idx).collect()
@@ -31134,17 +31398,27 @@ impl App {
                         // (= 上バーの 360 / × / window のみ、機能制限モード)。
                         let panorama_mode_active_now = self.fs_exclusive_view_active(fs_idx).is_some() && !self.fs_exclusive_view.is_plane_view();
                         // 画像領域を狭めた側と同じ答えを描画側にも渡す (§1.158)。
-                        let info_panel_lock_effective =
-                            self.still_info_panel_lock_effective_for_idx(fs_idx, state.is_video);
+                        let current_info_lock = self.still_info_panel_lock_effective_for_idx(fs_idx, state.is_video);
+                        let info_panel_lock_effective = current_info_lock && side_panel_layout.reserve.right > 0.0;
+                        let right_panel_frame_allowed = !current_info_lock || side_panel_layout.reserve.right > 0.0;
+
                         let analysis_active =
                             self.analysis_mode && !is_spread_double && !panorama_mode_active_now;
                         // 補正パネルは見開き Double でも使えるようにする (左右独立補正 + コピー)。
                         // 編集対象 (画面上の左/右) は `adjust_spread_target` で切替。
-                        let adjustment_active = self.fullscreen_adjustment_panel_draw_reachable(
-                            fs_idx,
-                            state.is_video,
-                            is_spread_double,
-                        );
+                        let adjustment_active = side_panel_layout.left_visible()
+                            && self.still_left_panel_eligible(fs_idx, state.is_video);
+                        if !adjustment_active {
+                            self.finish_adjustment_drag_context_boundary();
+                            self.persist_pending_view_trim_state();
+                        }
+                        let current_panel_layout = self.still_side_panel_layout(
+                            full_rect, fs_idx, state.is_video, is_spread_double, still_seek_geometry);
+                        if current_panel_layout.reserve != side_panel_layout.reserve
+                            || current_panel_layout.left != side_panel_layout.left
+                            || current_panel_layout.right_visible != side_panel_layout.right_visible {
+                            ctx.request_repaint();
+                        }
                         // VST3 動画コンパクト表示モード: 動画のときだけ右上 1/4 に縮小し、
                         // 残った左下 3/4 をプラグイン GUI 用に空ける。動画でない (画像/PDF)
                         // ときは無視する (= プラグインで分析するのは動画なので)。
@@ -31287,27 +31561,14 @@ impl App {
                                     if self.fs_music_view_active(paint_idx) {
                                         // 音声: egui 音楽ビュー (D3、Inc 3)。通常の画像/ズーム/
                                         // 比較/回転経路はスキップする。
-                                        // These modes construct image_rect without a panel band.
-                                        let reserved_panel_width =
-                                            if analysis_active || vst3_compact_active {
-                                                0.0
-                                            } else {
-                                                self.locked_info_panel_reserved_width_effective(
-                                                    full_rect,
-                                                    paint_idx,
-                                                    state.is_video,
-                                                    still_seek_geometry.total_height,
-                                                )
-                                            };
                                         music_view_frame_ui = self.draw_fs_music_view(
                                             ui,
                                             ctx,
                                             full_rect,
-                                            image_rect,
-                                            reserved_panel_width,
                                             paint_idx,
                                             key_action.music_ctrl_wheel_gate_reached && wheel_frame_proposal.is_none(),
                                             music_overflow_input,
+                                            wheel_result.music_background_click_allowed,
                                         );
                                         // 上バーの閉じる× は描画中の直呼びを避け遅延フラグ経由で
                                         // ここで close_fs に合流させる (動画の close_requested と同じ)。
@@ -31682,14 +31943,13 @@ impl App {
                             flat_crop.paint();
                             let has_crop = self.export_crop_for_idx(paint_idx, image_size).is_some();
                             // crop はパイプライン最後段。crop の枠 / 暗転は「切り取りツール」
-                            // または「素の通常表示」でのみ出す。各ツールは自分の手前までの
+                            // または通常表示で出す (補正欄の開閉にはよらない)。各ツールは自分の手前までの
                             // 状態を表示する作りなので、crop より手前のツール (消しゴム /
-                            // 補正レイヤー / 隠蔽加工) や 補正 / 分析モード中は出さない。
+                            // 補正レイヤー / 隠蔽加工 / SNS 分割) や分析モード中は出さない。
                             let in_earlier_tool = self.erase_mode
                                 || self.local_adjust_mode
                                 || self.conceal_mode
                                 || self.sns_split.is_some()
-                                || self.adjustment_mode.is_open()
                                 || self.analysis_mode;
                             if !is_spread_double
                                 && !original_preview_visual_active
@@ -31736,16 +31996,15 @@ impl App {
 
                         let overlay_t0 = std::time::Instant::now();
                         if let Some(presentation) = similar_preview_presentation.as_ref() {
-                            self.draw_similar_preview_navigator(
+                            self.draw_similar_preview_navigator_with_layout(
                                 ui,
                                 ctx,
                                 image_rect,
                                 paint_idx,
-                                presentation,
-                            );
+                                presentation, Some(side_panel_layout), );
                         } else {
                         if let Some(effect) =
-                            self.draw_capture_region_selection_overlay(ui, ctx, full_rect, paint_idx, overflow_pointer_input.clone())
+                            self.draw_capture_region_selection_overlay_with_layout(ui, ctx, full_rect, paint_idx, overflow_pointer_input.clone(), Some(side_panel_layout), )
                         {
                             match effect {
                                 CaptureRegionTerminalEffect::Copy { idx, crop } => {
@@ -31811,14 +32070,13 @@ impl App {
                         // navigator uses the same display unit and stays absent until that unit has
                         // a resolved page layout. Reserved preview input is then applied against
                         // this final layout, after the navigator has consumed older pending state.
-                        self.draw_fs_navigator_and_apply_reserved_input(
+                        self.draw_fs_navigator_and_apply_reserved_input_with_layout(
                             ui,
                             ctx,
                             image_rect,
                             paint_idx,
                             &navigator_texture_sources,
-                            &mut similar_preview_navigator_input,
-                        );
+                            &mut similar_preview_navigator_input, Some(side_panel_layout), );
 
                         // 透過背景 (Shift+B) の変更通知は共通トーストが担う。同じ文言・同じ
                         // 表示時間の専用インジケータを並べると右上で重なるため持たない。
@@ -31857,7 +32115,7 @@ impl App {
                         }
 
                         let mut progress_line = FsProgressLine::Empty;
-                        let progress_navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+                        let progress_navigator_exclusion = self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, Some(side_panel_layout), );
                         let progress_presentation = self.fullscreen_progress_presentation(ctx, progress_navigator_exclusion);
                         let mut progress_top_bar = None;
                         // ── 移動先ページ未提示インジケーター ──
@@ -31866,7 +32124,7 @@ impl App {
                         // この pass で演出 owner の target unit を描いていれば表示しない。それ以外は
                         // sequence の未 retire 時間で判定する。decode pending の有無には結び付けない。
                         if similar_preview_presentation.is_none() {
-                            paint_fs_page_wait_status(ui, full_rect, self.settings.fullscreen_processing_status_visible,
+                            paint_fs_page_wait_status(ui, content_rect, self.settings.fullscreen_processing_status_visible,
                                 self.fs_navigation_target_presented_by_page_turn(ctx, &navigator_texture_sources),
                                 self.fs_holdover_tex.as_deref(), paint_idx, self.items_generation,
                                 std::time::Instant::now(), progress_presentation, &mut progress_line);
@@ -31900,7 +32158,16 @@ impl App {
                         }
                         // 連結読みではシークバーと同じ current page を左パネルの編集対象にする。
                         // 見開きは L/R セレクタで選んだ片側だけを、パネルより下のレイヤーで囲む。
-                        if adjustment_active && similar_preview_presentation.is_none() {
+                        let adjustment_active_before_draw = adjustment_active;
+                        let adjustment_active = adjustment_active && self.fullscreen_idx.is_some_and(|idx|
+                            self.still_left_panel_eligible(idx, matches!(self.items.get(idx), Some(GridItem::Video(_)))));
+                        if adjustment_active_before_draw && !adjustment_active { ctx.request_repaint(); }
+                        if !adjustment_active {
+                            self.finish_adjustment_drag_context_boundary();
+                            self.persist_pending_view_trim_state();
+                        }
+                        if adjustment_active && similar_preview_presentation.is_none()
+                            && side_panel_layout.shows_adjustment_target_outline(ctx.input(|input| input.pointer.hover_pos())) {
                             self.draw_continuous_adjust_target_outline(ui, image_rect);
                         }
 
@@ -32031,27 +32298,29 @@ impl App {
                                 full_rect,
                                 still_seek_height,
                             );
-                            let adjustment_output = self.draw_adjustment_panel(
+                            let adjustment_output = self.draw_adjustment_panel_with_presentation(
                                 ui,
                                 panel_rect,
                                 state.image_dims,
                                 overflow_pointer_input.clone(),
+                                side_panel_layout.left,
                             );
                             main_dialog_handoff_close |= adjustment_output.closes_viewer();
                             close_fs |= main_dialog_handoff_close;
+                            if right_panel_frame_allowed {
                             metadata_panel_demand_checked = true;
-                            let metadata_output = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel_with_layout(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                                overflow_pointer_input.clone(),
-                            );
+                                overflow_pointer_input.clone(), Some(side_panel_layout), );
                             main_dialog_handoff_close |= metadata_output.close_viewer;
                             close_fs |= main_dialog_handoff_close;
                             right_panel_visible = metadata_output.visible;
                             side_panel_visible |= right_panel_visible;
+                            }
                         } else if self.fs_exclusive_view.is_depth() {
                             // The depth panel was painted before canvas input.
                         } else if self.is_panorama_mode_active(fs_idx) {
@@ -32062,7 +32331,7 @@ impl App {
                             // Phase 2a: NeedsUserConfirmation バナー (§3.6.2 / §3.6.4)。
                             // 大画像 (>200 MP) で確認待ちのときだけ描画。
                             self.draw_pano_confirmation_banner(ui, ctx, full_rect, fs_idx);
-                        } else if !compare_wipe_active
+                        } else if right_panel_frame_allowed && !compare_wipe_active
                             && !self.is_overlay_edit_mode_active()
                             && !self.fs_zoom_mode_effective()
                         {
@@ -32071,14 +32340,13 @@ impl App {
                             // 低下を避けるためメタデータ右パネル全体を抑制する。
                             // ZipPla ズーム中も右パネルは抑止する (パン操作を邪魔しない)。
                             metadata_panel_demand_checked = true;
-                            let metadata_output = self.draw_metadata_panel(
+                            let metadata_output = self.draw_metadata_panel_with_layout(
                                 ui,
                                 ctx,
                                 full_rect,
                                 info_panel_lock_effective,
                                 still_seek_height,
-                                overflow_pointer_input.clone(),
-                            );
+                                overflow_pointer_input.clone(), Some(side_panel_layout), );
                             main_dialog_handoff_close |= metadata_output.close_viewer;
                             close_fs |= main_dialog_handoff_close;
                             right_panel_visible = metadata_output.visible;
@@ -32106,9 +32374,10 @@ impl App {
                             still_seek_geometry,
                             callouts_enabled,
                             touch_chrome_latched,
+                            adjustment_active,
                         );
                         if !touch_chrome_latched {
-                            self.draw_fs_panel_callouts(ui, ctx, full_rect, callouts_enabled);
+                            self.draw_fs_panel_callouts(ui, ctx, full_rect, callouts_enabled, adjustment_active && side_panel_layout.left == crate::ui_helpers::LeftPanelPresentation::Locked);
                         }
                         // 静止画は左右どちらかの実パネルが表示中なら、上部バーと下部
                         // ページシークバーを同時表示する。callout だけの hover は含めない。
@@ -32116,7 +32385,7 @@ impl App {
                             wheel.restore_at(ctx, FsHudPopupWheelTarget::SeekStrip);
                         }
                         if !state.is_video
-                            && let Some(seek_target) = self.draw_fullscreen_seek_overlay_with_geometry(
+                            && let Some(seek_target) = self.draw_fullscreen_seek_overlay_with_geometry_with_layout(
                                 ui,
                                 ctx,
                                 full_rect,
@@ -32124,8 +32393,7 @@ impl App {
                                 still_seek_geometry,
                                 side_panel_visible,
                                 touch_chrome_latched,
-                                overflow_pointer_input.clone(),
-                            )
+                                overflow_pointer_input.clone(), Some(side_panel_layout), )
                         {
                             if !continuation_committed {
                                 jump_to = Some(seek_target);
@@ -32771,9 +33039,7 @@ impl App {
                                     "ui_fullscreen::initial_visibility_release",
                                     "viewport_command=Focus",
                                 );
-                                self.mark_video_audio_music_viewport_focus_requested(
-                                    ctx.viewport_id(),
-                                );
+                                self.mark_music_viewport_focus_requested(ctx.viewport_id());
                             }
                         } else {
                             ctx.request_repaint();
@@ -32794,8 +33060,13 @@ impl App {
                     {
                         let full_rect = ctx.content_rect();
                         let is_video = state.is_video;
-                        let clean =
-                            self.fs_ui_is_clean(ctx, full_rect, is_video, music_view_frame_ui);
+                        let clean = self.fs_ui_is_clean_with_layout(
+                            ctx,
+                            full_rect,
+                            is_video,
+                            music_view_frame_ui,
+                            still_frame_side_panels,
+                        );
                         self.update_fullscreen_cursor_visibility(
                             ctx,
                             ctx.viewport_id(),
@@ -32858,7 +33129,6 @@ impl App {
                     // and drain its conversion here; the root update only sees the main bundle.
                     if !embedded {
                         self.service_mounted_document_open_dialogs(ctx);
-                        self.show_archive_convert_dialog(ctx);
                     }
 
                     // 外部ツールへ渡すファイルの準備進捗も、押された viewport 上に出す。
@@ -35142,6 +35412,12 @@ impl App {
                 .map(Into::into)
             })
             .or_else(|| {
+                self.continuous_reading_active_for_idx(idx)
+                    .then(|| self.continuous_waiting_colorize_material(idx))
+                    .flatten()
+                    .map(Into::into)
+            })
+            .or_else(|| {
                 self.fs_thumbnail_resource_for_display(idx)
                     .ok()
                     .map(Into::into)
@@ -36189,6 +36465,14 @@ impl App {
         } else {
             self.resolve_visible_spread_pair(idx)
         }
+    }
+
+    /// Display composition includes the final front-cover supplement. Unlike
+    /// sticky-note admission, every painted occurrence counts as a page here.
+    /// This only peeks installed topology; it never reads the rotation DB.
+    pub(crate) fn peek_display_spread_pair(&self, idx: usize) -> Option<SpreadPair> {
+        self.peek_spread_display_composition_for_anchor(idx)
+            .map(|composition| composition.spread_pair(self.spread_mode))
     }
 
     /// Sticky-note admission reads only the displayed layout or validated,
@@ -38345,11 +38629,24 @@ impl App {
     }
 
     fn apply_still_reader_escape(&mut self, ctx: &egui::Context, fs_idx: usize) -> bool {
-        let adjustment_open_before_escape = self.adjustment_mode.is_open();
+        let full_rect = ctx.viewport_rect();
+        let seek = self.still_seek_geometry_for_idx(full_rect, fs_idx, false);
+        let adjustment_open_before_escape = self.still_left_panel_presentation_for_rect(
+            full_rect,
+            fs_idx,
+            false,
+            false,
+            seek.total_height,
+        )
+            == crate::ui_helpers::LeftPanelPresentation::Transient;
         if self.compare_view_mode.is_overlay() {
             self.deactivate_compare_view();
             self.show_feedback_toast("[比較: Normal]".to_string());
-        } else if self.fs_exclusive_view_active(fs_idx).is_none() && self.close_click_side_panels()
+        } else if self.fs_exclusive_view_active(fs_idx).is_none()
+            && self.close_click_side_panels_with_presentations(
+                adjustment_open_before_escape,
+                self.music_side_panel_reserve(full_rect, fs_idx).left == 0.0,
+            )
         {
             // ClickToShow の明示オープンは Esc で先に閉じる。
             if adjustment_open_before_escape {
@@ -38400,7 +38697,9 @@ impl App {
         });
         let mut panel_state = self.fs_info_panel;
         panel_state.locked = self.still_info_panel_lock_effective_for_idx(fs_idx, false);
-        let side_panel_visible = self.adjustment_mode.is_open()
+        let side_panel_visible = self
+            .still_left_panel_presentation_for_rect(full_rect, fs_idx, false, false, 0.0)
+            != crate::ui_helpers::LeftPanelPresentation::Hidden
             || panel_state.visible(
                 self.settings.fullscreen_side_panel_mode,
                 self.fullscreen_tag_picker_open,
@@ -38818,7 +39117,7 @@ impl App {
             FsBgCycle => {
                 if self.is_panorama_mode_active(fs_idx)
                     || self.analysis_mode
-                    || self.adjustment_mode.is_open()
+                    || self.still_adjustment_blocks_actions()
                 {
                     return false;
                 }
@@ -41617,7 +41916,7 @@ impl App {
                 KeyAction::FsPixelGrid,
                 &mut action,
             );
-        } else if key_m && !self.adjustment_mode.is_open() {
+        } else if key_m && !self.still_adjustment_blocks_actions() {
             // M: ルーペ表示のトグル (分析モード外でのみ。分析モードでは既存のモザイクグリッド操作)
             self.toggle_fs_loupe_lock();
         }
@@ -41640,7 +41939,7 @@ impl App {
         // 読む順の最初のページを編集対象にする (Apply / Cancel で見開き状態に戻る)。
         if key_e
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && self.page_edit_tool_entry_allowed(PageEditTool::Erase)
             && !self.fs_entry_is_animated(fs_idx)
         {
@@ -41664,7 +41963,7 @@ impl App {
                 .consume_action(ctx, KeyAction::FsLocalAdjustMode);
         if key_ctrl_g
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && self.page_edit_tool_entry_allowed(PageEditTool::LocalAdjustment)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
@@ -41688,7 +41987,7 @@ impl App {
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsConcealMode);
         if key_ctrl_m
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && self.page_edit_tool_entry_allowed(PageEditTool::Conceal)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
@@ -41711,7 +42010,7 @@ impl App {
             !fs_music_view_active && self.keymap.consume_action(ctx, KeyAction::FsTextMode);
         if key_ctrl_t
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && self.page_edit_tool_entry_allowed(PageEditTool::Text)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
@@ -41730,7 +42029,7 @@ impl App {
 
         if key_sns_split
             && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && !self.still_adjustment_blocks_actions()
             && self.page_edit_tool_entry_allowed(PageEditTool::SnsSplit)
             && !is_video_fs
             && !self.fs_entry_is_animated(fs_idx)
@@ -42342,19 +42641,26 @@ impl App {
     }
 
     /// ホイールとクリックを処理し、(page_nav, close) を返す。
+    #[cfg(test)]
     fn fs_navigator_allowed(&self, ctx: &egui::Context, fs_idx: usize) -> bool {
         self.fs_navigator_allowed_for_display_unit(ctx, fs_idx, false)
     }
 
-    fn reserve_similar_preview_navigator_input(
+    fn reserve_similar_preview_navigator_input_with_layout(
         &self,
         ctx: &egui::Context,
         image_rect: egui::Rect,
         fs_idx: usize,
         input: FsNavigatorFrameInput,
+        frame_layout: Option<SidePanelLayout>,
     ) -> Option<FsNavigatorInputReservation> {
         if !self.similar_panel.preview.has_active_gesture()
-            || !self.fs_navigator_allowed_for_display_unit(ctx, fs_idx, false)
+            || !self.fs_navigator_allowed_for_display_unit_with_layout(
+                ctx,
+                fs_idx,
+                false,
+                frame_layout,
+            )
         {
             return None;
         }
@@ -42413,13 +42719,39 @@ impl App {
         Some(target)
     }
 
+    #[cfg(test)]
     fn fs_navigator_allowed_for_display_unit(
         &self,
         ctx: &egui::Context,
         fs_idx: usize,
         captured_display_unit: bool,
     ) -> bool {
+        self.fs_navigator_allowed_for_display_unit_with_layout(
+            ctx,
+            fs_idx,
+            captured_display_unit,
+            None,
+        )
+    }
+
+    fn fs_navigator_allowed_for_display_unit_with_layout(
+        &self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        captured_display_unit: bool,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> bool {
         if self.fs_exclusive_view.is_depth() || self.fs_exclusive_view.is_plane_view() {
+            return false;
+        }
+        let full_rect = ctx.viewport_rect();
+        if frame_layout.map_or_else(
+            || {
+                self.still_left_panel_presentation_for_rect(full_rect, fs_idx, false, false, 0.0)
+                    == crate::ui_helpers::LeftPanelPresentation::Transient
+            },
+            SidePanelLayout::left_transient,
+        ) {
             return false;
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
@@ -42438,7 +42770,10 @@ impl App {
             focused,
             interaction_active,
         ) && !self.analysis_mode
-            && !self.adjustment_mode.is_open()
+            && frame_layout.map_or_else(
+                || !self.still_adjustment_blocks_actions(),
+                |_| !self.adjustment_dragging,
+            )
             && !self.is_overlay_edit_mode_active()
             && !self.view_trim_mode
             && self.capture_region_selection.is_none()
@@ -43158,16 +43493,30 @@ impl App {
     ///
     /// タップ分類の除外とマウスのエッジ抑止が同じ幾何から導かれるように、
     /// パネル矩形の求め方はここ 1 か所に置く。
+    #[cfg(test)]
     pub(crate) fn fullscreen_navigator_panel_rect(
         &mut self,
         ctx: &egui::Context,
         full_rect: egui::Rect,
     ) -> Option<egui::Rect> {
+        self.fullscreen_navigator_panel_rect_with_layout(ctx, full_rect, None)
+    }
+
+    fn fullscreen_navigator_panel_rect_with_layout(
+        &mut self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> Option<egui::Rect> {
         let fs_idx = self.fullscreen_idx?;
-        if !self.fs_navigator_allowed(ctx, fs_idx) {
+        if !self.fs_navigator_allowed_for_display_unit_with_layout(ctx, fs_idx, false, frame_layout)
+        {
             return None;
         }
-        let image_rect = self.fullscreen_media_rect(full_rect, fs_idx, false);
+        let image_rect = frame_layout.map_or_else(
+            || self.fullscreen_media_rect(full_rect, fs_idx, false),
+            |layout| layout.media_rect,
+        );
         if self.is_panorama_mode_active(fs_idx) {
             Some(
                 self.panorama_navigator_layout(image_rect, fs_idx)?
@@ -43183,9 +43532,22 @@ impl App {
         ctx: &egui::Context,
         full_rect: egui::Rect,
     ) -> Option<egui::Rect> {
-        let panel_rect = self.fullscreen_navigator_panel_rect(ctx, full_rect)?;
+        self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, None)
+    }
+
+    pub(crate) fn fullscreen_navigator_edge_exclusion_with_layout(
+        &mut self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> Option<egui::Rect> {
+        let panel_rect =
+            self.fullscreen_navigator_panel_rect_with_layout(ctx, full_rect, frame_layout)?;
         let fs_idx = self.fullscreen_idx?;
-        let image_rect = self.fullscreen_media_rect(full_rect, fs_idx, false);
+        let image_rect = frame_layout.map_or_else(
+            || self.fullscreen_media_rect(full_rect, fs_idx, false),
+            |layout| layout.media_rect,
+        );
         Some(fs_navigator_edge_exclusion_rect(
             image_rect,
             panel_rect,
@@ -43646,6 +44008,7 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     fn handle_fs_navigator_input(
         &mut self,
         ui: &mut egui::Ui,
@@ -43654,7 +44017,27 @@ impl App {
         fs_idx: usize,
         frame_input_override: Option<&FsNavigatorFrameInput>,
     ) -> bool {
-        if !self.fs_navigator_allowed(ctx, fs_idx) {
+        self.handle_fs_navigator_input_with_layout(
+            ui,
+            ctx,
+            image_rect,
+            fs_idx,
+            frame_input_override,
+            None,
+        )
+    }
+
+    fn handle_fs_navigator_input_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        fs_idx: usize,
+        frame_input_override: Option<&FsNavigatorFrameInput>,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> bool {
+        if !self.fs_navigator_allowed_for_display_unit_with_layout(ctx, fs_idx, false, frame_layout)
+        {
             self.fullscreen_navigator_interaction.invalidate();
             return false;
         }
@@ -44282,6 +44665,7 @@ impl App {
         true
     }
 
+    #[cfg(test)]
     fn draw_similar_preview_navigator(
         &mut self,
         ui: &mut egui::Ui,
@@ -44290,7 +44674,27 @@ impl App {
         fs_idx: usize,
         presentation: &SimilarPreviewFramePresentation,
     ) {
-        if !self.fs_navigator_allowed_for_display_unit(ctx, fs_idx, false) {
+        self.draw_similar_preview_navigator_with_layout(
+            ui,
+            ctx,
+            image_rect,
+            fs_idx,
+            presentation,
+            None,
+        )
+    }
+
+    fn draw_similar_preview_navigator_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        fs_idx: usize,
+        presentation: &SimilarPreviewFramePresentation,
+        frame_layout: Option<SidePanelLayout>,
+    ) {
+        if !self.fs_navigator_allowed_for_display_unit_with_layout(ctx, fs_idx, false, frame_layout)
+        {
             return;
         }
         let Some(layout) = build_similar_preview_navigator_layout(
@@ -44311,6 +44715,7 @@ impl App {
         );
     }
 
+    #[cfg(test)]
     fn draw_fs_navigator_and_apply_reserved_input(
         &mut self,
         ui: &mut egui::Ui,
@@ -44320,20 +44725,50 @@ impl App {
         texture_sources: &FsNavigatorTextureSources,
         reserved_input: &mut Option<FsNavigatorInputReservation>,
     ) {
-        self.draw_fs_navigator(ui, ctx, image_rect, fs_idx, texture_sources);
+        self.draw_fs_navigator_and_apply_reserved_input_with_layout(
+            ui,
+            ctx,
+            image_rect,
+            fs_idx,
+            texture_sources,
+            reserved_input,
+            None,
+        )
+    }
+
+    fn draw_fs_navigator_and_apply_reserved_input_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        fs_idx: usize,
+        texture_sources: &FsNavigatorTextureSources,
+        reserved_input: &mut Option<FsNavigatorInputReservation>,
+        frame_layout: Option<SidePanelLayout>,
+    ) {
+        self.draw_fs_navigator_with_layout(
+            ui,
+            ctx,
+            image_rect,
+            fs_idx,
+            texture_sources,
+            frame_layout,
+        );
         if let Some(reservation) = reserved_input.take() {
             // Resolve a new PendingCenter on the next real original-layout frame. Consuming it
             // against this frame's pre-interaction layout would add the old screen delta twice.
-            let _ = self.handle_fs_navigator_input(
+            let _ = self.handle_fs_navigator_input_with_layout(
                 ui,
                 ctx,
                 image_rect,
                 fs_idx,
                 Some(reservation.frame_input()),
+                frame_layout,
             );
         }
     }
 
+    #[cfg(test)]
     fn draw_fs_navigator(
         &mut self,
         ui: &mut egui::Ui,
@@ -44342,11 +44777,28 @@ impl App {
         fs_idx: usize,
         texture_sources: &FsNavigatorTextureSources,
     ) {
+        self.draw_fs_navigator_with_layout(ui, ctx, image_rect, fs_idx, texture_sources, None)
+    }
+
+    fn draw_fs_navigator_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        image_rect: egui::Rect,
+        fs_idx: usize,
+        texture_sources: &FsNavigatorTextureSources,
+        frame_layout: Option<SidePanelLayout>,
+    ) {
         let captured_display_unit = texture_sources
             .pages
             .iter()
             .any(|source| source.provenance == FsDisplayUnitPageProvenance::Holdover);
-        if !self.fs_navigator_allowed_for_display_unit(ctx, fs_idx, captured_display_unit) {
+        if !self.fs_navigator_allowed_for_display_unit_with_layout(
+            ctx,
+            fs_idx,
+            captured_display_unit,
+            frame_layout,
+        ) {
             return;
         }
         if !captured_display_unit && self.is_panorama_mode_active(fs_idx) {
@@ -44656,7 +45108,59 @@ impl App {
         (result.page_nav.nav, result.close)
     }
 
+    #[cfg(test)]
     fn handle_fs_wheel_and_click_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        cursor_active: bool,
+        full_rect: egui::Rect,
+        state: &FsFrameState,
+        seek_geometry: StillSeekGeometry,
+        is_spread_double: bool,
+        prev_foreground_hwnd: usize,
+        navigator_reservation: &mut Option<FsNavigatorInputReservation>,
+        front_wheel_owner: Option<&FsHudPopupWheelInput>,
+        primary_suppression: FullscreenPrimarySuppressionDecision,
+        music_front_pointer_owned: bool,
+        navigation_operation: &mut Option<ViewerOperationId>,
+        suppress_wheel_navigation: bool,
+        merge_at_frame_tail: bool,
+        overflow_pointer_input: FsFrontPointerFrameInput,
+        overflow_touch_excluded: &[egui::Rect],
+    ) -> FsWheelFrameResult {
+        let layout = self.fullscreen_idx.map(|idx| {
+            self.still_side_panel_layout(
+                full_rect,
+                idx,
+                state.is_video,
+                is_spread_double,
+                seek_geometry,
+            )
+        });
+        self.handle_fs_wheel_and_click_frame_with_layout(
+            ui,
+            ctx,
+            cursor_active,
+            full_rect,
+            state,
+            seek_geometry,
+            is_spread_double,
+            prev_foreground_hwnd,
+            navigator_reservation,
+            front_wheel_owner,
+            primary_suppression,
+            music_front_pointer_owned,
+            navigation_operation,
+            suppress_wheel_navigation,
+            merge_at_frame_tail,
+            overflow_pointer_input,
+            overflow_touch_excluded,
+            layout,
+        )
+    }
+
+    fn handle_fs_wheel_and_click_frame_with_layout(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
@@ -44675,8 +45179,18 @@ impl App {
         merge_at_frame_tail: bool,
         overflow_pointer_input: FsFrontPointerFrameInput,
         overflow_touch_excluded: &[egui::Rect],
+        side_panel_layout: Option<SidePanelLayout>,
     ) -> FsWheelFrameResult {
+        let initial_primary_suppressed = primary_suppression.suppresses_current_frame();
         *navigator_reservation = None;
+        let side_panel_layout = side_panel_layout.filter(|_| {
+            !state.is_video
+                && self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.items.get(idx).is_some_and(GridItem::has_page_data))
+        });
+        let left_visible = side_panel_layout.is_some_and(SidePanelLayout::left_visible);
+        let left_transient = side_panel_layout.is_some_and(SidePanelLayout::left_transient);
         if self.retire_changed_drag_zoom(ctx) {
             primary_suppression = FullscreenPrimarySuppressionDecision::Suppress(
                 FullscreenPrimarySuppressionReason::Other,
@@ -44715,24 +45229,31 @@ impl App {
         let continuous_active = self
             .fullscreen_idx
             .is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
-        let default_image_rect = self
-            .fullscreen_idx
-            .map(|idx| {
-                self.fullscreen_media_rect_with_geometry(
-                    full_rect,
-                    idx,
-                    state.is_video,
-                    seek_geometry,
-                )
-            })
-            .unwrap_or(full_rect);
+        let default_image_rect = side_panel_layout
+            .map(|layout| layout.media_rect)
+            .unwrap_or_else(|| {
+                self.fullscreen_idx
+                    .map(|idx| {
+                        self.fullscreen_media_rect_with_geometry(
+                            full_rect,
+                            idx,
+                            state.is_video,
+                            seek_geometry,
+                        )
+                    })
+                    .unwrap_or(full_rect)
+            });
         let modal_input_blocked = self.any_modal_dialog_open_for_fullscreen_keys();
-        if !modal_input_blocked && let Some(navigator_idx) = self.fullscreen_idx {
-            *navigator_reservation = self.reserve_similar_preview_navigator_input(
+        if !modal_input_blocked
+            && !left_transient
+            && let Some(navigator_idx) = self.fullscreen_idx
+        {
+            *navigator_reservation = self.reserve_similar_preview_navigator_input_with_layout(
                 ctx,
                 default_image_rect,
                 navigator_idx,
                 navigator_frame_input.clone(),
+                side_panel_layout,
             );
         }
         if navigator_reservation.is_some() {
@@ -44743,17 +45264,22 @@ impl App {
         let navigator_consumed = if navigator_reservation.is_some() {
             true
         } else if !modal_input_blocked && let Some(navigator_idx) = self.fullscreen_idx {
-            self.handle_fs_navigator_input(
+            self.handle_fs_navigator_input_with_layout(
                 ui,
                 ctx,
                 default_image_rect,
                 navigator_idx,
                 Some(&navigator_frame_input),
+                side_panel_layout,
             )
         } else {
             false
         };
-        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let navigator_exclusion = if left_transient {
+            None
+        } else {
+            self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, side_panel_layout)
+        };
         if self.capture_region_selection.is_some() {
             clear_still_touch_first_run_help(ctx);
             let touch_frame = crate::touch_correlation::drive_egui_touch_input(
@@ -44804,6 +45330,20 @@ impl App {
             .is_some_and(|idx| self.fs_exclusive_view_active(idx).is_some())
             && !self.fs_exclusive_view.is_plane_view();
         let music_view_active = panel_fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
+        let music_audio_popup_open = music_view_active
+            && panel_fs_idx
+                .and_then(|idx| {
+                    let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)? else {
+                        return None;
+                    };
+                    Some(crate::ui_music_panels::music_audio_track_popup_open(
+                        ctx,
+                        music_view_backing_ui_id(ui.scope_id()),
+                        idx,
+                        player.path(),
+                    ))
+                })
+                .unwrap_or(false);
         let side_panel_chrome_enabled =
             still_side_panel_chrome_enabled(StillSidePanelChromeInputs {
                 is_music_view: music_view_active,
@@ -44998,7 +45538,7 @@ impl App {
                             FullscreenPrimarySuppressionReason::Other,
                         );
                     }
-                    let canvas_click = self.plan_fs_canvas_click(
+                    let canvas_click = self.plan_fs_canvas_click_with_layout(
                         ctx,
                         &response,
                         full_rect,
@@ -45014,6 +45554,7 @@ impl App {
                         Some(&overflow_pointer_input),
                         primary_suppression,
                         self.fs_exclusive_view.is_plane_view(),
+                        side_panel_layout,
                     );
                     let close = self.apply_fs_canvas_click(
                         canvas_click,
@@ -45056,12 +45597,15 @@ impl App {
             && (self.music_bookmark_modal_open()
                 || panel_fs_idx.is_some_and(|idx| self.music_normalize_modal_active(idx)));
         let music_left_panel_visible = music_view_active
-            && music_left_panel_visible_from_inputs(
-                self.settings.fullscreen_side_panel_mode,
-                self.music_left_panel_active,
-                self.music_left_panel_open,
-                music_modal_open,
-            );
+            && !music_modal_open
+            && (panel_fs_idx
+                .is_some_and(|idx| self.music_side_panel_reserve(full_rect, idx).left > 0.0)
+                || music_left_panel_visible_from_inputs(
+                    self.settings.fullscreen_side_panel_mode,
+                    self.music_left_panel_active,
+                    self.music_left_panel_open,
+                    music_modal_open,
+                ));
         let music_right_panel_visible = music_view_active
             && music_right_panel_visible_from_inputs(
                 self.settings.fullscreen_side_panel_mode,
@@ -45105,7 +45649,7 @@ impl App {
                                     side_panel_chrome_enabled,
                                     self.settings.fullscreen_side_panel_mode,
                                     has_right_panel,
-                                    self.adjustment_mode.is_open(),
+                                    left_visible,
                                     navigator_exclusion,
                                     seek_geometry.total_height,
                                 );
@@ -45254,7 +45798,7 @@ impl App {
                 && adjustment_panel_hover_active_at_with_seek_height(
                     full_rect,
                     ctx.input(|input| input.pointer.hover_pos()),
-                    self.adjustment_mode.is_open(),
+                    left_visible,
                     navigator_exclusion,
                     seek_geometry.total_height,
                 );
@@ -45268,11 +45812,13 @@ impl App {
                 bookmark_title_focused,
                 touch_chrome_latched,
             ) {
-                crate::ime_focus::record_side_panel_close(
-                    ctx,
-                    "ui_fullscreen::handle_fs_wheel_and_click:hover_auto_dismiss",
-                );
-                self.persist_pending_view_trim_state();
+                if left_transient {
+                    crate::ime_focus::record_side_panel_close(
+                        ctx,
+                        "ui_fullscreen::handle_fs_wheel_and_click:hover_auto_dismiss",
+                    );
+                    self.persist_pending_view_trim_state();
+                }
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
             }
         }
@@ -45311,8 +45857,7 @@ impl App {
             return FsWheelFrameResult::default();
         }
 
-        let side_panel_visible =
-            side_panel_chrome_enabled && (has_right_panel || self.adjustment_mode.is_open());
+        let side_panel_visible = side_panel_chrome_enabled && (has_right_panel || left_visible);
         let hover_in_top = ctx.input(|input| {
             !self.cursor_hidden()
                 && input.pointer.hover_pos().is_some_and(|pos| {
@@ -45340,13 +45885,14 @@ impl App {
                 crate::ui_helpers::button_press_origin(input, egui::PointerButton::Primary)
             })
             .is_some_and(|pos| {
-                self.fs_side_panel_click_chrome(
+                self.fs_side_panel_click_chrome_with_layout(
                     ctx,
                     full_rect,
                     seek_geometry,
                     state.is_video,
                     side_panel_chrome_enabled,
                     None,
+                    side_panel_layout,
                 )
                 .contains_pointer(pos)
                     || (top_bar_visible && fullscreen_top_bar_rect(full_rect).contains(pos))
@@ -45533,7 +46079,7 @@ impl App {
             side_panel_chrome_enabled,
             self.settings.fullscreen_side_panel_mode,
             has_right_panel,
-            self.adjustment_mode.is_open(),
+            left_visible,
             seek_geometry.total_height,
         )
         .iter()
@@ -45552,14 +46098,16 @@ impl App {
         touch_excluded.extend_from_slice(overflow_touch_excluded);
         // ナビゲータは画像の上に浮く widget であって、ページ送りの当たり判定ではない。
         // 除外しないと、隅ボタンも閉じるボタンも押せないまま、触れた指がページを送る。
-        if let Some(navigator_rect) = self.fullscreen_navigator_panel_rect(ctx, full_rect) {
+        if let Some(navigator_rect) =
+            self.fullscreen_navigator_panel_rect_with_layout(ctx, full_rect, side_panel_layout)
+        {
             touch_excluded.push(navigator_rect);
         }
         extend_touch_excluded_with_panel_handles_and_seek_height(
             &mut touch_excluded,
             full_rect,
             side_panel_chrome_enabled && touch_chrome_latched,
-            self.adjustment_mode.is_open(),
+            left_visible,
             has_right_panel,
             seek_geometry.total_height,
         );
@@ -45656,13 +46204,17 @@ impl App {
                 }
                 if touch_panel_tap_command_dismisses_before_dispatch(
                     command,
-                    self.adjustment_mode,
+                    if left_transient {
+                        self.adjustment_mode
+                    } else {
+                        crate::ui_helpers::MetadataPanelOpenState::Closed
+                    },
                     self.fs_info_panel.open,
                 ) {
                     // The two panels form one modal touch-owned group: a canvas
                     // tap outside them closes both touch-owned sides and is not
                     // reused for page navigation or chrome toggling.
-                    self.close_touch_owned_side_panels();
+                    self.close_touch_owned_side_panels_with_left_transient(left_transient);
                     continue;
                 }
                 match command {
@@ -45929,20 +46481,6 @@ impl App {
             );
             // The music HUD owns Ctrl+wheel after drawing its popups. An already open
             // audio or speed popup also owns plain wheel before this early viewer pass.
-            let music_audio_popup_open = music_view_active
-                && panel_fs_idx
-                    .and_then(|idx| {
-                        let FsCacheEntry::Video { player, .. } = self.fs_cache.get(&idx)? else {
-                            return None;
-                        };
-                        Some(crate::ui_music_panels::music_audio_track_popup_open(
-                            ctx,
-                            music_view_backing_ui_id(ui.scope_id()),
-                            idx,
-                            player.path(),
-                        ))
-                    })
-                    .unwrap_or(false);
             #[cfg(windows)]
             let music_speed_wheel_owned =
                 music_view_active && self.music_speed_owns_wheel(ctx, modifiers);
@@ -46105,13 +46643,30 @@ impl App {
                 &accepted_wheel,
                 plane_cover,
             );
-        let canvas_click = self.plan_fs_canvas_click(
+        let music_background_click_allowed = !initial_primary_suppressed
+            && !primary_suppression.suppresses_current_frame()
+            && !overflow_pointer_input.primary_owned
+            && !music_front_pointer_owned
+            && !music_audio_popup_open
+            && !self.music_playback_popup.is_open()
+            && !self.is_overlay_edit_mode_active()
+            && !self.analysis_mode
+            && self.fs_context_menu_idx.is_none()
+            && !self
+                .fullscreen_idx
+                .is_some_and(|idx| self.is_panorama_mode_active(idx))
+            && !wheel_navigation_produced;
+        let canvas_click = self.plan_fs_canvas_click_with_layout(
             ctx,
             &fs_response,
             full_rect,
             seek_geometry,
             state.is_video,
-            primary_suppression.suppresses_current_frame(),
+            primary_suppression.suppresses_current_frame()
+                || (self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.fs_music_view_active(idx))
+                    && !music_background_click_allowed),
             continuous_active,
             side_panel_chrome_enabled,
             navigator_exclusion,
@@ -46121,19 +46676,21 @@ impl App {
             Some(&overflow_pointer_input),
             close_mode_primary_suppression,
             click_plane_active,
+            side_panel_layout,
         );
         // Input planning precedes source update and paint in both presentations.
         // The proposal may be applied after paint when wheel navigation is mixed.
         if let FsCanvasClickAction::DepthFocusAt(pos) = canvas_click {
             self.plan_depth_focus_click(ctx, pos);
         }
-        let side_panel_click_chrome = self.fs_side_panel_click_chrome(
+        let side_panel_click_chrome = self.fs_side_panel_click_chrome_with_layout(
             ctx,
             full_rect,
             seek_geometry,
             state.is_video,
             side_panel_chrome_enabled,
             navigator_exclusion,
+            side_panel_layout,
         );
         let primary_click_close = matches!(canvas_click, FsCanvasClickAction::CloseViewer);
         let close =
@@ -46155,6 +46712,7 @@ impl App {
             click_anchor: self.fullscreen_idx.map(|idx| self.plane_view_anchor(idx)),
             secondary_action,
             side_panel_click_chrome,
+            side_panel_layout,
             full_rect,
             default_image_rect,
             plane_cover,
@@ -46181,6 +46739,7 @@ impl App {
                 close,
                 primary_click_close,
                 wheel_navigation_produced,
+                music_background_click_allowed,
                 deferred: Some(proposal),
             }
         } else {
@@ -46190,6 +46749,9 @@ impl App {
                 navigation_operation,
                 true,
             );
+            result.music_background_click_allowed = music_background_click_allowed
+                && !result.viewer_replaced
+                && !result.wheel_navigation_produced;
             result.script_slot =
                 self.merge_fs_pointer_script_slots(middle_script_slot, result.script_slot);
             result
@@ -46363,6 +46925,7 @@ impl App {
             click_anchor,
             secondary_action,
             side_panel_click_chrome,
+            side_panel_layout,
             full_rect,
             default_image_rect,
             plane_cover,
@@ -46380,6 +46943,7 @@ impl App {
             continuous_pointer_delta,
         } = proposal;
         let ctx = &context;
+        let left_transient = side_panel_layout.is_some_and(SidePanelLayout::left_transient);
         let mut close = false;
         // Popup/HUD owners ran before this merge. Project only the events which
         // they left; the earlier proposal contributes eligibility and identity,
@@ -46794,7 +47358,7 @@ impl App {
                 // 下部シークバー上の入力はバー側のウィジェットに任せる。
             } else if mods.ctrl && !is_spread_double && self.reading_flow.is_paged() {
                 if self.settings.fullscreen_bound_drag_pan
-                    && self.fs_bounded_drag_pan_surface(false)
+                    && self.fs_bounded_drag_pan_surface_with_left_transient(false, left_transient)
                     && primary_down
                     && let Some(total_delta) = input.total_drag_delta
                     && let Some((_, origin_pan)) = self.fs_canvas_drag.pan_start_mut()
@@ -46866,7 +47430,11 @@ impl App {
                 {
                     let proposed_pan = start_pan + total_delta;
                     let outcome = if self.settings.fullscreen_bound_drag_pan {
-                        self.apply_fs_bounded_drag_pan(ctx, proposed_pan)
+                        self.apply_fs_bounded_drag_pan_with_layout(
+                            ctx,
+                            proposed_pan,
+                            side_panel_layout,
+                        )
                     } else {
                         in_page_scroll::FsBoundedDragPanOutcome::OutsideSurface
                     };
@@ -46976,6 +47544,7 @@ impl App {
             close,
             primary_click_close: matches!(canvas_click, FsCanvasClickAction::CloseViewer),
             wheel_navigation_produced,
+            music_background_click_allowed: false,
             deferred: None,
         }
     }
@@ -47471,6 +48040,17 @@ impl App {
         }
         (zoom, pan, navigation, plane.is_some())
     }
+    fn plan_music_background_click(&self, idx: usize) -> FsCanvasClickAction {
+        if self.fs_overflow_panel_state.is_open() {
+            FsCanvasClickAction::DismissOverflow
+        } else if self.settings.video_click_toggles_playback {
+            FsCanvasClickAction::ToggleVideo(idx)
+        } else {
+            FsCanvasClickAction::None
+        }
+    }
+
+    #[cfg(test)]
     fn plan_fs_canvas_click(
         &mut self,
         _ctx: &egui::Context,
@@ -47489,6 +48069,45 @@ impl App {
         close_mode_primary_suppression: FullscreenPrimarySuppressionDecision,
         plane_active: bool,
     ) -> FsCanvasClickAction {
+        self.plan_fs_canvas_click_with_layout(
+            _ctx,
+            response,
+            full_rect,
+            seek_geometry,
+            is_video,
+            primary_suppressed,
+            continuous_active,
+            side_panel_chrome_enabled,
+            navigator_exclusion,
+            seek_panel_interactive,
+            zoom,
+            pan,
+            front,
+            close_mode_primary_suppression,
+            plane_active,
+            None,
+        )
+    }
+
+    fn plan_fs_canvas_click_with_layout(
+        &mut self,
+        _ctx: &egui::Context,
+        response: &egui::Response,
+        full_rect: egui::Rect,
+        seek_geometry: StillSeekGeometry,
+        is_video: bool,
+        primary_suppressed: bool,
+        continuous_active: bool,
+        side_panel_chrome_enabled: bool,
+        navigator_exclusion: Option<egui::Rect>,
+        seek_panel_interactive: bool,
+        zoom: f32,
+        pan: egui::Vec2,
+        front: Option<&FsFrontPointerFrameInput>,
+        close_mode_primary_suppression: FullscreenPrimarySuppressionDecision,
+        plane_active: bool,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> FsCanvasClickAction {
         let close_mode = self.fs_double_click_close_active(is_video);
         let excluded = self.is_overlay_edit_mode_active()
             || self.analysis_mode
@@ -47498,6 +48117,19 @@ impl App {
         if excluded || (primary_suppressed && !close_mode) {
             self.fs_front_pointer.clicks.previous_close_candidate = false;
             return FsCanvasClickAction::None;
+        }
+        if let Some(idx) = self
+            .fullscreen_idx
+            .filter(|idx| self.fs_music_view_active(*idx))
+        {
+            self.fs_front_pointer.clicks.previous_close_candidate = false;
+            if self.fs_context_menu_idx.is_some()
+                || (response.dragged() && response.drag_delta().length() > 3.0)
+                || !response.clicked()
+            {
+                return FsCanvasClickAction::None;
+            }
+            return self.plan_music_background_click(idx);
         }
         let rotation = self.fs_free_rotation;
         let has_transform = plane_active
@@ -47528,13 +48160,14 @@ impl App {
                     || fs_rotation_popup_open(_ctx)
                     || fs_still_seek_strip_popup_open(_ctx),
                 depth: self.fs_exclusive_view.is_depth(),
-                chrome: self.fs_side_panel_click_chrome(
+                chrome: self.fs_side_panel_click_chrome_with_layout(
                     _ctx,
                     full_rect,
                     seek_geometry,
                     is_video,
                     side_panel_chrome_enabled,
                     navigator_exclusion,
+                    frame_layout,
                 ),
                 seek_panel: seek_panel_interactive.then(|| seek_geometry.panel_rect(full_rect)),
             };
@@ -47653,13 +48286,14 @@ impl App {
                 return FsCanvasClickAction::None;
             };
             if self
-                .fs_side_panel_click_chrome(
+                .fs_side_panel_click_chrome_with_layout(
                     _ctx,
                     full_rect,
                     seek_geometry,
                     is_video,
                     side_panel_chrome_enabled,
                     navigator_exclusion,
+                    frame_layout,
                 )
                 .contains_pointer(pos)
                 || (seek_panel_interactive && seek_geometry.panel_rect(full_rect).contains(pos))
@@ -47677,6 +48311,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn fs_side_panel_click_chrome(
         &self,
         ctx: &egui::Context,
@@ -47686,15 +48321,50 @@ impl App {
         chrome_enabled: bool,
         navigator_exclusion: Option<egui::Rect>,
     ) -> FullscreenSidePanelClickChrome {
+        self.fs_side_panel_click_chrome_with_layout(
+            ctx,
+            full_rect,
+            seek_geometry,
+            is_video,
+            chrome_enabled,
+            navigator_exclusion,
+            None,
+        )
+    }
+
+    fn fs_side_panel_click_chrome_with_layout(
+        &self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        seek_geometry: StillSeekGeometry,
+        is_video: bool,
+        chrome_enabled: bool,
+        navigator_exclusion: Option<egui::Rect>,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> FullscreenSidePanelClickChrome {
         let has_right_panel =
             self.fullscreen_info_panel_visible_for_idx(self.fullscreen_idx, is_video);
+        let left_visible = frame_layout.map_or_else(
+            || {
+                self.fullscreen_idx.is_some_and(|idx| {
+                    self.still_left_panel_presentation_for_rect(
+                        full_rect,
+                        idx,
+                        is_video,
+                        false,
+                        seek_geometry.total_height,
+                    ) != crate::ui_helpers::LeftPanelPresentation::Hidden
+                })
+            },
+            SidePanelLayout::left_visible,
+        );
         FullscreenSidePanelClickChrome {
             panels: fullscreen_side_panel_rects_with_seek_height(
                 full_rect,
                 chrome_enabled,
                 self.settings.fullscreen_side_panel_mode,
                 has_right_panel,
-                self.adjustment_mode.is_open(),
+                left_visible,
                 seek_geometry.total_height,
             ),
             navigator_exclusion,
@@ -47842,7 +48512,9 @@ impl App {
             || still_top_bar_visible_from_inputs(StillTopBarVisibilityInputs {
                 locked: self.resolved_still_chrome().top_locked,
                 hover_in_top,
-                side_panel_visible: self.adjustment_mode.is_open()
+                side_panel_visible: self
+                    .still_left_panel_presentation_for_rect(full_rect, idx, is_video, false, 0.0)
+                    != crate::ui_helpers::LeftPanelPresentation::Hidden
                     || self.fullscreen_info_panel_visible_for_idx(Some(idx), is_video),
                 spread_popup_open: self.spread_popup_open,
                 fit_popup_open: self.fit_popup_open,
@@ -48544,6 +49216,12 @@ impl App {
         idx: usize,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        #[cfg(windows)]
+        if self.main_music_vst_shell_covers_view() {
+            // Retire the old shown viewport before open_fullscreen drops the presenter.
+            // The next item's first paint then owns the existing Visible+Focus path.
+            self.exit_music_vst_shell(ctx);
+        }
         let mut fs_navigation_perf = None;
         self.open_fullscreen_from_fs_navigation_with_contract(
             ctx,
@@ -53789,8 +54467,18 @@ impl App {
         prefer_processed: bool,
     ) -> egui::Vec2 {
         let rotation = self.get_rotation(idx);
+        self.continuous_page_layout_source_size(idx, prefer_processed)
+            .map(|size| rotated_display_size(size, rotation))
+            .unwrap_or(fallback)
+    }
+
+    fn continuous_page_layout_source_size(
+        &self,
+        idx: usize,
+        prefer_processed: bool,
+    ) -> Option<egui::Vec2> {
         let selected = self.fs_layout_material_for_idx(idx, prefer_processed);
-        let size = if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
+        if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale {
             selected
                 .and_then(|resource| resource.display_basis().specified().ok())
                 .map(|basis| basis.normalized_original_size())
@@ -53809,9 +54497,7 @@ impl App {
                     self.known_page_dims_for_idx(idx)
                         .map(|(w, h)| egui::vec2(w as f32, h as f32))
                 })
-        };
-        size.map(|size| rotated_display_size(size, rotation))
-            .unwrap_or(fallback)
+        }
     }
 
     fn continuous_reference_pixel_key(&self, idx: usize) -> Option<(u64, usize)> {
@@ -53832,7 +54518,7 @@ impl App {
         &mut self,
         idx: usize,
         side: Option<crate::view_trim::ViewTrimSpreadSide>,
-        source: &ContinuousSpecifiedFitReferenceSource,
+        source: &ContinuousPageMeasurementSource,
     ) -> Option<egui::Rect> {
         let side = side.or_else(|| self.composed_blank_spread_side(idx));
         if self.effective_view_trim_apply_mode_for_idx(idx)
@@ -53862,7 +54548,7 @@ impl App {
         unit: &ContinuousReadingUnitSpec,
         fallback: egui::Vec2,
         prefer_processed: bool,
-        sources: Option<&[ContinuousSpecifiedFitReferenceSource]>,
+        sources: Option<&[ContinuousPageMeasurementSource]>,
     ) -> ContinuousReadingUnitSize {
         let paired_content_bboxes = if unit.presentation.len() == 2 {
             let left_idx = unit.presentation[0].idx;
@@ -53907,7 +54593,10 @@ impl App {
                 let idx = occurrence.idx;
                 let rotation = self.get_rotation(idx);
                 let base = if let Some(sources) = sources {
-                    rotated_display_size(sources[screen_pos].size, rotation)
+                    sources[screen_pos]
+                        .size
+                        .map(|size| rotated_display_size(size, rotation))
+                        .unwrap_or(fallback)
                 } else {
                     self.vertical_reading_base_size(idx, fallback, prefer_processed)
                 };
@@ -54082,8 +54771,19 @@ impl App {
         let base = sources.map(|mut sources| {
             // Only source facts survive eviction. Current Manual policy, Auto
             // harmonization, rotation and height matching are resolved here.
-            let mut resolved =
-                self.continuous_unit_base_size(&unit, fallback, prefer_processed, Some(&sources));
+            let measurement_sources = sources
+                .iter()
+                .map(|source| ContinuousPageMeasurementSource {
+                    size: Some(source.size),
+                    auto_content_bbox: source.auto_content_bbox,
+                })
+                .collect::<Vec<_>>();
+            let mut resolved = self.continuous_unit_base_size(
+                &unit,
+                fallback,
+                prefer_processed,
+                Some(&measurement_sources),
+            );
             apply_continuous_spread_geometry(&mut resolved, true);
             for (idx, source) in unit.source_indices().zip(&mut sources) {
                 if let Some((seq, ptr)) = self.continuous_reference_pixel_key(idx) {
@@ -54168,6 +54868,26 @@ impl App {
         )
     }
 
+    fn continuous_confirmed_reference_base(
+        &self,
+        unit: &ContinuousReadingUnitSpec,
+    ) -> Option<ContinuousReadingUnitSize> {
+        match &self.fs_continuous_fit_reference {
+            ContinuousSpecifiedFitReference::Specified {
+                unit: reference,
+                base: Some(base),
+                ..
+            } if self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale
+                && reference.presentation == unit.presentation
+                && reference.slice == unit.slice
+                && reference.singleton_placement == unit.singleton_placement =>
+            {
+                Some(base.resolved.clone())
+            }
+            _ => None,
+        }
+    }
+
     fn continuous_unit_size_for_flow_with_measurement(
         &mut self,
         unit: &ContinuousReadingUnitSpec,
@@ -54195,20 +54915,9 @@ impl App {
         // Fit and the reference unit's placement consume the same geometry,
         // freshly resolved from retained originals and current trim/rotation.
         // The pair already includes height matching.
-        let retained_base = measured_base.or_else(|| match &self.fs_continuous_fit_reference {
-            ContinuousSpecifiedFitReference::Specified {
-                unit: reference,
-                base: Some(base),
-                ..
-            } if fit_mode == FullscreenFitMode::SpecifiedScale
-                && reference.presentation == unit.presentation
-                && reference.slice == unit.slice
-                && reference.singleton_placement == unit.singleton_placement =>
-            {
-                Some(base.resolved.clone())
-            }
-            _ => None,
-        });
+        let retained_base = self
+            .continuous_confirmed_reference_base(unit)
+            .or(measured_base);
         let mut base = retained_base.unwrap_or_else(|| {
             let mut base = self.continuous_unit_base_size(unit, fallback, prefer_processed, None);
             apply_continuous_spread_geometry(&mut base, spread_should_match_page_heights(fit_mode));
@@ -54360,6 +55069,7 @@ impl App {
         unit: &ContinuousReadingUnitSpec,
     ) -> Option<
         Vec<(
+            usize,
             crate::book_resume_db::PageIdentity,
             crate::book_composition::PresentationRole,
             crate::book_composition::PresentationSlot,
@@ -54369,8 +55079,24 @@ impl App {
         unit.presentation_demand()
             .into_iter()
             .map(|occurrence| {
-                let identity = self.presentation_candidate(occurrence.item_index)?.identity;
-                Some((identity, occurrence.role, occurrence.slot, occurrence.slice))
+                #[cfg(test)]
+                CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(count.get() + 1));
+                let identity = self
+                    .presentation_candidate(occurrence.item_index)
+                    .map(|candidate| candidate.identity)
+                    .or_else(|| {
+                        crate::book_resume_db::PageIdentity::for_item(
+                            self.items.get(occurrence.item_index)?,
+                            None,
+                        )
+                    })?;
+                Some((
+                    occurrence.item_index,
+                    identity,
+                    occurrence.role,
+                    occurrence.slot,
+                    occurrence.slice,
+                ))
             })
             .collect()
     }
@@ -54386,32 +55112,27 @@ impl App {
         if identities.is_empty() {
             return;
         }
-        let Some(sources) = unit
+        let sources = unit
             .source_indices()
-            .map(|idx| {
-                Some(ContinuousSpecifiedFitReferenceSource {
-                    size: self
-                        .continuous_specified_fit_basis_for_idx(idx, prefer_processed)?
-                        .normalized_original_size(),
-                    auto_content_bbox: self.continuous_reference_pixel_key(idx).and_then(
-                        |(seq, ptr)| {
-                            self.fs_margin_bbox_cache
-                                .get(&idx)
-                                .filter(|(cached_seq, cached_ptr, _)| {
-                                    *cached_seq == seq && *cached_ptr == ptr
-                                })
-                                .and_then(|(_, _, bbox)| *bbox)
-                        },
-                    ),
-                })
+            .map(|idx| ContinuousPageMeasurementSource {
+                size: self.continuous_page_layout_source_size(idx, prefer_processed),
+                auto_content_bbox: self.continuous_reference_pixel_key(idx).and_then(
+                    |(seq, ptr)| {
+                        self.fs_margin_bbox_cache
+                            .get(&idx)
+                            .filter(|(cached_seq, cached_ptr, _)| {
+                                *cached_seq == seq && *cached_ptr == ptr
+                            })
+                            .and_then(|(_, _, bbox)| *bbox)
+                    },
+                ),
             })
-            .collect::<Option<Vec<_>>>()
-        else {
-            return;
-        };
+            .collect::<Vec<_>>();
         let measurement = ContinuousUnitMeasurement {
             items_generation: self.items_generation,
             mode: self.viewer_unit_mode(),
+            specified_scale: self.effective_fullscreen_fit_mode()
+                == FullscreenFitMode::SpecifiedScale,
             composed: self.composed_layout_token(),
             identities,
             sources,
@@ -54420,6 +55141,7 @@ impl App {
         if let Some(position) = cache.iter().position(|old| {
             old.items_generation == measurement.items_generation
                 && old.mode == measurement.mode
+                && old.specified_scale == measurement.specified_scale
                 && old.composed == measurement.composed
                 && old.identities == measurement.identities
         }) {
@@ -54434,7 +55156,31 @@ impl App {
     fn retained_continuous_measurement_sources(
         &self,
         unit: &ContinuousReadingUnitSpec,
-    ) -> Option<Vec<ContinuousSpecifiedFitReferenceSource>> {
+    ) -> Option<Vec<ContinuousPageMeasurementSource>> {
+        let cache = &self.spread_display_units_cache.continuous_measurements;
+        if cache.is_empty() {
+            return None;
+        }
+        // Reject by cheap occurrence coordinates before normalizing any paths.
+        // navigation_anchor belongs to selection, not measurement identity.
+        let demand = unit.presentation_demand();
+        if !cache.iter().any(|entry| {
+            entry.items_generation == self.items_generation
+                && entry.mode == self.spread_mode
+                && entry.specified_scale
+                    == (self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale)
+                && entry.identities.len() == demand.len()
+                && entry.identities.iter().zip(&demand).all(
+                    |((idx, _, role, slot, slice), occurrence)| {
+                        *idx == occurrence.item_index
+                            && *role == occurrence.role
+                            && *slot == occurrence.slot
+                            && *slice == occurrence.slice
+                    },
+                )
+        }) {
+            return None;
+        }
         let identities = self.continuous_measurement_identities(unit)?;
         let composed = self.composed_layout_token();
         self.spread_display_units_cache
@@ -54444,6 +55190,9 @@ impl App {
             .find(|entry| {
                 entry.items_generation == self.items_generation
                     && entry.mode == self.viewer_unit_mode()
+                    && entry.specified_scale
+                        == (self.effective_fullscreen_fit_mode()
+                            == FullscreenFitMode::SpecifiedScale)
                     && entry.composed == composed
                     && entry.identities == identities
             })
@@ -54494,6 +55243,22 @@ impl App {
         let mut visible_positions = Vec::new();
         let mut scroll_range = (0.0, 0.0);
 
+        let composed = self.composed_layout_token();
+        let specified_scale =
+            self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale;
+        let measurement_indices = self
+            .spread_display_units_cache
+            .continuous_measurements
+            .iter()
+            .filter(|entry| {
+                entry.items_generation == self.items_generation
+                    && entry.mode == self.spread_mode
+                    && entry.composed == composed
+                    && entry.specified_scale == specified_scale
+            })
+            .filter_map(|entry| entry.identities.first().map(|identity| identity.0))
+            .collect::<HashSet<_>>();
+
         self.prepare_continuous_specified_reference_with_canonical(
             units,
             canonical_units,
@@ -54507,21 +55272,31 @@ impl App {
             for (position, unit) in units.iter().enumerate() {
                 let canonical = canonical_units.get(position).unwrap_or(unit);
                 let measured = if unit.presentation.is_empty() {
-                    self.retained_continuous_measurement_sources(canonical)
-                        .map(|sources| {
-                            let mut base = self.continuous_unit_base_size(
-                                canonical,
-                                fallback,
-                                prefer_processed,
-                                Some(&sources),
-                            );
-                            apply_continuous_spread_geometry(
-                                &mut base,
-                                spread_should_match_page_heights(
-                                    self.effective_fullscreen_fit_mode(),
-                                ),
-                            );
-                            base
+                    self.continuous_confirmed_reference_base(canonical)
+                        .or_else(|| {
+                            if !canonical
+                                .presentation
+                                .first()
+                                .is_some_and(|page| measurement_indices.contains(&page.idx))
+                            {
+                                return None;
+                            }
+                            self.retained_continuous_measurement_sources(canonical)
+                                .map(|sources| {
+                                    let mut base = self.continuous_unit_base_size(
+                                        canonical,
+                                        fallback,
+                                        prefer_processed,
+                                        Some(&sources),
+                                    );
+                                    apply_continuous_spread_geometry(
+                                        &mut base,
+                                        spread_should_match_page_heights(
+                                            self.effective_fullscreen_fit_mode(),
+                                        ),
+                                    );
+                                    base
+                                })
                         })
                 } else {
                     None
@@ -54539,8 +55314,6 @@ impl App {
                 );
                 if unit.presentation.is_empty() {
                     size.pages.clear();
-                } else {
-                    self.remember_continuous_measurement(unit, prefer_processed);
                 }
                 sizes.push(size);
             }
@@ -55029,6 +55802,21 @@ impl App {
         self.refresh_continuous_pdf_promotion(displayed_pages);
     }
 
+    pub(crate) fn continuous_processed_or_colorize_proxy(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+    ) -> Option<FullscreenPaintResource> {
+        self.resolve_fs_processed_material(ctx, idx, false)
+            .or_else(|| {
+                (self.passthrough_ai_colorize_result(idx).is_some()
+                    && self.colorize_display_requires_final_effect(idx)
+                    && !self.continuous_waiting_material_replaces_proxy(idx))
+                .then(|| self.ensure_passthrough_material(ctx, idx))
+                .flatten()
+            })
+    }
+
     /// Gated: continuous reading adopts this result directly rather than through
     /// [`Self::resolve_fs_processed_texture`], and it is where the reported failure - the first
     /// page of the previous document staying on screen - reaches the screen.
@@ -55125,6 +55913,7 @@ impl App {
             // 連結ストリーム内の再アンカーはファイルを開き直す遷移ではないため、
             // pointer-open の左右パネルは維持する。touch handle の右パネルは current-file
             // state なので閉じ、表示トリムの pending 値だけ旧対象へ確定する。
+            self.finish_adjustment_drag_context_boundary();
             self.persist_pending_view_trim_state();
             self.close_touch_side_panels_for_file_change();
         }
@@ -55313,6 +56102,13 @@ impl App {
                 current_pos,
                 prefer_processed,
             )?;
+            // Capture only the visible episode held at this pass's entry, before
+            // the demand diff retires exits. Frozen all-unit layouts never write.
+            for unit in &units {
+                if !unit.presentation.is_empty() && active_anchors.contains(&unit.anchor_idx) {
+                    self.remember_continuous_measurement(unit, prefer_processed);
+                }
+            }
             let mut first = visible
                 .iter()
                 .filter_map(|&position| base_positions.get(position))
@@ -55641,7 +56437,7 @@ impl App {
                     self.conceal_pages.contains(&page.idx()),
                     self.comic_pages.contains(&page.idx()),
                 );
-                let processed = self.resolve_fs_processed_material(ctx, page.idx(), false);
+                let processed = self.continuous_processed_or_colorize_proxy(ctx, page.idx());
                 if let Some(tex) = processed.as_ref() {
                     self.observe_continuous_page_processed_texture(page.idx(), tex);
                 }
@@ -55662,9 +56458,11 @@ impl App {
                         ContinuousProcessedAttempt::Unresolved
                     };
                 self.select_continuous_processed_material(page.idx(), processed)
+                    .or_else(|| self.continuous_waiting_colorize_material(page.idx()))
             } else {
                 self.continuous_page_transition_texture(page.idx())
                     .or_else(|| self.resolve_fs_display_material(page.idx(), true))
+                    .or_else(|| self.continuous_waiting_colorize_material(page.idx()))
             };
             let allow_thumbnail = !pass_through_target_page
                 && (original_preview_active
@@ -57637,7 +58435,7 @@ impl App {
         }
         if fs_loupe_suppressed_by_edit_mode(
             self.analysis_mode,
-            self.adjustment_mode.is_open(),
+            self.still_adjustment_blocks_actions(),
             self.text_mode,
         ) {
             return;
@@ -59943,6 +60741,7 @@ impl App {
     /// フルスクリーン UI が「クリーンな状態」(= 上部バー / 左右パネル / HUD / モーダルが
     /// 何も出ていない) か判定する。`true` かつアイドル時間が設定秒数を超えたら
     /// マウスカーソルを `CursorIcon::None` で非表示にする。
+    #[cfg(test)]
     fn fs_ui_is_clean(
         &mut self,
         ctx: &egui::Context,
@@ -59950,12 +60749,42 @@ impl App {
         _is_video: bool,
         music_view_frame_ui: MusicViewFrameUiState,
     ) -> bool {
+        let frame_layout = self.fullscreen_idx.map(|idx| {
+            let seek = self.still_seek_geometry_for_idx(full_rect, idx, _is_video);
+            self.still_side_panel_layout(full_rect, idx, _is_video, false, seek)
+        });
+        self.fs_ui_is_clean_with_layout(
+            ctx,
+            full_rect,
+            _is_video,
+            music_view_frame_ui,
+            frame_layout,
+        )
+    }
+
+    fn fs_ui_is_clean_with_layout(
+        &mut self,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        _is_video: bool,
+        music_view_frame_ui: MusicViewFrameUiState,
+        frame_layout: Option<SidePanelLayout>,
+    ) -> bool {
         let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let left_layout = frame_layout;
+        let left_blocks_hide = left_layout.is_some_and(|layout| {
+            layout.left_transient()
+                || (!self.cursor_hidden()
+                    && pointer.is_some_and(|point| {
+                        layout.left_rect.is_some_and(|rect| rect.contains(point))
+                    }))
+        });
         // Once the cursor is hidden, the last hover position is stale until a real input
         // event arrives. Do not let that passive position keep hover UI "visible" and
         // immediately revive the OS cursor after slideshow advances.
         let passive_hover_enabled = !self.cursor_hidden();
-        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let navigator_exclusion =
+            self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, left_layout);
         let in_top = passive_hover_enabled
             && pointer.is_some_and(|p| {
                 p.y < TOP_BAR_HOVER_Y && fullscreen_edge_hover_allowed(p, navigator_exclusion)
@@ -59984,7 +60813,7 @@ impl App {
             && !in_left_callout
             && !self.metadata_panel_click_shown()
             && !self.fs_info_panel.hover_active
-            && !self.adjustment_mode.is_open()
+            && !left_blocks_hide
             && !self.view_trim_mode
             && !self.is_overlay_edit_mode_active()
             && !self.analysis_mode
@@ -64197,6 +65026,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn draw_capture_region_selection_overlay(
         &mut self,
         ui: &mut egui::Ui,
@@ -64204,6 +65034,20 @@ impl App {
         full_rect: egui::Rect,
         fs_idx: usize,
         front: FsFrontPointerFrameInput,
+    ) -> Option<CaptureRegionTerminalEffect> {
+        self.draw_capture_region_selection_overlay_with_layout(
+            ui, ctx, full_rect, fs_idx, front, None,
+        )
+    }
+
+    fn draw_capture_region_selection_overlay_with_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        full_rect: egui::Rect,
+        fs_idx: usize,
+        front: FsFrontPointerFrameInput,
+        frame_layout: Option<SidePanelLayout>,
     ) -> Option<CaptureRegionTerminalEffect> {
         let Some(mut selection) = self.capture_region_selection else {
             return None;
@@ -64218,10 +65062,15 @@ impl App {
             egui::Id::unique("fs_capture_region_selection"),
             egui::Sense::click_and_drag(),
         );
-        let seek_height = self
-            .still_seek_geometry_for_idx(full_rect, fs_idx, false)
-            .total_height;
-        let navigator_exclusion = self.fullscreen_navigator_edge_exclusion(ctx, full_rect);
+        let seek_height = frame_layout.map_or_else(
+            || {
+                self.still_seek_geometry_for_idx(full_rect, fs_idx, false)
+                    .total_height
+            },
+            |layout| layout.seek_height,
+        );
+        let navigator_exclusion =
+            self.fullscreen_navigator_edge_exclusion_with_layout(ctx, full_rect, frame_layout);
         self.update_metadata_panel_hover_latch(
             ctx,
             full_rect,
@@ -64238,6 +65087,21 @@ impl App {
             )
         };
         let panel_rect = metadata_panel_rect_with_seek_height(full_rect, seek_height);
+        let left_visible = frame_layout.map_or_else(
+            || {
+                self.still_left_panel_presentation_for_rect(
+                    full_rect,
+                    fs_idx,
+                    false,
+                    false,
+                    seek_height,
+                ) != crate::ui_helpers::LeftPanelPresentation::Hidden
+            },
+            SidePanelLayout::left_visible,
+        );
+        let left_rect = frame_layout
+            .and_then(|layout| layout.left_rect)
+            .unwrap_or_else(|| adjustment_panel_rect_with_seek_height(full_rect, seek_height));
         let initial_focused = FsNavigatorFrameInput::for_current_pass(ctx).initial_focused;
         if !initial_focused {
             self.capture_region_selection = None;
@@ -64272,7 +65136,9 @@ impl App {
                     if selection.wait_for_release {
                         continue;
                     }
-                    if panel_visible && panel_rect.contains(pos) {
+                    if (panel_visible && panel_rect.contains(pos))
+                        || (left_visible && left_rect.contains(pos))
+                    {
                         self.capture_region_selection = None;
                         return Some(CaptureRegionTerminalEffect::Cancel);
                     }
@@ -65230,7 +66096,10 @@ impl App {
                     source: crate::books::CompositeSource::PdfPage {
                         pdf_path,
                         page_num,
-                        password: self.pdf_current_password.clone(),
+                        password: match &self.items[idx] {
+                            GridItem::PdfPage { pdf_path, .. } => self.pdf_open_password(pdf_path),
+                            _ => None,
+                        },
                     },
                     basename: format!("page_{:04}", page_num + 1),
                     edits,
@@ -65328,7 +66197,7 @@ impl App {
         })
     }
 
-    /// All materialized outputs use the same source mapping, including the current PDF password.
+    /// All materialized outputs use the same source mapping, including each source PDF's password.
     fn composite_source_for_idx(&self, idx: usize) -> Option<crate::books::CompositeSource> {
         match self.items.get(idx)? {
             GridItem::Image(path) => {
@@ -65346,7 +66215,7 @@ impl App {
             } => Some(crate::books::CompositeSource::PdfPage {
                 pdf_path: pdf_path.clone(),
                 page_num: *page_num,
-                password: self.pdf_current_password.clone(),
+                password: self.pdf_open_password(pdf_path),
             }),
             _ => None,
         }
@@ -65385,7 +66254,7 @@ impl App {
         use crate::edited_clipboard_copy::EditedClipboardPages;
         if fullscreen
             && (self.is_overlay_edit_mode_active()
-                || self.adjustment_mode.is_open()
+                || self.still_adjustment_blocks_actions()
                 || self.analysis_mode)
         {
             return Err("編集モードや補正・解析パネルを閉じてからコピーしてください".to_string());
@@ -65611,7 +66480,7 @@ impl App {
         // SNS 自身は合成要求の準備が成功するまで active のままにする。編集モードは
         // 相互排他なので、SNS 経路ではこの 1 モードだけを例外にできる。
         if (self.is_overlay_edit_mode_active() && !(sns_split_export && self.sns_split.is_some()))
-            || self.adjustment_mode.is_open()
+            || self.still_adjustment_blocks_actions()
             || self.analysis_mode
         {
             let message = if !sns_split_export && self.sns_split.is_some() {
@@ -67860,20 +68729,66 @@ impl App {
     /// headless `VideoPlayer` が音声を再生し、ここでは egui で「音楽アイコン + ファイル名 +
     /// 再生位置/長さ + シークバー + 再生/一時停止ボタン」を描く。タイムライン波形 /
     /// スペクトラム / 左右パネルの作り込みは Inc 3b / Inc 5。native presenter は使わない (D3)。
-    /// `full_rect` owns HUD drawing and input; `content_rect` owns the reserved central content.
-    /// `reserved_info_panel_w` is the width actually removed by `fullscreen_media_rect`.
-    /// It is zero when the effective info lock is off; never infer it from the shrunken content.
+    /// Resolve music bands from the original viewport, including video in audio mode.
+    /// Modals retain these bands; decode errors draw neither panel nor reservation.
+    pub(crate) fn music_side_panel_reserve(
+        &self,
+        full: egui::Rect,
+        fs_idx: usize,
+    ) -> crate::ui_helpers::SidePanelReserve {
+        if self.fs_cache.get(&fs_idx).is_some_and(|entry| {
+            matches!(entry,
+            FsCacheEntry::Video { player, .. } if player.error().is_some())
+        }) {
+            return crate::ui_helpers::SidePanelReserve::default();
+        }
+        let right = if self.still_info_panel_lock_effective_for_idx(
+            fs_idx,
+            matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+        ) {
+            crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full.width() * 0.5)
+        } else {
+            0.0
+        };
+        self.music_side_panel_reserve_with_right(full, right)
+    }
+
+    fn music_side_panel_reserve_with_right(
+        &self,
+        full: egui::Rect,
+        right: f32,
+    ) -> crate::ui_helpers::SidePanelReserve {
+        let suppressed = self.viewer_chrome_surface().is_f11_fullscreen()
+            && self.settings.fullscreen_chrome_suppression.info;
+        crate::ui_helpers::SidePanelReserve {
+            left: if self.fs_info_panel.left_locked && !suppressed {
+                crate::ui_helpers::left_panel_reserved_width(
+                    full.width(),
+                    crate::ui_music_panels::MUSIC_LEFT_PANEL_WIDTH,
+                    right,
+                )
+            } else {
+                0.0
+            },
+            right,
+        }
+    }
+
     pub(crate) fn draw_fs_music_view(
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
         full_rect: egui::Rect,
-        content_rect: egui::Rect,
-        reserved_info_panel_w: f32,
         fs_idx: usize,
         music_ctrl_wheel_key_gate_reached: bool,
         overflow_input: MusicOverflowFrameInput,
+        music_background_click_allowed: bool,
     ) -> MusicViewFrameUiState {
+        // Keep the provenance transport alive from Start through release, even
+        // when no lock button is clicked (and before menu input is filtered).
+        let _ = crate::touch_correlation::observe_primary_pointer_provenance(ctx);
+        let reserve = self.music_side_panel_reserve(full_rect, fs_idx);
+        let content_rect = reserve.media_rect(full_rect);
         crate::cvd_sim::publish_indicator_layout(
             ctx,
             crate::cvd_sim::IndicatorLayout {
@@ -67977,6 +68892,11 @@ impl App {
             let mut chrome =
                 self.active_music_chrome_view_state(fs_idx, name, pos, dur, playing, false);
             chrome.restrict_to_error_controls();
+            ui.interact(
+                top_rect,
+                ui.scope_id().with("music_top_click_sink"),
+                egui::Sense::click(),
+            );
             let response =
                 self.draw_music_top_chrome(ui, top_rect, fs_idx, &chrome, fg, accent, true, false);
             if response.close_clicked {
@@ -67990,6 +68910,11 @@ impl App {
         // shrink for a locked right panel; unlocked side panels overlay the middle band.
         // 上バー高さは動画 native 上バー (draw_top_bar_background = 54px) に合わせる。これで
         // 音楽ビューと VST 画面 (native シェル) でボタン / タイトルの縦位置が揃う (ユーザー要望)。
+        // Resolve both bands from the viewport; modal overlays retain these reservations.
+        let painter = ui.painter_at(content_rect);
+        let right = reserve.right;
+        let left_locked = reserve.left > 0.0;
+
         let hud_top = hud_rect.top();
         let panel_band_top = top_rect.bottom();
         let panel_band_bottom = hud_top;
@@ -68005,6 +68930,27 @@ impl App {
         // ことでその誤爆を防ぐ (トリガ自体は 5% のまま = パネルの開けやすさをウィンドウモードでも
         // 維持)。gutter (= 5%+3% = 8%) は最低 8px。
         let content_gutter = music_visualization_side_margin(content_rect.width());
+        // x 軸幅は player duration を優先。まだ 0 (player 未 open) の間は probe → 解析結果の
+        // duration で全幅を安定させる (Codex P2: progressive ロード中に幅が 0→伸びるのを防ぐ)。
+        let timeline_dur = if dur > 0.0 {
+            dur
+        } else {
+            self.music_probe
+                .as_ref()
+                .map(|p| p.duration_secs)
+                .filter(|d| *d > 0.0)
+                .or_else(|| self.music_analysis.as_ref().map(|a| a.stream.duration_secs))
+                .unwrap_or(0.0)
+        };
+        // 左を固定すると中央の幅と一緒に左 gutter も縮むので、時刻ラベルが入る幅は残す。
+        let left_gutter = if left_locked {
+            content_gutter.max(crate::ui_music_timeline::music_timeline_label_column_width(
+                &painter,
+                timeline_dur,
+            ))
+        } else {
+            content_gutter
+        };
 
         // 中央領域の下端に MIDI 半音 spectrum + ピッチ鍵盤 (Inc 4) の帯を確保する。残りが
         // タイムライン (or 解析中アイコン) の領域。縦窓が短いときに spectrum が timeline を
@@ -68022,15 +68968,14 @@ impl App {
         // 音声 VST シェル (Inc 6 ②-4): native presenter が egui ビューを覆うので、音楽グラフ
         // (timeline / spectrum) は描かず spectrum worker も回さない (§5.9)。
         #[cfg(windows)]
-        let music_shell_active = self.music_vst_shell.is_some();
+        let music_shell_active = self
+            .music_vst_shell
+            .is_some_and(|shell| shell.covers_music_view());
         #[cfg(not(windows))]
         let music_shell_active = false;
         let show_spectrum = spectrum_h >= MUSIC_SPECTRUM_MIN_H && !music_shell_active;
         let spectrum_rect = egui::Rect::from_min_max(
-            egui::pos2(
-                content_rect.left() + content_gutter,
-                band_bottom - spectrum_h,
-            ),
+            egui::pos2(content_rect.left() + left_gutter, band_bottom - spectrum_h),
             egui::pos2(content_rect.right() - content_gutter, band_bottom),
         );
         let central_bottom = if show_spectrum {
@@ -68040,7 +68985,7 @@ impl App {
         };
         let central_rect = egui::Rect::from_min_max(
             egui::pos2(
-                content_rect.left() + content_gutter,
+                content_rect.left() + left_gutter,
                 (band_top + 20.0).min(central_bottom - 1.0),
             ),
             egui::pos2(content_rect.right() - content_gutter, central_bottom),
@@ -68057,8 +69002,10 @@ impl App {
         // 固定中は `fullscreen_media_rect` が既に右を空けている。パネルはその**空けた帯**へ
         // 置くので、右端は縮める前の位置に戻す。縮んだ `content_rect` の右端に置くと、確保した帯が
         // そのまま空白として残る (backlog §1.158)。
-        let (panel_reserved_w, panel_right_edge, right_w) =
-            music_right_panel_band(content_rect, reserved_info_panel_w);
+        let (panel_reserved_w, panel_right_edge, right_w) = music_right_panel_band(
+            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(right, 0.0)),
+            right,
+        );
         // 改名 / 一括登録の中央モーダル、または再生前ノーマライズスキャンのモーダルを開いて
         // いる間は端ホバーのパネルを出さず、timeline seek も抑止し、HUD も非操作にする
         // (背後クリック漏れ防止 + モーダルへ集中、Inc 5c-A / Norm系)。
@@ -68087,12 +69034,13 @@ impl App {
         //  ラッチ state は music_left/right_panel_active。ClickToShow / モーダル中は両方 OFF。
         // ClickToShow の実効表示は左右とも current-file runtime state から解決する。
         let in_band = |p: egui::Pos2| p.y >= panel_band_top && p.y <= panel_band_bottom;
-        let trigger_w = crate::ui_helpers::panel_edge_trigger_px(content_rect.width())
-            .min(content_rect.width().max(0.0));
-        let sustain_margin = crate::ui_helpers::panel_hover_sustain_px(content_rect.width());
+        let panel_hover_width = content_rect.width();
+        let trigger_w = crate::ui_helpers::panel_edge_trigger_px(panel_hover_width)
+            .min(panel_hover_width.max(0.0));
+        let sustain_margin = crate::ui_helpers::panel_hover_sustain_px(panel_hover_width);
         let left_panel_rect = egui::Rect::from_min_max(
-            egui::pos2(content_rect.left(), panel_band_top),
-            egui::pos2(content_rect.left() + left_w, panel_band_bottom),
+            egui::pos2(full_rect.left(), panel_band_top),
+            egui::pos2(full_rect.left() + left_w, panel_band_bottom),
         );
         let right_panel_rect = egui::Rect::from_min_max(
             egui::pos2(panel_right_edge - right_w, panel_band_top),
@@ -68100,8 +69048,8 @@ impl App {
         );
         let side_panel_mode = self.settings.fullscreen_side_panel_mode.normalized();
         if side_panel_mode == crate::settings::FsSidePanelMode::Hover && !music_modal_open {
-            let left_open = panel_hover_pos
-                .is_some_and(|p| p.x <= content_rect.left() + trigger_w && in_band(p));
+            let left_open =
+                panel_hover_pos.is_some_and(|p| p.x <= full_rect.left() + trigger_w && in_band(p));
             let right_open =
                 panel_hover_pos.is_some_and(|p| p.x >= panel_right_edge - trigger_w && in_band(p));
             let left_sustain = self.music_left_panel_active
@@ -68124,6 +69072,7 @@ impl App {
             self.fs_info_panel.open,
             music_modal_open,
             panel_reserved_w > 0.0,
+            left_locked,
         );
         let left_hover = frame_ui.left_panel_visible;
         let right_hover = frame_ui.right_panel_visible;
@@ -68178,11 +69127,13 @@ impl App {
                 (pointer, events)
             })
         });
-        let pointer_over_panel = left_hover
-            || right_hover
-            || music_modal_open
-            || audio_track_popup_open
-            || self.music_playback_popup.is_open();
+        let pointer_over_panel = |pos: Option<egui::Pos2>| {
+            (left_hover && pos.is_some_and(|p| left_panel_rect.contains(p)))
+                || (right_hover && pos.is_some_and(|p| right_panel_rect.contains(p)))
+                || music_modal_open
+                || audio_track_popup_open
+                || self.music_playback_popup.is_open()
+        };
 
         let show_timeline = !music_shell_active
             && self
@@ -68203,7 +69154,8 @@ impl App {
         let speed_wheel_pointer = self.music_speed_owns_wheel(ctx, egui::Modifiers::NONE);
         #[cfg(not(windows))]
         let speed_wheel_pointer = false;
-        let mut panel_scroll_input = (pointer_over_panel || speed_wheel_pointer)
+        let mut panel_scroll_input = (pointer_over_panel(ctx.input(|i| i.pointer.latest_pos()))
+            || speed_wheel_pointer)
             .then(|| FsHudPopupWheelInput::take(ctx, FsHudPopupWheelTarget::TopBar));
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             let status_rect = egui::Rect::from_min_max(
@@ -68218,12 +69170,13 @@ impl App {
                 fg,
             );
         }
+        let popup_click_sink;
         if show_timeline {
             // タイムラインは複数行 (row) になり中央領域より高くなるので ScrollArea で縦スクロール。
             // 子 UI は常に DARK visuals (フルスクリーン内は黒背景ベース統一)。
             // 時間ラベル (0:30 等) は左 gutter (パネルトリガ帯 = seek 不要領域) に載せるため、子 UI を
             // **左 gutter ぶん広げる** (右は central_rect のまま)。draw_music_timeline に
-            // label_w=content_gutter を渡すと波形左端が central_rect.left に揃い (spectrum と同じ)、
+            // label_w=left_gutter を渡すと波形左端が central_rect.left に揃い (spectrum と同じ)、
             // 旧 56px ラベル列ぶん波形が広がる (実機 FB 2026-07)。
             let timeline_rect = egui::Rect::from_min_max(
                 egui::pos2(content_rect.left(), central_rect.top()),
@@ -68257,17 +69210,6 @@ impl App {
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
             let analysis = self.music_analysis.as_ref().unwrap();
-            // x 軸幅は player duration を優先。まだ 0 (player 未 open) の間は probe → 解析結果の
-            // duration で全幅を安定させる (Codex P2: progressive ロード中に幅が 0→伸びるのを防ぐ)。
-            let timeline_dur = if dur > 0.0 {
-                dur
-            } else {
-                self.music_probe
-                    .as_ref()
-                    .map(|p| p.duration_secs)
-                    .filter(|d| *d > 0.0)
-                    .unwrap_or_else(|| analysis.stream.duration_secs)
-            };
             if self.music_timeline_reanchor_playhead_once {
                 self.music_timeline_reanchor_playhead_once = false;
                 if let Some(target_offset) =
@@ -68340,7 +69282,7 @@ impl App {
                         cache,
                         row_secs,
                         dark,
-                        content_gutter,
+                        left_gutter,
                         self.settings.music_note_color_scheme,
                     );
                 });
@@ -68379,12 +69321,26 @@ impl App {
                 self.music_timeline_scroll_cooldown_until = Some(now + SCROLL_COOLDOWN);
             }
             if let Some(s) = outcome.seek_request
-                && !pointer_over_panel
+                && !pointer_over_panel(outcome.seek_pointer_pos)
                 && !pointer_over_scroll_btn
             {
                 // 全 seek を music_seek_to に集約 (ブックマーク区間ループ target 再計算のため)。
                 self.music_seek_to(fs_idx, s);
             }
+            if outcome.background_clicked && music_background_click_allowed {
+                self.apply_fs_canvas_click(
+                    self.plan_music_background_click(fs_idx),
+                    &mut FsPageNavRequest::default(),
+                    &mut None,
+                    None,
+                );
+            }
+            // 波形の後で順番を取り、HUD の開閉確定後に受け皿を有効にする。
+            popup_click_sink = ui.interact(
+                full_rect,
+                ui.scope_id().with("music_popup_click_sink"),
+                egui::Sense::hover(),
+            );
             // ▲▼ ボタンを timeline に重ねて描く (ScrollArea の後 = 前面)。押されたら次フレームの
             // ScrollArea 内 scroll_with_delta に反映する。1 秒間は追従を止めて前後を閲覧できる。
             let page = (timeline_rect.height() * 0.85).max(40.0);
@@ -68399,6 +69355,11 @@ impl App {
                 ctx.request_repaint();
             }
         } else {
+            popup_click_sink = ui.interact(
+                full_rect,
+                ui.scope_id().with("music_popup_click_sink"),
+                egui::Sense::hover(),
+            );
             // 中央: 音楽アイコン + ファイル名 + 状態 (解析中 / エラー)。
             let icon_side = content_rect.width().min(content_rect.height()) * 0.3;
             let icon_rect = egui::Rect::from_center_size(
@@ -68464,13 +69425,20 @@ impl App {
         // は開いている間常に描く (draw_music_bookmark_ui 内で分岐)。動画のジャンプ/ブックマーク
         // パネルと同一コードを共有 (Inc 5c-A)。
         // パネル矩形は上のホバー判定で使ったものを再利用する (発火/維持と描画のずれ防止)。
-        self.draw_music_bookmark_ui(ctx, left_panel_rect, full_rect, fs_idx, left_hover);
+        self.draw_music_bookmark_ui(
+            ctx,
+            left_panel_rect,
+            full_rect,
+            fs_idx,
+            left_hover,
+            left_locked,
+        );
         if right_hover {
             self.draw_fs_music_right_panel(ui, ctx, right_panel_rect, fs_idx);
         }
         self.draw_music_panel_callouts(
             ctx,
-            content_rect,
+            egui::Rect::from_min_max(full_rect.min, full_rect.max - egui::vec2(right, 0.0)),
             panel_band_top,
             panel_band_bottom,
             fs_idx,
@@ -68478,10 +69446,17 @@ impl App {
             touch_observed,
             left_hover,
             right_hover,
+            left_locked,
+            content_rect.width(),
         );
 
         // 上情報バー (常時): ファイル名 (左) + Row ステッパー (中央、timeline 時) +
         // 左右パネル表示モード i。位置/長さ・音量・再生などは下 HUD に集約する。
+        ui.interact(
+            top_rect,
+            ui.scope_id().with("music_top_click_sink"),
+            egui::Sense::click(),
+        );
         let top_response = self.draw_music_top_chrome(
             ui,
             top_rect,
@@ -68540,6 +69515,11 @@ impl App {
         } else {
             crate::ui_music_panels::MusicHudPresentation::Interactive
         };
+        ui.interact(
+            hud_rect,
+            ui.scope_id().with("music_hud_click_sink"),
+            egui::Sense::click(),
+        );
         let navigation_rects = self.draw_music_bottom_hud(
             ui,
             hud_rect,
@@ -68548,6 +69528,17 @@ impl App {
             dark,
             hud_presentation,
         );
+        let audio_track_popup_open = self.fs_video_player(fs_idx).is_some_and(|player| {
+            crate::ui_music_panels::music_audio_track_popup_open(
+                ctx,
+                ui.scope_id(),
+                fs_idx,
+                player.path(),
+            )
+        });
+        if audio_track_popup_open || self.music_playback_popup.is_open() {
+            let _ = popup_click_sink.interact(egui::Sense::click_and_drag());
+        }
         self.handle_music_timeline_ctrl_wheel_after_hud(
             ctx,
             fs_idx,
@@ -68558,7 +69549,14 @@ impl App {
         // 上の music_modal_open で背後操作は抑止済み。
         #[cfg(windows)]
         if self.music_normalize_modal_active(fs_idx) {
-            self.draw_music_normalize_modal(ui, ctx, full_rect, fs_idx, navigation_rects);
+            self.draw_music_normalize_modal(
+                ui,
+                ctx,
+                full_rect,
+                fs_idx,
+                navigation_rects,
+                content_rect,
+            );
         }
 
         // 再生中は毎フレーム再描画して位置/シークバーを更新する。
@@ -68578,6 +69576,9 @@ impl App {
 #[cfg(all(test, windows))]
 mod music_full_width_hud_tests {
     use super::*;
+
+    include!("ui_fullscreen/music_click_1211_tests.rs");
+    include!("ui_fullscreen/music_left_lock_1148_tests.rs");
 
     #[test]
     fn playback_overflow_music_real_more_mouse_touch_child_and_resize() {
@@ -69148,6 +70149,7 @@ mod music_full_width_hud_tests {
         nav_above_modal: [bool; 2],
         panel: Option<egui::Rect>,
         panel_clicked: bool,
+        panel_filename_y: Option<f32>,
         content_clip: egui::Rect,
         painted_background: egui::Rect,
         painted_top: egui::Rect,
@@ -69159,6 +70161,27 @@ mod music_full_width_hud_tests {
         ctx: &egui::Context,
         size: egui::Vec2,
         events: Vec<egui::Event>,
+    ) -> Probe {
+        frame_impl(app, ctx, size, events, false)
+    }
+
+    fn frame_impl(
+        app: &mut App,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        handle_input: bool,
+    ) -> Probe {
+        frame_impl_with_foreground(app, ctx, size, events, handle_input, 0)
+    }
+
+    fn frame_impl_with_foreground(
+        app: &mut App,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        handle_input: bool,
+        previous_foreground: usize,
     ) -> Probe {
         let mut probe = None;
         let output = crate::test_ui::headless_paint_output(ctx.run_pass(
@@ -69173,25 +70196,27 @@ mod music_full_width_hud_tests {
                         .frame(egui::Frame::NONE)
                         .show(root_ui, |ui| {
                             let full = ui.max_rect();
-                            let reserved = if app.resolved_still_chrome().info_locked {
-                                crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH
-                                    .min(full.width() * 0.5)
-                            } else {
-                                0.0
-                            };
-                            let content = egui::Rect::from_min_max(
-                                full.min,
-                                full.max - egui::vec2(reserved, 0.0),
-                            );
+                            let allowed =
+                                if handle_input {
+                                    let (result, _) =
+                                    super::wheel_frame_tests::collect_actual_merge_with_foreground(
+                                        app, ui, false, previous_foreground,
+                                    );
+                                    assert!(!result.close);
+                                    assert!(result.page_nav.is_none());
+                                    assert!(result.deferred.is_none());
+                                    result.music_background_click_allowed
+                                } else {
+                                    false
+                                };
                             app.draw_fs_music_view(
                                 ui,
                                 ctx,
                                 full,
-                                content,
-                                reserved,
                                 0,
                                 false,
                                 MusicOverflowFrameInput::default(),
+                                allowed,
                             );
                             let response = |name| {
                                 ctx.read_response(
@@ -69203,6 +70228,15 @@ mod music_full_width_hud_tests {
                             let panel_response = |name| {
                                 ctx.read_response(scope.with((name, 0usize)).with("overflow_panel"))
                                     .map_or(egui::Rect::NOTHING, |r| r.rect)
+                            };
+                            let error = app.fs_video_player(0).is_some_and(|p| p.error().is_some());
+                            let hud_widget = |name| {
+                                if error {
+                                    assert!(response(name).is_none(), "error view has no HUD");
+                                    egui::Rect::NOTHING
+                                } else {
+                                    response(name).expect("actual HUD widget").rect
+                                }
                             };
                             probe = Some(Probe {
                                 scope,
@@ -69232,14 +70266,14 @@ mod music_full_width_hud_tests {
                                 .filter_map(|name| response(name).map(|r| r.rect))
                                 .collect(),
                                 nav: [
-                                    response("music_hud_prevfile").unwrap().rect,
-                                    response("music_hud_nextfile").unwrap().rect,
+                                    hud_widget("music_hud_prevfile"),
+                                    hud_widget("music_hud_nextfile"),
                                 ],
-                                play: response("music_hud_play").unwrap().rect,
+                                play: hud_widget("music_hud_play"),
                                 close: response("music_top_close")
                                     .expect("actual close button")
                                     .rect,
-                                seek: response("music_hud_seek").expect("actual seek widget").rect,
+                                seek: hud_widget("music_hud_seek"),
                                 volume: response("music_hud_vol")
                                     .map_or(egui::Rect::NOTHING, |r| r.rect),
                                 speed: response("music_hud_speed")
@@ -69251,6 +70285,7 @@ mod music_full_width_hud_tests {
                                 nav_above_modal: [false; 2],
                                 panel: panel.as_ref().map(|r| r.rect),
                                 panel_clicked: panel.is_some_and(|r| r.clicked()),
+                                panel_filename_y: None,
                                 content_clip: egui::Rect::NOTHING,
                                 painted_background: egui::Rect::NOTHING,
                                 painted_top: egui::Rect::NOTHING,
@@ -69310,13 +70345,31 @@ mod music_full_width_hud_tests {
                 }
                 _ => None,
             })
-            .expect("actual central content paint clip");
+            .unwrap_or(egui::Rect::NOTHING);
+        if !handle_input && app.music_analysis.is_none() {
+            assert!(
+                probe.content_clip.is_positive(),
+                "actual central content paint clip"
+            );
+        }
         probe.painted_background = painted(crate::ui_music_timeline::MUSIC_VIEW_BG).unwrap();
         probe.painted_top = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90)).unwrap();
-        probe.painted_hud = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150)).unwrap();
+        probe.painted_hud = painted(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150))
+            .unwrap_or(egui::Rect::NOTHING);
         // read_response can retain a hidden widget from an earlier frame: visibility
         // comes from this frame's actual paint, not the retained response.
         probe.panel = painted(egui::Color32::from_rgba_premultiplied(16, 16, 20, 235));
+        probe.panel_filename_y = probe.panel.and_then(|panel| {
+            let name = app.items.first()?.name();
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Text(text)
+                    if text.galley.text() == name && panel.contains(text.pos) =>
+                {
+                    Some(text.pos.y)
+                }
+                _ => None,
+            })
+        });
         output.drop_without_applying_deltas();
         probe
     }
@@ -69901,6 +70954,7 @@ mod tests {
             seek_eligible: true,
             strip_has_content: true,
             info_panel_eligible: true,
+            left_panel_eligible: true,
         });
         for size in [egui::vec2(1920.0, 1080.0), egui::vec2(480.0, 320.0)] {
             let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -89083,7 +90137,7 @@ mod tests {
         let (mut app, ctx) = media_wheel_seek_fixture(false, 50.0, false);
         app.music_vst_shell = Some(crate::app::MusicVstShell {
             fs_idx: 0,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         let output = ctx.run_ui(
             egui::RawInput {
@@ -91048,6 +92102,301 @@ mod tests {
     }
 
     #[test]
+    fn continuous_colorize_standard_commit_draws_waiting_full_material_and_advances_one_page() {
+        for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
+            for spread in [SpreadMode::Single, SpreadMode::Ltr] {
+                assert_continuous_colorize_waiting_draw(flow, spread, false);
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_colorize_model_change_does_not_draw_old_full_material() {
+        for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
+            assert_continuous_colorize_waiting_draw(flow, SpreadMode::Single, true);
+        }
+    }
+
+    #[path = "colorize_waiting_tests.rs"]
+    mod colorize_waiting_tests;
+
+    fn continuous_colorize_fixture(
+        ctx: &egui::Context,
+        flow: ReadingFlow,
+        spread: SpreadMode,
+    ) -> (
+        crate::app::AppTestEnvForTest,
+        crate::adjustment::AdjustParams,
+        Arc<crate::ai::sana_colorize::AiColorizeResult>,
+        Vec<egui::TextureId>,
+    ) {
+        use crate::app::sana_colorize::AiColorizeConditions;
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        crate::ui_fonts::configure_fonts(ctx);
+        let mut app = crate::app::final_prepare::tests::app(ctx);
+        app.items.truncate(3);
+        app.image_metas = vec![Some((80, 120)); 3];
+        app.visible_indices = vec![0, 1, 2];
+        app.adjustment_page_params.clear();
+        app.fs_cache.clear();
+        app.edit_result_cache.clear();
+        app.final_composite_cache.clear();
+        app.settings.page_turn_animation_enabled = false;
+        app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+        app.settings.fullscreen_fit_mode = FullscreenFitMode::Original;
+        app.settings.ai_upscale_prefetch_forward = 0;
+        app.settings.ai_upscale_prefetch_back = 0;
+        app.settings.continuous_reading_gap_px = 0;
+        app.fullscreen_idx = Some(0);
+        app.reading_flow = flow;
+        app.spread_mode = spread;
+        let (service, _) = crate::ai::sana_colorize::service::test_ticket_for_test(
+            crate::ai::sana_colorize::service::TicketState::Waiting,
+        );
+        app.install_ai_colorize_service_for_draw_test(service);
+        app.sana_colorize_addon
+            .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.colorize.method = ColorizeMethod::Ai;
+        params.colorize.mode = ColorizeMode::AllImages;
+        app.settings.global_preset = params.clone();
+        let inferred = Arc::new(crate::ai::sana_colorize::AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![220, 110, 50],
+        });
+        let mut old_ids = Vec::new();
+        app.thumbnails = vec![ThumbnailState::Pending; 3];
+        for idx in 0..3 {
+            let pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::GRAY));
+            let thumb = ctx.load_texture(
+                format!("waiting-thumb-{idx}"),
+                pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.bind_display_texture_identity(&thumb, app.item_id(idx));
+            app.thumbnails[idx] = ThumbnailState::loaded_raster(
+                thumb,
+                crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+                    evaluated_display_px: 120,
+                },
+                false,
+                120,
+                crate::source_coverage::SourceCoverage::FullSource,
+                Some((80, 120)),
+                None,
+            );
+            app.thumb_pixels.insert(idx, pixels);
+            let old_pixels = Arc::new(egui::ColorImage::filled([80, 120], egui::Color32::RED));
+            let texture = ctx.load_texture(
+                format!("waiting-old-{idx}"),
+                old_pixels.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            app.bind_display_texture_identity(&texture, app.item_id(idx));
+            old_ids.push(texture.id());
+            let key = app.final_composite_key_for_pixels(
+                app.current_edit_result_key(idx),
+                [80, 120],
+                &params,
+            );
+            let mut entry = crate::app::FinalCompositeEntry::raster(
+                None,
+                [80, 120],
+                old_pixels,
+                texture,
+                egui::TextureOptions::LINEAR,
+                true,
+            );
+            entry.colorize_stats = Some(crate::final_composite::ColorizeStatistics {
+                valid_samples: 1,
+                mean_saturation: Some(170.0),
+                colored_fraction: Some(1.0),
+                midtone_fraction: Some(1.0),
+                method: ColorizeMethod::Ai,
+                ai_state: crate::final_composite::ColorizeAiState::Applied,
+                lut_applied: false,
+            });
+            entry.ai_colorize_conditions = AiColorizeConditions::from_params(&params);
+            entry.ai_colorize =
+                crate::app::sana_colorize::EntryAiColorize::Applied(inferred.clone());
+            app.final_composite_cache.insert(key, entry);
+        }
+        assert!((0..3).all(|idx| app.current_colorize_stats(idx).is_some()));
+        (app, params, inferred, old_ids)
+    }
+
+    fn assert_continuous_colorize_waiting_draw(
+        flow: ReadingFlow,
+        spread: SpreadMode,
+        change_model: bool,
+    ) {
+        use crate::app::sana_colorize::AiColorizeConditions;
+        use crate::colorize::ColorizeMethod;
+        use crate::gpu_lanczos::FullscreenPageMaterialKind;
+        let ctx = egui::Context::default();
+        let (mut app, mut params, inferred, old_ids) =
+            continuous_colorize_fixture(&ctx, flow, spread);
+        params.colorize.ai_mix = 60;
+        if change_model {
+            params.colorize.method = ColorizeMethod::LightV6Chroma;
+        }
+        app.copy_params_to_global(params.clone());
+        if change_model {
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 1);
+            colorize_waiting_tests::replace_full(&mut app, &ctx, 2);
+        }
+        // No full source is resident: the admitted page deterministically uses
+        // the real proxy producer, independent of asynchronous worker timing.
+        let image_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1200.0));
+        let mut completed = std::collections::HashSet::new();
+        for frame in 0..=3 {
+            let mut drawn = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(image_rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    drawn = Some(app.draw_fs_continuous_reading(
+                        ui,
+                        &ctx,
+                        image_rect,
+                        0,
+                        false,
+                        FsPageTurnDecision::normal(),
+                    ));
+                },
+            );
+            let mut lines = Vec::new();
+            for shape in &output.shapes {
+                ai_status_text_lines(&shape.shape, &mut lines);
+            }
+            let drawn = drawn.unwrap();
+            if change_model {
+                assert!(
+                    lines.iter().filter(|text| text.contains("読込中")).count() == 1,
+                    "page 0 waits: {lines:?}"
+                );
+                assert_eq!(drawn.pages.len(), 2);
+                assert!(drawn.pages.iter().any(|p| p.idx() == 1));
+                assert!(drawn.pages.iter().any(|p| p.idx() == 2));
+                assert!(
+                    drawn
+                        .pages
+                        .iter()
+                        .all(|page| !old_ids.contains(&page.resource.source_texture_id()))
+                );
+                assert!(
+                    app.final_composite_cache
+                        .values()
+                        .all(|entry| !entry.colorize_input_only)
+                );
+                output.drop_without_applying_deltas();
+                break;
+            }
+            assert_eq!(drawn.pages.len(), 3, "{flow:?} {spread:?} frame={frame}");
+            assert!(
+                !lines.iter().any(|text| text.contains("読込中")),
+                "{lines:?}"
+            );
+            assert_eq!(app.ai_colorize_display_unit_pages(), vec![0, 1, 2]);
+            let mut admitted = Vec::new();
+            for page in &drawn.pages {
+                let idx = page.idx();
+                if completed.contains(&idx) {
+                    assert!(app.current_final_composite_is_complete(idx));
+                    assert_eq!(
+                        page.resource.source_texture_id(),
+                        app.current_final_composite_material(idx)
+                            .unwrap()
+                            .source_texture_id()
+                    );
+                } else {
+                    assert!(app.current_final_composite_material(idx).is_none());
+                    assert!(!app.current_final_composite_is_complete(idx));
+                    assert!(app.current_colorize_stats(idx).is_none());
+                    assert_eq!(
+                        page.resource.page_material_kind(),
+                        FullscreenPageMaterialKind::Provisional
+                    );
+                    if page.resource.source_texture_id() == old_ids[idx] {
+                        assert!(!app.continuous_page_transitions.contains_key(&idx));
+                    } else {
+                        assert_eq!(
+                            page.resource.source_texture_id(),
+                            app.cached_passthrough_material(idx)
+                                .unwrap()
+                                .source_texture_id()
+                        );
+                        admitted.push(idx);
+                    }
+                }
+            }
+            if frame < 3 {
+                assert_eq!(admitted.len(), 1, "one proxy upload per frame");
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                        <= std::time::Duration::from_millis(16)
+                );
+                let idx = admitted[0];
+                // Deliver a completed recomposition through the production cache
+                // publication boundary; no AI service or GPU worker is required.
+                let mut plan =
+                    crate::final_composite::build_final_composite_plan_without_ai(&params, None);
+                plan.ai_colorize = crate::final_composite::AiColorizeStage::Reuse {
+                    result: inferred.clone(),
+                    mix: params.colorize.ai_mix,
+                    compose: params.colorize.method.ai_compose().expect("AI compose"),
+                };
+                let base = app.thumb_pixels[&idx].clone();
+                let result = crate::final_composite::execute_final_composite(
+                    base,
+                    plan,
+                    &std::sync::atomic::AtomicBool::new(false),
+                );
+                let crate::final_composite::FinalCompositeResult::Ready { pixels, .. } = result
+                else {
+                    panic!("Reuse completes");
+                };
+                let texture = ctx.load_texture(
+                    format!("waiting-new-{idx}"),
+                    pixels.clone(),
+                    egui::TextureOptions::LINEAR,
+                );
+                app.bind_display_texture_identity(&texture, app.item_id(idx));
+                let key = app.final_composite_key_for_pixels(
+                    app.current_edit_result_key(idx),
+                    [80, 120],
+                    &params,
+                );
+                let mut entry = crate::app::FinalCompositeEntry::raster(
+                    None,
+                    [80, 120],
+                    pixels,
+                    texture,
+                    egui::TextureOptions::LINEAR,
+                    true,
+                );
+                entry.ai_colorize_conditions = AiColorizeConditions::from_params(&params);
+                entry.ai_colorize =
+                    crate::app::sana_colorize::EntryAiColorize::Applied(inferred.clone());
+                app.final_composite_cache.insert(key, entry);
+                completed.insert(idx);
+            } else {
+                assert!(admitted.is_empty());
+                assert_eq!(completed.len(), 3);
+                assert!(
+                    app.final_composite_cache
+                        .values()
+                        .all(|entry| !entry.colorize_input_only)
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn continuous_reading_brightness_change_rebuilds_final_composite_synchronously() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
@@ -91596,6 +92945,7 @@ mod tests {
             Closed,
             false,
             false,
+            false,
         );
         assert!(!idle.blocks_cursor_auto_hide());
 
@@ -91605,6 +92955,7 @@ mod tests {
             false,
             Closed,
             Closed,
+            false,
             false,
             false,
         );
@@ -91619,6 +92970,7 @@ mod tests {
             ByPointer,
             false,
             false,
+            false,
         );
         assert!(click_right.right_panel_visible);
         assert!(click_right.blocks_cursor_auto_hide());
@@ -91630,6 +92982,7 @@ mod tests {
             Closed,
             Closed,
             true,
+            false,
             false,
         );
         assert!(!modal.left_panel_visible);
@@ -92328,6 +93681,8 @@ mod tests {
         use crate::touch_input::TouchCommand;
         use crate::ui_helpers::MetadataPanelOpenState::{ByPointer, ByTouchHandle, Closed};
         let mut app = crate::app::setup_app_for_test();
+        app.items = vec![GridItem::Image(PathBuf::from("touch-panel-page.jpg"))];
+        app.fullscreen_idx = Some(0);
         app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::Hover;
         app.adjustment_mode = ByTouchHandle;
         app.fs_info_panel.open = ByTouchHandle;
@@ -111325,6 +112680,11 @@ pub(crate) mod page_turn_submission_tests {
         mode: SpreadMode,
     ) -> crate::app::AppTestEnvForTest {
         let mut app = crate::app::setup_app_for_test();
+        install_ready_pages(&mut app, ctx, mode);
+        app
+    }
+
+    pub(crate) fn install_ready_pages(app: &mut App, ctx: &egui::Context, mode: SpreadMode) {
         app.items = (0..4)
             .map(|idx| GridItem::Image(PathBuf::from(format!("c:/page-turn/{idx}.png"))))
             .collect();
@@ -111358,7 +112718,6 @@ pub(crate) mod page_turn_submission_tests {
             );
             app.record_page_dims_for_spread(idx, (80, 120));
         }
-        app
     }
 
     pub(crate) fn draw_current_without_sources(
@@ -113064,6 +114423,51 @@ pub(crate) mod page_turn_submission_tests {
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
     #[test]
+    fn music_click_1211_note_color_menu_dismiss_does_not_toggle_or_seek() {
+        let _input = crate::key_input::lock_test_input();
+        for waveform in [false, true] {
+            let (mut app, ctx) = fixture();
+            open(&mut app, &ctx);
+            assert_eq!(
+                app.fs_overflow_panel_state,
+                FsOverflowPanelState::MusicNoteColor
+            );
+            let player = app.fs_video_player(0).unwrap();
+            let before = (
+                player.intent_playing(),
+                player.user_seek_base_secs_for_test(),
+            );
+            let pos = egui::pos2(150.0, if waveform { 100.0 } else { 430.0 });
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    egui::Modifiers::NONE,
+                );
+            }
+            let player = app.fs_video_player(0).unwrap();
+            assert_eq!(
+                (
+                    player.intent_playing(),
+                    player.user_seek_base_secs_for_test()
+                ),
+                before
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Closed);
+        }
+    }
+
+    #[test]
     fn realmachine55_music_positionless_release_retires_only_its_button_stream() {
         let owner = crate::app::ViewerContextId::for_test(55);
         let mut stream = MusicOverflowPointerStream::default();
@@ -113434,7 +114838,7 @@ mod music_overflow_tests {
         }
     }
 
-    fn install_fixture_media(app: &mut App, path: std::path::PathBuf) {
+    pub(super) fn install_fixture_media(app: &mut App, path: std::path::PathBuf) {
         app.items = vec![
             if path.extension().is_some_and(|extension| extension == "mp4") {
                 GridItem::Video(path.clone())
@@ -113679,20 +115083,10 @@ mod music_overflow_tests {
                             .frame(egui::Frame::NONE)
                             .show(root_ui, |ui| {
                                 let full = ui.max_rect();
-                                let reserved = if app.resolved_still_chrome().info_locked {
-                                    crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH
-                                        .min(full.width() * 0.5)
-                                } else {
-                                    0.0
-                                };
-                                let content = egui::Rect::from_min_max(
-                                    full.min,
-                                    full.max - egui::vec2(reserved, 0.0),
-                                );
                                 let input = app.begin_music_overflow_frame_input(ctx, full, 0);
-                                state = Some(app.draw_fs_music_view(
-                                    ui, ctx, full, content, reserved, 0, false, input,
-                                ));
+                                state = Some(
+                                    app.draw_fs_music_view(ui, ctx, full, 0, false, input, false),
+                                );
                                 app.draw_music_overflow_panel(ui, ctx, full);
                             })
                     });
@@ -116111,3 +117505,11 @@ mod shown_viewport_output_1165_tests;
 
 #[cfg(test)]
 mod slideshow_fix1_tests;
+
+#[cfg(test)]
+#[path = "ui_fullscreen/left_panel_lock_tests.rs"]
+pub(crate) mod left_panel_lock_tests;
+
+#[cfg(test)]
+#[path = "ui_fullscreen/left_panel_lock_snapshot_tests.rs"]
+mod left_panel_lock_snapshot_tests;

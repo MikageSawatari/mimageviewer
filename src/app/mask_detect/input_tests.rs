@@ -365,24 +365,14 @@ fn mask_detect_reopened_from_real_panel_click_recovers_same_pass_raise_tie_for_t
                 Some(tool),
                 "{tool:?}, together={together}: real button must open the Window"
             );
-            if tool == MaskDetectTool::LocalAdjust && together {
-                // Detect's right panel was below the Window before reopening.
-                // The stable tie already puts the Window above BOTH panels in
-                // the opening frame, without a corrective move_to_top.
-                assert_mask_detect_layer_above(&ctx, "mask_detect_settings", panels);
-            }
-            // Area may tie with the panel in the opening pass. Reconciliation
-            // repairs the wrong order and stops once the invariant holds.
+            // Newly opened windows outrank interaction from the opening pass.
+            assert_mask_detect_layer_above(&ctx, "mask_detect_settings", panels);
             for _ in 0..6 {
                 frame(&mut app, Vec::new());
                 assert_mask_detect_layer_above(&ctx, "mask_detect_settings", panels);
             }
             let repaired = mask_detect_raise_count(&ctx, "mask_detect_settings");
-            if together || !needs_tie_repair {
-                assert_eq!(repaired, before + usize::from(needs_tie_repair));
-            } else {
-                assert!(repaired <= before + 1);
-            }
+            assert_eq!(repaired, before, "opening must not need a corrective raise");
             for _ in 0..4 {
                 frame(&mut app, Vec::new());
             }

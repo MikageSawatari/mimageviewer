@@ -291,6 +291,7 @@ enum RelativeMapping {
 
 struct PathMappingIndex {
     by_from: HashMap<String, (usize, PathBuf)>,
+    file_only: bool,
 }
 
 impl PathMappingIndex {
@@ -301,14 +302,20 @@ impl PathMappingIndex {
                 .entry(crate::path_key::normalize_keep_drive(from))
                 .or_insert_with(|| (from.components().count(), to.clone()));
         }
-        Self { by_from }
+        Self {
+            by_from,
+            file_only: false,
+        }
     }
 
     fn map_relative(&self, scope: &str, relative: &str) -> Option<RelativeMapping> {
         let root = Path::new(scope);
         let original = root.join(relative.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR));
         let scope_prefix = format!("{}/", scope.trim_end_matches('/'));
-        for candidate in original.ancestors() {
+        for candidate in original
+            .ancestors()
+            .take(if self.file_only { 1 } else { usize::MAX })
+        {
             let candidate_key = crate::path_key::normalize_keep_drive(candidate);
             let Some((component_count, destination)) = self.by_from.get(&candidate_key) else {
                 continue;
@@ -359,6 +366,27 @@ pub(crate) fn migrate_page_paths_with_policy_at(
     mappings: &[(PathBuf, PathBuf)],
     outside_scope: OutsideScopePolicy,
 ) -> Result<usize, String> {
+    migrate_page_paths_scoped_at(data_dir, mappings, outside_scope, false)
+}
+
+pub(crate) fn migrate_file_page_paths_at(
+    data_dir: &Path,
+    mappings: &[(PathBuf, PathBuf)],
+) -> Result<usize, String> {
+    migrate_page_paths_scoped_at(
+        data_dir,
+        mappings,
+        OutsideScopePolicy::PreserveMissing,
+        true,
+    )
+}
+
+fn migrate_page_paths_scoped_at(
+    data_dir: &Path,
+    mappings: &[(PathBuf, PathBuf)],
+    outside_scope: OutsideScopePolicy,
+    file_only: bool,
+) -> Result<usize, String> {
     if mappings.is_empty() {
         return Ok(0);
     }
@@ -379,7 +407,8 @@ pub(crate) fn migrate_page_paths_with_policy_at(
         .transaction()
         .map_err(|error| error.to_string())?;
     let original_rows = load_rows(&transaction)?;
-    let mappings = PathMappingIndex::new(mappings);
+    let mut mappings = PathMappingIndex::new(mappings);
+    mappings.file_only = file_only;
     let mut changed = 0;
     for (key, reference) in original_rows {
         let SpreadShiftPageRef::RelativePath(relative) = &reference else {

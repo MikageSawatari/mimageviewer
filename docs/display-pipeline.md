@@ -245,6 +245,14 @@ Blankはsource/readinessを持たず、補助はNavigation/resume/exportの実�
 表示済みepisodeの許可を新規要求へ流用せず、UIのI/Oや別許可ownerは増やさない（紙めくり計画§26.18）。
 Checking/Hiddenはcached processed/raw/thumbnail/holdoverからもtexture選択・paint・transform/hit・読了traceへ渡さない。
 連結の測定extentと画像許可を分離し、bounded cacheの既知寸法だけで未許可画像を復活させない。
+同じunitの配置寸法は許可の有無で変えない (§1.1235)。回転・トリム・フィット前の寸法は
+`continuous_page_layout_source_size` だけが決め、可視時の配置と、退出後に使う記憶の両方がこれを使う。
+寸法不明も不明のまま記憶し、使う時点のfallbackで置く。許可の要らない画像フォルダのページも
+`PageIdentity` で記憶する。指定倍率で測った記憶はほかのフィットと混ぜず、確定済みの指定倍率参照は
+可視・不可視とも `continuous_confirmed_reference_base` から引く。寸法が食い違うと可視集合が
+往復して決まらず、描く前に戻り続けて全面が黒くなる。
+記憶を書くのは `permitted_continuous_reading_layout` の可視要求だけで、別ウィンドウの凍結用配置は書かない。
+画面外unitの照合は先頭indexの小集合で飛ばし、全ページのパスを毎フレーム正規化しない。
 scroll/reanchor/resizeで探索を更新しても、画面に残るoccurrenceの許可とChecking要求は保持する。
 測定された可視要求との差分だけで退出を破棄・新入場を照合し、cached画像も継続描画する。
 類似候補の長押しプレビューは、Single/Spread/連結それぞれの許可済み表示を一時的に置き換える。
@@ -1958,7 +1966,9 @@ wheel/click proposal にもその幾何を保持する。右情報パネルの�
 `App::fullscreen_info_panel_visible_for_idx` が有効なロックを反映して
 `FullscreenInfoPanelState::visible` から取得し、ホイールとクリックで共有する。
 ロックだけで表示している右パネルもクリックを受け持ち、左クリックで背面のページを送らない。
-左補正パネルは `adjustment_mode.is_open()` が表示状態の正本で、別のロックはない。
+左パネルは一時表示 (`adjustment_mode.is_open()`) と固定 (`fs_info_panel.left_locked`) の 2 つの理由で見える。
+描画・確保・当たり判定は `App::still_left_panel_presentation_for_rect` の答え (見えない / 一時 / 固定) を読み、
+`adjustment_mode` だけで見えているかを判断しない ([設計](fullscreen-left-panel-lock-plan.md))。
 これ以外の左クリックの除外範囲は維持する。
 右は egui の `released_buttons_with_click_counts` のクリック成立情報を対応する release に結び付け、
 `apply_fs_secondary_input` で確定した ShortTap（コマンドなし）だけをパネルへ渡す。
@@ -4675,6 +4685,8 @@ mip 有無を VRAM 会計へ渡す。Native 先回りも実際に共有可能な
 閲覧用 crop の暗転・枠は、基準寸法付きの crop 値を持つ prepared page が描く。
 通常 flat・curl 表裏・canonical は同じ leaf 投影と可視 polygon を使う。実二頁では抑止し、
 見開き設定中の片頁は描く。crop overlay は編集ハンドルと入力だけを所有する。
+左の画像補正パネルの開閉は暗転・枠に影響しない (§1.1213)。抑止するのは元画像の表示・消しゴム・補正レイヤー・
+隠蔽加工・SNS 分割・分析の間だけで、補正パネルは crop より手前の編集ツールとして数えない。
 受付はメモリだけを読み、legacy 基準寸法の永続採用は従来の通常表示 owner に残す。
 保持表示は capture-time crop を保持し、別フォルダで同じ idx を使っても新頁の crop を参照しない。
 

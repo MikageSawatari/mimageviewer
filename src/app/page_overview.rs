@@ -341,6 +341,9 @@ impl App {
         ) else {
             return false;
         };
+        // The overview replaces the adjustment surface without changing its target.
+        self.finish_adjustment_drag_context_boundary();
+        self.persist_pending_view_trim_state();
         self.page_overview = opened;
         self.fs_seek_drag_active = false;
         if matches!(

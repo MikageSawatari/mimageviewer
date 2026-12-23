@@ -71,8 +71,8 @@ fn reclick_stage2_no_refresh(app: &App, generation: u64) {
     assert_eq!(app.items_generation, generation);
 }
 
-fn reclick_stage2_sidecar_fixture() -> (AppTestEnvForTest, egui::Context, PathBuf) {
-    let (mut app, ctx, _, a, _) = reclick_stage2_fixture();
+fn reclick_stage2_sidecar_fixture() -> (AppTestEnvForTest, egui::Context, u64, PathBuf) {
+    let (mut app, ctx, frame, a, _) = reclick_stage2_fixture();
     // This file did not belong to the installed list. Its adjustment is present
     // only in the sidecar, so the reclick's real install must start recovery.
     image::RgbImage::new(1, 1)
@@ -102,13 +102,14 @@ fn reclick_stage2_sidecar_fixture() -> (AppTestEnvForTest, egui::Context, PathBu
             .get_page_params(&key)
             .is_none()
     );
-    (app, ctx, a)
+    (app, ctx, frame, a)
 }
 
 fn reclick_stage2_wait_for_sidecar(
     app: &mut App,
     ctx: &egui::Context,
     relay: &std::rc::Rc<sidecar_restore::SidecarCheckingRelay>,
+    t: f64,
 ) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.sidecar_restore.is_none() {
@@ -122,7 +123,7 @@ fn reclick_stage2_wait_for_sidecar(
             Instant::now() < deadline,
             "the explicit refresh preflight must finish"
         );
-        sidecar_tree_frame(app, ctx, 10.02, vec![], Some(relay.clone()));
+        sidecar_tree_frame(app, ctx, t + 0.02, vec![], Some(relay.clone()));
         std::thread::yield_now();
     }
     assert!(
@@ -135,7 +136,7 @@ fn reclick_stage2_wait_for_sidecar(
             Instant::now() < deadline,
             "the real checking worker must reach its relay"
         );
-        sidecar_tree_frame(app, ctx, 10.03, vec![], None);
+        sidecar_tree_frame(app, ctx, t + 0.03, vec![], None);
         std::thread::yield_now();
     }
 }
@@ -154,23 +155,25 @@ fn reclick_stage2_assert_sidecar_imported(app: &App, folder: &Path) {
 
 #[test]
 fn folder_pane_reclick_grid_reload_control_starts_same_location_sidecar_restore() {
-    let (mut app, ctx, a) = reclick_stage2_sidecar_fixture();
+    let (mut app, ctx, frame, a) = reclick_stage2_sidecar_fixture();
+    let t = tree_input_time_after(frame);
     let imports = sidecar_restore::import_starts_for_test();
     let relay = sidecar_restore::SidecarCheckingRelay::new();
     let history = app.folder_nav_history_snapshot();
     app.reload_top_level_grid(&ctx);
     reclick_stage2_refresh_request(&app, &a);
-    reclick_stage2_wait_for_sidecar(&mut app, &ctx, &relay);
+    reclick_stage2_wait_for_sidecar(&mut app, &ctx, &relay, t);
     assert_eq!(sidecar_restore::import_starts_for_test(), imports + 1);
     assert!(app.sidecar_restore_blocks_projected_context());
-    finish_sidecar_tree(&mut app, &ctx, &relay, 10.20);
+    finish_sidecar_tree(&mut app, &ctx, &relay, t + 0.20);
     reclick_stage2_assert_sidecar_imported(&app, &a);
     assert_eq!(app.current_folder.as_ref(), Some(&a));
     assert_eq!(app.folder_nav_history_snapshot(), history);
 }
 
 fn reclick_stage2_sidecar_scenario(clicks: usize, across: bool) {
-    let (mut app, ctx, a) = reclick_stage2_sidecar_fixture();
+    let (mut app, ctx, frame, a) = reclick_stage2_sidecar_fixture();
+    let t = tree_input_time_after(frame);
     let pos = visible_label_click_rect(&ctx, &a).center();
     let history = app.folder_nav_history_snapshot();
     let imports = sidecar_restore::import_starts_for_test();
@@ -180,15 +183,21 @@ fn reclick_stage2_sidecar_scenario(clicks: usize, across: bool) {
     sidecar_tree_frame(
         &mut app,
         &ctx,
-        10.0,
+        t,
         vec![egui::Event::PointerMoved(pos), primary_event(pos, true)],
         None,
     );
-    sidecar_tree_frame(&mut app, &ctx, 10.01, vec![primary_event(pos, false)], None);
+    sidecar_tree_frame(
+        &mut app,
+        &ctx,
+        t + 0.01,
+        vec![primary_event(pos, false)],
+        None,
+    );
     reclick_stage2_refresh_request(&app, &a);
     assert!(app.folder_pane_open_pending.is_none());
     assert_label_expanded(&app, &a, true);
-    reclick_stage2_wait_for_sidecar(&mut app, &ctx, &relay);
+    reclick_stage2_wait_for_sidecar(&mut app, &ctx, &relay, t);
     assert_eq!(sidecar_restore::import_starts_for_test(), imports + 1);
     assert!(app.sidecar_restore_blocks_projected_context());
     assert!(ctx.input(|input| input.pointer.latest_pos().is_none()));
@@ -207,7 +216,7 @@ fn reclick_stage2_sidecar_scenario(clicks: usize, across: bool) {
     let scrolls = tree_scrolls(&ctx);
     let owner = app.keyboard_owner_for_pass(&ctx);
     for click in 1..clicks {
-        let time = 10.08 + (click - 1) as f64 * 0.04;
+        let time = t + 0.08 + (click - 1) as f64 * 0.04;
         sidecar_tree_frame(
             &mut app,
             &ctx,
@@ -265,7 +274,7 @@ fn reclick_stage2_sidecar_scenario(clicks: usize, across: bool) {
         );
         assert_eq!(app.items_generation, generation);
     }
-    finish_sidecar_tree(&mut app, &ctx, &relay, 10.20);
+    finish_sidecar_tree(&mut app, &ctx, &relay, t + 0.20);
     reclick_stage2_assert_sidecar_imported(&app, &a);
     assert_eq!(sidecar_restore::import_starts_for_test(), imports + 1);
     assert_eq!(app.current_folder.as_ref(), Some(&a));
@@ -298,7 +307,8 @@ fn folder_pane_reclick_triple_across_refresh_sidecar_restore_toggles_once() {
 // NG-1: do not insert a no-input frame between preflight completion and
 // the second press. Adoption must start recovery before this pass' input gate.
 fn reclick_sidecar_starts_before_second_press_scenario(clicks: usize) {
-    let (mut app, ctx, a) = reclick_stage2_sidecar_fixture();
+    let (mut app, ctx, frame, a) = reclick_stage2_sidecar_fixture();
+    let t = tree_input_time_after(frame);
     app.edit_preview_repaint_ctx = Some(ctx.clone());
     let pos = visible_label_click_rect(&ctx, &a).center();
     let history = app.folder_nav_history_snapshot();
@@ -308,7 +318,7 @@ fn reclick_sidecar_starts_before_second_press_scenario(clicks: usize) {
     sidecar_tree_frame(
         &mut app,
         &ctx,
-        10.0,
+        t,
         vec![
             egui::Event::PointerMoved(pos),
             primary_event(pos, true),
@@ -327,7 +337,7 @@ fn reclick_sidecar_starts_before_second_press_scenario(clicks: usize) {
     sidecar_tree_frame(
         &mut app,
         &ctx,
-        10.04,
+        t + 0.04,
         vec![
             egui::Event::PointerMoved(pos),
             primary_event(pos, true),
@@ -359,7 +369,7 @@ fn reclick_sidecar_starts_before_second_press_scenario(clicks: usize) {
         sidecar_tree_frame(
             &mut app,
             &ctx,
-            10.08,
+            t + 0.08,
             vec![
                 egui::Event::PointerMoved(pos),
                 primary_event(pos, true),
@@ -380,10 +390,10 @@ fn reclick_sidecar_starts_before_second_press_scenario(clicks: usize) {
             Instant::now() < deadline,
             "the real checking worker must reach its relay"
         );
-        sidecar_tree_frame(&mut app, &ctx, 10.12, vec![], None);
+        sidecar_tree_frame(&mut app, &ctx, t + 0.12, vec![], None);
         std::thread::yield_now();
     }
-    finish_sidecar_tree(&mut app, &ctx, &relay, 10.20);
+    finish_sidecar_tree(&mut app, &ctx, &relay, t + 0.20);
     reclick_stage2_assert_sidecar_imported(&app, &a);
     assert_label_expanded(&app, &a, false);
     assert_eq!(app.folder_nav_history_snapshot(), history);

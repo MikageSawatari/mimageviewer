@@ -13,7 +13,7 @@
 ### ワンコマンドで揃える
 
 ```bash
-bash scripts/bootstrap-vendor.sh           # 不足分のみ取得
+bash scripts/bootstrap-vendor.sh           # 不足分と固定モデルの不一致を復旧
 bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デバッグ用)
 ```
 
@@ -96,12 +96,89 @@ C:\home\mimageviewer_vendor_backup\
 - **定期ジョブは不要**。`vendor/` の中身は静的なので、モデル追加や vst3-host を
   再ビルドした**ときだけ**バックアップを取り直す。hostはexeと `vcrt/` を含む
   ディレクトリ全体を `C:\home\mimageviewer_vendor_backup\vst3-host` へ実ファイルでコピーする。
-- **復旧手順**: `vendor/` 消失時、`bootstrap-vendor.sh` を流した後に
-  `cp -r C:/home/mimageviewer_vendor_backup/models vendor/` と
-  `cp -r C:/home/mimageviewer_vendor_backup/vst3-host vendor/` で埋め戻す。
+- **復旧手順**: `vendor/` 消失時、`bootstrap-vendor.sh` でモデルを固定値照合付きで戻した後に
+  `cp -r C:/home/mimageviewer_vendor_backup/vst3-host vendor/` で host を埋め戻す。
 - **背景**: worktree junction 事故 ([git-workflow.md](git-workflow.md) 参照) で `vendor/` は
   2026-05 に複数回全消失している。再取得可能な物は bootstrap で戻るが、models は
   戻らないため、この外部バックアップが最後の砦になる。
+
+### Real-CUGAN の Slice 版 (§1.1210)
+
+同梱版は MIT ライセンスの Real-CUGAN の改変版。DirectML が負の幅の Pad に
+ゼロを返すため、切り抜き5か所を Slice に置換し、不要ノードを削除した。重みは変更しない。
+出荷ファイルを作る唯一の経路は `scripts/patch_realcugan_onnx.py INPUT OUTPUT`。
+`.pth` は保管されておらず、`convert_realcugan_to_onnx.py` の再エクスポート品で代用しない。
+再現環境は onnx 1.21.0 / protobuf 7.34.1 (検証は ORT CPU 1.24.4)。
+モデルは修正前後とも縦・横が偶数の入力だけを受け付ける。
+原本は v0.6.0 以来 `models/realcugan_4x_conservative.onnx` に Git LFS で追跡されており、
+下表の原本 SHA-256 と同じ。このファイルを INPUT に使えるが、`vendor/` へそのままコピーしない。
+
+| ファイル | bytes | SHA-256 |
+| --- | ---: | --- |
+| 原本 (負の Pad) | 5,655,602 | `c2b0dce466dc845d8953ab3d8a0bb358b6febaa3885a528043f1ae61e5c36741` |
+| 同梱 Slice 版 | 5,649,435 | `479e71ae87f5cdb4510b132e915674f29f4c1170fd40f154c4e5dfe7d75b8196` |
+
+統合時は原本を `C:/home/mimageviewer_vendor_backup/models/realcugan_4x_conservative.original-pad.onnx` として保持し、
+修正版を `C:/home/mimageviewer_vendor_backup/models/realcugan_4x_conservative.onnx` へ配置する
+(`MIV_MODEL_BACKUP` 指定時はそのフォルダを使う)。
+復旧は `bash scripts/bootstrap-vendor.sh`。同梱4モデルの固定値は
+`src/ai/embedded_model_pins.rs` が正本で、既存ファイルが違えば検証済みの控えから置き換える。
+控えも違えばコピーせずエラーにする。Real-CUGAN の控えの再作成は次のとおり。
+
+```bash
+python scripts/patch_realcugan_onnx.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/realcugan_4x_conservative.original-pad.onnx" "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/realcugan_4x_conservative.onnx"
+bash scripts/bootstrap-vendor.sh
+python scripts/patch_realcugan_onnx.py --check-pads vendor/models/*.onnx
+```
+
+`MIV_MODEL_BACKUP` は既定のツリー外バックアップの `models`、または指定した復旧元を使う。
+固定値更新前には必ず `--check-pads <file>` で計算された Pad 幅を CPU 評価する。
+旧インストールのモデルはサイズが異なるため、既存の展開処理で置き換わる。
+TensorRT の既存エンジンの計測はプロセス内経路だけで、worker 経路は未確認 (§1.1210 担当)。
+公開済みの Real-CUGAN のエンジンは `trt_engine_table` の固定値で検証されるので、そのまま再梱包できる。
+今後エンジンを作り直すときは新モデルから作り、`trt_engine_table` も更新する。旧モデルで作った
+build-summary は、`build_trt_pack` が埋め込み ONNX と照合して不一致にする。
+
+### MI-GAN の抽出版 (§1.1214)
+
+作者の ONNX 変換物は uint8 の `image` / `mask`（可変サイズ）を受け取り、内部でリサイズ・正規化・合成する。
+mIV の `ui_erase.rs` / `edit_source.rs` は float の `input` [1,4,512,512] → `output` [1,3,512,512] を渡すため、
+ラッパーを外して generator だけを抽出し、入出力名を合わせる。重みの内容は旧同梱版と同じで、製品側の前後処理は変えない。
+出荷ファイルを作る唯一の経路は `scripts/extract_migan_core.py INPUT OUTPUT`。
+再現環境は onnx 1.21.0 / protobuf 7.34.1。入力・出力の SHA-256 が違えば書き込まず終了する。
+
+- 上流: [Picsart-AI-Research/MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)、重みは `LICENSE-WEIGHTS` の MIT。
+- 作者の変換物: [andraniksargsyan/migan の migan.onnx](https://huggingface.co/andraniksargsyan/migan)。
+- 旧同梱版の取得元: [lxfater/inpaint-web](https://huggingface.co/lxfater/inpaint-web)。
+
+| ファイル | bytes | SHA-256 |
+| --- | ---: | --- |
+| 作者の変換物 (入力) | 29,546,882 | `593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae` |
+| 抽出 generator (同梱) | 29,542,969 | `9cad7dd327ce07f0f5b16126f946a4555e3a663d8b7dd11e5112b3fe9a3d93c9` |
+| 旧同梱版 (lxfater) | 29,541,096 | `bb7189b2523b8485d9dd6baa2e7e8bccce4493760daa33ffcd432f667945bf62` |
+
+統合担当が行う配置手順（抽出スクリプトは配置しない）:
+
+1. 控えの `models/`（既定 `C:/home/mimageviewer_vendor_backup/models`、`MIV_MODEL_BACKUP` 指定時はそのフォルダ）で、
+   旧版を `migan.original-lxfater.onnx`、取得した作者の変換物を `migan.upstream-andraniksargsyan.onnx` として保持し、上表と照合する。
+2. 下のコマンドで抽出版を作り、控えの `migan.onnx` に配置し、`--check-pads` で Pad 幅を確かめる。
+3. `bash scripts/bootstrap-vendor.sh` で vendor を戻す。`src/ai/embedded_model_pins.rs` の pin を読み、
+   控えも違えばコピーせずエラーになる。bootstrap 自体の変更は不要。
+
+```bash
+python scripts/extract_migan_core.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.upstream-andraniksargsyan.onnx" "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
+python scripts/patch_realcugan_onnx.py --check-pads "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
+```
+
+Git LFS の `models/migan.onnx` は作者の変換物 (上表の入力、`593eba0b…`) で、`extract_migan_core.py` の INPUT に使える。
+同梱するのは抽出版なので、そのまま `vendor/` へコピーしてはいけない (サイズが違い、pin の照合で止まる)。
+2026-12-24 より前の履歴の `models/migan.onnx` は旧同梱版 (lxfater)。履歴は書き換えない。
+通常版の展開済みモデルはサイズが違うため既存の展開処理で置き換わる。portable は新しい同梱ファイルを使う。
+旧同梱版と抽出版の比較 (管理者が合成入力 36 件で実施、onnxruntime 1.24.4): CPU・DirectML とも出力差 0、非有限値なし。
+時間の中央値は DirectML で旧 17.2 ms / 新 17.7 ms (RTX 4090、2026-12-24)。製品の画面での確認ではない。
+MI-GAN は TensorRT 設定でも本体プロセスの DirectML で実行し、worker は拒否するため、エンジンの再作成・再取得は不要。
+realesr-general-x4v3 (BSD-3-Clause)・Real-CUGAN (MIT)・MI-GAN (MIT) の全文・著作権表記と変更内容はルートの `AI-MODELS-LICENSE.txt` に収録し、
+配布物とアプリの「バージョン情報」から確認できる。
 
 ### 前提環境変数 / ツール
 
@@ -111,6 +188,7 @@ C:\home\mimageviewer_vendor_backup\
   管理」節に詳細)
 - `cmake` + Visual Studio 2026 (18) BuildTools + NASM — TurboJPEG / vst3-host ビルド
 - `unzip`, `tar`, `curl` — setup スクリプト群が使う
+- `python` — bootstrap のモデル固定値表の読み取り、モデル修正・検査に必要
 
 ### Windows SDK FXC (ビルド時の shader コンパイラ)
 
@@ -237,8 +315,8 @@ Rust / Python ソースを対象とする。vendor / target / build、仮想環�
 
 別の Python ORT を使う開発用スクリプトも、各 `import onnxruntime as ort` の直後に
 `ort.disable_telemetry_events()` を呼び、セッション生成前に停止する。
-対象は scripts/autotag-eval の 1 本、tools/detector_probe の 1 本、tools/mangajanai_model の 1 本、
-tools/depth_spike の 4 本、tools/depth_model の 1 本 (8 ファイル・9 import・直接の session 生成 7 箇所)。
+対象は scripts/ の 2 本 (autotag-eval/run_tagger.py と patch_realcugan_onnx.py)、tools/detector_probe の 1 本、tools/mangajanai_model の 1 本、
+tools/depth_spike の 4 本、tools/depth_model の 1 本 (9 ファイル・10 import・直接の session 生成 8 箇所)。
 直接 session を作らず run_compare 経由で使うスクリプトも含め、各停止を外す改変をソース検査が拒否する。
 これは ORT の telemetry events の設定であり、DirectML 自体や OS・他の依存物を含めた
 すべての通信の不在を検証したものではない。`privacy.html` の変更判断は統括に残す。
@@ -736,6 +814,9 @@ $env:VULKAN_SDK = 'C:\VulkanSDK\1.4.363.0'
 .\scripts\build-vlm-worker.ps1 -Rebuild
 ```
 
+深い worktree ではビルドのパスが 260 文字を超え、FileTracker の FTK1011 で止まる。その場合は
+`cmake -S crates\vlm-worker -B <短いフォルダ> -G 'Visual Studio 18 2026' -A x64 -DVLM_REFERENCE_TOOLS=OFF` の後に
+`cmake --build <短いフォルダ> --config Release --target mimageviewer-vlm` で作る (出力先は同じ)。最後に `-ValidateRepo` を通す。
 出力は `vendor/vlm-worker/mimageviewer-vlm.exe`。通常の build helper は missing / stale のときだけ再ビルドする。
 `-Rebuild` は明示的な再ビルド、`-SkipBuild` は検査のみで、不一致でも再ビルドしない。
 不足時の Cargo build は復旧案内付きで停止する。詳細な固定条件・CTest は
@@ -759,6 +840,9 @@ build-release / build-portable は内包・コピー前に build helper を呼�
 protocol 2 の hello では DB と同じ整数の `prompt_version=1` も照合し、実行時には source identity を比較しない。
 文字起こしは同じ exe の `--asr-serve`、protocol 1、`settings_version=1` で独立に起動する。
 GPU の一覧は共用し、ASR はソフトウェア以外の Vulkan GPU (内蔵を含む) を使い、VRAM の下限を設けない。
+同じ LUID の行は Dozen 以外を優先し、なお複数なら全行の PCI ID と名前が一致する場合だけ先頭を代表にする。
+LUID 指定では代表を確定できなければ停止し、一覧でも代表以外・確定不能な行は利用不可にする。
+空 LUID は従来の専用メモリ最大を選び、同じ LUID に Dozen 以外があればその先頭を使う。見つかった装置とドライバは stderr (本体のログ) に 1 行ずつ残し、画面の文言には出さない。
 VLM のGPU選択条件は変えない。初回統合と whisper/llama/ggml の更新では両方の役割を回帰確認する。
 非起動の回帰検査は `powershell -NoProfile -File scripts/test-vlm-worker-identity.ps1`。
 

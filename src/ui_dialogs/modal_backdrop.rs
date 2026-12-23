@@ -1,4 +1,41 @@
 //! Native modal input boundary for resizable foreground windows.
+/// Remember the opening frame locally to this viewport, including sizing passes.
+/// Call with `active = false` when the confirmation closes or becomes modeless.
+pub(super) fn confirmation_was_open(ctx: &egui::Context, id: egui::Id, active: bool) -> bool {
+    let key = id.with(("confirmation_open_frame", ctx.viewport_id()));
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        if !active {
+            data.remove::<(u64, u64)>(key);
+            return false;
+        }
+        let (opened, seen) = data.get_temp_mut_or_insert_with::<(u64, u64)>(key, || (frame, frame));
+        if *seen != frame && seen.saturating_add(1) != frame {
+            *opened = frame;
+        }
+        *seen = frame;
+        *opened != frame
+    })
+}
+
+pub(super) fn confirmation_escape(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    was_open: bool,
+    escape: bool,
+) -> bool {
+    if was_open
+        && escape
+        && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        && ctx.memory(|memory| memory.top_modal_layer() == Some(layer))
+    {
+        crate::app::App::consume_dialog_key(ctx, egui::Key::Escape);
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn disable_without_fade(ui: &mut egui::Ui) {
     ui.visuals_mut().disabled_alpha = 1.0;
     ui.disable();
@@ -46,6 +83,102 @@ impl ModalWindow {
 mod stacking_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn section1202_modal_window_retains_existing_popup_order_across_passes() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let backdrop = egui::Id::unique("section1202_backdrop");
+        let window = ModalWindow::new(egui::Id::unique("section1202_modal_window"));
+        let popup = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("section1202_popup"),
+        );
+        let other = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("section1202_other_modal"),
+        );
+        let frame = |show_popup: bool| {
+            ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Modal::new(other.id).show(ctx, |ui| {
+                        ui.label("other modal");
+                    });
+                    window.show_backdrop(ctx, backdrop);
+                    window.window("modal window").show(ctx, |ui| {
+                        ui.label("content");
+                    });
+                    if show_popup {
+                        egui::Popup::new(
+                            popup.id,
+                            ctx.clone(),
+                            egui::pos2(700.0, 100.0),
+                            window.layer(),
+                        )
+                        .show(|ui| {
+                            ui.label("independent popup");
+                        });
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+            ctx.memory(|m| {
+                m.layer_ids()
+                    .filter(|l| [other.id, backdrop, window.layer().id, popup.id].contains(&l.id))
+                    .collect::<Vec<_>>()
+            })
+        };
+        for _ in 0..3 {
+            frame(false);
+        }
+        let backdrop_layer = egui::LayerId::new(egui::Order::Foreground, backdrop);
+        assert_eq!(
+            frame(true),
+            vec![other, backdrop_layer, window.layer(), popup]
+        );
+        // Preserve the existing explicit backdrop raise over an independent popup.
+        for _ in 0..3 {
+            assert_eq!(
+                frame(true),
+                vec![other, popup, backdrop_layer, window.layer()]
+            );
+        }
+    }
+
+    #[test]
+    fn confirmation_escape_requires_a_retained_modal_layer() {
+        let ctx = egui::Context::default();
+        let layer = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("confirmation_escape_requires_modal_test"),
+        );
+        let _ = ctx
+            .run_pass(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(ctx.memory(|memory| memory.top_modal_layer().is_none()));
+                    assert!(!confirmation_escape(ctx, layer, true, true));
+                    assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+                },
+            )
+            .drop_without_applying_deltas();
+    }
 
     #[test]
     fn opaque_disabled_contents_preserves_widget_paint_and_local_style() {

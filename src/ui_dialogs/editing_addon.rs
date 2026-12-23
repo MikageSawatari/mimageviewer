@@ -72,6 +72,10 @@ pub struct EditingAddonInstallState {
 }
 
 impl EditingAddonInstallState {
+    pub(crate) fn modal_open(&self) -> bool {
+        self.phase == EditingAddonPhase::Confirm
+    }
+
     /// 新規インストールセッションを Confirm フェーズで開始。
     pub fn new() -> Self {
         Self {
@@ -332,46 +336,52 @@ fn draw_confirm_phase(
     decline: &mut bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
     let separator_height = 6.0;
-    let footer = ui
-        .spacing()
-        .interact_size
-        .y
-        .max(ui.text_style_height(&egui::TextStyle::Button))
-        + 2.0 * ui.spacing().item_spacing.y
-        + separator_height;
-    let body_height = (ui.available_height() - footer).max(20.0);
+    let draw_footer = |ui: &mut egui::Ui| {
+        let mut download = false;
+        let mut skip = false;
+        ui.add(egui::Separator::default().spacing(separator_height));
+        ui.horizontal(|ui| {
+            if ui.button("ダウンロード").clicked() {
+                download = true;
+            }
+            if ui.button("今はしない").clicked() {
+                skip = true;
+            }
+        });
+        (download, skip)
+    };
+    let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+    let body_height = footer.body_height_at_least(ui, 20.0);
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-    let output = egui::ScrollArea::vertical()
-        .max_height(body_height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
-            ui.add_space(2.0);
-            ui.indent("editing_addon_summary", |ui| {
-                ui.label("• オノマトペ / テキスト向けの日本語フォント");
-                ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
-                ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
-            });
-            crate::ai::model_footprint::draw_addon(
-                ui,
-                crate::ai::model_footprint::AddonKind::Editing,
-            );
-            ui.add(egui::Separator::default().spacing(separator_height));
-            ui.label(
-                "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
-         ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
-            );
-        });
-    ui.add(egui::Separator::default().spacing(separator_height));
-    ui.horizontal(|ui| {
-        if ui.button("ダウンロード").clicked() {
-            state.start();
-        }
-        if ui.button("今はしない").clicked() {
-            *decline = true;
-        }
+    let output = super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(body_height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.label("追加の編集用フォント・AI モデルをダウンロードしますか？");
+                ui.add_space(2.0);
+                ui.indent("editing_addon_summary", |ui| {
+                    ui.label("• オノマトペ / テキスト向けの日本語フォント");
+                    ui.label("• 被写体分離 (人物などの切り抜き) 用 AI モデル");
+                    ui.label(format!("• ダウンロードサイズ: 約 {APPROX_SIZE_MB} MB"));
+                });
+                crate::ai::model_footprint::draw_addon(
+                    ui,
+                    crate::ai::model_footprint::AddonKind::Editing,
+                );
+                ui.add(egui::Separator::default().spacing(separator_height));
+                ui.label(
+                    "追加ファイルが無くても基本的なテキスト編集はシステムフォントで利用できます。\
+             ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
+                );
+            })
     });
+    let (download, skip) = footer.show(ui, draw_footer);
+    if download {
+        state.start();
+    }
+    *decline |= skip;
     output
 }
 
@@ -540,4 +550,43 @@ mod footprint_tests {
             assert!(harness.state().0.handle.is_none());
         }
     }
+}
+
+#[cfg(test)]
+mod confirmation_input_tests {
+    use super::*;
+
+    #[test]
+    fn addon_confirmation_app_handler_phase_table() {
+        for phase in [
+            EditingAddonPhase::Confirm,
+            EditingAddonPhase::Running,
+            EditingAddonPhase::Done,
+            EditingAddonPhase::Error("failure".into()),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut state = EditingAddonInstallState::new();
+            state.phase = phase;
+            let blocking = state.modal_open();
+            app.editing_addon_install_state = Some(state);
+            crate::ui_dialogs::preferences::addon_confirmation_test_support::assert_input_boundary(
+                app,
+                App::show_editing_addon_dialog,
+                |app| {
+                    app.editing_addon_install_state
+                        .as_ref()
+                        .is_some_and(|state| state.modal_open())
+                },
+                blocking,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = editing_addon_window(ctx).show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 10.0;
+        draw_confirm_phase(ui, &mut EditingAddonInstallState::new(), &mut false);
+    });
 }

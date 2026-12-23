@@ -45,6 +45,13 @@ CPU式・遷移・resolver・naga検証・PDF配置枠の比較はこの子modul
 
 ## 含める経路
 
+§1.1201 の `ui_previous_run_notice::tests::ai_1201_notice_snapshot_small_light` と
+`ai_1201_notice_snapshot_small_200_dark` は、前回終了の窓の既存4件と同じ完全名regexへ追加する。
+共有 snapshot renderer が実 device を作るため。App の通知順序・全画面からの復帰・実際に閉じた後の
+再表示禁止を調べる headless テストは描画器を初期化せず、group に追加しない。
+`ai::failure_notice::tests::ai_1201_real_adapter_driver_versions` も DXGI 情報照会のみで device を作らず、group 外とする。
+今回の登録修正では cargo・テスト・nextest 所属一覧の確認は未実施。PNG の生成・目視・通常比較も別途必要。
+
 §1.1069 の `section1069_manual_nav_wrap_setting_snapshot_dark_both_ways` は、既存の同設定snapshot 3件と同じ `.config/nextest.toml` の完全名regexへ追加する。共有snapshot helperが実rendererを作るため。PNG作成とnextestの所属・実行確認は設計担当が行い、今回の実装担当ではcargoを実行していない。
 
 §1.823〜§1.826 の環境設定snapshotは、既存の
@@ -72,7 +79,7 @@ Linux の WGSL 検査とは分け、Windows の GPU gate で必ず実行する�
 | `depth_view_tests::renderer` / `install_pages` | depth view 38件、`RootDepthViewer::{new,linked}` を使う main-window 9件、setup-entry 8件、export 12件、fullscreen depth / focus 11件、`DepthWaitViewerFixture` の呼び出し元。Windows の `install_pages` はモデル状態によらず device を作る |
 | 深度ダイアログの macro → `RootDepthViewer` | `depth_dialog_owner_scenario!` の12件。helper は grid / linked / independent / parked / export の分岐より前に device を作る。前回期待一覧の macro 生成名の漏れを、今回は展開した完全名で補った |
 | final-prepare / canonical / page-turn の実 renderer | `app::final_prepare_budget::native_tests` の13件、canonical draw-key 3件、backward native handoff 1件、実 native ROI 1件。予算・diagnostics の状態検査・CPU final 登録だけのものは除外 |
-| compare-crop の shader 分岐 | `crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles` だけ。残り3件は `shader=false` なので state を作らない |
+| compare-crop の shader 分岐 | `crop_ready_compare_shader_wipe_affordance_precedes_dim_frame_and_handles` だけ。残り4件は `shader=false` なので state を作らない |
 | LazyRenderer → WgpuTestRenderer → RenderState → `request_device` | `Harness::render` / `snapshot` / `try_snapshot` と推移的な helper。lib は module / 完全名、UI統合テストは `integration` binary 内の4モジュールのprefixで選ぶ。builder / run / input / query だけでは初期化されない。CPU adapter 優先でも device を作るため含む |
 | shared `ui_harness` の実 renderer テスト | `context_root_fixture_panel_matches_raw_root_without_wrapper_margin`、`render_state_enumerates_only_product_backends` を lib の `test_ui_harness::tests::` で含む。integration では共通supportを1回だけ宣言し、名前は従来どおり `test_ui::tests::`。後者は名前に enumeration とあるが実 device を作る |
 | `D3D11CreateDevice(WARP)` | NIS draw、Anime4K draw、ignored compile benchmark の3件。実 D3D device を使い、件数も少ないため含む（通常2件・ignored 1件） |

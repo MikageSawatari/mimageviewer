@@ -1095,9 +1095,8 @@ fn close_mode_excluded_edit_analysis_panorama_and_video_keep_released_actions() 
             canvas.plan(double_click(canvas_pos()), options),
             match excluded {
                 "video" | "video_audio" => Outcome::Video(0),
-                // This is the existing planner route for an Audio item; its
-                // music surface owns the visible playback widgets separately.
-                "audio" => Outcome::Page(1),
+                // Audio shares the music playback action with video audio mode.
+                "audio" => Outcome::Video(0),
                 _ => Outcome::None,
             },
             "{excluded}"
@@ -1217,11 +1216,10 @@ fn click_play_1147_canvas(video: bool, video_audio: bool, enabled: bool, playing
 }
 
 #[test]
-fn video_click_1147_handler_pure_audio_is_independent_of_setting() {
+fn music_click_1211_handler_pure_audio_obeys_setting() {
     #[cfg(windows)]
     let _input = crate::key_input::lock_test_input();
     for playing in [false, true] {
-        let mut baseline = None;
         for enabled in [true, false] {
             let mut canvas = click_play_1147_canvas(false, false, enabled, playing);
             let result = canvas.merge(click(canvas_pos(), egui::Modifiers::NONE));
@@ -1230,12 +1228,7 @@ fn video_click_1147_handler_pure_audio_is_independent_of_setting() {
                 canvas.app.fullscreen_idx,
                 canvas.app.fs_video_player(0).unwrap().intent_playing(),
             );
-            assert_eq!(observed.2, playing);
-            if let Some(expected) = baseline {
-                assert_eq!(observed, expected);
-            } else {
-                baseline = Some(observed);
-            }
+            assert_eq!(observed, ((false, false), Some(0), playing ^ enabled));
         }
     }
 }

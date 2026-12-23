@@ -51,7 +51,7 @@ pub struct NormalizeScanState {
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<NormalizeScanProgress>,
     pub rx: mpsc::Receiver<NormalizeMessage>,
-    /// スキャン開始時点の再生状態 (= スキャン後に再開すべきかどうか)。
+    /// 測定のために止め、まだ戻していない再生の借り。再生を戻したら false にする。
     pub was_playing: bool,
     /// スキャン対象ファイルの絶対パス。stale fs_idx 復活防止に使う。
     pub file_path: PathBuf,

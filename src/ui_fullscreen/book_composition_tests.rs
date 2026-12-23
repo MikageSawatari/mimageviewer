@@ -530,8 +530,8 @@ fn retired_measurement_preserves_extents_without_image_authority_and_requires_ex
     app.settings.fullscreen_fit_no_downscale = false;
     let (canonical, _) = app.continuous_reading_units_and_pos(0).unwrap();
     let sources = vec![
-        ContinuousSpecifiedFitReferenceSource {
-            size: egui::vec2(200.0, 1200.0),
+        ContinuousPageMeasurementSource {
+            size: Some(egui::vec2(200.0, 1200.0)),
             auto_content_bbox: None
         };
         2
@@ -539,6 +539,7 @@ fn retired_measurement_preserves_extents_without_image_authority_and_requires_ex
     let measurement = ContinuousUnitMeasurement {
         items_generation: app.items_generation,
         mode: app.spread_mode,
+        specified_scale: false,
         composed: app.composed_layout_token(),
         identities: app
             .continuous_measurement_identities(&canonical[0])

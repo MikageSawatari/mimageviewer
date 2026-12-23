@@ -612,14 +612,11 @@ impl App {
             seek_eligible: seek_allowed,
             strip_has_content,
             info_panel_eligible: self.still_info_panel_eligible_for_idx(idx, false),
+            left_panel_eligible: self.still_left_panel_eligible(idx, false),
         };
         let seek = self.still_seek_geometry_for_navigation_chrome(full_rect, chrome);
-        let right = self.locked_info_panel_reserved_width_for_eligibility(
-            full_rect,
-            seek.total_height,
-            chrome.info_panel_eligible,
-        );
-        let viewport = seek.media_rect(full_rect, right);
+        let panels = self.still_side_panel_layout(full_rect, idx, false, false, seek);
+        let viewport = seek.media_rect_with_side_panels(full_rect, panels.reserve);
         let occurrences = composition.pages_in_screen_order(self.spread_mode);
         let spread = occurrences.len() == 2;
         let mode = self.effective_fullscreen_fit_mode();

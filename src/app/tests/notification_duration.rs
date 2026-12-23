@@ -152,7 +152,7 @@ fn notification_duration_audio_failure_poll_preserves_video_and_music_surface_ti
         if vst_shell {
             app.music_vst_shell = Some(crate::app::MusicVstShell {
                 fs_idx: idx,
-                activated: true,
+                phase: crate::app::MusicVstShellPhase::Active,
             });
         }
         if video_audio_vst {

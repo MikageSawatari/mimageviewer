@@ -198,6 +198,9 @@ impl App {
         };
         let escape = !matches!(state, TranscriptDeleteState::Deleting { .. })
             && self.dialog_escape_pressed(ctx);
+        if escape {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
         match draw_transcript_delete_dialog(ctx, state, escape) {
             ConfirmationAction::Delete => self.confirm_transcript_deletion(ctx),
             ConfirmationAction::Cancel => self.transcript_delete = None,

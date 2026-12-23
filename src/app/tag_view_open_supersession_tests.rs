@@ -400,6 +400,7 @@ fn tag_view_open_supersession_tag_refuses_current_view_order_refresh_and_keeps_n
     match ready.purpose {
         FolderOpenScanPurpose::CurrentViewOrderRefresh {
             order,
+            color_policy,
             reload_owner,
         } => {
             assert!(app.apply_current_view_order_refresh(
@@ -407,6 +408,7 @@ fn tag_view_open_supersession_tag_refuses_current_view_order_refresh_and_keeps_n
                 ready.scan.unwrap(),
                 order,
                 *reload_owner,
+                color_policy,
             ));
         }
         _ => panic!("sort scan purpose changed"),
@@ -1120,6 +1122,7 @@ fn tag_view_open_supersession_sibling_edge_keeps_real_current_view_order_refresh
     match ready.purpose {
         FolderOpenScanPurpose::CurrentViewOrderRefresh {
             order,
+            color_policy,
             reload_owner,
         } => {
             assert!(app.apply_current_view_order_refresh(
@@ -1127,6 +1130,7 @@ fn tag_view_open_supersession_sibling_edge_keeps_real_current_view_order_refresh
                 ready.scan.unwrap(),
                 order,
                 *reload_owner,
+                color_policy,
             ));
         }
         _ => panic!("sort scan purpose changed"),

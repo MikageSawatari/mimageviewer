@@ -640,6 +640,7 @@ fn image_combine_preview_generation_discards_stale_results_and_reorder_keeps_lab
 fn image_combine_poll_step_finish_refresh_selection_and_toast_exactly_once() {
     let ctx = egui::Context::default();
     let mut app = crate::app::setup_app_for_test();
+    app.settings.notification_duration = crate::settings::NotificationDuration::Standard;
     let folder = app.tmp.path().join("current");
     std::fs::create_dir(&folder).unwrap();
     app.current_folder = Some(folder.clone());
@@ -675,6 +676,7 @@ fn image_combine_poll_step_finish_refresh_selection_and_toast_exactly_once() {
     assert!(
         matches!(&app.fs_feedback_toast_action,Some(crate::feedback::FeedbackAction::OpenInViewer(p)) if *p==path)
     );
+    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().2, 4.0);
     assert!(app.post_operation_selection.is_some());
     assert_eq!(app.external_rescan_pending.as_ref().unwrap().folder, folder);
     assert!(matches!(
@@ -1514,4 +1516,17 @@ fn image_combine_names_counts_ratios_settings_and_preset_limits() {
         .collect::<Vec<_>>();
     assert!(presets::checked_name("new", &full).is_err());
     assert_eq!(presets::checked_name(" 0 ", &full).unwrap(), "0");
+}
+
+#[test]
+fn combined_output_notice_has_four_second_baseline_and_capture_is_unchanged() {
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.notification_duration = crate::settings::NotificationDuration::Standard;
+    app.show_combined_output_feedback("combined".into());
+    assert_eq!(app.fs_feedback_toast.as_ref().unwrap().2, 4.0);
+    app.show_capture_saved_toast(PathBuf::from("capture.png"));
+    assert_eq!(
+        app.fs_feedback_toast.as_ref().unwrap().2,
+        crate::feedback::FEEDBACK_TOAST_DURATION
+    );
 }

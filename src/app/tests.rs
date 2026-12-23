@@ -1,5 +1,11 @@
+mod pdf_password_1230_tests;
+mod pdf_password_1244_open_tests;
+mod pdf_password_1244_tests;
+
 #[cfg(windows)]
 mod ab_repeat;
+
+mod operation_defaults_1204;
 
 #[cfg(windows)]
 use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, PresentationRequest};
@@ -3585,12 +3591,19 @@ fn mutation_refresh_resolve_order_scan(app: &mut App, ready: FolderPaneOpenReady
     {
         let FolderOpenScanPurpose::CurrentViewOrderRefresh {
             order,
+            color_policy,
             reload_owner,
         } = ready.purpose
         else {
             panic!("unexpected scan purpose")
         };
-        app.apply_current_view_order_refresh(ready.path, ready.scan.unwrap(), order, *reload_owner);
+        app.apply_current_view_order_refresh(
+            ready.path,
+            ready.scan.unwrap(),
+            order,
+            *reload_owner,
+            color_policy,
+        );
     }
 }
 
@@ -3704,6 +3717,7 @@ fn mutation_refresh_rating_child_stale_sort_owner_keeps_selection_hint() {
     let FolderOpenScanPurpose::CurrentViewOrderRefresh {
         ref order,
         ref reload_owner,
+        ..
     } = ready.purpose
     else {
         panic!("unexpected scan purpose")
@@ -6684,7 +6698,7 @@ fn phase_a2_content_restore_keeps_virtual_owner_and_reloads_saved_edit() {
         .unwrap()
         .set(&key, &[true], &[], 1, 1)
         .unwrap();
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     phase_a2_wait_for_mask(&mut app);
     assert!(app.page_edit_snapshot.as_ref().unwrap().mask.contains(&key));
 }
@@ -6703,7 +6717,7 @@ fn phase_a2_unrelated_restore_does_not_clear_virtual_projection() {
         .unwrap();
     phase_a2_install_virtual_page(&mut app, &image);
     let order = std::sync::Arc::clone(&app.page_edit_snapshot.as_ref().unwrap().order);
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     assert!(app.mask_pages.contains(&0));
     assert!(std::sync::Arc::ptr_eq(
         &order,
@@ -27290,6 +27304,7 @@ mod phase_c_folder_nav_history_tests {
                 pdf,
                 pages,
                 super::OpenRequestOwner::Navigation,
+                None,
                 crate::app::StartupListIntent::ExplicitList
             ),
             FolderOpenOutcome::Loaded
@@ -28935,7 +28950,7 @@ mod phase_c_folder_nav_history_tests {
                 mtime,
                 size,
                 false,
-                app.pdf_current_password.as_deref(),
+                Some(app.pdf_credential_scope()),
                 Some(app.settings.folder_thumb_sort),
                 app.settings.folder_thumb_depth,
                 &app.folder_pin_map,
@@ -29254,7 +29269,7 @@ mod phase_c_folder_nav_history_tests {
                     mtime,
                     size,
                     false,
-                    app.pdf_current_password.as_deref(),
+                    Some(app.pdf_credential_scope()),
                     Some(app.settings.folder_thumb_sort),
                     app.settings.folder_thumb_depth,
                     &app.folder_pin_map,
@@ -29874,6 +29889,9 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&saved).unwrap();
         let pdf = app.tmp.path().join("retry-rating-password.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        #[cfg(windows)]
+        app.pdf_passwords.set(&pdf, "stale-saved");
         app.active_quick_folder_slot = None;
         app.current_folder = Some(saved);
         app.enter_rating_view_from_menu(1);
@@ -29907,7 +29925,16 @@ mod phase_c_folder_nav_history_tests {
         app.poll_collection_history_transition(&egui::Context::default());
 
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
-        assert_eq!(app.pdf_current_password.as_deref(), Some("secret"));
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        // The store changes in the first-display tail, after the adopted rows are prepared.
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        assert!(app.pdf_passwords.get(&pdf).is_none());
+        assert!(
+            crate::pdf_passwords::PdfPasswordStore::load()
+                .get(&pdf)
+                .is_none()
+        );
         assert!(app.pdf_enumerate_pending.is_none());
         assert!(app.pdf_placeholder_count.is_none());
         assert_eq!(app.rating_view_nav_stack, vec![pdf]);
@@ -47805,7 +47832,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-            rx,
+            rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
         });
         app.rename_target_is_file = true;
@@ -47859,7 +47886,7 @@ mod favorite_adjustment_defaults_tests {
         app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
         let (tx, rx) = std::sync::mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-            rx,
+            rx: rx.into(),
             collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
         });
         app.rename_target_is_file = true; // The dialog field must not override captured scope.
@@ -47891,7 +47918,7 @@ mod favorite_adjustment_defaults_tests {
         ] {
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                rx,
+                rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(result).unwrap();
@@ -47933,7 +47960,7 @@ mod favorite_adjustment_defaults_tests {
             let mut app = setup_app();
             let (tx, rx) = std::sync::mpsc::channel();
             app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-                rx,
+                rx: rx.into(),
                 collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
             });
             tx.send(Ok(crate::shell_file_ops::ShellRenameOutcome {
@@ -54651,15 +54678,42 @@ mod favorite_adjustment_defaults_tests {
     /// ロックだけを context 所有にして open を global に残す案は、この点で成立しない
     /// (Codex の 2026-09-02 レビュー指摘 2)。
     #[test]
+    fn left_panel_lock_media_changes_keep_context_lock_until_exit() {
+        let mut app = setup_app();
+        app.fs_info_panel.left_locked = true;
+        app.fs_info_panel.locked = true;
+        for item in [
+            GridItem::Image(PathBuf::from("a.png")),
+            GridItem::Video(PathBuf::from("a.mp4")),
+            GridItem::Audio(PathBuf::from("a.flac")),
+            GridItem::Image(PathBuf::from("b.png")),
+        ] {
+            app.items = vec![item];
+            app.fullscreen_idx = Some(0);
+            app.reset_fs_side_panel_runtime_for_file_change();
+            assert!(app.fs_info_panel.left_locked && app.fs_info_panel.locked);
+            #[cfg(windows)]
+            {
+                let snapshot = app.native_chrome_snapshot(0);
+                assert!(snapshot.policy.left_locked && snapshot.policy.info_locked);
+            }
+        }
+        app.fs_info_panel.on_fullscreen_exit();
+        assert!(!app.fs_info_panel.left_locked && !app.fs_info_panel.locked);
+    }
+
+    #[test]
     fn the_info_panel_lock_and_open_belong_to_one_viewer_context_each() {
         let mut app = setup_app();
         app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
         app.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
 
         let original = app.stash_mounted_and_start_fresh("test_info_panel_context");
 
         // 新しい context は素の状態から始まる。
         assert!(!app.fs_info_panel.locked);
+        assert!(!app.fs_info_panel.left_locked);
         assert_eq!(
             app.fs_info_panel.open,
             crate::ui_helpers::MetadataPanelOpenState::Closed
@@ -54670,6 +54724,7 @@ mod favorite_adjustment_defaults_tests {
         app.fs_info_panel.hover_active = true;
 
         app.with_viewer_context(original, |mounted| {
+            assert!(mounted.fs_info_panel.left_locked);
             assert!(
                 mounted.fs_info_panel.locked,
                 "他方の窓の操作でロックが落ちた"
@@ -67519,7 +67574,7 @@ ar{n}.png"
         let idx = push_image(&mut app, "C:/pics/sharpen.jpg");
         let (edit_key, final_key) = insert_edit_and_final_cache(&mut app, &ctx, idx, "sharpen");
 
-        app.clear_final_stage_only_caches(idx);
+        app.clear_final_stage_only_caches(idx, None);
 
         assert!(
             app.final_ai_cache
@@ -76488,6 +76543,419 @@ mod still_window_mode_key_tests {
     }
 
     #[cfg(windows)]
+    fn setup_music_vst_return() -> (AppTestEnv, usize, egui::Context) {
+        let (mut app, idx, ctx) =
+            setup_fullscreen_video_audio_handoff(r"C:\clips\music-vst-return.flac");
+        let GridItem::Video(path) = app.items[idx].clone() else {
+            unreachable!();
+        };
+        app.items[idx] = GridItem::Audio(path);
+        app.music_vst_shell = Some(MusicVstShell {
+            fs_idx: idx,
+            phase: MusicVstShellPhase::Active,
+        });
+        app.fs_focus_grace_elapsed = true;
+        app.settings.fullscreen_keep_on_app_switch = false;
+        app.music_analysis_version = 1161;
+        app.music_bookmarks = vec![crate::video_bookmarks::VideoBookmarkMeta {
+            id: 1161,
+            pts_secs: 7.0,
+            title: None,
+        }];
+        (app, idx, ctx)
+    }
+
+    #[cfg(windows)]
+    fn music_vst_has_native_output(app: &App, idx: usize) -> bool {
+        matches!(app.fs_cache.get(&idx), Some(FsCacheEntry::Video { player, .. })
+            if player.native_source_epoch().is_some())
+    }
+
+    #[cfg(windows)]
+    fn send_music_vst_escape(app: &mut App, ctx: &egui::Context, idx: usize) {
+        app.handle_native_video_output_event(
+            ctx,
+            idx,
+            0,
+            crate::video::NativeVideoOutputEvent::Window(
+                crate::video::native_window::NativeVideoWindowEvent::KeyDown(
+                    crate::video::native_window::NativeVideoKeyEvent {
+                        receipt: crate::mouse_seek_debug::test_receipt(1161),
+                        virtual_key: 0x1B,
+                        scan_code: 0,
+                        extended: false,
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                        repeat: false,
+                    },
+                ),
+            ),
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_escape_keeps_fullscreen_until_exact_focus_ack() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        send_music_vst_escape(&mut app, &ctx, idx);
+        // Native event -> main-focus guard -> viewport paint/focus, as in update.
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert!(app.music_vst_shell_returning());
+        assert!(music_vst_has_native_output(&app, idx));
+        assert!(app.fs_viewport_output.is_none());
+        assert!(!app.music_vst_shell.unwrap().covers_music_view());
+        let id = app.fullscreen_viewport_id();
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell_returning(), "no Focus request yet");
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(id, None);
+        app.observe_music_viewport_focus(id, Some(false));
+        assert!(music_vst_has_native_output(&app, idx));
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert_eq!(app.music_analysis_version, 1161);
+        assert_eq!(app.music_bookmarks[0].id, 1161);
+        assert!(app.fs_music_view_active(idx));
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert!(
+            app.fullscreen_idx.is_none(),
+            "normal focus guard remains effective"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_button_hard_close_and_repeated_escape_share_handoff() {
+        for hard_close in [false, true] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            if hard_close {
+                let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+                    unreachable!();
+                };
+                player.mark_native_presenter_closed_for_test();
+                app.poll_video(&ctx);
+            } else {
+                app.handle_native_video_output_event(
+                    &ctx,
+                    idx,
+                    0,
+                    crate::video::NativeVideoOutputEvent::ToggleVst3Gui,
+                );
+            }
+            assert!(app.music_vst_shell_returning());
+            let before = app.music_vst_shell.unwrap().phase;
+            send_music_vst_escape(&mut app, &ctx, idx);
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                0,
+                crate::video::NativeVideoOutputEvent::ToggleVst3Gui,
+            );
+            assert_eq!(app.music_vst_shell.unwrap().phase, before);
+            let id = app.fullscreen_viewport_id();
+            app.mark_music_viewport_focus_requested(id);
+            app.observe_music_viewport_focus(id, Some(true));
+            assert!(app.music_vst_shell.is_none());
+            assert!(!music_vst_has_native_output(&app, idx));
+            assert_eq!(app.fullscreen_idx, Some(idx));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_cancel_conditions_retire_presenter() {
+        for cause in [
+            "external",
+            "main_input",
+            "presentation",
+            "generation",
+            "tray",
+        ] {
+            let _focus = crate::test_native_focus::scoped(1, 1, cause != "external");
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            app.exit_music_vst_shell(&ctx);
+            assert!(app.music_vst_shell_returning(), "{cause}");
+            assert!(music_vst_has_native_output(&app, idx), "{cause}");
+            match cause {
+                "external" => app.cancel_music_viewport_handoffs_for_external_foreground(),
+                "main_input" => {
+                    app.reconcile_fullscreen_after_main_focus(&ctx, true, true, false);
+                    assert!(app.fullscreen_idx.is_none());
+                }
+                "tray" => {
+                    app.window_visible = false;
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                "presentation" => {
+                    app.viewer_presentation = ViewerPresentation::MainWindow;
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                "generation" => {
+                    app.fs_viewport_generation = app.fs_viewport_generation.wrapping_add(1);
+                    app.poll_video_audio_mode_runtime(&ctx);
+                }
+                _ => unreachable!(),
+            }
+            assert!(app.music_vst_shell.is_none(), "{cause}");
+            assert!(!music_vst_has_native_output(&app, idx), "{cause}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_ignores_other_viewport_and_keep_on_switch_never_raises() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.exit_music_vst_shell(&ctx);
+        let id = app.fullscreen_viewport_id();
+        let other = App::detached_image_window_viewport_id(1161);
+        app.mark_music_viewport_focus_requested(other);
+        app.observe_music_viewport_focus(other, Some(true));
+        assert!(matches!(
+            app.music_vst_shell.unwrap().phase,
+            MusicVstShellPhase::Returning {
+                stage: VideoAudioViewportHandoffStage::AwaitingPresentation,
+                ..
+            }
+        ));
+        app.settings.fullscreen_keep_on_app_switch = true;
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        app.ensure_native_video_front();
+        app.tick_music_vst_shell(&ctx);
+        assert!(app.fs_last_main_focus_restore_at.is_none());
+        assert_eq!(app.native_video_front_synced_hwnd, 0);
+        assert!(crate::test_native_focus::requests().is_empty());
+        assert!(music_vst_has_native_output(&app, idx));
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(other, Some(true));
+        assert!(app.music_vst_shell_returning());
+        app.observe_music_viewport_focus(id, Some(true));
+        assert!(app.music_vst_shell.is_none());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_window_mode_and_delete_retire_immediately() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.handle_native_video_output_event(
+            &ctx,
+            idx,
+            0,
+            crate::video::NativeVideoOutputEvent::ToggleWindowMode,
+        );
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+        app.fs_focus_grace_elapsed = true;
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(idx));
+        assert!(app.fullscreen_embedded_still_active());
+        // The test environment holds a process-wide lock until it is dropped.
+        drop(app);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        app.exit_music_vst_shell(&ctx);
+        // The GUIs were put away once on entering Returning. A second teardown would
+        // save an empty GUI z-order; it also clears this field, which shows a repeat.
+        app.native_video_owner_synced_hwnd = 0x1161;
+        app.remove_items_batch(&[idx]);
+        assert!(app.music_vst_shell.is_none());
+        assert_eq!(app.native_video_owner_synced_hwnd, 0x1161);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_poll_does_not_reassign_owner_or_raise_hud() {
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&idx).unwrap() else {
+            unreachable!();
+        };
+        let probe = player.install_native_ui_probe_for_test();
+        player.set_native_presenter_hwnd_for_test(0x1161);
+        app.exit_music_vst_shell(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(!app.native_presenter_accepts_vst_owner_and_raise());
+        app.poll_video(&ctx);
+        assert_eq!(app.native_video_owner_synced_hwnd, 0);
+        assert!(app.music_vst_shell_returning());
+        app.hud_raise_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        app.consume_native_video_hud_raise_pending();
+        app.toggle_native_video_vst3_gui();
+        assert!(
+            !app.hud_raise_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        assert!(!app.show_vst3_manager);
+        assert_eq!(app.native_video_owner_synced_hwnd, 0);
+        assert_eq!(probe.drain_raise_requests_for_test(), 0);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_batch_ignores_input_but_keeps_later_close() {
+        for first in [
+            crate::video::native_window::NativeVideoWindowEvent::MouseMove(
+                crate::video::native_window::NativeVideoMouseEvent {
+                    x: 10,
+                    y: 20,
+                    shift: false,
+                    ctrl: false,
+                },
+            ),
+            crate::video::native_window::NativeVideoWindowEvent::KeyDown(
+                crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1161),
+                    virtual_key: 0x1B,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                },
+            ),
+        ] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&idx).unwrap() else {
+                unreachable!();
+            };
+            let probe = player.install_native_ui_probe_for_test();
+            app.exit_music_vst_shell(&ctx);
+            assert!(app.music_vst_shell_returning());
+            probe.send_event(crate::video::NativeVideoOutputEvent::Window(first));
+            probe.send_event(crate::video::NativeVideoOutputEvent::CloseFullscreen {
+                generation: 0,
+            });
+            app.poll_video(&ctx);
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.music_vst_shell.is_none());
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_hard_close_drops_dead_output_before_next_poll() {
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+            unreachable!();
+        };
+        player.mark_native_presenter_closed_for_test();
+        app.poll_video(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(!music_vst_has_native_output(&app, idx));
+        app.video_resume_last_save = None;
+        app.poll_video(&ctx);
+        assert!(app.music_vst_shell_returning());
+        assert!(
+            app.video_resume_last_save.is_some(),
+            "second poll reaches resume saving"
+        );
+        assert_eq!(app.fullscreen_idx, Some(idx));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_active_open_next_audio_releases_shell_entry_gate() {
+        let (mut app, idx, _ctx) = setup_music_vst_return();
+        let next_path = app.tmp.path().join("next-song.flac");
+        let next = push_audio(&mut app, next_path.to_str().unwrap());
+        assert!(app.music_vst_shell.unwrap().covers_music_view());
+        assert!(music_vst_has_native_output(&app, idx));
+        app.open_fullscreen(next, HistoryTrigger::UserChosen);
+        assert!(
+            app.music_vst_shell.is_none(),
+            "enter_music_vst_shell's first gate is open"
+        );
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert_eq!(app.fullscreen_idx, Some(next));
+        assert!(app.fs_music_view_active(next));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_continuous_eof_retires_shown_viewport_before_dropping_presenter() {
+        let _focus = crate::test_native_focus::scoped(1, 1, true);
+        let (mut app, idx, ctx) = setup_music_vst_return();
+        let next_path = app.tmp.path().join("next-music-eof.flac");
+        let next = push_audio(&mut app, next_path.to_str().unwrap());
+        let (request_rx, result_tx) = install_held_media_navigation_resolver(&mut app);
+        app.video_continuous_mode = crate::video::VideoContinuousMode::Continuous;
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&idx).unwrap() else {
+            unreachable!();
+        };
+        player.mark_eof_for_test(30.0);
+        let serial = player.current_seek_serial();
+        assert!(app.music_vst_shell.unwrap().covers_music_view());
+        assert!(music_vst_has_native_output(&app, idx));
+        assert!(app.fs_viewport_output.is_some());
+
+        // Use the real EOF handler and completion; only candidate lookup is held/faked.
+        app.handle_music_continuous_eof(&ctx, idx, serial);
+        let request = request_rx.try_recv().expect("music EOF queued navigation");
+        result_tx
+            .send(MediaNavigationResolverResponse {
+                request_id: request.request_id,
+                result: MediaNavigationResolveResult {
+                    target_idx: Some(next),
+                    missing: Vec::new(),
+                },
+            })
+            .unwrap();
+        app.poll_media_navigation_pending(&ctx);
+
+        assert_eq!(app.fullscreen_idx, Some(next));
+        assert!(app.music_vst_shell.is_none());
+        assert!(!music_vst_has_native_output(&app, idx));
+        assert!(
+            app.fs_viewport_output.is_none(),
+            "the next render must take need_show and issue Visible+Focus"
+        );
+        assert!(!app.fs_focus_grace_elapsed);
+        app.reconcile_fullscreen_after_main_focus(&ctx, true, false, false);
+        assert_eq!(app.fullscreen_idx, Some(next));
+
+        // The next paint's focus acknowledgement makes main unfocused. No sleep or
+        // live HWND is needed to check the guard after the ordinary opening grace.
+        let id = app.fullscreen_viewport_id();
+        app.mark_music_viewport_focus_requested(id);
+        app.observe_music_viewport_focus(id, Some(true));
+        app.fs_opened_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.fs_focus_grace_elapsed = false;
+        app.reconcile_fullscreen_after_main_focus(&ctx, false, false, false);
+        assert!(app.fs_focus_grace_elapsed);
+        assert_eq!(app.fullscreen_idx, Some(next));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn music_vst_return_close_button_still_closes_fullscreen() {
+        for returning in [false, true] {
+            let (mut app, idx, ctx) = setup_music_vst_return();
+            if returning {
+                app.exit_music_vst_shell(&ctx);
+            }
+            app.handle_native_video_output_event(
+                &ctx,
+                idx,
+                0,
+                crate::video::NativeVideoOutputEvent::Window(
+                    crate::video::native_window::NativeVideoWindowEvent::CloseRequested {
+                        generation: 0,
+                    },
+                ),
+            );
+            assert!(app.fullscreen_idx.is_none());
+            assert!(app.music_vst_shell.is_none());
+        }
+    }
+
+    #[cfg(windows)]
     fn setup_fullscreen_video_audio_handoff(path: &str) -> (AppTestEnv, usize, egui::Context) {
         let mut app = setup_app();
         let ctx = egui::Context::default();
@@ -76564,7 +77032,7 @@ mod still_window_mode_key_tests {
         );
         assert!(app.native_video_input_owner_blocks_main_focus());
 
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
+        app.mark_music_viewport_focus_requested(viewport_id);
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::ViewportHandoff {
@@ -76572,9 +77040,9 @@ mod still_window_mode_key_tests {
                 ..
             }
         ));
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, None);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(false));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, None);
+        app.observe_music_viewport_focus(viewport_id, Some(false));
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::ViewportHandoff {
@@ -76584,7 +77052,7 @@ mod still_window_mode_key_tests {
         ));
         assert!(video_audio_presenter_visibility_requested(&app, video));
 
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
         assert!(matches!(
             video_audio_presenter_phase(&app),
             VideoAudioPresenterPhase::HideRequested {
@@ -76628,13 +77096,13 @@ mod still_window_mode_key_tests {
             crate::app::native_video::VideoAudioEnterOutcome::Entered
         );
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
+        app.mark_music_viewport_focus_requested(viewport_id);
         let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&video).unwrap() else {
             unreachable!()
         };
         player.bump_native_committed_generation(1);
 
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
 
         assert!(matches!(
             video_audio_presenter_phase(&app),
@@ -76699,6 +77167,35 @@ mod still_window_mode_key_tests {
         );
     }
 
+    /// The real enter / exit owners must not touch the pins, and the audio view must reserve
+    /// the same width after a round trip (observed on a sub PC for the right panel, 2026-12-23).
+    #[test]
+    #[cfg(windows)]
+    fn left_panel_lock_video_audio_enter_exit_keeps_both_pins_and_reservation() {
+        let (mut app, video, ctx) =
+            setup_fullscreen_video_audio_handoff(r"C:\clips\pinned-roundtrip.mp4");
+        app.fs_info_panel.locked = true;
+        app.fs_info_panel.left_locked = true;
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 720.0));
+        for _ in 0..2 {
+            assert_eq!(
+                app.enter_video_audio_mode(
+                    &ctx,
+                    video,
+                    crate::app::native_video::VideoAudioEnterSource::EguiKey,
+                ),
+                crate::app::native_video::VideoAudioEnterOutcome::Entered
+            );
+            assert!(app.fs_music_view_active(video));
+            let reserve = app.music_side_panel_reserve(full, video);
+            assert_eq!([reserve.left, reserve.right], [292.0, 430.0]);
+
+            app.exit_video_audio_mode(&ctx, video);
+            assert!(!app.fs_music_view_active(video));
+            assert!(app.fs_info_panel.locked && app.fs_info_panel.left_locked);
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn cancelled_fullscreen_handoff_keeps_presenter_visible_and_ends_focus_guard() {
@@ -76737,8 +77234,8 @@ mod still_window_mode_key_tests {
             crate::app::native_video::VideoAudioEnterOutcome::Entered
         );
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, Some(true));
 
         app.exit_video_audio_mode(&ctx, video);
 
@@ -76789,10 +77286,10 @@ mod still_window_mode_key_tests {
         assert!(!app.fs_viewport_output.is_some());
 
         let viewport_id = app.fullscreen_viewport_id();
-        app.mark_video_audio_music_viewport_focus_requested(viewport_id);
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(false));
+        app.mark_music_viewport_focus_requested(viewport_id);
+        app.observe_music_viewport_focus(viewport_id, Some(false));
         assert!(video_audio_presenter_visibility_requested(&app, video));
-        app.observe_video_audio_music_viewport_focus(viewport_id, Some(true));
+        app.observe_music_viewport_focus(viewport_id, Some(true));
         assert!(!video_audio_presenter_visibility_requested(&app, video));
     }
 
@@ -77726,11 +78223,16 @@ mod still_window_mode_key_tests {
         );
         app.with_active_viewer_context(|active| {
             assert!(active.pdf_password_request.is_none());
-            assert!(
-                active.pdf_enumerate_pending.is_some(),
-                "password retry must resume enumeration in the detached bundle"
-            );
-            assert_eq!(active.pdf_current_password.as_deref(), Some("secret"));
+            let pending = active
+                .pdf_enumerate_pending
+                .as_deref()
+                .expect("password retry must resume enumeration in the detached bundle");
+            assert_eq!(pending.0, pdf);
+            // The request owns the input; the bundle takes it only once the PDF opens.
+            let entered = pending.1.as_ref().unwrap();
+            assert!(entered.value == "secret");
+            assert_eq!(entered.origin, PdfPasswordOrigin::Entered { save: false });
+            assert!(active.pdf_current_password.is_none());
         })
         .expect("the detached password owner must remain active while retrying");
     }
@@ -85019,7 +85521,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         });
         app.music_vst_shell = Some(MusicVstShell {
             fs_idx: video,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
 
@@ -86038,6 +86540,159 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
     }
 
     #[test]
+    fn rename1227_tag_badges_survive_reload_before_migration_completion() {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let old = data.join("before.jpg");
+        let new = data.join("after.jpg");
+        let unchanged = data.join("unchanged.jpg");
+        let old_key = crate::tags_db::item_key_for_path(&old);
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let unchanged_key = crate::tags_db::item_key_for_path(&unchanged);
+        for (key, tag) in [(&old_key, "renamed"), (&unchanged_key, "unchanged")] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(key, [tag], crate::tags_db::source::EDIT)
+                .unwrap();
+        }
+        app.current_folder = Some(data.clone());
+        app.items = vec![GridItem::Image(new.clone()), GridItem::Image(unchanged)];
+        app.settings.write_rating_to_xmp = false;
+        app.prewarm_grid_tags();
+        assert_eq!(app.tags_cache.get(&new_key), Some(&Vec::<String>::new()));
+        assert_eq!(
+            app.tags_cache.get(&unchanged_key),
+            Some(&vec!["#unchanged".into()])
+        );
+
+        app.rename_migration_data_dir_override = Some(data.clone());
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic {
+            job: crate::rename_key_migration::PathMigrationJob::shell_rename(
+                old.clone(),
+                new.clone(),
+                false,
+            ),
+            rx,
+        });
+        let report = crate::rename_key_migration::run_at(&data, &old, &new);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        tx.send(report).unwrap();
+        app.poll_rename_migration_pending(&egui::Context::default());
+
+        assert_eq!(app.tags_cache.get(&new_key), Some(&vec!["#renamed".into()]));
+        assert_eq!(
+            app.tags_cache.get(&unchanged_key),
+            Some(&vec!["#unchanged".into()])
+        );
+        assert!(app.tag_prewarm_pending.is_none());
+    }
+
+    #[test]
+    fn rename1227_completion_refreshes_each_context_once_without_rehydrate_or_converted_rereads() {
+        let mut env = setup_app();
+        let data = env.tmp.path().to_path_buf();
+        let app = &mut env.app;
+        let old = data.join("before.jpg");
+        let new = data.join("after.jpg");
+        let old_cache = data.join("before-cache.jpg");
+        let new_cache = data.join("after-cache.jpg");
+        let sibling = data.join("sibling.jpg");
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let cache_key = crate::tags_db::item_key_for_path(&new_cache);
+        let sibling_key = crate::tags_db::item_key_for_path(&sibling);
+        for (key, tag) in [
+            (&new_key, "renamed"),
+            (&cache_key, "cache"),
+            (&sibling_key, "database-sibling"),
+        ] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(key, [tag], crate::tags_db::source::EDIT)
+                .unwrap();
+        }
+        let install = |owner: &mut App| {
+            owner.current_folder = None;
+            owner.items = vec![
+                GridItem::Image(new.clone()),
+                GridItem::Image(new_cache.clone()),
+                GridItem::Image(sibling.clone()),
+            ];
+            owner.set_tags_cache_entry(new_key.clone(), vec!["#old".to_owned()]);
+            owner.set_tags_cache_entry(cache_key.clone(), vec!["#old-cache".to_owned()]);
+            owner.set_tags_cache_entry(sibling_key.clone(), vec!["#kept-local".to_owned()]);
+        };
+        install(app);
+        app.build_window_context_for_test(1227, install);
+        let pairs = [(old_cache, new_cache.clone())];
+        let before = crate::tags_db::read_operations_for_test();
+        app.refresh_rename_tags_for_contexts(&old, &new, &pairs);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        let assert_tags = |owner: &mut App| {
+            assert_eq!(
+                owner.tags_cache.get(&new_key),
+                Some(&vec!["#renamed".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&cache_key),
+                Some(&vec!["#cache".to_owned()])
+            );
+            assert_eq!(
+                owner.tags_cache.get(&sibling_key),
+                Some(&vec!["#kept-local".to_owned()])
+            );
+        };
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+        // These paths also run after completion and after a drag's deferred rebuild.
+        // They must not invalidate tags again, including unrelated local cache values.
+        app.rehydrate_mounted_context_after_rename();
+        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false);
+        assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
+        assert_tags(app);
+        app.with_window_viewer_context_state(1227, assert_tags)
+            .unwrap();
+    }
+
+    #[test]
+    fn rename1227_scoped_tag_refresh_preserves_siblings_and_delimiter_boundaries() {
+        let mut app = setup_app();
+        let root = PathBuf::from(r"D:\pics\book.zip");
+        let page = PathBuf::from(r"D:\pics\book.zip::01.jpg");
+        let child = PathBuf::from(r"D:\pics\book.zip\child.jpg");
+        let neighbor = PathBuf::from(r"D:\pics\book.zip.bak");
+        let paths = [&root, &page, &child, &neighbor];
+        app.items = paths
+            .iter()
+            .map(|path| GridItem::Image((*path).clone()))
+            .collect();
+        for (index, path) in paths.iter().enumerate() {
+            let key = crate::tags_db::item_key_for_path(path);
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(&key, [format!("new{index}")], crate::tags_db::source::EDIT)
+                .unwrap();
+            app.set_tags_cache_entry(key, vec![format!("#old{index}")]);
+        }
+        app.refresh_rename_tags_for_contexts(&root, &root, &[]);
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(
+                app.tags_cache.get(&crate::tags_db::item_key_for_path(path)),
+                Some(&vec![format!(
+                    "#{}{index}",
+                    if index == 3 { "old" } else { "new" }
+                )]),
+            );
+        }
+    }
+
+    #[test]
     fn rename_completion_preserves_unrelated_edit_state() {
         // 角度⑦ P1: 無関係なフォルダを表示・編集中に、別フォルダのリネーム移行が完了しても
         // mounted 文脈の idx キー編集 state を吹き飛ばさない (旧実装は全消しで、ドラッグ中の
@@ -86189,6 +86844,134 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         app.poll_rename_migration_pending(&ctx);
 
         app.with_window_viewer_context(91, |rehydrated| {
+            assert!(
+                rehydrated.local_adjust_pages.is_empty(),
+                "改名アイテムの親フォルダを持つ parked bundle は再構築される (stale presence が消える)"
+            );
+        })
+        .expect("bundle は温存される");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn rename1227_parked_tag_badges_survive_reload_before_migration_completion() {
+        // 角度⑦ P2: 移行ギャップ中に hydrate した parked bundle の stale なページ編集
+        // state が、移行完了時に一時 mount で再構築される。
+        let mut app = setup_app();
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        app.rename_migration_data_dir_override = Some(dir.path().to_path_buf());
+        app.rename_migration_journal_admission = RenameMigrationJournalAdmission::Durable;
+
+        let old = PathBuf::from(r"D:\pics\a.jpg");
+        let new = PathBuf::from(r"D:\pics\b.jpg");
+        let unchanged = PathBuf::from(r"D:\pics\unchanged.jpg");
+        let new_key = crate::tags_db::item_key_for_path(&new);
+        let unchanged_key = crate::tags_db::item_key_for_path(&unchanged);
+        for (path, tag) in [(&old, "renamed"), (&unchanged, "unchanged")] {
+            app.tags_db
+                .as_mut()
+                .unwrap()
+                .set_item_tags(
+                    &crate::tags_db::item_key_for_path(path),
+                    [tag],
+                    crate::tags_db::source::EDIT,
+                )
+                .unwrap();
+        }
+        app.settings.write_rating_to_xmp = false;
+
+        let media_tex = ctx.load_texture(
+            "rehydrate_parked",
+            egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
+            egui::TextureOptions::LINEAR,
+        );
+        app.detached_image_windows
+            .push(DetachedImageWindowSnapshot {
+                mirror_x: false,
+                id: 91,
+                display: (crate::gpu_lanczos::FullscreenPaintResource::direct(media_tex)).into(),
+                title: "parked".to_owned(),
+                location_display: "parked".to_owned(),
+                location_full_path: "parked".to_owned(),
+                image_dims: None,
+                rotation: crate::rotation_db::Rotation::None,
+                zoom_pan: None,
+                automatic_initial_view: None,
+                free_rotation: 0.0,
+                image_rect_norm: egui::Rect::from_min_max(
+                    egui::pos2(0.0, 0.0),
+                    egui::pos2(1.0, 1.0),
+                ),
+                image_content_bbox: None,
+                image_underlay: DetachedImageWindowUnderlay::Solid(egui::Color32::BLACK),
+                frozen_continuous_pages: Vec::new(),
+                reopen_descriptor: None,
+                reopen_sync_stamp: None,
+                reopen_collection_root: None,
+                activation_ready_frame: 0,
+                activation_armed: true,
+                focused_last_frame: false,
+                initial_placement_applied: true,
+            });
+        app.build_window_context_for_test(91, |context| {
+            context.current_folder = Some(std::path::PathBuf::from(r"D:\pics"));
+            context.items = vec![
+                GridItem::Image(new.clone()),
+                GridItem::Image(unchanged.clone()),
+            ];
+            context.local_adjust_pages.insert(0); // 移行前 DB 由来の stale presence
+        });
+        app.transition_detached_window_state(91, DetachedWindowState::Parked, "test_setup");
+
+        app.with_window_viewer_context(91, |mounted| {
+            mounted.prewarm_grid_tags();
+            assert_eq!(
+                mounted.tags_cache.get(&new_key),
+                Some(&Vec::<String>::new())
+            );
+            assert_eq!(
+                mounted.tags_cache.get(&unchanged_key),
+                Some(&vec!["#unchanged".into()])
+            );
+        })
+        .unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.rename_migration_in_flight = Some(RenameMigrationInFlight::Generic {
+            job: crate::rename_key_migration::PathMigrationJob::shell_rename(
+                std::path::PathBuf::from(r"D:\pics\a.jpg"),
+                std::path::PathBuf::from(r"D:\pics\b.jpg"),
+                false,
+            ),
+            rx,
+        });
+        // Publish the completed worker's tag values before delivering its report.
+        app.tags_db
+            .as_mut()
+            .unwrap()
+            .set_item_tags(&new_key, ["renamed"], crate::tags_db::source::EDIT)
+            .unwrap();
+        tx.send(crate::rename_key_migration::RenameMigrationReport {
+            converted_cache_pairs: Vec::new(),
+            rows: 1,
+            errors: Vec::new(),
+            store_mutations: Default::default(),
+            panicked: false,
+        })
+        .unwrap();
+        app.poll_rename_migration_pending(&ctx);
+
+        app.with_window_viewer_context(91, |rehydrated| {
+            assert_eq!(
+                rehydrated.tags_cache.get(&new_key),
+                Some(&vec!["#renamed".into()])
+            );
+            assert_eq!(
+                rehydrated.tags_cache.get(&unchanged_key),
+                Some(&vec!["#unchanged".into()])
+            );
+            assert!(rehydrated.tag_prewarm_pending.is_none());
             assert!(
                 rehydrated.local_adjust_pages.is_empty(),
                 "改名アイテムの親フォルダを持つ parked bundle は再構築される (stale presence が消える)"
@@ -96282,7 +97065,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         );
         app.music_vst_shell = Some(MusicVstShell {
             fs_idx: video,
-            activated: true,
+            phase: crate::app::MusicVstShellPhase::Active,
         });
         app.vst3_deferred_media_open = Some(DeferredMediaOpen::new(video, FsGridOpenIntent::None));
         app.normalize_ui_states.insert(
@@ -122331,3 +123114,114 @@ mod detached_repaint_1060;
 #[cfg(windows)]
 #[path = "tests/shown_output_transition_1165.rs"]
 mod shown_output_transition_1165;
+
+#[test]
+fn bookmark_completion_restores_address_for_empty_unchanged_and_failed_builds() {
+    for case in 0..3 {
+        let mut app = phase_c_support::setup_app();
+        let rows = if case == 1 {
+            vec![bookmark_grid_test_row(7)]
+        } else {
+            vec![]
+        };
+        app.items = rows.iter().map(|row| row.item.clone()).collect();
+        app.bookmark_browser_rows = rows.clone();
+        app.items_are_bookmark_view = true;
+        app.address = BOOKMARK_LOADING_ADDRESS.into();
+        let generation = app.items_generation;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result = if case == 2 {
+            Err("injected failure".into())
+        } else {
+            Ok(crate::bookmark_browser::BookmarkBrowserBuildResult {
+                visibility_notice: None,
+                registered_total: rows.len(),
+                rows,
+                video_thumb_overrides: app.video_thumb_overrides.clone(),
+            })
+        };
+        tx.send(result).unwrap();
+        app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+            source: app.smart_folder_source_lease().unwrap(),
+            switch_sequence: app.quick_folder_switch_sequence,
+            worker: crate::bookmark_browser::BookmarkBrowserPending {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                rx,
+            },
+        }));
+        app.poll_bookmark_browser(&egui::Context::default());
+        assert_eq!(app.address, "ブックマーク");
+        assert!(app.bookmark_browser_pending.is_none());
+        assert_eq!(app.items_generation, generation);
+    }
+}
+
+#[test]
+fn stale_bookmark_completion_does_not_replace_folder_address() {
+    let mut app = phase_c_support::setup_app();
+    app.items_are_bookmark_view = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Err("old failure".into())).unwrap();
+    app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+        source: app.smart_folder_source_lease().unwrap(),
+        switch_sequence: app.quick_folder_switch_sequence,
+        worker: crate::bookmark_browser::BookmarkBrowserPending {
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+        },
+    }));
+    app.items_are_bookmark_view = false;
+    app.current_folder = Some(app.tmp.path().join("another-folder"));
+    app.quick_folder_switch_sequence += 1;
+    app.address = "another-folder".into();
+    app.poll_bookmark_browser(&egui::Context::default());
+    assert_eq!(app.address, "another-folder");
+    assert!(app.bookmark_browser_pending.is_none());
+}
+
+#[test]
+fn bookmark_completion_preserves_typed_address_for_same_changed_and_failed_rows() {
+    for case in 0..3 {
+        let mut app = phase_c_support::setup_app();
+        let row = bookmark_grid_test_row(7);
+        app.items = vec![row.item.clone()];
+        app.bookmark_browser_rows = vec![row.clone()];
+        app.items_are_bookmark_view = true;
+        app.address = "C:/typing/unfinished".into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(if case == 2 {
+            Err("injected".into())
+        } else {
+            Ok(crate::bookmark_browser::BookmarkBrowserBuildResult {
+                visibility_notice: None,
+                registered_total: 1,
+                rows: vec![if case == 1 {
+                    bookmark_grid_test_row(8)
+                } else {
+                    row
+                }],
+                video_thumb_overrides: app.video_thumb_overrides.clone(),
+            })
+        })
+        .unwrap();
+        app.bookmark_browser_pending = Some(Box::new(BookmarkBrowserBuild {
+            source: app.smart_folder_source_lease().unwrap(),
+            switch_sequence: app.quick_folder_switch_sequence,
+            worker: crate::bookmark_browser::BookmarkBrowserPending {
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                rx,
+            },
+        }));
+        app.poll_bookmark_browser(&egui::Context::default());
+        assert_eq!(app.address, "C:/typing/unfinished", "case={case}");
+    }
+}
+
+#[test]
+fn bookmark_install_from_another_surface_sets_bookmark_address() {
+    let mut app = phase_c_support::setup_app();
+    app.items_are_bookmark_view = false;
+    app.address = "C:/old-folder".into();
+    assert!(app.install_bookmark_view_rows_with_sources(vec![], None));
+    assert_eq!(app.address, "ブックマーク");
+}

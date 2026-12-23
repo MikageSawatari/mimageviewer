@@ -1201,6 +1201,31 @@ fn driven_surface_id(viewport: egui::ViewportId) -> egui::Id {
     egui::Id::unique(("miv_touch_correlation_driven_surface", viewport))
 }
 
+/// Read the already driven still input without another recognizer/command drive.
+/// A panel rendered alone must not reuse a previous viewer frame's release.
+pub(crate) fn observed_still_touch_frame(ctx: &egui::Context) -> TouchFrame {
+    let viewport = ctx.viewport_id();
+    let frame = FrameIdentity::App(ctx.cumulative_frame_nr());
+    ctx.data(|data| {
+        let current = data
+            .get_temp::<DrivenSurface>(driven_surface_id(viewport))
+            .is_some_and(|marker| {
+                marker.frame == frame
+                    && marker.outcome.surface() == Some(TouchSurface::StillFullscreen)
+            });
+        if current {
+            data.get_temp::<TouchCorrelationState>(state_id(
+                viewport,
+                TouchSurface::StillFullscreen,
+            ))
+            .map(|state| state.repeatable_frame.replay_for_later_passes())
+            .unwrap_or_default()
+        } else {
+            TouchFrame::default()
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DrivenSurface {
     frame: FrameIdentity,
@@ -1879,6 +1904,75 @@ mod tests {
     use super::*;
     use crate::touch_input::TouchOwner;
     use egui::{Modifiers, Rect, TouchDeviceId, pos2};
+
+    #[test]
+    fn observed_still_touch_frame_reuses_driver_without_commands_or_stale_release() {
+        let ctx = egui::Context::default();
+        let pos = pos2(500.0, 400.0);
+        for down in [true, false] {
+            let mut events = vec![touch(
+                1148,
+                if down {
+                    egui::TouchPhase::Start
+                } else {
+                    egui::TouchPhase::End
+                },
+                pos,
+            )];
+            if down {
+                events.push(Event::PointerMoved(pos));
+            }
+            events.push(primary(pos, down));
+            if !down {
+                events.push(Event::PointerGone);
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |_ui| {
+                    let driven = drive_egui_touch_input(
+                        &ctx,
+                        TouchSurface::StillFullscreen,
+                        geometry(),
+                        ctx.cumulative_frame_nr(),
+                        true,
+                    );
+                    let observed = observed_still_touch_frame(&ctx);
+                    assert_eq!(
+                        observed
+                            .correlated_primary_release_positions()
+                            .collect::<Vec<_>>(),
+                        driven
+                            .correlated_primary_release_positions()
+                            .collect::<Vec<_>>(),
+                        "down={down}"
+                    );
+                    assert_eq!(
+                        observed.correlated_primary_release_positions().count(),
+                        usize::from(!down),
+                        "down={down}"
+                    );
+                    assert!(
+                        observed.commands().is_empty(),
+                        "down={down}: read must not execute commands"
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(egui::RawInput::default(), |_ui| {
+            assert_eq!(
+                observed_still_touch_frame(&ctx)
+                    .correlated_primary_release_positions()
+                    .count(),
+                0,
+                "undriven next frame must not reuse the old release"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn folder_pane_provenance_does_not_claim_grid_scope_or_first_commands() {

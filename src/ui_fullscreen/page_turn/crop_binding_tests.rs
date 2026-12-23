@@ -448,8 +448,17 @@ fn crop_prepared_display_conditions_preserve_tool_and_original_preview_policy() 
         assert!(app.prepared_single_page_crop(0, [80, 120], false).is_none());
     }
     app.analysis_mode = false;
-    app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
-    assert!(app.prepared_single_page_crop(0, [80, 120], false).is_none());
+    for open in [
+        crate::ui_helpers::MetadataPanelOpenState::ByPointer,
+        crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle,
+    ] {
+        app.adjustment_mode = open;
+        assert_eq!(
+            app.prepared_single_page_crop(0, [80, 120], false),
+            Some(crop())
+        );
+        assert!(app.prepared_single_page_crop(0, [80, 120], true).is_none());
+    }
     app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
     app.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
         crate::sns_split::SnsTarget::X,
@@ -457,6 +466,84 @@ fn crop_prepared_display_conditions_preserve_tool_and_original_preview_policy() 
         [80, 120],
     ));
     assert!(app.prepared_single_page_crop(0, [80, 120], false).is_none());
+}
+
+#[test]
+fn crop_transient_adjustment_panel_keeps_outside_dimmed_in_fullscreen_paint() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for zoom in [1.0, 1.7] {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        install(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = ready_app(&ctx, SpreadMode::Single);
+        #[cfg(windows)]
+        {
+            app.native_video_in_window_active = true;
+        }
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.still_seek_strip_visible = false;
+        app.settings.touch_still_chrome_learned = true;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.fs_zoom = zoom;
+        app.export_crop_page_settings.insert(0, crop());
+        for open in [
+            crate::ui_helpers::MetadataPanelOpenState::Closed,
+            crate::ui_helpers::MetadataPanelOpenState::ByPointer,
+            crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle,
+        ] {
+            app.adjustment_mode = open;
+            app.frame_counter += 1;
+            let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 720.0),
+                    )),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.render_fullscreen_viewport(ui),
+            ));
+            assert_eq!(
+                app.adjustment_mode, open,
+                "the transient panel must stay open"
+            );
+            let transform = app.fullscreen_page_layout.single_page().unwrap().transform;
+            let expected = crate::page_turn_animation::project_flat_crop(
+                transform.paint_rect,
+                transform.viewport_rect,
+                &transform.paint_quad().positions,
+                page_crop_paint(&transform, crop()),
+            );
+            let dim_vertices = |meshes: Vec<egui::Mesh>| {
+                meshes
+                    .into_iter()
+                    .flat_map(|mesh| mesh.vertices)
+                    .filter(|v| v.color == egui::Color32::from_black_alpha(145))
+                    .map(|v| v.pos)
+                    .collect::<Vec<_>>()
+            };
+            let actual = dim_vertices(
+                output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|shape| match shape.shape {
+                        egui::Shape::Mesh(mesh) => Some((*mesh).clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            );
+            let expected = dim_vertices(expected.into_iter().map(|draw| draw.mesh).collect());
+            assert!(!expected.is_empty());
+            assert_eq!(actual.len(), expected.len(), "open={open:?} zoom={zoom}");
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert!((*actual - *expected).length() < 0.001);
+            }
+            assert_eq!(app.export_crop_page_settings[&0], crop());
+        }
+    }
 }
 
 #[test]
@@ -684,6 +771,9 @@ fn crop_captured_singleton_retains_capture_time_crop_after_item_index_reuse() {
         panic!()
     };
     let mut expected_page = unit.pages[0].clone();
+    // Capture while the transient panel is open: it must retain the same crop
+    // that ordinary paint showed, including after this index is reused.
+    app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
     let captured = app
         .capture_fs_display_unit(0)
         .expect("resident singleton capture");

@@ -6,6 +6,45 @@ struct ColorScanWorkItem {
     pin_source: Option<crate::folder_thumb_pins::FolderPin>,
 }
 
+/// The main grid owns replay, independently of the swapped viewer payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColorFilterScopeRefresh {
+    Fresh(VisibleSelectionPolicy),
+    AwaitingListCache(VisibleSelectionPolicy),
+}
+
+#[cfg(test)]
+thread_local! {
+    static COLOR_CANDIDATE_SCAN_COUNT: std::cell::Cell<Option<usize>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
+/// A thread-local, scoped counter keeps concurrent tests and production state separate.
+#[cfg(test)]
+pub(super) struct ColorCandidateScanCounter;
+
+#[cfg(test)]
+impl ColorCandidateScanCounter {
+    pub(super) fn start() -> Self {
+        COLOR_CANDIDATE_SCAN_COUNT.with(|count| {
+            assert!(count.replace(Some(0)).is_none());
+        });
+        Self
+    }
+
+    pub(super) fn count(&self) -> usize {
+        COLOR_CANDIDATE_SCAN_COUNT.with(|count| count.get().unwrap())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ColorCandidateScanCounter {
+    fn drop(&mut self) {
+        COLOR_CANDIDATE_SCAN_COUNT.with(|count| count.set(None));
+    }
+}
+
 const COLOR_SCAN_CONFIRM_MISSING_THRESHOLD: usize = 2_000;
 const MAX_COLOR_SCAN_MESSAGES_PER_FRAME: usize = 256;
 
@@ -175,8 +214,9 @@ impl App {
     /// Keep its applied filter and confirmation until reconciliation checks it.
     pub(crate) fn mark_color_filter_scope_dirty_for_metadata_publication(&mut self) {
         if self.color_filter.enabled {
-            self.color_filter_scope_refresh_pending =
-                Some(VisibleSelectionPolicy::MetadataPublication);
+            self.color_filter_scope_refresh_pending = Some(ColorFilterScopeRefresh::Fresh(
+                VisibleSelectionPolicy::MetadataPublication,
+            ));
         }
     }
 
@@ -190,7 +230,8 @@ impl App {
         self.color_filter.applied_scope_signature = None;
         self.color_filter.confirmation = None;
         self.color_filter.confirmed_large_scan_scope = None;
-        self.color_filter_scope_refresh_pending = Some(selection_policy);
+        self.color_filter_scope_refresh_pending =
+            Some(ColorFilterScopeRefresh::Fresh(selection_policy));
     }
 
     pub(crate) fn confirm_large_color_scan(&mut self, ctx: &egui::Context) {
@@ -287,10 +328,21 @@ impl App {
     }
 
     pub(crate) fn poll_color_scan(&mut self, ctx: &egui::Context) {
-        if let Some(selection_policy) = self.color_filter_scope_refresh_pending.take() {
-            if self.color_filter.enabled {
-                self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
-            }
+        if !self.color_filter.enabled {
+            self.color_filter_scope_refresh_pending = None;
+        } else if matches!(
+            self.color_filter_scope_refresh_pending,
+            Some(ColorFilterScopeRefresh::AwaitingListCache(_))
+        ) && self.current_color_cache_map.is_none()
+            && self.sidecar_restore_active()
+        {
+            // Missing palettes were already established. Hydration owns the wakeup;
+            // do not enumerate candidates or construct requests again while waiting.
+            return;
+        } else if let Some(refresh) = self.color_filter_scope_refresh_pending.take() {
+            let (ColorFilterScopeRefresh::Fresh(selection_policy)
+            | ColorFilterScopeRefresh::AwaitingListCache(selection_policy)) = refresh;
+            self.ensure_color_scan_for_current_scope_with_selection(ctx, selection_policy);
         }
 
         let Some(mut pending) = self.color_filter.pending.take() else {
@@ -541,6 +593,18 @@ impl App {
 
         let Some(cache_map) = self.current_color_cache_map.as_ref().cloned() else {
             self.color_filter.applied_scope_signature = None;
+            if self.sidecar_restore_active() {
+                // List adoption clears the old cache before its hydration continuation
+                // installs the new one. Keep this scope's replay until a later poll
+                // can start its missing work; rebuilding here every frame would also
+                // repeatedly publish an unfiltered list. Fresh palettes already took
+                // the synchronous reuse path above, so they never wait for hydration.
+                self.color_filter_scope_refresh_pending =
+                    Some(ColorFilterScopeRefresh::AwaitingListCache(selection_policy));
+                return;
+            }
+            // A cacheless settled/unsupported listing has no continuation to wait for.
+            self.color_filter_scope_refresh_pending = None;
             self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         };
@@ -692,6 +756,12 @@ impl App {
     }
 
     fn color_scan_candidate_indices(&mut self) -> Vec<usize> {
+        #[cfg(test)]
+        COLOR_CANDIDATE_SCAN_COUNT.with(|count| {
+            if let Some(scans) = count.get() {
+                count.set(Some(scans + 1));
+            }
+        });
         let search_filter = self.search_filter.clone();
         let rating_filter = self.effective_rating_filter();
         let rating_filter_active = !self.items_are_drive_list
@@ -858,7 +928,7 @@ impl App {
         Some((key, mtime, file_size))
     }
 
-    fn color_work_identity_for_idx_with_crop_scope(
+    pub(super) fn color_work_identity_for_idx_with_crop_scope(
         &self,
         idx: usize,
         crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
@@ -875,7 +945,7 @@ impl App {
             mtime,
             file_size,
             false,
-            self.pdf_current_password.as_deref(),
+            Some(self.pdf_credential_scope()),
             Some(self.settings.folder_thumb_sort),
             self.settings.folder_thumb_depth,
             if color_filter_representative_supported(item) {
@@ -971,7 +1041,7 @@ fn run_color_scan_worker(
                 crate::path_key::normalize_keep_drive(&container),
                 source,
             )]);
-            let password = item.req.pdf_password.clone();
+            let credential = item.req.pdf_credential.clone();
             item.req = apply_folder_thumb_pin(
                 item.req,
                 &container,
@@ -982,8 +1052,12 @@ fn run_color_scan_worker(
                 &std::collections::HashMap::new(),
                 pin_db.as_deref(),
                 None,
-                password.as_deref(),
+                None,
             );
+            // PdfFile pins read a page of the same PDF. Keep the captured credential.
+            if item.req.pdf_page.is_some() {
+                item.req.pdf_credential = credential;
+            }
             item.req
                 .set_auto_cover_crop(auto.filter(|_| auto_crop_leaf_allowed(&item.req)));
         }

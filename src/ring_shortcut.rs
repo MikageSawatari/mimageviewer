@@ -3162,6 +3162,16 @@ pub struct RingShortcutSettings {
 }
 
 impl RingShortcutSettings {
+    /// Standard settings for a new installation or an explicit customization reset.
+    /// Keep `Default` (also used by serde for missing legacy fields) unacknowledged
+    /// so existing users still get the one-time mouse navigation choice.
+    pub fn clean_install_defaults() -> Self {
+        Self {
+            mouse_nav_prompt_done: true,
+            ..Self::default()
+        }
+    }
+
     pub fn right_drag_mode(&self, context: RightDragContext) -> RightDragMode {
         let configured = match context {
             RightDragContext::Grid => &self.right_drag_grid,
@@ -4114,6 +4124,27 @@ mod tests {
             assert!(action.is_valid_for_context(RingShortcutContext::Grid));
             assert!(available.contains(&action));
         }
+    }
+
+    #[test]
+    fn clean_install_defaults_acknowledge_mouse_navigation_without_changing_legacy_serde() {
+        let clean = RingShortcutSettings::clean_install_defaults();
+        assert!(clean.mouse_nav_prompt_done);
+        let mut legacy = RingShortcutSettings::default();
+        assert!(!legacy.mouse_nav_prompt_done);
+        let missing: RingShortcutSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing, legacy);
+        legacy.mouse_nav_prompt_done = true;
+        assert_eq!(clean, legacy);
+        for &context in RingShortcutContext::all() {
+            let buttons = clean.mouse_button_profile(context);
+            assert_eq!(buttons.back, RingActionId::GridHistoryBack);
+            assert_eq!(buttons.forward, RingActionId::GridHistoryForward);
+            assert_eq!(buttons.middle, RingActionId::None);
+        }
+        let mut normalized = clean.clone();
+        normalized.sanitize();
+        assert_eq!(normalized, clean);
     }
 
     #[test]

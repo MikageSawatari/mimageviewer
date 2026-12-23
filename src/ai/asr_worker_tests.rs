@@ -351,6 +351,37 @@ fn asr_gpu_selection_keeps_integrated_and_excludes_software_and_preserves_ties()
 }
 
 #[test]
+fn asr_gpu_selection_accepts_native_mapping_with_same_luid_dozen() {
+    let nvidia_luid = "00000000:0000000A";
+    let integrated_luid = "00000000:0000000B";
+    let nvidia = json!({"index":1,"name":"NVIDIA GeForce RTX 4090","luid":nvidia_luid,
+        "dedicated_bytes":24_u64 << 30,"software":false});
+    let integrated = json!({"index":0,"name":"Intel integrated GPU","luid":integrated_luid,
+        "dedicated_bytes":0,"software":false});
+    let inventory = json!({
+        "dxgi":[integrated.clone(),nvidia.clone()],
+        "vulkan":[
+            {"physical_index":0,"name":"NVIDIA GeForce RTX 4090","driver_id":4,
+                "driver_name":"NVIDIA","luid":nvidia_luid,"luid_valid":true,
+                "pci_id":"0000:02:00.0","dxgi":nvidia,
+                "ggml_name_candidates":["Vulkan0"],"mapping":"pci-id"},
+            {"physical_index":1,"name":"Microsoft Direct3D12 (NVIDIA GeForce RTX 4090)",
+                "driver_id":23,"driver_name":"Dozen","luid":nvidia_luid,"luid_valid":true,
+                "dxgi":nvidia,"ggml_name_candidates":[],"mapping":"ambiguous/unavailable"},
+            {"physical_index":2,"name":"Intel integrated GPU","driver_id":5,
+                "driver_name":"Intel","luid":integrated_luid,"luid_valid":true,
+                "dxgi":integrated,"ggml_name_candidates":["Vulkan1"],"mapping":"unique-description"}
+        ],
+        "vulkan_available":true
+    });
+    let result = select_gpu(&inventory).unwrap();
+    let device = result.device.as_ref().unwrap();
+    assert_eq!(device.luid, nvidia_luid);
+    assert_eq!(device.name, "NVIDIA GeForce RTX 4090");
+    assert!(result.is_eligible());
+}
+
+#[test]
 fn asr_framing_preserves_pcm_bytes_and_rejects_invalid_utf8() {
     let frame = encode_frame(
         &json!({"type":"pcm","request_id":1}),

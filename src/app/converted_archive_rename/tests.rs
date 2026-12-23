@@ -30,7 +30,7 @@ fn adopt_rename(app: &mut App, old: &Path, new: &Path, tree: bool) {
     assert!(!enumeration.incomplete);
     let (tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-        rx,
+        rx: rx.into(),
         collection_scope: if tree {
             crate::collection_store::CollectionSourceMigrationScope::Tree
         } else {
@@ -455,7 +455,7 @@ fn section1886_handler_delete_waits_for_rename_and_suppresses_cache_stage() {
     );
     let (_tx, rx) = mpsc::channel();
     app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
-        rx,
+        rx: rx.into(),
         collection_scope: crate::collection_store::CollectionSourceMigrationScope::Tree,
     });
     app.start_delete_files(

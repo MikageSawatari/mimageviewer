@@ -169,6 +169,12 @@ pub fn show_window(
         ctx.set_global_style(editor_style);
     }
     if state.confirmation != EditorConfirmation::None {
+        // Keep the backdrop and confirmation above the editor even when a
+        // press outside the confirmation touches the disabled parent Area.
+        ctx.set_sublayer(
+            egui::LayerId::new(egui::Order::Foreground, id),
+            egui::LayerId::new(egui::Order::Foreground, id.with("confirmation")),
+        );
         // A click opening a confirmation must not also accept it with a key
         // from the same input pass. Keys are already qualified by App's IME helpers.
         let confirmation_keys = if confirmation_at_start == state.confirmation {
@@ -1717,6 +1723,139 @@ mod row_tests {
                 "the second operation retains its own positioned release"
             );
             assert!(!egui::DragAndDrop::has_any_payload(&harness.ctx));
+        }
+    }
+
+    #[test]
+    fn section1202_confirmation_reopens_and_stays_above_pressed_editor() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for confirmation in [EditorConfirmation::Remove, EditorConfirmation::Reload] {
+            let id = egui::Id::unique("section1202_editor");
+            let parent = egui::LayerId::new(egui::Order::Foreground, id);
+            let child = egui::LayerId::new(egui::Order::Foreground, id.with("confirmation"));
+            let mut view = fixture(2);
+            view.error = Some("external change".into());
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1093.0, 614.0))
+                .build_ui_state(
+                    move |ui, state: &mut (EditorUiState, Vec<EditorUiAction>)| {
+                        state.1 =
+                            show_window(ui.ctx(), id, &view, &mut state.0, DialogKeys::default());
+                    },
+                    (EditorUiState::default(), Vec::new()),
+                );
+            h.run_steps(6);
+            let opening_label = if confirmation == EditorConfirmation::Remove {
+                "構成を解除"
+            } else {
+                "ページを読み直す"
+            };
+            let accept = if confirmation == EditorConfirmation::Remove {
+                "解除する"
+            } else {
+                "読み直す"
+            };
+            // First opening establishes the retained order, then cancel normally.
+            h.get_by_label(opening_label).click();
+            h.run_steps(6);
+            h.get_all_by_label("キャンセル")
+                .find(|node| !node.accesskit_node().is_disabled())
+                .unwrap()
+                .click();
+            h.run_steps(6);
+            assert_eq!(h.state().0.confirmation, EditorConfirmation::None);
+            // Raise the parent through a real press after closing the child.
+            let outside = egui::pos2(30.0, 40.0);
+            assert_eq!(h.ctx.layer_id_at(outside), Some(parent));
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            h.run_steps(1);
+            let pos = h.get_by_label(opening_label).rect().center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            h.run_steps(1);
+            assert_eq!(h.state().0.confirmation, confirmation);
+            let assert_above = |ctx: &egui::Context| {
+                let layers: Vec<_> = ctx.memory(|m| m.layer_ids().collect());
+                assert!(
+                    layers.iter().position(|l| *l == child).unwrap()
+                        > layers.iter().position(|l| *l == parent).unwrap()
+                );
+            };
+            assert_above(&h.ctx);
+            // The very next pass combines movement and an outside press,
+            // without an explicit raise replacing the real interaction route.
+            let parent_rect = egui::AreaState::load(&h.ctx, parent.id).unwrap().rect();
+            let child_rect = egui::AreaState::load(&h.ctx, child.id).unwrap().rect();
+            assert!(parent_rect.contains(outside));
+            assert!(!child_rect.contains(outside));
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            h.run_steps(1);
+            assert_above(&h.ctx);
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+            assert_above(&h.ctx);
+            // Also retain the stronger explicit-raise regression separately.
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+            assert_above(&h.ctx);
+            let pos = h.get_by_label(accept).rect().center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            h.run_steps(1);
+            assert_eq!(h.state().0.confirmation, EditorConfirmation::None);
+            assert!(
+                h.state()
+                    .1
+                    .contains(&if confirmation == EditorConfirmation::Remove {
+                        EditorUiAction::Remove
+                    } else {
+                        EditorUiAction::Reload
+                    })
+            );
         }
     }
 

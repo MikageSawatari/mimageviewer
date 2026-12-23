@@ -276,71 +276,85 @@ fn draw_manager(
                 match state {
                     ManagerState::Closed => {}
                     ManagerState::List => {
-                        let body_height = (ui.available_height()
-                            - ui.spacing().interact_size.y * 2.0
-                            - ui.spacing().item_spacing.y * 4.0
-                            - 6.0)
-                            .max(60.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("ref_board_list")
-                            .max_height(body_height)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                if snapshot.workspaces.is_empty() {
-                                    ui.label("ボードはまだありません");
-                                }
-                                for workspace in &snapshot.workspaces {
-                                    ui.push_id(workspace.id.0, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.add_sized(
-                                                [180.0, ui.spacing().interact_size.y],
-                                                egui::Label::new(&workspace.name).truncate(),
-                                            );
-                                            let mut topmost = workspace.topmost;
-                                            if ui
-                                                .add_enabled(
-                                                    writable,
-                                                    egui::Checkbox::new(&mut topmost, "常に手前"),
-                                                )
-                                                .changed()
-                                            {
-                                                command = Some(ServiceCommand::SetTopmost {
-                                                    workspace: workspace.id,
-                                                    topmost,
-                                                });
-                                            }
-                                            if ui
-                                                .add_enabled(
-                                                    writable,
-                                                    egui::Button::new("名前の変更…"),
-                                                )
-                                                .clicked()
-                                            {
-                                                next = Some(ManagerState::Name {
-                                                    workspace: Some(workspace.id),
-                                                    text: workspace.name.clone(),
-                                                    focus: true,
-                                                });
-                                            }
-                                            if ui
-                                                .add_enabled(writable, egui::Button::new("削除…"))
-                                                .clicked()
-                                            {
-                                                next = Some(ManagerState::Delete(workspace.id));
-                                            }
+                        let draw_footer = |ui: &mut egui::Ui| {
+                            let create = ui
+                                .add_enabled(writable, egui::Button::new("ボードを作成…"))
+                                .clicked();
+                            ui.separator();
+                            let close = ui.button("閉じる").clicked();
+                            (create, close)
+                        };
+                        let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+                        let body_height = footer.body_height_at_least(ui, 60.0);
+                        super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("ref_board_list")
+                                .max_height(body_height)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    if snapshot.workspaces.is_empty() {
+                                        ui.label("ボードはまだありません");
+                                    }
+                                    for workspace in &snapshot.workspaces {
+                                        ui.push_id(workspace.id.0, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.add_sized(
+                                                    [180.0, ui.spacing().interact_size.y],
+                                                    egui::Label::new(&workspace.name).truncate(),
+                                                );
+                                                let mut topmost = workspace.topmost;
+                                                if ui
+                                                    .add_enabled(
+                                                        writable,
+                                                        egui::Checkbox::new(
+                                                            &mut topmost,
+                                                            "常に手前",
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    command = Some(ServiceCommand::SetTopmost {
+                                                        workspace: workspace.id,
+                                                        topmost,
+                                                    });
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        writable,
+                                                        egui::Button::new("名前の変更…"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    next = Some(ManagerState::Name {
+                                                        workspace: Some(workspace.id),
+                                                        text: workspace.name.clone(),
+                                                        focus: true,
+                                                    });
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        writable,
+                                                        egui::Button::new("削除…"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    next = Some(ManagerState::Delete(workspace.id));
+                                                }
+                                            });
                                         });
-                                    });
-                                }
-                            });
-                        if ui
-                            .add_enabled(writable, egui::Button::new("ボードを作成…"))
-                            .clicked()
-                        {
+                                    }
+                                })
+                        });
+                        let (create, close) = footer.show(ui, draw_footer);
+                        if create {
                             next = Some(ManagerState::Name {
                                 workspace: None,
                                 text: String::new(),
                                 focus: true,
                             });
+                        }
+                        if close || escape {
+                            next = Some(ManagerState::Closed);
                         }
                     }
                     ManagerState::Name {
@@ -406,9 +420,14 @@ fn draw_manager(
                     }
                 }
             }
-            ui.separator();
-            if ui.button("閉じる").clicked() || (escape && matches!(state, ManagerState::List)) {
-                next = Some(ManagerState::Closed);
+            if !matches!(state, ManagerState::List)
+                || snapshot.availability == Availability::Unloaded
+            {
+                ui.separator();
+                if ui.button("閉じる").clicked() || (escape && matches!(state, ManagerState::List))
+                {
+                    next = Some(ManagerState::Closed);
+                }
             }
         });
     if !open {
@@ -423,3 +442,20 @@ fn draw_manager(
 #[cfg(test)]
 #[path = "ref_board_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let snapshot = RefBoardSnapshot {
+        availability: Availability::Available,
+        workspaces: (0..100)
+            .map(|index| crate::ref_board::model::Workspace {
+                id: WorkspaceId(index),
+                name: format!("Board {index}"),
+                sort_order: index,
+                topmost: false,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let _ = draw_manager(ctx, &mut ManagerState::List, &snapshot, false, false);
+}

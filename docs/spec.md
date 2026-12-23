@@ -1257,20 +1257,22 @@ App の通常移動入口は `move_grid_cursor`。入力先ごとの起点代入
   ただし動画サムネイルはフォルダロード時の専用 worker で取得するため、サムネモードへ戻った時に
   再表示できるよう保持する。列数・縦横比の設定はサムネモードへ戻った時のために保持する
 - サムネ / 詳細の両モード共通で、ツールバー下のスマートフィルタバーから
-  ファイル名・種類・拡張子・場所・★・タグ・日付・サイズ・長さ・ページ数・状態・AI モデル・生成ツールを絞り込める。
+  ファイル名・種類・拡張子・場所・★・内容の区分・タグ・日付・サイズ・長さ・ページ数・状態・AI モデル・生成ツールを絞り込める。
   サイズは従来の 4 つのクイック選択に加え、最小 / 最大を数値 + KB / MB / GB で指定でき、
   片側だけの指定も許す。場所は元ファイル/元コンテナの親フォルダで、製本フォルダは
   `本棚 > 本名` と表示する。場所条件は現在の表示スコープだけに効く一時条件で、フォルダ / ZIP / PDF / 仮想ビューを移動すると解除され、設定にも保存しない。スマートフィルタバーは
   ツールバーの空き領域を右クリック (または `設定` メニュー → `ツールバー`) で表示/非表示を切り替え可能。
   `絞り込み:` ラベル右クリックで、バーに出す項目 (種類 / 拡張子 / 場所 / AI モデル / 生成ツール /
-  ★ / タグ / 日付 / サイズ / 状態 / 画像色 / ファイル名) を切り替えられる。ファイル名欄の幅は
+  ★ / 内容の区分 / タグ / 日付 / サイズ / 状態 / 画像色 / ファイル名) を切り替えられる。ファイル名欄の幅は
   小 90px / 中 140px（既定）/ 大 200px から選べる。ファイル名欄を非表示にすると、解除手段のない
   条件を残さないため、その時点のファイル名条件も解除する。
   ファイル名欄は拡張子込みの表示名を、Ctrl+F と同じ空白 AND / `-` 除外 / 引用符の規則で
   大文字小文字を区別せず部分一致する。ほかの facet 条件とは AND で合成する。この入力は
   開いている一覧に対するセッション中だけの条件で、設定には保存しない。
-  ファイル名以外のアクティブ条件はチップ表示し、チップの `×` で個別解除できる。ファイル名条件は
-  入力欄右端の `×` で解除する。`全解除` はファイル名を含むすべての条件を解除する
+  ファイル名以外のアクティブ条件はチップ表示し、個別の解除は対応するメニューで行う。ファイル名条件は
+  入力欄右端の `×` で解除する。`全解除` はファイル名を含むすべての条件を解除する。
+  内容の区分は、その一覧で効いているときだけチップを表示して `全解除` の対象にし、
+  本の中など区分が効かない一覧では保存した選択を残す
 - 状態フィルタの `補` / `レ` / `消` / `隠` / `文` / `回` は、画像ページ自身に加えて、
   そのページを含む ZIP / PDF / 変換アーカイブ / フォルダも表示する。フォルダは既定では
   直下の画像と直下の書庫だけを対象にし、`子フォルダも対象` を ON にすると DB 上の子孫ページも
@@ -2057,6 +2059,10 @@ F12 は F11 のフルスクリーン / ウィンドウ内選択を変更せず�
   VST GUI のため native 表示面を共有する場合だけ、動画と同じ上下の表示設定を使う。
 
 #### 操作
+
+画面の左クリックとタップは、中央タイムラインではシーク、鍵盤・スペクトラム・余白では再生・一時停止
+(`video_click_toggles_playback` が OFF なら何もしない)。上下のバー・表示中の左右パネル・開いている
+ポップアップの上では部品だけが反応し、クリックで前後のファイルへは移動しない。
 
 音楽ビューは `[FsVideo]` の `KeyAction` と HUD を流用する。主なキー既定:
 `Space`/`Enter` 再生・一時停止、`W` 先頭、`Shift+←`/`Shift+→` 1 秒シーク、`Ctrl+←`/`Ctrl+→`
@@ -3173,7 +3179,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 | `video_start_muted` | bool | false | 起動時にセッション初期ミュートを true にする安全スイッチ。起動後の動画切替では `video_muted` / HUD の現在状態を優先する |
 | `video_muted` | bool | false | HUD のミュートボタン / M キーで最後に選んだミュート状態。動画切替と次回起動へ引き継ぐ |
 | `video_hw_decode` | bool | true | Windows D3D11VA ハードウェアデコードを試みる。D3D11VA 非対応 codec は CPU デコード、D3D11VA 対応 codec の HW 経路失敗は再生エラー |
-| `video_click_toggles_playback` | bool | true | 動画の画面の左クリック (egui の動画・動画→音声モードではタップも) で再生 / 一時停止する。OFF でも操作バー・キー・リング・ゲームパッドの明示操作は有効。環境設定 → 動画 (`video/click-play-pause`) |
+| `video_click_toggles_playback` | bool | true | 動画の画面と、音楽ビュー (音声ファイル・動画→音声モード) の鍵盤・スペクトラム・余白の左クリック (egui の画面ではタップも) で再生 / 一時停止する。波形のクリックは設定によらずシーク。OFF でも操作バー・キー・リング・ゲームパッドの明示操作は有効。環境設定 → 動画 (`video/click-play-pause`) |
 | `video_deinterlace` | VideoDeinterlaceMode | Auto | 動画再生時のデインターレース（Off / Auto / On）。Auto は frame interlaced flag と stream field_order を参照し、Auto/On は FFmpeg bwdif を表示前に適用 |
 | `video_scale_filter` | VideoScaleFilter | Standard | 動画の拡大方法。OsDefault / Standard / Sharp / Nearest / Anime |
 | `video_downscale_smoothing_percent` | u32 | 0 | 動画専用の「縮小時のなめらかさ」。0〜100・10刻みに正規化し、Lanczos3 の blur 1.00〜1.30 へ対応させる。静止画側の同名設定とは共有しない |
@@ -3993,13 +3999,17 @@ Ctrl+F / Ctrl+G の全文検索にも投影しない。旧Tantivy STORED tagsの
 |---------|------|--------------|--------|-----------|
 | realesrgan-x4plus | アップスケール「写真・CG (ノイズ除去強)」 | Real-ESRGAN | ~33MB | BSD-3-Clause |
 | realesrgan-x4plus-anime | アップスケール「イラスト・アニメ」 | Real-ESRGAN (6B 軽量版) | ~18MB | BSD-3-Clause |
-| realcugan-x4-conservative | アップスケール「漫画 (トーン保持)」 | Real-CUGAN | ~5.4MB | MIT |
+| realcugan-x4-conservative | アップスケール「漫画 (トーン保持)」 | Real-CUGAN 改変版 (負の Pad を Slice へ置換、重みは同じ) | ~5.4MB | MIT |
 | 4x_NMKD-Siax_200k | アップスケール「写真 (質感保持)」 | ESRGAN 派生 | ~69MB | WTFPL (public domain) |
 | realesr-general-x4v3 | アップスケール「高速汎用」 | SRVGGNetCompact | ~4.7MB | BSD-3-Clause |
-| mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT |
+| mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT (改変版) |
 | 1xDeJPG_realplksr_otf | JPEG ノイズ除去（高品質） | RealPLKSR | ~28MB | CC-BY-4.0 |
 
-すべてのモデルは exe に `include_bytes!` で埋め込まれ、初回起動時に `%APPDATA%/mimageviewer/models/` に展開される（サイズ一致ならスキップ）。
+同梱の高速汎用 (realesr-general-x4v3)・Real-CUGAN・MI-GAN は、通常版では exe に `include_bytes!` で埋め込み、データフォルダの `models/` に展開する（サイズ一致ならスキップ）。ポータブル版では埋め込み・展開を行わず、exe の隣の `models/` に同梱したファイルを直接読む。この同梱モデルの参照先は `--data-dir` で変わらない。
+
+高画質用モデルは §1.1051 から追加取得方式で、データフォルダの `addons/hq-models/` に保存する。検証済みの手元のモデルも利用できる（[設計](model-bundle-slim-1051-plan.md)）。データフォルダは `--data-dir` を優先し、既定は通常版が `%APPDATA%/mimageviewer/`、ポータブル版が exe の隣の `data/`。
+
+同梱の Real-ESRGAN realesr-general-x4v3・Real-CUGAN・MI-GAN のライセンス全文・著作権表記は `AI-MODELS-LICENSE.txt` を installer / portable に同梱し、アプリの「バージョン情報」にも埋め込む (§1.1214)。
 
 ### 10.2 JPEG ノイズ除去
 
@@ -4017,7 +4027,7 @@ JPEG 圧縮で発生するブロックノイズ・モスキートノイズを AI
 ONNX Runtime + DirectML EP でタイル分割 4x アップスケールを実行。
 環境設定「全体設定」の `ai_feature_mode` で利用範囲を選ぶ:
 
-- `disabled`: 低スペック環境向け。AI アップスケール / AI ノイズ除去を実行しない。
+- `disabled`: 低スペック向け。AI の拡大・ノイズ除去・着色と白黒漫画モデルを使わない。
   表示が重い環境ではこの設定を推奨する
 - `light`: 軽め。自動判別は漫画を `Real-CUGAN 4x conservative`、
   それ以外を `Real-ESR General V3` に振り分ける。手動選択もこの 2 モデルに制限し、

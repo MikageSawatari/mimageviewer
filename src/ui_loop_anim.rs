@@ -1513,7 +1513,7 @@ fn unit_mask_edit_range(
     (start <= end).then_some(start..=end)
 }
 
-fn mask_pair_knob(
+fn bounded_knob(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut f32,
@@ -1909,20 +1909,20 @@ fn mask_controls_with_actions(
             changed |= knob(ui, "中心 Y", &mut p.center[1], limits::UNIT);
             use local_adjust_core::{PairEndpoint, radial_mask_edit_range};
             let range = radial_mask_edit_range(p.outer_radius, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "内側の横半径", &mut p.inner_radius, range);
+            changed |= bounded_knob(ui, "内側の横半径", &mut p.inner_radius, range);
             let range = radial_mask_edit_range(p.outer_radius_y, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "内側の縦半径", &mut p.inner_radius_y, range);
+            changed |= bounded_knob(ui, "内側の縦半径", &mut p.inner_radius_y, range);
             let range = radial_mask_edit_range(p.inner_radius, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "外側の横半径", &mut p.outer_radius, range);
+            changed |= bounded_knob(ui, "外側の横半径", &mut p.outer_radius, range);
             let range = radial_mask_edit_range(p.inner_radius_y, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "外側の縦半径", &mut p.outer_radius_y, range);
+            changed |= bounded_knob(ui, "外側の縦半径", &mut p.outer_radius_y, range);
         }
         LocalMask::LumaRange(p) => {
             use local_adjust_core::{PairEndpoint, luma_range_edit_range};
             let range = luma_range_edit_range(p.max, PairEndpoint::Lower);
-            changed |= mask_pair_knob(ui, "明るさの下限", &mut p.min, range);
+            changed |= bounded_knob(ui, "明るさの下限", &mut p.min, range);
             let range = luma_range_edit_range(p.min, PairEndpoint::Upper);
-            changed |= mask_pair_knob(ui, "明るさの上限", &mut p.max, range);
+            changed |= bounded_knob(ui, "明るさの上限", &mut p.max, range);
             changed |= knob(ui, "明るさの幅のぼかし", &mut p.feather, limits::UNIT);
         }
         LocalMask::ColorRange(p) => {
@@ -1958,6 +1958,20 @@ fn mask_controls_with_actions(
     changed
 }
 
+#[derive(Clone, Copy)]
+struct CameraZoomTextEdit {
+    base_center: [f32; 2],
+    last_written: CameraPose,
+}
+
+fn camera_pose_bits(pose: CameraPose) -> [u32; 3] {
+    [
+        pose.zoom.to_bits(),
+        pose.center[0].to_bits(),
+        pose.center[1].to_bits(),
+    ]
+}
+
 fn camera_frame_controls(
     ui: &mut egui::Ui,
     pose: &mut CameraPose,
@@ -1965,7 +1979,8 @@ fn camera_frame_controls(
     aspect: AspectRatio,
 ) -> bool {
     let mut next = *pose;
-    let _ = numeric_slider(
+    let edit_id = ui.make_persistent_id("camera_zoom_text_edit");
+    let response = numeric_slider(
         ui,
         PanelSlider::new(
             &mut next.zoom,
@@ -1982,11 +1997,53 @@ fn camera_frame_controls(
                 .filter(|value| value.is_finite())
         }),
     );
+    // The combined Slider response also contains the rail's sense/focus.
+    // Only the number's own focus denotes text entry, not either drag route.
+    let number = ui.ctx().read_response(response.id).filter(|number| {
+        number.sense.senses_click() && (number.has_focus() || number.lost_focus())
+    });
+    let mut text_edit = number.as_ref().map(|number| {
+        ui.data(|data| data.get_temp::<CameraZoomTextEdit>(edit_id))
+            .filter(|edit| {
+                !number.gained_focus()
+                    && camera_pose_bits(edit.last_written) == camera_pose_bits(*pose)
+            })
+            .unwrap_or(CameraZoomTextEdit {
+                base_center: pose.center,
+                last_written: *pose,
+            })
+    });
     let mut changed = next.zoom.to_bits() != pose.zoom.to_bits();
-    changed |= knob(ui, "位置 X", &mut next.center[0], limits::UNIT);
-    changed |= knob(ui, "位置 Y", &mut next.center[1], limits::UNIT);
+    // The number keeps text focus while the rail is dragged (egui drops it on
+    // release), so focus alone cannot tell typing from either drag route. A
+    // pointer on the focused number itself only moves its text cursor.
+    if changed
+        && (response.interact_pointer_pos().is_none()
+            || number.as_ref().is_some_and(|number| {
+                number.has_focus() && number.interact_pointer_pos().is_some()
+            }))
+        && let Some(edit) = &mut text_edit
+    {
+        next.center = edit.base_center;
+        next = next.constrained(size, aspect);
+        // Remember only this text edit's write. A later X/Y write in this
+        // same draw must differ next pass and establish its own center base.
+        edit.last_written = next;
+    }
+    let [x_range, y_range] = next.center_ranges(size, aspect);
+    changed |= bounded_knob(ui, "位置 X", &mut next.center[0], Some(x_range));
+    changed |= bounded_knob(ui, "位置 Y", &mut next.center[1], Some(y_range));
     if changed {
         *pose = next.constrained(size, aspect);
+    }
+    if let Some(edit) = &mut text_edit
+        && number
+            .as_ref()
+            .is_some_and(|number| number.has_focus() && !number.lost_focus())
+    {
+        ui.data_mut(|data| data.insert_temp(edit_id, *edit));
+    } else {
+        ui.data_mut(|data| data.remove::<CameraZoomTextEdit>(edit_id));
     }
     changed
 }

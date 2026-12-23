@@ -80,7 +80,7 @@ impl OperationCustomizeBundle {
             exported_at: utc_now_iso8601(),
             label: Some("??".to_string()),
             keymap: KeymapSettings::default(),
-            ring_shortcuts: RingShortcutSettings::default(),
+            ring_shortcuts: RingShortcutSettings::clean_install_defaults(),
             menu_layout: MenuLayoutSettings::default(),
             context_menu_layout: ContextMenuLayoutSettings::default(),
             gamepad_enabled: default_gamepad_enabled(),
@@ -132,7 +132,7 @@ impl OperationCustomizeBundle {
         self
     }
 
-    /// Compare all settings, excluding export metadata and normalization-only changes.
+    /// Compare settings, excluding export metadata, seen hints and normalization-only changes.
     pub(crate) fn settings_eq(&self, other: &Self) -> bool {
         let mut left = self.clone();
         let mut right = other.clone();
@@ -143,6 +143,8 @@ impl OperationCustomizeBundle {
         left.label.clone_from(&right.label);
         left.ring_shortcuts.sanitize();
         right.ring_shortcuts.sanitize();
+        left.ring_shortcuts = ring_settings_for_comparison(&left.ring_shortcuts);
+        right.ring_shortcuts = ring_settings_for_comparison(&right.ring_shortcuts);
         left == right
     }
 }
@@ -562,7 +564,10 @@ pub fn diff(a: &OperationCustomizeBundle, b: &OperationCustomizeBundle) -> Opera
         .collect();
     OperationDiff {
         key_changes,
-        ring_change_count: structured_change_count(&a.ring_shortcuts, &b.ring_shortcuts),
+        ring_change_count: structured_change_count(
+            &ring_settings_for_comparison(&a.ring_shortcuts),
+            &ring_settings_for_comparison(&b.ring_shortcuts),
+        ),
         menu_change_count: structured_change_count(&a.menu_layout, &b.menu_layout)
             + structured_change_count(&a.context_menu_layout, &b.context_menu_layout),
         fullscreen_primary_click_change: (a.fullscreen_primary_click != b.fullscreen_primary_click)
@@ -570,6 +575,15 @@ pub fn diff(a: &OperationCustomizeBundle, b: &OperationCustomizeBundle) -> Opera
         gamepad_enabled_change: (a.gamepad_enabled != b.gamepad_enabled)
             .then_some((a.gamepad_enabled, b.gamepad_enabled)),
     }
+}
+
+fn ring_settings_for_comparison(settings: &RingShortcutSettings) -> RingShortcutSettings {
+    let mut settings = settings.clone();
+    // Viewing a hint does not change an assignment. Keep the stored value for
+    // export/import/reset, and ignore it only in customization comparisons.
+    // mouse_nav_prompt_done still affects navigation setup and must be compared.
+    settings.x_picker_hint_shown = false;
+    settings
 }
 
 fn structured_change_count<T: Serialize>(a: &T, b: &T) -> usize {
@@ -872,6 +886,51 @@ mod tests {
     }
 
     #[test]
+    fn legacy_bundle_mouse_navigation_defaults_and_explicit_assignments_are_preserved() {
+        let mut wire = serde_json::to_value(OperationCustomizeBundle::defaults()).unwrap();
+        wire.as_object_mut().unwrap().remove("ring_shortcuts");
+        let missing = parse_json(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert_eq!(
+            missing.bundle.ring_shortcuts,
+            RingShortcutSettings::default()
+        );
+        assert!(!missing.bundle.ring_shortcuts.mouse_nav_prompt_done);
+        let standard = OperationCustomizeBundle::defaults();
+        assert!(standard.ring_shortcuts.mouse_nav_prompt_done);
+        let missing_changes = diff(&standard, &missing.bundle);
+        assert_eq!(missing_changes.ring_change_count, 1);
+        assert!(missing_changes.key_changes.is_empty());
+        assert_eq!(missing_changes.menu_change_count, 0);
+        assert_eq!(missing_changes.gamepad_enabled_change, None);
+        assert_eq!(missing_changes.fullscreen_primary_click_change, None);
+        // The legacy acknowledgement is the only ring difference. Metadata
+        // and normalization must not hide it from either comparison API.
+        assert!(!standard.settings_eq(&missing.bundle));
+        let mut acknowledged = missing.bundle.clone();
+        acknowledged.ring_shortcuts.mouse_nav_prompt_done = true;
+        assert!(diff(&standard, &acknowledged).is_empty());
+        assert!(standard.settings_eq(&acknowledged));
+
+        let mut customized = OperationCustomizeBundle::defaults();
+        customized.ring_shortcuts.mouse_nav_prompt_done = false;
+        customized.ring_shortcuts.mouse_buttons_grid.back = RingActionId::GridParentFolder;
+        customized.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ImageHome;
+        customized.ring_shortcuts.mouse_buttons_video.middle = RingActionId::VideoMute;
+        let parsed = parse_json(&serde_json::to_string(&customized).unwrap()).unwrap();
+        assert_eq!(parsed.bundle.ring_shortcuts, customized.ring_shortcuts);
+        let mut settings = Settings::default();
+        parsed.bundle.apply_to(&mut settings);
+        assert_eq!(settings.ring_shortcuts, customized.ring_shortcuts);
+        let changes = diff(&OperationCustomizeBundle::defaults(), &parsed.bundle);
+        assert!(changes.ring_change_count > 0);
+        assert!(
+            !parsed
+                .bundle
+                .settings_eq(&OperationCustomizeBundle::defaults())
+        );
+    }
+
+    #[test]
     fn bundle_settings_eq_ignores_metadata_and_ring_normalization() {
         let original = OperationCustomizeBundle::defaults();
         let mut other = original.clone();
@@ -913,6 +972,53 @@ mod tests {
         changed = original.clone();
         changed.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         assert!(!original.settings_eq(&changed));
+    }
+
+    #[test]
+    fn operation_comparisons_ignore_seen_hint_but_track_assignments_and_navigation_setup() {
+        for hint_shown in [false, true] {
+            let mut original = OperationCustomizeBundle::defaults();
+            original.ring_shortcuts.x_picker_hint_shown = hint_shown;
+            let mut changed = original.clone();
+            changed.ring_shortcuts.x_picker_hint_shown = !hint_shown;
+            assert_ne!(original, changed);
+            assert_eq!(diff(&original, &changed).ring_change_count, 0);
+            assert!(diff(&original, &changed).is_empty());
+            assert!(original.settings_eq(&changed));
+            assert!(changed.settings_eq(&original));
+
+            changed.ring_shortcuts.mouse_buttons_grid.back = RingActionId::GridParentFolder;
+            assert_eq!(diff(&original, &changed).ring_change_count, 1);
+            assert!(!original.settings_eq(&changed));
+
+            changed = original.clone();
+            changed.ring_shortcuts.x_picker_hint_shown = !hint_shown;
+            changed.ring_shortcuts.mouse_nav_prompt_done =
+                !original.ring_shortcuts.mouse_nav_prompt_done;
+            assert_eq!(diff(&original, &changed).ring_change_count, 1);
+            assert!(!original.settings_eq(&changed));
+        }
+    }
+
+    #[test]
+    fn seen_hint_is_preserved_by_export_import_and_reset() {
+        for hint_shown in [false, true] {
+            let mut settings = Settings::default();
+            settings.ring_shortcuts.x_picker_hint_shown = hint_shown;
+            let exported = OperationCustomizeBundle::from_settings(&settings);
+            assert_eq!(exported.ring_shortcuts.x_picker_hint_shown, hint_shown);
+            let json = to_json(&exported).unwrap();
+            let wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(wire["ring_shortcuts"]["x_picker_hint_shown"], hint_shown);
+            let imported = parse_json(&json).unwrap().bundle;
+            assert_eq!(imported.ring_shortcuts.x_picker_hint_shown, hint_shown);
+            settings.ring_shortcuts.x_picker_hint_shown = !hint_shown;
+            imported.apply_to(&mut settings);
+            assert_eq!(settings.ring_shortcuts.x_picker_hint_shown, hint_shown);
+
+            OperationCustomizeBundle::defaults().apply_to(&mut settings);
+            assert!(!settings.ring_shortcuts.x_picker_hint_shown);
+        }
     }
     use crate::keymap::{KeyBindingOverride, MenuCommandId};
     use crate::ring_shortcut::{RingActionId, ViewerShortRightClickAction};
@@ -1232,11 +1338,14 @@ mod tests {
 
     #[test]
     fn older_bundle_primary_click_reset_is_a_diff() {
-        let mut current = OperationCustomizeBundle::defaults();
-        current.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         let imported =
             parse_json(r#"{"format":"mimageviewer.operation-customize","format_version":1}"#)
                 .unwrap();
+        // Compare with the same legacy ring baseline to isolate the click
+        // reset. Missing ring acknowledgement versus the new-install standard
+        // is a separate difference covered by the legacy bundle test.
+        let mut current = imported.bundle.clone();
+        current.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         let changes = diff(&current, &imported.bundle);
         assert!(!changes.is_empty());
         assert_eq!(
@@ -1268,6 +1377,10 @@ mod tests {
         let before = serde_json::to_value(before).unwrap();
 
         // Discover the groups from the wire schema so an added setting needs a fixture.
+        // Every group still needs a customization change visible in diff. The
+        // non-assignment x_picker_hint_shown exception is covered separately by
+        // operation_comparisons_ignore_seen_hint_but_track_assignments_and_navigation_setup
+        // and seen_hint_is_preserved_by_export_import_and_reset.
         for field in serialized.as_object().unwrap().keys() {
             if metadata.contains(&field.as_str()) {
                 continue;
@@ -1352,6 +1465,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.fullscreen_primary_click = FullscreenPrimaryClickMode::DoubleClickClose;
         settings.keymap.overrides = vec![binding("GridPin", &["Q"])];
+        settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::GridParentFolder;
+        settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::ImageHome;
+        settings.ring_shortcuts.mouse_buttons_video.middle = RingActionId::VideoMute;
+        settings.ring_shortcuts.mouse_nav_prompt_done = false;
         settings.ring_shortcuts.mouse_ring_help_visible =
             !RingShortcutSettings::default().mouse_ring_help_visible;
         settings.menu_layout.hidden_commands = vec![
@@ -1370,7 +1487,24 @@ mod tests {
             settings.fullscreen_primary_click,
             FullscreenPrimaryClickMode::PageTurn
         );
-        assert_eq!(settings.ring_shortcuts, RingShortcutSettings::default());
+        assert_eq!(
+            settings.ring_shortcuts,
+            RingShortcutSettings::clean_install_defaults()
+        );
+        assert!(settings.ring_shortcuts.mouse_nav_prompt_done);
+        for &context in crate::ring_shortcut::RingShortcutContext::all() {
+            let buttons = settings.ring_shortcuts.mouse_button_profile(context);
+            assert_eq!(buttons.back, RingActionId::GridHistoryBack);
+            assert_eq!(buttons.forward, RingActionId::GridHistoryForward);
+            assert_eq!(buttons.middle, RingActionId::None);
+        }
+        assert!(
+            diff(
+                &OperationCustomizeBundle::defaults(),
+                &OperationCustomizeBundle::from_settings(&settings)
+            )
+            .is_empty()
+        );
         assert_eq!(settings.menu_layout, MenuLayoutSettings::default());
         assert_eq!(
             settings.context_menu_layout,

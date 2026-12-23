@@ -101,6 +101,12 @@ pub(crate) enum AiColorizeStage {
         wait: AiColorizeWait,
     },
     Skipped(AiColorizeAvailability),
+    /// A cached inference input, still subject to this plan's applicability.
+    Reuse {
+        result: Arc<AiColorizeResult>,
+        mix: u8,
+        compose: AiCompose,
+    },
     /// Finishing reuses the normal final-effect worker and never resubmits.
     Finish {
         result: Arc<AiColorizeResult>,
@@ -360,6 +366,7 @@ pub(crate) fn execute_final_composite(
     timing.colorize_check_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     let stage_started = std::time::Instant::now();
     let mut lut_applied = false;
+    let reusing = matches!(&plan.ai_colorize, AiColorizeStage::Reuse { .. });
     let (colorized, ai_colorize) = if matches!(&plan.ai_colorize, AiColorizeStage::Finish { .. })
         || (timing.colorize_applicability.applies && plan.colorize.method.is_ai())
     {
@@ -386,6 +393,18 @@ pub(crate) fn execute_final_composite(
         ColorizeAiState::from(&ai_colorize),
         lut_applied,
     ));
+    if reusing && crate::perf::is_enabled() {
+        crate::perf::event(
+            "ai_colorize",
+            "reuse",
+            None,
+            0,
+            &[
+                ("applies", timing.colorize_applicability.applies.into()),
+                ("pixels", colorized.pixels().len().into()),
+            ],
+        );
+    }
     drop(sharpened);
     timing.colorize_apply_ms = stage_started.elapsed().as_secs_f64() * 1000.0;
     finish_composite_tail(
@@ -412,6 +431,11 @@ fn execute_ai_colorize_stage(
             return Some((base, AiColorizeOutcome::Skipped(availability)));
         }
         AiColorizeStage::Finish {
+            result,
+            mix,
+            compose,
+        }
+        | AiColorizeStage::Reuse {
             result,
             mix,
             compose,
@@ -1343,5 +1367,126 @@ mod tests {
         assert_eq!(timing.colorize_stats, Some(expected_stats));
         assert_eq!(pixels.resolution(), expected.resolution());
         assert_eq!(pixels.pixels(), expected.pixels());
+    }
+
+    #[test]
+    fn ai_colorize_reuse_matches_cached_run_across_applicability_changes() {
+        use crate::colorize::{ColorizeMethod, ColorizeMode};
+        let source = (1..=20)
+            .find_map(|amplitude: i32| {
+                let image = egui::ColorImage::new(
+                    [32, 32],
+                    (0..1024)
+                        .map(|n| {
+                            let y = 40 + n % 160;
+                            let delta = if n % 2 == 0 { amplitude } else { -amplitude };
+                            egui::Color32::from_rgb((y + delta) as u8, y as u8, (y - delta) as u8)
+                        })
+                        .collect(),
+                );
+                let residual = crate::colorize::near_monochrome_p95_residual(&image);
+                (residual > 5.0 && residual <= 12.0).then(|| Arc::new(image))
+            })
+            .expect("fixture must cross the 5/12 tolerance boundary");
+        let result = Arc::new(AiColorizeResult {
+            w: 1,
+            h: 1,
+            rgb: vec![220, 110, 50],
+        });
+        let (service, _) =
+            crate::ai::sana_colorize::service::test_ticket_for_test(TicketState::Waiting);
+        let input = Arc::new(SanaInput::from_edit_result(&source));
+        let tags = AiColorizeTags::default();
+        service.seed_memory_for_test(service.key_for(&input, tags), result.clone());
+        for (old_mode, old_tolerance, new_mode, new_tolerance, expected) in [
+            (
+                ColorizeMode::MonochromeOnly,
+                12,
+                ColorizeMode::MonochromeOnly,
+                5,
+                false,
+            ),
+            (
+                ColorizeMode::MonochromeOnly,
+                5,
+                ColorizeMode::MonochromeOnly,
+                12,
+                true,
+            ),
+            (
+                ColorizeMode::AllImages,
+                12,
+                ColorizeMode::MonochromeOnly,
+                5,
+                false,
+            ),
+        ] {
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.colorize.method = ColorizeMethod::Ai;
+            params.colorize.mode = old_mode;
+            params.colorize.mono_tolerance = old_tolerance;
+            assert_eq!(
+                crate::colorize::should_apply(&source, &params.colorize),
+                old_mode == ColorizeMode::AllImages || old_tolerance == 12
+            );
+            params.colorize.mode = new_mode;
+            params.colorize.mono_tolerance = new_tolerance;
+            for sharpen in [0, 50] {
+                let mut run = build_final_composite_plan_without_ai(&params, None);
+                run.smart_sharpen = sharpen;
+                run.ai_colorize = AiColorizeStage::Run {
+                    input: SanaInputSource::Ready(input.clone()),
+                    tags,
+                    mix: params.colorize.ai_mix,
+                    compose: AiCompose::Chroma,
+                    service: service.clone(),
+                    wait: AiColorizeWait::NonBlocking {
+                        priority: Priority::Background.into(),
+                        waker: None,
+                    },
+                };
+                let mut reuse = run.clone();
+                reuse.ai_colorize = AiColorizeStage::Reuse {
+                    result: result.clone(),
+                    mix: params.colorize.ai_mix,
+                    compose: AiCompose::Chroma,
+                };
+                let FinalCompositeResult::Ready {
+                    pixels: left,
+                    ai_colorize: left_state,
+                    timing: left_timing,
+                    ..
+                } = execute_final_composite(source.clone(), run, &AtomicBool::new(false))
+                else {
+                    panic!("cached Run");
+                };
+                let FinalCompositeResult::Ready {
+                    pixels: right,
+                    ai_colorize: right_state,
+                    timing: right_timing,
+                    ..
+                } = execute_final_composite(source.clone(), reuse, &AtomicBool::new(false))
+                else {
+                    panic!("Reuse");
+                };
+                assert_eq!(left, right);
+                assert_eq!(
+                    ColorizeAiState::from(&left_state),
+                    ColorizeAiState::from(&right_state)
+                );
+                assert_eq!(
+                    left_timing.colorize_applicability,
+                    right_timing.colorize_applicability
+                );
+                assert_eq!(left_timing.colorize_stats, right_timing.colorize_stats);
+                if sharpen == 0 {
+                    assert_eq!(right_timing.colorize_applicability.applies, expected);
+                }
+                assert_eq!(
+                    matches!(right_state, AiColorizeOutcome::Applied(_)),
+                    right_timing.colorize_applicability.applies
+                );
+            }
+        }
     }
 }

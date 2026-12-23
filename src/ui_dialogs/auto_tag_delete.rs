@@ -246,6 +246,9 @@ impl App {
         let Some(AutoTagActivity::Removing { phase }) = self.auto_tag.as_deref() else {
             return;
         };
+        if escape {
+            Self::consume_dialog_key(ctx, egui::Key::Escape);
+        }
         match draw_auto_tag_removal_dialog(ctx, phase, escape) {
             ConfirmationAction::Remove => self.confirm_auto_tag_removal(),
             ConfirmationAction::Cancel => self.auto_tag = None,

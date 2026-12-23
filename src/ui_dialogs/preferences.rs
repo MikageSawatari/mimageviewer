@@ -445,10 +445,19 @@ fn draw_discard_changes_confirm(
     id: &'static str,
     title: &str,
     message: &str,
+    escape: bool,
 ) -> Option<bool> {
+    let id = egui::Id::unique(id);
+    let was_open = super::modal_backdrop::confirmation_was_open(ctx, id, true);
+    let escape = super::modal_backdrop::confirmation_escape(
+        ctx,
+        egui::LayerId::new(egui::Order::Foreground, id),
+        was_open,
+        escape,
+    );
     let mut discard = false;
     let mut keep_editing = false;
-    let response = egui::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
+    let response = egui::Modal::new(id).show(ctx, |ui| {
         ui.set_min_width(420.0);
         ui.heading(title);
         ui.add_space(8.0);
@@ -469,8 +478,10 @@ fn draw_discard_changes_confirm(
     });
 
     if discard {
+        super::modal_backdrop::confirmation_was_open(ctx, id, false);
         Some(true)
-    } else if keep_editing || response.should_close() {
+    } else if keep_editing || response.backdrop_response.clicked() || escape {
+        super::modal_backdrop::confirmation_was_open(ctx, id, false);
         Some(false)
     } else {
         None
@@ -3501,6 +3512,9 @@ impl App {
         if self.preferences_transfer_busy() || self.preferences_transfer_dialog_open() {
             return;
         }
+        if let Some(state) = self.pref_state.as_mut() {
+            state.trt_install_requested = None;
+        }
         if self.preferences_dialog_has_unsaved_changes() {
             self.show_preferences = true;
             self.show_preferences_discard_confirm = true;
@@ -3535,6 +3549,11 @@ impl App {
 
     fn draw_preferences_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_preferences_discard_confirm {
+            super::modal_backdrop::confirmation_was_open(
+                ctx,
+                egui::Id::unique("preferences_discard_changes_confirm"),
+                false,
+            );
             return;
         }
         match draw_discard_changes_confirm(
@@ -3542,6 +3561,7 @@ impl App {
             "preferences_discard_changes_confirm",
             "環境設定の変更を破棄しますか？",
             "OK で適用していない変更があります。",
+            self.dialog_escape_pressed(ctx),
         ) {
             Some(true) => self.discard_preferences_dialog(),
             Some(false) => self.show_preferences_discard_confirm = false,
@@ -3551,6 +3571,11 @@ impl App {
 
     fn draw_operation_customize_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_operation_customize_discard_confirm {
+            super::modal_backdrop::confirmation_was_open(
+                ctx,
+                egui::Id::unique("operation_customize_discard_changes_confirm"),
+                false,
+            );
             return;
         }
         match draw_discard_changes_confirm(
@@ -3558,6 +3583,7 @@ impl App {
             "operation_customize_discard_changes_confirm",
             "操作カスタマイズの変更を破棄しますか？",
             "OK で適用していない割り当て変更があります。",
+            self.dialog_escape_pressed(ctx),
         ) {
             Some(true) => self.discard_operation_customize_dialog(),
             Some(false) => self.show_operation_customize_discard_confirm = false,
@@ -4136,8 +4162,58 @@ impl App {
         self.show_preferences_discard_confirm = false;
     }
 
+    fn preferences_child_blocks_parent(&self, ctx: &egui::Context) -> bool {
+        self.user_upscale_blocks_preferences_keys(ctx)
+            || self.preferences_transfer_dialog_open()
+            || self.agent_registration_dialog_open()
+            || self.vlm_setup.modal_open()
+            || self.tagger_modal_before_draw
+            || self.tagger_setup.modal_open()
+            || self.hq_setup.modal_open()
+            || self
+                .trt_install_state
+                .as_ref()
+                .is_some_and(|state| state.modal_open())
+            || ((!self.viewer_session_blocks_main_window() && !self.viewer_mutation_modal_active())
+                && self
+                    .editing_addon_install_state
+                    .as_ref()
+                    .is_some_and(|state| state.modal_open()))
+            || (self.main_setup_dialogs_visible()
+                && ((self.depth_addon_dialog_on_main() && self.depth_setup.modal_open())
+                    || (self.mangajanai_addon_dialog_on_main()
+                        && self.mangajanai_setup.modal_open())
+                    || (self.sana_colorize_dialog_on_main()
+                        && self.sana_colorize_setup.modal_open())))
+            || self.preferences_asr_confirmation_open()
+            || self.show_preferences_discard_confirm
+            || self.pref_state.as_ref().is_some_and(|state| {
+                state.folder_background_confirmation.is_some()
+                    || state.operation_script_confirmation.is_some()
+                    || state.trt_cache_delete_confirm_open
+                    || state.editing_addon_delete_confirm_open
+                    || state.audio_normalize_clear_confirm_open
+                    || state.favorite_view_state_clear_confirm_open
+            })
+    }
+
+    fn preferences_asr_confirmation_open(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.asr_setup.modal_open()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn show_preferences_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_preferences {
+            // The discard confirmation is a child of this window and only drawn
+            // below. Model downloads close Preferences directly, so a leftover
+            // flag would keep holding all input with nothing on screen.
+            self.show_preferences_discard_confirm = false;
             return;
         }
 
@@ -4220,57 +4296,33 @@ impl App {
                 .collect();
         }
 
-        let registration_dialog_open = self.agent_registration_dialog_open();
-        let user_models_block_keys = self.user_upscale_blocks_preferences_keys(ctx);
-        let vlm_dialog_open = self.vlm_setup.modal_open();
-        let tagger_dialog_open = self.tagger_modal_before_draw || self.tagger_setup.modal_open();
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         let mut settings_window = None;
 
         let transfer_dialog_open = self.preferences_transfer_dialog_open();
-        let folder_background_confirm_open = self
-            .pref_state
-            .as_ref()
-            .is_some_and(|state| state.folder_background_confirmation.is_some());
         let collection_reorder_open = self.collection_reorder_open();
         let operation_script_confirm_open = self
             .pref_state
             .as_ref()
             .is_some_and(|state| state.operation_script_confirmation.is_some());
-        let child_blocks_parent = user_models_block_keys
-            || transfer_dialog_open
-            || registration_dialog_open
-            || vlm_dialog_open
-            || tagger_dialog_open
-            || folder_background_confirm_open
-            || operation_script_confirm_open;
-        if child_blocks_parent {
-            // Popups use independent UI layers. Close existing parent popups
-            // before the child modal establishes its input boundary.
+        let child_blocks_parent = self.preferences_child_blocks_parent(ctx);
+        let popup_key = egui::Id::unique("preferences_blocking_child");
+        let first_blocking_pass = ctx.data_mut(|data| {
+            let previous = data.get_temp::<bool>(popup_key).unwrap_or(false);
+            data.insert_temp(popup_key, child_blocks_parent);
+            child_blocks_parent && !previous
+        });
+        if first_blocking_pass {
             egui::Popup::close_all(ctx);
         }
-
+        let child_escape = self.dialog_escape_pressed(ctx);
         let dialog_pos = ctx.content_rect().min + egui::vec2(60.0, 40.0);
         let safe_rect = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::Vec2::ZERO);
-        let enter_pressed = !transfer_dialog_open
-            && !user_models_block_keys
-            && !operation_script_confirm_open
-            && !folder_background_confirm_open
-            && !registration_dialog_open
-            && !vlm_dialog_open
-            && !tagger_dialog_open
-            && self.dialog_enter_pressed(ctx);
-        let escape_pressed = !transfer_dialog_open
-            && !user_models_block_keys
-            && !operation_script_confirm_open
-            && !folder_background_confirm_open
-            && !registration_dialog_open
-            && !vlm_dialog_open
-            && !tagger_dialog_open
-            && self.dialog_escape_pressed(ctx);
+        let enter_pressed = !child_blocks_parent && self.dialog_enter_pressed(ctx);
+        let escape_pressed = !child_blocks_parent && child_escape;
 
         let dialog_started = crate::perf::is_enabled().then(std::time::Instant::now);
         let mut dialog_page = None;
@@ -4321,9 +4373,18 @@ impl App {
                 }
 
                 // ── メインエリア: 左ツリー + 右パネル ──
+                let draw_footer = |ui: &mut egui::Ui, state: &PreferencesState| {
+                    draw_preferences_footer(
+                        ui,
+                        state,
+                        collection_reorder_open,
+                        transfer_dialog_open,
+                    )
+                };
+                let footer =
+                    super::measured_footer::MeasuredFooter::new(ui, |ui| draw_footer(ui, state));
                 let available = ui.available_size();
-                let bottom_height = 36.0;
-                let main_height = (available.y - bottom_height - 12.0).max(200.0);
+                let main_height = footer.body_height_at_least(ui, 200.0);
                 let tree_width = 180.0;
 
                 // StripBuilder の代わりに手動で左右分割
@@ -4360,6 +4421,7 @@ impl App {
                         ui.set_min_width(tree_width - 12.0);
                         draw_tree(ui, state);
                     });
+                super::measured_footer::MeasuredFooter::record_body(ui, left_ui.min_rect());
                 advance_preferences_scroll_generation(
                     selected_before_tree,
                     state.selected,
@@ -4420,6 +4482,8 @@ impl App {
                 }
                 let output = scroll.show(&mut right_ui, |ui| {
                     ui.set_width(ui.available_width());
+                    #[cfg(test)]
+                    footer_state_tests::body_input(ui, state, false);
                     command_capture_waiting = state.command_capture_slot.is_some();
                     if state.showing_results {
                         let query = state.search_query.clone();
@@ -4446,6 +4510,7 @@ impl App {
                         ),
                     );
                 });
+                super::measured_footer::MeasuredFooter::record_body_end(&right_ui);
                 // ScrollArea clamps its output against the current content and viewport.
                 // Capture before any close path drops the draft; never associate a result
                 // list's offset with the page selected by a click inside that list.
@@ -4472,10 +4537,6 @@ impl App {
                 // 全体の高さを確保
                 ui.allocate_space(egui::vec2(available.x, main_height));
 
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
-
                 // Esc でキャンセル (IME 変換中はスキップ)
                 if escape_pressed && !command_capture_waiting {
                     if state.showing_results || !state.search_query.is_empty() {
@@ -4486,58 +4547,15 @@ impl App {
                     }
                 }
 
-                ui.horizontal(|ui| {
-                    let font_ready = state.ui_font_apply_ready();
-                    let lut_ready = state.creative_lut_import_rx.is_none();
-                    let clipboard_folder_ready = state.clipboard_capture_folder_apply_ready();
-                    let organize_validation = crate::settings::validate_file_organize_destinations(
-                        &state.settings.file_organize_destinations,
-                    );
-                    let ok = ui.add_enabled(
-                        font_ready
-                            && lut_ready
-                            && clipboard_folder_ready
-                            && organize_validation.is_ok()
-                            && !collection_reorder_open
-                            && state.settings.details_name_colors.valid_standard_custom()
-                            && name_colors::hex_input_ready(ctx),
-                        egui::Button::new("  OK  "),
-                    );
-                    #[cfg(all(windows, feature = "test-script"))]
-                    crate::test_script::register_clickable_widget("OK", &ok);
-                    if ok.clicked() {
-                        apply = true;
-                        // (note: 「TRT 全エンジンビルド」ボタンのフラグは下のブロックで処理する)
-                    }
-                    if ui
-                        .add_enabled(!transfer_dialog_open, egui::Button::new("キャンセル"))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    if transfer_dialog_open {
-                        ui.small("設定ファイルのダイアログを閉じると操作できます。");
-                    } else if !font_ready {
-                        ui.small("フォントの準備完了後に適用できます。");
-                    } else if !lut_ready {
-                        ui.small("LUTのコピー完了後に適用できます。");
-                    } else if !clipboard_folder_ready {
-                        ui.small("保存先フォルダの操作完了後に適用できます。");
-                    } else if let Err(error) = organize_validation {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    } else if !name_colors::hex_input_ready(ctx) {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "色: HEX は6桁で指定してください",
-                        );
-                    } else if !state.settings.details_name_colors.valid_standard_custom() {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            "名前色: 通常行は3:1以上の色を指定してください",
-                        );
-                    }
-                });
+                let intent = footer.show(ui, |ui| draw_footer(ui, state));
+                apply |= intent.0;
+                cancel |= intent.1;
             });
+
+        let child_blocks_parent = child_blocks_parent || self.preferences_child_blocks_parent(ctx);
+        if let Some(state) = self.pref_state.as_mut() {
+            pages::draw_confirmations(ctx, state, child_escape);
+        }
 
         // A child can be requested after its renderer ran on the previous
         // pass. Discard parent click/close results even before egui's retained
@@ -4616,25 +4634,18 @@ impl App {
             self.diagnostics_export.submit(ctx);
         }
 
-        // Opening confirmation owns the draft immediately, including the frame
-        // which created it; a title × / Enter / Escape may not close it meanwhile.
-        if self.agent_registration_dialog_open() {
+        self.submit_browser_integration_preferences(ctx);
+        // Existing and newly requested children own the entire pass, including
+        // a child that closes later below. Use the same boundary as the Window.
+        if child_blocks_parent || self.preferences_child_blocks_parent(ctx) {
             apply = false;
             cancel = false;
             open = true;
         }
-        self.submit_browser_integration_preferences(ctx);
-        // The child owns the opening AND closing frame. Parent key decisions
-        // were captured before the checkbox/button could create this modal.
         let script_confirmation = self
             .pref_state
             .as_ref()
             .and_then(|state| state.operation_script_confirmation);
-        if operation_script_confirm_open || script_confirmation.is_some() {
-            apply = false;
-            cancel = false;
-            open = true;
-        }
         if let Some(confirmation) = script_confirmation {
             let enter = self.dialog_enter_pressed(ctx);
             // The initiating frame's Escape belongs to the parent input that
@@ -4873,12 +4884,14 @@ impl App {
             self.operation_customize_state = Some(Box::new(state));
         }
 
+        let child_blocks_parent = self.show_operation_customize_discard_confirm;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         // Foreground IME or a transfer Modal owns these events before assignment capture.
-        let keyboard_capture_blocked =
-            self.ime_input_active(ctx) || self.preferences_transfer_dialog_open();
+        let keyboard_capture_blocked = child_blocks_parent
+            || self.ime_input_active(ctx)
+            || self.preferences_transfer_dialog_open();
         let content_rect = ctx.content_rect();
         let safe_rect = content_rect.shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::vec2(360.0, 300.0));
@@ -4890,23 +4903,30 @@ impl App {
         egui::Window::new("操作カスタマイズ")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("operation_customize_dialog_v2"))
+            .close_button_enabled(!child_blocks_parent)
+            .movable(!child_blocks_parent)
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
+            .resizable(!child_blocks_parent)
             .default_pos(dialog_rect.min)
             .default_size(dialog_size)
             .min_size(min_dialog_size)
             .max_size(safe_size)
             .constrain_to(safe_rect)
             .show(ctx, |ui| {
+                if child_blocks_parent {
+                    super::modal_backdrop::disable_without_fade(ui);
+                }
                 let state = self.operation_customize_state.as_mut().unwrap();
 
                 draw_operation_customize_tabs(ui, state);
                 ui.separator();
 
-                let bottom_height = 42.0;
+                let footer = super::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    draw_operation_customize_footer(ui, state)
+                });
                 let available = ui.available_size();
-                let main_height = (available.y - bottom_height - 12.0).max(140.0);
+                let main_height = footer.body_height_at_least(ui, 140.0);
                 let panel_size = egui::vec2(available.x, main_height);
                 ui.allocate_ui_with_layout(
                     panel_size,
@@ -4927,25 +4947,17 @@ impl App {
                             .max_height(main_height)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
+                                #[cfg(test)]
+                                footer_state_tests::body_input(ui, state, true);
                                 draw_operation_customize_page(ui, state, keyboard_capture_blocked);
                             });
+                        super::measured_footer::MeasuredFooter::record_body_end(ui);
                     },
                 );
 
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("  OK  ").clicked() {
-                        apply = true;
-                    }
-                    if ui.button("キャンセル").clicked() {
-                        cancel = true;
-                    }
-                    if state.command_capture_slot.is_some() {
-                        ui.small("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
-                    }
-                });
+                let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
+                apply |= intent.0;
+                cancel |= intent.1;
             });
 
         if let Some(started) = dialog_started {
@@ -4984,6 +4996,11 @@ impl App {
             draw_mouse_gesture_recorder_dialog(ctx, state);
         }
 
+        if child_blocks_parent {
+            apply = false;
+            cancel = false;
+            open = true;
+        }
         let mut close_requested_this_frame = false;
         if apply {
             if let Some(state) = self.operation_customize_state.take() {
@@ -5743,6 +5760,95 @@ fn trt_current_backend_needs_repaint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section1202_operation_edit_reopens_above_parent_and_receives_close() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1800.0, 1100.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(6);
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_tab = OperationCustomizeTab::Commands;
+        h.run_steps(6);
+        let parent = egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("operation_customize_dialog_v2"),
+        );
+        let mut child = None;
+        for _ in 0..2 {
+            let pos = h
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, "編集")
+                .next()
+                .unwrap()
+                .rect()
+                .center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            h.run_steps(1);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_assignment_editor
+                    .is_some()
+            );
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let actual = *layers
+                .iter()
+                .rfind(|l| l.order == egui::Order::Middle && **l != parent)
+                .unwrap();
+            if let Some(child) = child {
+                assert_eq!(actual, child);
+            }
+            child = Some(actual);
+            assert!(
+                layers.iter().position(|l| *l == actual).unwrap()
+                    > layers.iter().position(|l| *l == parent).unwrap()
+            );
+            h.run_steps(6);
+            // Close through the child's real title-bar response, without applying edits.
+            h.get_all_by_label("Close window")
+                .find(|node| {
+                    let id = unsafe {
+                        egui::Id::from_high_entropy_bits(
+                            (u128::from(node.accesskit_node().id()) >> 64) as u64,
+                        )
+                    };
+                    h.ctx
+                        .read_response(id)
+                        .is_some_and(|r| r.layer_id == actual)
+                })
+                .unwrap()
+                .click();
+            h.run_steps(6);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_assignment_editor
+                    .is_none()
+            );
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+        }
+    }
 
     #[test]
     fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
@@ -15245,3 +15351,123 @@ mod tests {
 #[cfg(test)]
 #[path = "preferences/spread_step_tests.rs"]
 mod spread_step_tests;
+
+#[cfg(test)]
+#[path = "preferences/addon_confirmation_test_support.rs"]
+pub(crate) mod addon_confirmation_test_support;
+
+#[cfg(test)]
+#[path = "preferences/child_confirmation_tests.rs"]
+mod child_confirmation_tests;
+
+fn draw_preferences_footer(
+    ui: &mut egui::Ui,
+    state: &PreferencesState,
+    collection_reorder_open: bool,
+    transfer_dialog_open: bool,
+) -> (bool, bool) {
+    let font_ready = state.ui_font_apply_ready();
+    let lut_ready = state.creative_lut_import_rx.is_none();
+    let clipboard_folder_ready = state.clipboard_capture_folder_apply_ready();
+    let organize_validation = crate::settings::validate_file_organize_destinations(
+        &state.settings.file_organize_destinations,
+    );
+    let valid_name_colors = state.settings.details_name_colors.valid_standard_custom();
+    let hex_ready = name_colors::hex_input_ready(ui.ctx());
+    let mut apply = false;
+    let mut cancel = false;
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let ok = ui.add_enabled(
+            font_ready
+                && lut_ready
+                && clipboard_folder_ready
+                && organize_validation.is_ok()
+                && !collection_reorder_open
+                && valid_name_colors
+                && hex_ready,
+            egui::Button::new("  OK  "),
+        );
+        #[cfg(test)]
+        if !ui.is_sizing_pass() {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("preferences_footer_ok_enabled"),
+                    ok.enabled(),
+                )
+            });
+        }
+        #[cfg(all(windows, feature = "test-script"))]
+        if !ui.is_sizing_pass() {
+            crate::test_script::register_clickable_widget("OK", &ok);
+        }
+        if ok.clicked() {
+            apply = true;
+            // (note: 「TRT 全エンジンビルド」ボタンのフラグは下のブロックで処理する)
+        }
+        if ui
+            .add_enabled(!transfer_dialog_open, egui::Button::new("キャンセル"))
+            .clicked()
+        {
+            cancel = true;
+        }
+        if transfer_dialog_open {
+            ui.small("設定ファイルのダイアログを閉じると操作できます。");
+        } else if !font_ready {
+            ui.small("フォントの準備完了後に適用できます。");
+        } else if !lut_ready {
+            ui.small("LUTのコピー完了後に適用できます。");
+        } else if !clipboard_folder_ready {
+            ui.small("保存先フォルダの操作完了後に適用できます。");
+        } else if let Err(error) = &organize_validation {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        } else if !hex_ready {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "色: HEX は6桁で指定してください",
+            );
+        } else if !valid_name_colors {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                "名前色: 通常行は3:1以上の色を指定してください",
+            );
+        }
+    });
+    (apply, cancel)
+}
+
+fn draw_operation_customize_footer(ui: &mut egui::Ui, state: &PreferencesState) -> (bool, bool) {
+    let capture_waiting = state.command_capture_slot.is_some();
+    #[cfg(test)]
+    if !ui.is_sizing_pass() {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("operation_footer_capture_waiting"),
+                capture_waiting,
+            )
+        });
+    }
+    let mut apply = false;
+    let mut cancel = false;
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("  OK  ").clicked() {
+            apply = true;
+        }
+        if ui.button("キャンセル").clicked() {
+            cancel = true;
+        }
+        if capture_waiting {
+            ui.small("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
+        }
+    });
+    (apply, cancel)
+}
+
+#[cfg(test)]
+#[path = "preferences/footer_state_tests.rs"]
+mod footer_state_tests;
