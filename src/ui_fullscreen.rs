@@ -117194,3 +117194,7 @@ mod shown_viewport_output_1165_tests;
 #[cfg(test)]
 #[path = "ui_fullscreen/left_panel_lock_tests.rs"]
 mod left_panel_lock_tests;
+
+#[cfg(test)]
+#[path = "ui_fullscreen/left_panel_lock_snapshot_tests.rs"]
+mod left_panel_lock_snapshot_tests;

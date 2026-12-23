@@ -474,7 +474,7 @@ fn bookmark_departure_preserves_hover_seek_display_and_unrelated_copies() {
 }
 
 #[test]
-fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
+fn detached_locked_bookmark_rows_accumulate_only_within_the_current_book() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     let ctx = egui::Context::default();
@@ -492,6 +492,7 @@ fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
             .collect();
         owner.visible_indices = (0..26).collect();
         owner.thumbnails = vec![retained_texture(&ctx, "row-retention"); 26];
+        owner.thumbnails[24] = ThumbnailState::Pending;
         owner.details_hover_thumb_idx = Some(1);
         owner.still_seek_thumbnail_pages.insert(2);
         owner.keep_set = HashSet::from([1, 2, 25]);
@@ -501,6 +502,7 @@ fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
         let lists = std::iter::once(vec![1, 2, 3])
             .chain((3..24).map(|idx| vec![idx, idx + 1]))
             .chain(std::iter::once(Vec::new()));
+        let mut accumulated = HashSet::new();
         for indices in lists {
             owner.current_book_bookmarks = indices
                 .iter()
@@ -518,13 +520,14 @@ fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
                     }
                 })
                 .collect();
-            let expected: HashSet<_> = indices.into_iter().collect();
+            accumulated.extend(indices);
+            let expected = accumulated.clone();
             // Repeat an unchanged draw as well as the deletion/addition transition.
             for _ in 0..2 {
                 draw_frame(&ctx, owner, Locked, vec![]);
                 assert!(owner.fs_info_panel.left_locked);
                 let mut retained = expected.clone();
-                retained.extend([1, 2]); // Deleted rows still owned by hover/seek.
+                retained.extend([1, 2]); // All visited bookmarks survive until this consumer departs.
                 assert_eq!(
                     owner.requested.bookmark_retention.as_ref().unwrap().pages,
                     retained
@@ -536,12 +539,31 @@ fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
                     owner.thumbnails[25],
                     ThumbnailState::Loaded { .. }
                 ));
-                for idx in 3..25 {
-                    if !expected.contains(&idx) && idx < *expected.iter().min().unwrap_or(&25) {
-                        assert!(matches!(owner.thumbnails[idx], ThumbnailState::Evicted));
-                    }
+                assert!(
+                    owner
+                        .requested
+                        .bookmark_retention
+                        .as_ref()
+                        .unwrap()
+                        .pages
+                        .len()
+                        <= owner.items.len()
+                );
+                if expected.contains(&24) {
+                    assert!(owner.requested.contains_key(&24));
                 }
             }
+        }
+        owner.items[0] = GridItem::ZipImage {
+            zip_path: "next-book.zip".into(),
+            entry_name: "next.png".into(),
+        };
+        render_boundary(owner, &ctx);
+        let retained = owner.requested.bookmark_retention.as_ref().unwrap();
+        assert_eq!(retained.container, PathBuf::from("next-book.zip"));
+        assert!(retained.pages.is_empty());
+        for idx in 3..25 {
+            assert!(!owner.keep_set.contains(&idx));
         }
     });
 }
@@ -562,7 +584,7 @@ fn confirm_bookmark_rows(app: &mut App, rows: Vec<crate::book_bookmarks::BookBoo
 }
 
 #[test]
-fn bookmark_title_and_delete_reload_keep_unchanged_thumbnails_while_loading() {
+fn bookmark_reload_and_detached_seek_changes_keep_unchanged_thumbnails() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     for delete in [false, true] {
@@ -575,14 +597,14 @@ fn bookmark_title_and_delete_reload_keep_unchanged_thumbnails_while_loading() {
         let child = app.build_window_context_for_test(114_811, |owner| {
             install(owner);
             install_bookmarks(owner);
-            owner.items = (0..3)
+            owner.items = (0..4)
                 .map(|idx| GridItem::ZipImage {
                     zip_path: "left-lock-book.zip".into(),
                     entry_name: format!("{idx}.png"),
                 })
                 .collect();
-            owner.visible_indices = vec![0, 1, 2];
-            owner.thumbnails = vec![retained_texture(&ctx, "reload-bookmark"); 3];
+            owner.visible_indices = vec![0, 1, 2, 3];
+            owner.thumbnails = vec![retained_texture(&ctx, "reload-bookmark"); 4];
             owner.current_book_bookmarks = (1..3)
                 .map(|idx| {
                     let draft = owner.current_book_bookmark_draft(idx).unwrap();
@@ -614,6 +636,8 @@ fn bookmark_title_and_delete_reload_keep_unchanged_thumbnails_while_loading() {
             for _ in 0..2 {
                 draw_frame(&ctx, owner, Locked, vec![]);
                 assert!(owner.current_book_bookmarks_request.is_some());
+                owner.ensure_still_seek_thumbnail_requests(&ctx, &[3]);
+                owner.ensure_still_seek_thumbnail_requests(&ctx, &[]);
                 assert_eq!(
                     owner.requested.bookmark_retention.as_ref().unwrap().pages,
                     HashSet::from([1, 2])
@@ -630,22 +654,18 @@ fn bookmark_title_and_delete_reload_keep_unchanged_thumbnails_while_loading() {
             draw_frame(&ctx, owner, Locked, vec![]);
             assert!(matches!(owner.thumbnails[2], ThumbnailState::Loaded { .. }));
             assert!(!owner.requested.contains_key(&2));
-            if delete {
-                assert!(matches!(owner.thumbnails[1], ThumbnailState::Evicted));
-                assert_eq!(
-                    owner.requested.bookmark_retention.as_ref().unwrap().pages,
-                    HashSet::from([2])
-                );
-            } else {
-                assert!(matches!(owner.thumbnails[1], ThumbnailState::Loaded { .. }));
-                assert!(!owner.requested.contains_key(&1));
-            }
+            assert!(matches!(owner.thumbnails[1], ThumbnailState::Loaded { .. }));
+            assert!(!owner.requested.contains_key(&1));
+            assert_eq!(
+                owner.requested.bookmark_retention.as_ref().unwrap().pages,
+                HashSet::from([1, 2])
+            );
         });
     }
 }
 
 #[test]
-fn deleted_displayed_bookmark_retires_after_navigation_without_seek_change() {
+fn deleted_bookmark_stays_after_navigation_until_tab_departure() {
     use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
     use crate::ui_helpers::LeftPanelPresentation::Locked;
     let ctx = egui::Context::default();
@@ -681,15 +701,15 @@ fn deleted_displayed_bookmark_retires_after_navigation_without_seek_change() {
         assert!(matches!(owner.thumbnails[0], ThumbnailState::Loaded { .. }));
         owner.fullscreen_idx = Some(1);
         draw_frame(&ctx, owner, Locked, vec![]);
-        assert!(
-            owner
-                .requested
-                .bookmark_retention
-                .as_ref()
-                .unwrap()
-                .pages
-                .is_empty()
+        assert_eq!(
+            owner.requested.bookmark_retention.as_ref().unwrap().pages,
+            HashSet::from([0])
         );
+        assert!(matches!(owner.thumbnails[0], ThumbnailState::Loaded { .. }));
+        owner.settings.fullscreen_left_panel_tab =
+            crate::settings::FullscreenLeftPanelTab::Adjustment;
+        render_boundary(owner, &ctx);
+        assert!(owner.requested.bookmark_retention.is_none());
         assert!(!owner.keep_set.contains(&0));
         assert!(matches!(owner.thumbnails[0], ThumbnailState::Evicted));
         assert_eq!(owner.still_seek_thumbnail_pages, HashSet::from([2]));
