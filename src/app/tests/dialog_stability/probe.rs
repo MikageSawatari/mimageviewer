@@ -320,6 +320,76 @@ pub(super) struct Summary {
 }
 
 impl Report {
+    pub fn opening(
+        &mut self,
+        case: &str,
+        screen: &str,
+        before: &Snapshot,
+        after: &Snapshot,
+        frame: u64,
+        operation: &str,
+    ) {
+        match (before.rect, after.rect) {
+            (Some(a), Some(b)) => self.compare(
+                case, screen, "opening", "window", a, b, false, frame, operation,
+            ),
+            _ => self.issue(case, screen, "opening", "missing window", frame, operation),
+        }
+    }
+
+    pub fn settled(
+        &self,
+        case: &str,
+        screen: &str,
+        operation: &str,
+        before: &Widget,
+        after: &Widget,
+        old_window: Option<egui::Rect>,
+        new_window: Option<egui::Rect>,
+    ) {
+        let a = before.rect;
+        let b = after.rect;
+        let delta = [
+            b.left() - a.left(),
+            b.top() - a.top(),
+            b.width() - a.width(),
+            b.height() - a.height(),
+        ];
+        let window_moved = old_window.zip(new_window).is_some_and(|(a, b)| {
+            [
+                a.left() - b.left(),
+                a.top() - b.top(),
+                a.width() - b.width(),
+                a.height() - b.height(),
+            ]
+            .iter()
+            .any(|d| d.abs() > EPSILON)
+        });
+        if delta.iter().any(|d| d.abs() > EPSILON) || window_moved {
+            let value = |w: &Widget| {
+                if w.value.is_empty() {
+                    w.state.clone()
+                } else {
+                    w.value.clone()
+                }
+            };
+            let clean = |s: String| s.replace('|', "\\|").replace('\n', "<br>");
+            eprintln!(
+                "settled: case | screen | component | operation | before | after | dx | dy | dw | window before | window after\n--- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---\n{} | {} | {} | {} | {} | {} | {:+.2} | {:+.2} | {:+.2} | {:?} | {:?}",
+                case,
+                screen,
+                clean(before.name()),
+                clean(operation.into()),
+                clean(value(before)),
+                clean(value(after)),
+                delta[0],
+                delta[1],
+                delta[2],
+                old_window,
+                new_window
+            );
+        }
+    }
     pub fn issue(
         &mut self,
         case: &str,

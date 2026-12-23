@@ -7,7 +7,9 @@ use crate::ui_dialogs::measured_footer::MeasuredFooter;
 const AREA: &str = "dialog_stability_selftest_footer";
 const SCREEN: &str = "1000x20000@1";
 const MESSAGE: &str = "The selected settings cannot be applied until all validation and preparation steps have finished. Please review the settings above.";
-const FOOTER_TEXT: [&str; 3] = ["Apply changes", "Cancel changes", MESSAGE];
+// AccessKit may split a wrapped Label into line nodes. Resolve only the two
+// single-line buttons; the Label Response remains the independent wrap oracle.
+const FOOTER_TEXT: [&str; 2] = ["Apply changes", "Cancel changes"];
 
 #[derive(Clone, Copy, Debug)]
 struct Geometry {
@@ -112,7 +114,10 @@ impl FooterFixture {
         let mut visible = None;
         for _ in 0..8 {
             let observation = self.tick();
-            if observation.snapshot.marker(MESSAGE) {
+            if FOOTER_TEXT
+                .iter()
+                .all(|text| observation.snapshot.marker(text))
+            {
                 visible = Some(observation);
                 break;
             }
@@ -122,7 +127,11 @@ impl FooterFixture {
         for _ in 0..4 {
             opening.push(baseline.geometry);
             baseline = self.tick();
-            assert!(baseline.snapshot.marker(MESSAGE));
+            assert!(
+                FOOTER_TEXT
+                    .iter()
+                    .all(|text| baseline.snapshot.marker(text))
+            );
         }
         assert!(
             baseline.geometry.footer[2].height() > baseline.geometry.footer[0].height(),
@@ -153,7 +162,7 @@ fn assert_delta(actual: [f32; 4], expected: [f32; 4], component: &str) {
 fn check_probe(case: &str, baseline: &Observation, frames: &[Observation]) -> Report {
     let mut report = Report::default();
     for current in frames {
-        assert!(current.snapshot.marker(MESSAGE));
+        assert!(FOOTER_TEXT.iter().all(|text| current.snapshot.marker(text)));
         assert_delta(
             delta(
                 baseline.snapshot.rect.unwrap(),
@@ -260,11 +269,10 @@ fn dialog_stability_selftest_measured_wrapped_footer_stays_stable() {
             [0.0; 4],
             "measured window",
         );
-        for (before, after) in baseline
-            .geometry
-            .footer
-            .into_iter()
-            .zip(current.geometry.footer)
+        for (before, after) in baseline.geometry.footer[..2]
+            .iter()
+            .copied()
+            .zip(current.geometry.footer[..2].iter().copied())
         {
             assert_delta(delta(before, after), [0.0; 4], "measured footer");
         }

@@ -23,6 +23,7 @@ mod probe;
 mod selftest;
 mod selftest_footer;
 mod selftest_identity;
+mod selftest_opening;
 mod selftest_order;
 mod selftest_probe;
 mod selftest_stage2;
@@ -199,6 +200,8 @@ struct Harness {
     pressed: usize,
     clicked_parts: HashSet<String>,
     opening: Vec<Option<egui::Vec2>>,
+    first_visible: Option<probe::Snapshot>,
+    opening_remaining: usize,
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
 }
@@ -270,6 +273,8 @@ impl Harness {
             pressed: 0,
             clicked_parts: HashSet::new(),
             opening: Vec::new(),
+            first_visible: None,
+            opening_remaining: 5,
             last_click_state: None,
             checked_positions: Vec::new(),
         }
@@ -284,6 +289,30 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        if self.opening_remaining > 0
+            && self.snapshot.rect.is_some()
+            && self
+                .snapshot
+                .widgets
+                .iter()
+                .any(|w| w.role != accesskit::Role::GenericContainer && !w.text.is_empty())
+        {
+            if self.first_visible.is_none() {
+                self.first_visible = Some(self.snapshot.clone());
+            }
+            report.opening(
+                case.name,
+                &self.screen.label(),
+                self.first_visible.as_ref().unwrap(),
+                &self.snapshot,
+                self.frame,
+                "open",
+            );
+            if self.opening.len() < 4 {
+                self.opening.push(self.snapshot.rect.map(|r| r.size()));
+            }
+            self.opening_remaining -= 1;
+        }
         self.popup_widgets.clear();
         self.popup_snapshots.clear();
         let layers = self
@@ -388,6 +417,7 @@ impl Harness {
             );
             return false;
         }
+        let old_window = self.snapshot.rect;
         self.operation = format!("click {}", widget.name());
         self.tick(case, vec![egui::Event::PointerMoved(pos)], report);
         self.clicked_position(case, report, tracked);
@@ -402,6 +432,17 @@ impl Harness {
                 self.last_click_state = self.snapshot.find(observer).map(|w| w.state.clone());
             }
             self.clicked_position(case, report, tracked);
+        }
+        if let Some(after) = self.snapshot.find(tracked) {
+            report.settled(
+                case.name,
+                &self.screen.label(),
+                &self.operation,
+                tracked,
+                after,
+                old_window,
+                self.snapshot.rect,
+            );
         }
         self.pressed += 1;
         self.clicked_parts.insert(part);
@@ -639,10 +680,110 @@ impl Harness {
             }
         }
     }
+    fn combo_samples(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        widget: &probe::Widget,
+        items: &[&str],
+    ) {
+        if items.len() > 8 {
+            self.issue(case, report, "3", "more than eight combo samples");
+        }
+        let mut samples = items.iter().take(8).copied().collect::<Vec<_>>();
+        if samples.len() > 1 && samples[0] == widget.value {
+            samples.swap(0, 1);
+        }
+        for item in samples {
+            let Some(body) = self.snapshot.find(&widget).cloned() else {
+                break;
+            };
+            if body.value == item {
+                self.issue(
+                    case,
+                    report,
+                    "3",
+                    &format!("combo sample already selected {item}"),
+                );
+                continue;
+            }
+            if !self.click(case, report, &body, &body) {
+                break;
+            }
+            // combo_box.rs:331 derives exactly this popup Area from its button.
+            let popup_id = body.id.with("popup");
+            let mut option = self
+                .popup_widgets
+                .iter()
+                .find(|w| w.layer.id == popup_id && w.text == item && w.enabled && w.clickable)
+                .cloned();
+            if option.is_none() {
+                let clipped = self
+                    .popup_snapshots
+                    .iter()
+                    .find(|(layer, _)| layer.id == popup_id)
+                    .and_then(|(_, snapshot)| {
+                        snapshot
+                            .invisible
+                            .iter()
+                            .find(|w| w.text == item && w.enabled && w.clickable)
+                    })
+                    .cloned();
+                if let Some(clipped) = clipped {
+                    self.scroll_popup_to(case, report, &clipped, &body);
+                    option = self
+                        .popup_widgets
+                        .iter()
+                        .find(|w| {
+                            w.layer.id == popup_id && w.text == item && w.enabled && w.clickable
+                        })
+                        .cloned();
+                }
+            }
+            if let Some(option) = option {
+                let clicked = self.click(case, report, &option, &body);
+                if self
+                    .last_click_state
+                    .as_ref()
+                    .is_none_or(|state| *state == body.state)
+                {
+                    self.issue(
+                        case,
+                        report,
+                        "3",
+                        &format!("combo value did not change {}", body.name()),
+                    );
+                }
+                if self.ctx.any_popup_open() {
+                    self.issue(case, report, "3", "combo popup did not close");
+                } else if clicked
+                    && self
+                        .last_click_state
+                        .as_ref()
+                        .is_some_and(|state| *state != body.state)
+                {
+                    self.activated.insert(widget.name());
+                }
+            } else {
+                self.issue(case, report, "3", &format!("missing combo item {item}"));
+                break;
+            }
+        }
+    }
+    fn enabled_choices(&self, case: &Case) -> HashSet<String> {
+        self.snapshot
+            .widgets
+            .iter()
+            .chain(&self.snapshot.invisible)
+            .filter(|w| w.enabled && case.choices.iter().any(|c| w.matches(c)))
+            .map(|w| w.name())
+            .collect()
+    }
     fn choices(&mut self, case: &Case, report: &mut probe::Report) {
         let mut visited = HashSet::new();
-        let mut witnessed = HashSet::new();
-        let mut previous = HashSet::new();
+        let mut witnessed = self.activated.clone();
+        let mut previous = self.enabled_choices(case);
+        let mut returns: Vec<(probe::Widget, Option<String>)> = Vec::new();
         let mut attempted_scrolls = HashSet::new();
         loop {
             let mut candidates = Vec::new();
@@ -686,40 +827,39 @@ impl Harness {
                     }
                 }
             }
-            let current = candidates.iter().map(|(w, _)| w.name()).collect();
-            prioritize_candidates(&mut candidates, &previous);
-            previous = current;
-            if candidates.first().is_none_or(|(w, _)| w.selected) {
-                let hidden = self
-                    .snapshot
-                    .invisible
-                    .iter()
-                    .find(|w| {
-                        w.enabled
-                            && !w.selected
-                            && !visited.contains(&action_key(w))
-                            && !witnessed.contains(&w.name())
-                            && !attempted_scrolls.contains(&(action_key(w), self.pressed))
-                            && case.choices.iter().any(|c| {
-                                w.matches(c)
-                                    && matches!(
-                                        &c.action,
-                                        ChoiceAction::Click
-                                            | ChoiceAction::ClickWitness(_)
-                                            | ChoiceAction::Combo(_)
-                                    )
-                            })
-                    })
-                    .cloned();
-                if let Some(hidden) = hidden {
-                    attempted_scrolls.insert((action_key(&hidden), self.pressed));
-                    self.scroll_to(case, report, &hidden);
-                    continue;
+            for widget in &self.snapshot.invisible {
+                if widget.enabled
+                    && !witnessed.contains(&widget.name())
+                    && !attempted_scrolls.contains(&(widget.name(), self.pressed))
+                {
+                    if let Some(choice) = case.choices.iter().find(|c| {
+                        widget.matches(c)
+                            && matches!(
+                                c.action,
+                                ChoiceAction::Click
+                                    | ChoiceAction::ClickWitness(_)
+                                    | ChoiceAction::Combo(_)
+                            )
+                    }) {
+                        candidates.push((widget.clone(), choice));
+                    }
                 }
             }
+            candidates.sort_by_key(|(w, _)| {
+                candidate_priority(
+                    w,
+                    !self.snapshot.widgets.iter().any(|v| v.id == w.id),
+                    &previous,
+                )
+            });
             let Some((widget, choice)) = candidates.into_iter().next() else {
                 break;
             };
+            if !self.snapshot.widgets.iter().any(|w| w.id == widget.id) {
+                attempted_scrolls.insert((widget.name(), self.pressed));
+                self.scroll_to(case, report, &widget);
+                continue;
+            }
             if widget.selected {
                 if self.activated.contains(&choice.name()) {
                     visited.insert(action_key(&widget));
@@ -734,10 +874,10 @@ impl Harness {
                 visited.insert(action_key(&widget));
                 continue;
             }
+            previous = self.enabled_choices(case);
             visited.insert(action_key(&widget));
             match &choice.action {
                 ChoiceAction::ClickWitness(text) => {
-                    witnessed.insert(widget.name());
                     let observer = self
                         .snapshot
                         .widgets
@@ -753,6 +893,7 @@ impl Harness {
                                 .is_some_and(|state| *state != observer.state)
                             {
                                 self.activated.insert(choice.name());
+                                witnessed.insert(choice.name());
                             } else {
                                 self.issue(
                                     case,
@@ -776,6 +917,9 @@ impl Harness {
                     }
                 }
                 ChoiceAction::Click => {
+                    if widget.role == accesskit::Role::DisclosureTriangle {
+                        returns.push((widget.clone(), None));
+                    }
                     if self.click(case, report, &widget, &widget) {
                         if self
                             .last_click_state
@@ -790,102 +934,80 @@ impl Harness {
                             );
                         } else {
                             self.activated.insert(choice.name());
+                            witnessed.insert(choice.name());
                         }
                     }
                 }
                 ChoiceAction::Combo(items) => {
-                    if items.len() > 8 {
-                        self.issue(case, report, "3", "more than eight combo samples");
+                    if items.contains(&widget.value.as_str()) {
+                        returns.push((widget.clone(), Some(widget.value.clone())));
                     }
-                    let mut samples = items.iter().take(8).copied().collect::<Vec<_>>();
-                    if samples.len() > 1 && samples[0] == widget.value {
-                        samples.swap(0, 1);
-                    }
-                    for item in samples {
-                        let Some(body) = self.snapshot.find(&widget).cloned() else {
-                            break;
-                        };
-                        if body.value == item {
-                            self.issue(
-                                case,
-                                report,
-                                "3",
-                                &format!("combo sample already selected {item}"),
-                            );
-                            continue;
-                        }
-                        if !self.click(case, report, &body, &body) {
-                            break;
-                        }
-                        // combo_box.rs:331 derives exactly this popup Area from its button.
-                        let popup_id = body.id.with("popup");
-                        let mut option = self
-                            .popup_widgets
-                            .iter()
-                            .find(|w| {
-                                w.layer.id == popup_id && w.text == item && w.enabled && w.clickable
-                            })
-                            .cloned();
-                        if option.is_none() {
-                            let clipped = self
-                                .popup_snapshots
-                                .iter()
-                                .find(|(layer, _)| layer.id == popup_id)
-                                .and_then(|(_, snapshot)| {
-                                    snapshot
-                                        .invisible
-                                        .iter()
-                                        .find(|w| w.text == item && w.enabled && w.clickable)
-                                })
-                                .cloned();
-                            if let Some(clipped) = clipped {
-                                self.scroll_popup_to(case, report, &clipped, &body);
-                                option = self
-                                    .popup_widgets
-                                    .iter()
-                                    .find(|w| {
-                                        w.layer.id == popup_id
-                                            && w.text == item
-                                            && w.enabled
-                                            && w.clickable
-                                    })
-                                    .cloned();
-                            }
-                        }
-                        if let Some(option) = option {
-                            let clicked = self.click(case, report, &option, &body);
-                            if self
-                                .last_click_state
-                                .as_ref()
-                                .is_none_or(|state| *state == body.state)
-                            {
-                                self.issue(
-                                    case,
-                                    report,
-                                    "3",
-                                    &format!("combo value did not change {}", body.name()),
-                                );
-                            }
-                            if self.ctx.any_popup_open() {
-                                self.issue(case, report, "3", "combo popup did not close");
-                            } else if clicked
-                                && self
-                                    .last_click_state
-                                    .as_ref()
-                                    .is_some_and(|state| *state != body.state)
-                            {
-                                self.activated.insert(choice.name());
-                            }
-                        } else {
-                            self.issue(case, report, "3", &format!("missing combo item {item}"));
-                            break;
-                        }
-                    }
-                    if let Some(now) = self.snapshot.find(&widget) {
-                        visited.insert(action_key(now));
+                    self.combo_samples(case, report, &widget, items);
+                    if self.activated.contains(&choice.name()) {
+                        witnessed.insert(choice.name());
                     }
                 }
                 ChoiceAction::Skip(_) | ChoiceAction::NotShown(_) => {}
+            }
+        }
+        // Restore children before controls that may hide their rows.
+        for (old, value) in returns.into_iter().rev() {
+            let current = self.snapshot.find(&old).cloned().or_else(|| {
+                self.snapshot
+                    .invisible
+                    .iter()
+                    .find(|w| {
+                        w.role == old.role && w.text == old.text && w.occurrence == old.occurrence
+                    })
+                    .cloned()
+            });
+            let Some(mut current) = current else {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    &format!("missing return target {}", old.name()),
+                );
+                continue;
+            };
+            if let Some(value) = value {
+                if current.value == value {
+                    continue;
+                }
+                if !self.snapshot.widgets.iter().any(|w| w.id == current.id) {
+                    self.scroll_to(case, report, &current);
+                    if let Some(now) = self.snapshot.find(&current) {
+                        current = now.clone();
+                    }
+                }
+                self.combo_samples(case, report, &current, &[value.as_str()]);
+            } else if current.state.split('/').nth(2) == Some("Some(true)") {
+                if !self.snapshot.widgets.iter().any(|w| w.id == current.id) {
+                    self.scroll_to(case, report, &current);
+                    if let Some(now) = self.snapshot.find(&current) {
+                        current = now.clone();
+                    }
+                }
+                if self.click(case, report, &current, &current)
+                    && self
+                        .last_click_state
+                        .as_ref()
+                        .is_none_or(|state| state.split('/').nth(2) != Some("Some(false)"))
+                {
+                    self.issue(
+                        case,
+                        report,
+                        "3",
+                        &format!("disclosure did not close {}", current.name()),
+                    );
+                }
+            } else if current.state.split('/').nth(2) != Some("Some(false)") {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    &format!("missing expanded state {}", current.name()),
+                );
             }
         }
     }
@@ -1068,7 +1190,6 @@ impl Harness {
             );
         }
         for _ in 0..4 {
-            self.opening.push(self.snapshot.rect.map(|r| r.size()));
             self.tick(case, Vec::new(), report);
         }
         self.check_position(case, report);
@@ -1108,8 +1229,24 @@ fn scroll_event(id: egui::Id) -> egui::Event {
     })
 }
 
+fn candidate_priority(
+    widget: &probe::Widget,
+    hidden: bool,
+    previous: &HashSet<String>,
+) -> (u8, u8) {
+    if widget.selected {
+        (3, u8::from(hidden))
+    } else if !previous.contains(&widget.name()) {
+        (0, u8::from(hidden))
+    } else if !hidden {
+        (1, 0)
+    } else {
+        (2, 0)
+    }
+}
+
 fn prioritize_candidates(candidates: &mut [(probe::Widget, &Choice)], previous: &HashSet<String>) {
-    candidates.sort_by_key(|(widget, _)| (widget.selected, previous.contains(&widget.name())));
+    candidates.sort_by_key(|(widget, _)| candidate_priority(widget, false, previous));
 }
 
 fn outside_scroll(snapshot: &probe::Snapshot, moving: &[egui::Id]) -> probe::Snapshot {

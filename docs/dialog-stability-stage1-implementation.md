@@ -128,26 +128,42 @@ Phase に `idle_frames` と `expect_disabled` を追加し、既存の段階は�
 - metadata_transfer は rx/handle が無い固定 Running を作るテスト入口で、設定→実行中→結果にした。
   Running は再描画するだけで、worker、ファイル、DB 処理を起動しない。
 - KNOWN は下表のサブ PC の実測値・判断待ちバックログを保持する。
-  subfolder の日付だけはコードからの見込みであり、実測したとは扱わない。
+  subfolder の日付は当初コードからの見込みだったが、下記 t1249d の利用者提供ログで更新した。
   完全一致の部品名のみで、`*` は使っていない。動きが出なければ stale として失敗する。
 - `choices` と `ready` の失敗行は省略しない。
 
 | ケース・部品 | 1600×900 @1 | 1093×614 @1.5 | 操作 |
 | --- | --- | --- | --- |
-| file_organize / 対象の一覧 | dy -14 | dy -13.3 | 一覧の開閉 |
+| file_organize / 対象の一覧 | dy ±14.00, dw 0 | dy ±13.34, dw 0 | 一覧の開閉（開くと負、閉じると正） |
 | folder_targets / window | dy -31, dh +63 | dy -30.7, dh +62.0 | Confirm |
 | folder_targets / 中止 → タグを付ける | dy +45 | dy +44.0 | Confirm |
 | metadata_transfer / window | dy +19, dh -37.2 | dy +18.7, dh -37.6 | synthetic export running |
 | metadata_transfer / エクスポート → キャンセル | dy -4.8 | dy -5.8 | synthetic export running |
 | metadata_transfer / キャンセル → 閉じる | dy -37.2 | dy -37.6 | synthetic export result |
 | metadata_transfer / エクスポート → 閉じる | dy -40 | dy -40.7 | synthetic export result |
-| subfolder_expansion_dialog / ComboBox:サイズ:#0 | dy -28 | dy -27.3 | click Button:範囲指定#0 |
-| subfolder_expansion_dialog / ComboBox:日付:#0 | コードからの見込み dy -14 / -28。実行して記入 | 同左・未実測 | 日数を指定/期間を指定 |
+| subfolder_expansion_dialog / ComboBox:サイズ:#0 | 範囲指定 dy -28.00, dw -2.44；すべて dy +28.00, dw 0 | 範囲指定 dy -27.34, dw -2.44；すべて dy +27.34, dw 0 | 範囲指定とすべてへの戻し |
+| subfolder_expansion_dialog / ComboBox:日付:#0 | 日数 dy -14.00, dw 0；期間へ dy -14.00, dw +84.75；すべて dy +28.00, dw -28.88 | 同左（t1249d実測） | 日数を指定 → 期間を指定 → すべて |
 
 サイズ・日付は押した部品そのものが動く。中央に置く `egui::Modal` の中身がサイズでは 2 行、
 日付では 1 行または 2 行増え、増えた高さの半分だけ上へ動く。製品を修正せず、
-完全一致の部品名で §1.1249 (利用者の判断待ち) に登録する。日付は今回の名前解決・操作順の修正後に
-新たに到達する経路なので、コード上の見込みとサブ PC の実測を分けている。
+完全一致の部品名で §1.1249 (利用者の判断待ち) に登録する。
 
-未確認: 変更後のコンパイル・実行・時間、日付の移動量、各 KNOWN の stale の有無、
+未確認: 最新変更後のコンパイル・実行・時間、各 KNOWN の stale の有無、
 実ダイアログでのスクロール・新規有効化部品の操作完走。実装者は実行せず、製品不具合の修正もしていない。
+
+### 利用者提供 t1249d の settled 記録と隠れた部品の順序（2026-12-24）
+
+`C:/home/mimageviewer-subpc/build-results/t1249d/settled.txt` を読み、上表のサイズ・日付・
+ファイル整理先を、落ち着いた時点の部品の移動量で更新した。利用者がサブPCで実行したログの記録であり、
+今回の実装者による再実行や、最新差分が成功したという記録ではない。日付の2回目の -14 は日数指定から
+期間指定への増分で、元の状態から累積 -28。戻す操作の幅 -28.88 は、直前の期間表示の幅からの差である。
+
+`known.rs` の量は説明文だけを更新した。ケース・決まり・部品名・screenによる例外照合、stale検査、
+共通0.5ptの許容差は変えていない。移動量を照合条件へ追加していない。
+
+最新の順序修正では、候補の優先度を visible と hidden で共通にする。新しく有効になった部品は
+visible、hiddenの順、その後は未押下visible、未押下hidden、選択済みの順とする。
+操作直前の全enabled候補の名前を比較に使い、スクロールだけではその集合を更新しない。
+`selftest_order.rs` に、Aで画面外のBが有効になる場合と、新たに追加される場合をそれぞれ追加した。
+共通の優先関数で、Bを消す／無効にする既存visibleのCよりBを先に選び、ScrollIntoView後に
+Bの選択状態が実際に変わってからCを押すことを確かめる。追加自己テストの実行は未実施。
