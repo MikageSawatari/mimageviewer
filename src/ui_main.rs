@@ -2301,6 +2301,10 @@ enum FacetFilterBarPresentation {
     Configured(Vec<crate::settings::ToolbarFacetFilterItem>),
 }
 
+fn content_category_filter_active(settings: &crate::settings::Settings, available: bool) -> bool {
+    available && settings.content_category_filter.iter().any(|on| !on)
+}
+
 /// Own both bar visibility and item forcing. A saved category predicate needs a
 /// way to clear it only where it can apply, without changing the saved toolbar.
 fn facet_filter_bar_presentation(
@@ -2314,11 +2318,8 @@ fn facet_filter_bar_presentation(
     if items_empty || drive_list {
         return FacetFilterBarPresentation::Hidden;
     }
-    let force_content_category = content_category_available
-        && settings
-            .content_category_filter
-            .iter()
-            .any(|enabled| !enabled);
+    let force_content_category =
+        content_category_filter_active(settings, content_category_available);
     if !settings.show_toolbar_facet_filter {
         return if force_content_category {
             FacetFilterBarPresentation::ContentCategoryOnly
@@ -17349,6 +17350,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 }
 
                 let rating_filter_visible = self.rating_filter_active() && !self.items_are_rating_view;
+                let content_category_active = content_category_filter_active(
+                    &self.settings,
+                    self.auto_tag_listing_available(),
+                );
                 let bookmark_filter_active = self.items_are_bookmark_view
                     && (self.bookmark_media_filter
                         != crate::bookmark_browser::MediaFilter::All
@@ -17361,6 +17366,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             != crate::bookmark_browser::BookKindFilter::All);
                 if self.facet_filter_active()
                     || rating_filter_visible
+                    || content_category_active
                     || self.color_filter.enabled
                     || bookmark_filter_active
                     || reading_history_filter_active
@@ -17377,6 +17383,11 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                         if rating_filter_visible {
                             self.settings.rating_filter = crate::settings::default_rating_filter();
                             rating_changed = true;
+                        }
+                        if content_category_active {
+                            self.settings.content_category_filter =
+                                crate::settings::default_content_category_filter();
+                            content_category_changed = true;
                         }
                         if self.color_filter.enabled {
                             self.color_filter.clear_filter();
@@ -19071,6 +19082,16 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 .collect::<Vec<_>>()
                 .join(",");
             facet_chip(ui, format!("★:{values}"));
+        }
+        if content_category_filter_active(&self.settings, self.auto_tag_listing_available()) {
+            let values = crate::content_category_filter::CATEGORY_LABELS
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| self.settings.content_category_filter[idx])
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>()
+                .join(",");
+            facet_chip(ui, format!("区分:{values}"));
         }
         if !filter.tags.is_empty() || !filter.auto_tags.is_empty() || filter.include_untagged {
             let display_names: std::collections::BTreeMap<&str, &str> = self

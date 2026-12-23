@@ -51,9 +51,15 @@ struct FilterBarState {
     passes: usize,
 }
 
-fn filter_bar_harness(
+fn filter_bar_harness(app: AppTestEnvForTest, bar: FilterBar) -> Harness<'static, FilterBarState> {
+    filter_bar_harness_with_size_and_theme(app, bar, egui::vec2(1800.0, 900.0), None)
+}
+
+fn filter_bar_harness_with_size_and_theme(
     mut app: AppTestEnvForTest,
     bar: FilterBar,
+    size: egui::Vec2,
+    theme: Option<crate::os_theme::ResolvedTheme>,
 ) -> Harness<'static, FilterBarState> {
     use crate::settings::ToolbarSectionId as TS;
     for &section in TS::default_order() {
@@ -63,9 +69,12 @@ fn filter_bar_harness(
     app.settings.show_toolbar_facet_filter = true;
     app.settings.show_facet_sort = false;
     crate::test_ui::builder()
-        .with_size(egui::vec2(1800.0, 900.0))
-        .with_context_setup(|ctx| {
+        .with_size(size)
+        .with_context_setup(move |ctx| {
             crate::ui_fonts::configure_fonts(ctx);
+            if let Some(theme) = theme {
+                crate::os_theme::apply_resolved(ctx, theme);
+            }
             ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
         })
         .build_ui_state(
@@ -192,4 +201,189 @@ fn clear_all_removes_rating_and_color_together() {
     assert_eq!(app.visible_indices, vec![0, 1, 2]);
     assert!(!app.color_filter.enabled);
     assert!(app.color_filter.pending.is_none());
+}
+
+fn content_category_fixture(buckets: &[Option<usize>]) -> AppTestEnvForTest {
+    let mut app = fixture();
+    app.color_filter.clear_filter();
+    app.seed_content_categories_for_test(buckets);
+    app.rating_cache.extend([(0, 5), (1, 5), (2, 3)]);
+    app.settings.content_category_filter = [true, true, false, false, false];
+    app.auto_tag_listing_filter_changed();
+    app
+}
+
+fn assert_content_category_cleared(harness: &mut Harness<'_, FilterBarState>) {
+    let app = &harness.state().app;
+    assert_eq!(app.settings.content_category_filter, [true; 5]);
+    assert_eq!(app.visible_indices, vec![0, 1, 2]);
+    let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(saved.content_category_filter, [true; 5]);
+    assert_eq!(
+        saved.rating_filter,
+        crate::settings::default_rating_filter()
+    );
+    harness.step();
+    assert!(harness.query_by_label("区分:未判定,全年齢").is_none());
+    assert!(harness.query_by_label("全解除").is_none());
+}
+
+#[test]
+fn content_category_clear_all_category_only() {
+    let app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
+    assert_eq!(app.visible_indices, vec![0, 2]);
+    let mut harness = filter_bar_harness(app, FilterBar::Facet);
+    assert!(harness.query_by_label("区分:未判定,全年齢").is_some());
+    assert!(harness.query_by_label("全解除").is_some());
+    click_in_single_pass_steps(&mut harness, "全解除");
+    assert_content_category_cleared(&mut harness);
+}
+
+#[test]
+fn content_category_clear_all_empty_selection() {
+    let mut app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
+    app.settings.content_category_filter = [false; 5];
+    app.auto_tag_listing_filter_changed();
+    assert!(app.visible_indices.is_empty());
+    let mut harness = filter_bar_harness(app, FilterBar::Facet);
+    assert!(harness.query_by_label("区分:").is_some());
+    click_in_single_pass_steps(&mut harness, "全解除");
+    assert_content_category_cleared(&mut harness);
+    assert!(harness.query_by_label("区分:").is_none());
+}
+
+#[test]
+fn content_category_clear_all_rating_and_category() {
+    let mut app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
+    app.settings.rating_filter = [false, false, false, false, false, true];
+    rating_changed(&mut app, &egui::Context::default());
+    // Category hides row 1; stars hide row 2. Neither alone returns all rows.
+    assert_eq!(app.visible_indices, vec![0]);
+    let mut harness = filter_bar_harness(app, FilterBar::Facet);
+    let rating_chip = format!("★:{}", rating_button_label(5));
+    assert!(harness.query_by_label(&rating_chip).is_some());
+    assert!(harness.query_by_label("区分:未判定,全年齢").is_some());
+    click_in_single_pass_steps(&mut harness, "全解除");
+    assert_eq!(harness.state().app.settings.rating_filter, [true; 6]);
+    assert_content_category_cleared(&mut harness);
+    assert!(harness.query_by_label(&rating_chip).is_none());
+}
+
+#[test]
+fn content_category_clear_all_book_keeps_saved_selection() {
+    use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+    for with_rating in [false, true] {
+        let mut app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
+        app.projection_recipe =
+            ProjectionRecipe::Book(BookScope::Document(app.tmp.path().join("book.pdf")));
+        let selection = app.settings.content_category_filter;
+        if with_rating {
+            app.settings.rating_filter = [false, false, false, false, false, true];
+        }
+        app.rebuild_visible_indices();
+        assert!(!app.auto_tag_listing_available());
+        assert_eq!(
+            app.visible_indices,
+            if with_rating {
+                vec![0, 1]
+            } else {
+                vec![0, 1, 2]
+            }
+        );
+        let mut harness = filter_bar_harness(app, FilterBar::Facet);
+        assert!(harness.query_by_label("区分:未判定,全年齢").is_none());
+        assert_eq!(harness.query_by_label("全解除").is_some(), with_rating);
+        let rating_chip = format!("★:{}", rating_button_label(5));
+        assert_eq!(harness.query_by_label(&rating_chip).is_some(), with_rating);
+        if with_rating {
+            click_in_single_pass_steps(&mut harness, "全解除");
+            let app = &harness.state().app;
+            assert_eq!(app.settings.rating_filter, [true; 6]);
+            assert_eq!(app.visible_indices, vec![0, 1, 2]);
+            let saved = crate::settings_db::SettingsDb::open(app.tmp.path())
+                .unwrap()
+                .load_into_settings()
+                .unwrap();
+            assert_eq!(saved.content_category_filter, selection);
+            harness.step();
+            assert!(harness.query_by_label("全解除").is_none());
+            assert!(harness.query_by_label(&rating_chip).is_none());
+        }
+        assert_eq!(
+            harness.state().app.settings.content_category_filter,
+            selection
+        );
+    }
+}
+
+#[test]
+fn content_category_clear_all_color_and_category() {
+    let mut app = content_category_fixture(&[Some(1), Some(1), Some(2)]);
+    let ctx = egui::Context::default();
+    app.color_filter.set_query_rgb([255, 0, 0]);
+    app.color_filter.enabled = true;
+    app.ensure_color_scan_for_current_scope(&ctx);
+    finish_scan(&mut app, &ctx);
+    assert_eq!(app.visible_indices, vec![0]);
+    let mut harness = filter_bar_harness(app, FilterBar::Facet);
+    let color_chip = format!("画像色 {}", crate::color_search::hex_rgb([255, 0, 0]));
+    assert!(harness.query_by_label(&color_chip).is_some());
+    assert!(harness.query_by_label("区分:未判定,全年齢").is_some());
+    click_in_single_pass_steps(&mut harness, "全解除");
+    let app = &harness.state().app;
+    assert_eq!(app.visible_indices, vec![0, 1, 2]);
+    assert!(!app.color_filter.enabled);
+    assert!(app.color_filter.pending.is_none());
+    assert_content_category_cleared(&mut harness);
+    assert!(harness.query_by_label(&color_chip).is_none());
+    assert!(harness.state().app.color_filter.pending.is_none());
+}
+
+#[test]
+#[ignore = "review PNGs; requires MIV_REVIEW_IMAGES_DIR"]
+fn content_category_clear_all_review_images() {
+    let Some(dir) = std::env::var_os("MIV_REVIEW_IMAGES_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, theme) in [
+        ("light", crate::os_theme::ResolvedTheme::Light),
+        ("dark", crate::os_theme::ResolvedTheme::Dark),
+    ] {
+        for scenario in ["category", "rating_category", "wrapped"] {
+            let mut app = content_category_fixture(&[Some(1), Some(2), Some(1)]);
+            if scenario != "category" {
+                app.settings.rating_filter = [false, false, false, false, false, true];
+            }
+            if scenario == "wrapped" {
+                app.settings
+                    .facet_filter
+                    .tags
+                    .extend(["風景".into(), "お気に入り".into()]);
+                app.settings.facet_filter.exts.insert("png".into());
+                app.settings
+                    .facet_filter
+                    .ai_models
+                    .insert("画像モデル".into());
+            }
+            app.rebuild_visible_indices();
+            let width = if scenario == "wrapped" { 640.0 } else { 1800.0 };
+            let mut harness = filter_bar_harness_with_size_and_theme(
+                app,
+                FilterBar::Facet,
+                egui::vec2(width, 300.0),
+                Some(theme),
+            );
+            harness.run();
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!("content_category_clear_all_{scenario}_{name}.png")))
+                .unwrap();
+        }
+    }
 }
