@@ -1504,7 +1504,7 @@ fn knob(ui: &mut egui::Ui, label: &str, value: &mut f32, range: ParamRange) -> b
 }
 
 // Keep this tool's absolute rail while sharing the pair rule with adjustment masks.
-fn unit_edit_range(
+fn unit_mask_edit_range(
     editable: Option<std::ops::RangeInclusive<f32>>,
 ) -> Option<std::ops::RangeInclusive<f32>> {
     let range = editable?;
@@ -1519,7 +1519,7 @@ fn bounded_knob(
     value: &mut f32,
     editable: Option<std::ops::RangeInclusive<f32>>,
 ) -> bool {
-    let editable = unit_edit_range(editable);
+    let editable = unit_mask_edit_range(editable);
     numeric_slider(
         ui,
         PanelSlider::from_get_set(0.0..=1.0, |new_value| {
