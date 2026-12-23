@@ -2722,6 +2722,9 @@ fn startup_dialogs_small_viewport() {
                     && matches!(
                         kind,
                         "first_setup"
+                            | "restore_list"
+                            | "restore_confirm"
+                            | "restore_reset"
                             | "archive_confirm"
                             | "archive_publish_error"
                             | "archive_later_volume_error"
