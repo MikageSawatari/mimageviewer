@@ -337,7 +337,11 @@ mod section1259 {
                     &mut app,
                     App::detached_image_window_viewport_id(owner.lease.window_id),
                 );
-                // The host exists but nothing drew it this frame: the backstop must draw the dialog.
+                app.with_active_viewer_context(|v| assert!(v.fullscreen_idx.is_none()))
+                    .unwrap();
+                // The backstop only keeps an existing host with content alive. Once a page is
+                // mounted and nothing drew the host this frame, it must draw the dialog too.
+                body(&mut app, &views.ctx);
                 app.set_detached_window_host_for_test(owner.lease.window_id, 0x1259);
                 assert!(!app.active_detached_session_waiting_for_first_host());
                 let root = views.run_frame(&mut app, false);
@@ -345,8 +349,6 @@ mod section1259 {
                     root,
                     App::detached_image_window_viewport_id(owner.lease.window_id),
                 );
-                app.with_active_viewer_context(|v| assert!(v.fullscreen_idx.is_none()))
-                    .unwrap();
             }
         })
         .join()
