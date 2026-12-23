@@ -622,6 +622,7 @@ fn scrub_keeps_panels_1253_preview(o: &mut NativeEguiOverlayState, right: bool) 
         hit.center().y,
     );
     scrub_keeps_panels_1253_pointer(o, pos);
+    // One frame only: callers inspect the first frame at the edge.
     scrub_keeps_panels_1253_draw(o);
     o.last_drawn_preview_rect.expect("real preview at the edge")
 }
@@ -815,10 +816,13 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                     })
                     .collect();
                 let rect = scrub_keeps_panels_1253_preview(&mut o, right);
+                // Between frames `read_response` returns the frame before the last one,
+                // where the preview was still at the center. Draw the edge once more.
+                scrub_keeps_panels_1253_draw(&mut o);
+                assert_eq!(o.last_drawn_preview_rect, Some(rect));
+                let panel = native_scroll_panel_rects(egui::vec2(1280.0, 720.0), HUD_BOTTOM_HEIGHT)
+                    [usize::from(right)];
                 let pos = if action == "image" {
-                    let panel =
-                        native_scroll_panel_rects(egui::vec2(1280.0, 720.0), HUD_BOTTOM_HEIGHT)
-                            [usize::from(right)];
                     rect.intersect(panel).center()
                 } else {
                     o.egui_ctx
@@ -831,6 +835,10 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                         .rect
                         .center()
                 };
+                let case = format!(
+                    "right={right} together={together} {action} pos={pos:?} preview={rect:?}"
+                );
+                assert!(rect.intersect(panel).contains(pos), "{case}: real overlap");
                 scrub_keeps_panels_1253_pointer(&mut o, pos);
                 scrub_keeps_panels_1253_draw(&mut o);
                 let mut commands = Vec::new();
@@ -838,15 +846,9 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                     scrub_keeps_panels_1253_button(&mut o, pos, down);
                     if !together || !down {
                         commands.extend(touch_tap_1247_frame(&mut o));
-                        // A button can lie on the part of the preview outside the panel;
-                        // that part keeps its existing route.
-                        let panel =
-                            native_scroll_panel_rects(egui::vec2(1280.0, 720.0), HUD_BOTTOM_HEIGHT)
-                                [usize::from(right)];
                         assert!(
-                            o.input_routing().wants_pointer_input || !panel.contains(pos),
-                            "right={right} together={together} {action} down={down}: \
-                             overlap click must not become an App video click"
+                            o.input_routing().wants_pointer_input,
+                            "{case} down={down}: overlap click must not become an App video click"
                         );
                         if action == "image" && down {
                             assert!(
@@ -867,14 +869,16 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                         .iter()
                         .filter(|c| matches!(c, NativeOverlayCommand::SetPinAt { .. }))
                         .count(),
-                    usize::from(action == "pin")
+                    usize::from(action == "pin"),
+                    "{case}"
                 );
                 assert_eq!(
                     commands
                         .iter()
                         .filter(|c| matches!(c, NativeOverlayCommand::AddBookmarkAt { .. }))
                         .count(),
-                    usize::from(action == "bookmark")
+                    usize::from(action == "bookmark"),
+                    "{case}"
                 );
                 assert!(
                     commands.iter().all(|c| matches!(
@@ -883,7 +887,7 @@ fn scrub_keeps_panels_1253_overlap_actions_and_image_click_routing() {
                             | NativeOverlayCommand::AddBookmarkAt { .. }
                             | NativeOverlayCommand::RequestSeekThumbnail { .. }
                     )),
-                    "no underlying panel command: {commands:?}"
+                    "{case}: no underlying panel command: {commands:?}"
                 );
             }
         }
