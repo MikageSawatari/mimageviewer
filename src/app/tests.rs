@@ -86632,7 +86632,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // These paths also run after completion and after a drag's deferred rebuild.
         // They must not invalidate tags again, including unrelated local cache values.
         app.rehydrate_mounted_context_after_rename();
-        app.apply_converted_archive_rename_completion(&pairs);
+        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false);
         assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
         assert_tags(app);
         app.with_window_viewer_context_state(1227, assert_tags)
