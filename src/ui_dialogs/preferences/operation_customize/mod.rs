@@ -36,7 +36,6 @@ pub(crate) struct View {
     pub key_input: String,
     pub key_editor_open: bool,
     pub reset_confirm: bool,
-    pub reveal_confirmation: bool,
     pub category: String,
     pub candidate_search: String,
     pub candidate_category: String,
@@ -53,7 +52,6 @@ pub(crate) struct View {
 pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0;
             for tab in [
                 OperationCustomizeTab::Commands,
                 OperationCustomizeTab::Input,
@@ -65,10 +63,7 @@ pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 } else {
                     egui::RichText::new(tab.label())
                 };
-                if ui
-                    .add_sized([width, 28.0], egui::Button::new(text).selected(selected))
-                    .clicked()
-                {
+                if ui.add(egui::Button::new(text).selected(selected)).clicked() {
                     change_tab(state, tab);
                 }
             }
@@ -91,64 +86,71 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let Some(p) = state.operation_view.pending.clone() else {
         return;
     };
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong(if p.grouped {
-            "変わる画面"
+    ui.heading(format!(
+        "{}{}",
+        p.input.label(),
+        if p.grouped {
+            "をまとめて設定しますか"
         } else {
-            "割り当てを入れ替えますか"
-        });
-        // Keep the decision controls before a potentially long preview, including at 200%.
-        let buttons = ui.horizontal(|ui| {
-            if ui
-                .button(if p.grouped {
-                    "変更する"
-                } else {
-                    "入れ替える"
-                })
-                .clicked()
-            {
-                if let Some(p) = state.operation_view.pending.take() {
-                    p.apply(&mut state.settings.ring_shortcuts);
-                }
-            }
-            if ui.button("やめる").clicked() {
-                state.operation_view.pending = None;
-            }
-        });
-        if std::mem::take(&mut state.operation_view.reveal_confirmation) {
-            buttons.response.scroll_to_me(Some(egui::Align::BOTTOM));
+            "の割り当てを入れ替えますか"
         }
-        egui::CollapsingHeader::new("変更の内容")
-            .default_open(true)
-            .show(ui, |ui| {
-                for c in &p.changes {
-                    ui.label(format!(
-                        "{} / {} → {}",
-                        c.screen.label(),
-                        c.before.label_for_context(route::legacy_context(c.screen)),
-                        c.after.label_for_context(route::legacy_context(c.screen))
-                    ));
-                }
-                for (s, reason) in &p.unchanged {
-                    ui.label(format!(
-                        "変わらない画面: {} / {}。今の割り当てを残します",
-                        s.label(),
-                        reason
-                    ));
-                }
-                if !p.inherited.is_empty() {
-                    ui.label(format!(
-                        "画像を引き継いでいる画面 (そこも変わります): {}",
-                        p.inherited
-                            .iter()
-                            .map(|s| s.label())
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    ));
-                }
-            });
+    ));
+    let height = (ui.available_height() - 38.0).max(28.0);
+    egui::ScrollArea::vertical()
+        .id_salt("assignment_confirmation")
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            table_header(ui, &[("画面", 0.18), ("今の操作", 0.41), ("変更後", 0.41)]);
+            for (i, c) in p.changes.iter().enumerate() {
+                let before = c.before.label_for_context(route::legacy_context(c.screen));
+                let after = c.after.label_for_context(route::legacy_context(c.screen));
+                table_row(
+                    ui,
+                    ("change", i),
+                    &format!("{}: {} → {}", c.screen.label(), before, after),
+                    false,
+                    i % 2 == 1,
+                    &[(c.screen.label(), 0.18), (before, 0.41), (after, 0.41)],
+                );
+            }
+            for (screen, reason) in &p.unchanged {
+                ui.label(format!(
+                    "変わらない画面: {} / {}。今の割り当てを残します",
+                    screen.label(),
+                    reason
+                ));
+            }
+            if !p.inherited.is_empty() {
+                ui.label(format!(
+                    "画像を引き継いでいる画面 (そこも変わります): {}",
+                    p.inherited
+                        .iter()
+                        .map(|s| s.label())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+        });
+    ui.horizontal(|ui| {
+        if ui
+            .button(if p.grouped {
+                "変更する"
+            } else {
+                "入れ替える"
+            })
+            .clicked()
+        {
+            if let Some(p) = state.operation_view.pending.take() {
+                p.apply(&mut state.settings.ring_shortcuts);
+            }
+        }
+        if ui.button("やめる").clicked() {
+            state.operation_view.pending = None;
+        }
     });
 }
+
 fn propose(
     state: &mut PreferencesState,
     input: Input,
@@ -166,7 +168,6 @@ fn propose(
     );
     if p.needs_confirmation() {
         state.operation_view.pending = Some(p);
-        state.operation_view.reveal_confirmation = true;
     } else {
         p.apply(&mut state.settings.ring_shortcuts);
     }
@@ -217,7 +218,139 @@ pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTa
     state.operation_tab = tab;
 }
 
-/// One hit target and one selection background for all cells of a row.
+pub(crate) const ROW_HEIGHT: f32 = 28.0;
+pub(crate) fn row_step(ui: &egui::Ui) -> f32 {
+    ROW_HEIGHT + ui.spacing().item_spacing.y
+}
+
+fn paint_text(ui: &egui::Ui, rect: egui::Rect, text: &str, weak: bool, right: bool, mono: bool) {
+    let color = if weak {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let font = if mono {
+        egui::TextStyle::Monospace.resolve(ui.style())
+    } else {
+        egui::TextStyle::Body.resolve(ui.style())
+    };
+    let mut job =
+        egui::text::LayoutJob::simple(text.to_owned(), font, color, rect.width().max(0.0));
+    job.wrap.max_rows = 1;
+    let galley = ui.painter().layout_job(job);
+    let x = if right {
+        rect.right() - galley.size().x
+    } else {
+        rect.left()
+    };
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(rect))
+        .galley(
+            egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+}
+fn paint_cells(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    cells: &[(&str, f32)],
+    right_value: bool,
+    key_chips: bool,
+) {
+    let total: f32 = cells.iter().map(|(_, w)| *w).sum();
+    let mut x = rect.left();
+    for (index, (text, weight)) in cells.iter().enumerate() {
+        let width = rect.width() * weight / total;
+        let cell = egui::Rect::from_min_max(
+            egui::pos2(x + 4.0, rect.top() + 2.0),
+            egui::pos2(x + width - 4.0, rect.bottom() - 2.0),
+        );
+        if right_value && index == 1 && text.is_empty() {
+            x += width;
+            continue;
+        }
+        if key_chips && cells.len() == 5 && index == 1 && !text.is_empty() {
+            let mut kx = cell.left();
+            for key in text.split(" / ") {
+                let g = ui.painter().layout_no_wrap(
+                    key.to_owned(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                );
+                let kw = g.size().x + 8.0;
+                if kx + kw > cell.right() {
+                    paint_text(
+                        ui,
+                        egui::Rect::from_min_max(egui::pos2(kx, cell.top()), cell.max),
+                        "…",
+                        true,
+                        false,
+                        false,
+                    );
+                    break;
+                }
+                let chip = egui::Rect::from_min_size(
+                    egui::pos2(kx, cell.top()),
+                    egui::vec2(kw, cell.height()),
+                );
+                ui.painter().rect_stroke(
+                    chip,
+                    2.0,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                    egui::StrokeKind::Inside,
+                );
+                paint_text(ui, chip.shrink(3.0), key, false, false, true);
+                kx += kw + 4.0;
+            }
+        } else if let Some((name, place)) = text.split_once('\t') {
+            let pw = ui
+                .painter()
+                .layout_no_wrap(
+                    place.to_owned(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().weak_text_color(),
+                )
+                .size()
+                .x
+                .min(cell.width() * 0.45);
+            let split = (cell.right() - pw - 8.0).max(cell.left());
+            paint_text(
+                ui,
+                egui::Rect::from_min_max(cell.min, egui::pos2(split, cell.bottom())),
+                name,
+                false,
+                false,
+                false,
+            );
+            paint_text(
+                ui,
+                egui::Rect::from_min_max(egui::pos2(split + 4.0, cell.top()), cell.max),
+                place,
+                true,
+                false,
+                false,
+            );
+        } else {
+            paint_text(
+                ui,
+                cell,
+                if text.is_empty() { "-" } else { text },
+                text.is_empty() || (right_value && index == 1),
+                right_value && index == 1,
+                false,
+            );
+        }
+        x += width;
+    }
+}
+fn table_header(ui: &mut egui::Ui, cells: &[(&str, f32)]) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    paint_cells(ui, rect, cells, false, false);
+}
 fn table_row(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -226,8 +359,8 @@ fn table_row(
     stripe: bool,
     cells: &[(&str, f32)],
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), ROW_HEIGHT));
+    let response = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::accesskit::Role::Button,
@@ -247,60 +380,27 @@ fn table_row(
         egui::Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, 2.0, fill);
-    let total: f32 = cells.iter().map(|(_, w)| *w).sum();
-    let mut x = rect.left();
-    for (index, (text, fraction)) in cells.iter().enumerate() {
-        let width = rect.width() * fraction / total;
-        let cell = egui::Rect::from_min_max(
-            egui::pos2(x + 4.0, rect.top() + 3.0),
-            egui::pos2(x + width - 4.0, rect.bottom() - 3.0),
-        );
-        let text = if text.is_empty() {
-            egui::RichText::new("-").weak()
-        } else {
-            if cells.len() == 2 && index == 1 {
-                egui::RichText::new(*text).weak()
-            } else {
-                egui::RichText::new(*text)
-            }
-        };
-        let text = if selected {
-            text.color(ui.visuals().selection.stroke.color)
-        } else {
-            text
-        };
-        let text = if cells.len() == 5 && index == 1 {
-            text.monospace()
-        } else {
-            text
-        };
-        if cells.len() == 5 && index == 1 && !cells[index].0.is_empty() {
-            ui.painter().rect_stroke(
-                cell,
-                2.0,
-                ui.visuals().widgets.noninteractive.bg_stroke,
-                egui::StrokeKind::Inside,
-            );
-        }
-        ui.push_id((&id, index), |ui| {
-            ui.put(
-                cell,
-                egui::Label::new(text)
-                    .truncate()
-                    .halign(if cells.len() == 2 && index == 1 {
-                        egui::Align::Max
-                    } else {
-                        egui::Align::Min
-                    }),
-            );
-        });
-        x += width;
-    }
+    paint_cells(ui, rect, cells, name.starts_with("入力を選ぶ:"), true);
     response
 }
 
+pub(crate) fn cancel_capture(state: &mut PreferencesState) {
+    state.command_capture_slot = None;
+    state.command_editor_source_chord = None;
+}
+pub(crate) const DIALOG_SIZE: egui::Vec2 = egui::vec2(900.0, 640.0);
+pub(crate) fn body_height(available: f32) -> f32 {
+    (available - 54.0).max(140.0)
+}
+pub(crate) fn footer_separator(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(4.0);
+}
+
 pub(crate) fn footer(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    if state.operation_tab != OperationCustomizeTab::Input {
+    if state.operation_view.pending.is_some() || state.operation_tab != OperationCustomizeTab::Input
+    {
         return;
     }
     let input = state.operation_view.input.clone();

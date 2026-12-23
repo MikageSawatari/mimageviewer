@@ -29,11 +29,28 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 fn operation_customize_snapshot(name: &str, scene: &str, size: egui::Vec2, scale: f32, light: bool) {
-    let fixture=mimageviewer::OperationCustomizeSnapshot::new(scene);
-    let mut h=test_ui::builder().with_size(size).with_pixels_per_point(scale).with_context_setup(move |ctx| {
-        install_app_fonts(ctx);
-        mimageviewer::os_theme::apply_resolved(ctx,if light {mimageviewer::os_theme::ResolvedTheme::Light}else{mimageviewer::os_theme::ResolvedTheme::Dark});
-    }).build_ui_state(|ui,fixture|fixture.draw(ui.ctx()),fixture);
+    let fixture = mimageviewer::OperationCustomizeSnapshot::new(scene);
+    let mut h = test_ui::builder()
+        .with_size(size)
+        .with_pixels_per_point(scale)
+        .with_context_setup(install_app_fonts)
+        .build_ui_state(
+            move |ui, fixture| {
+                mimageviewer::os_theme::apply_resolved(
+                    ui.ctx(),
+                    if light {
+                        mimageviewer::os_theme::ResolvedTheme::Light
+                    } else {
+                        mimageviewer::os_theme::ResolvedTheme::Dark
+                    },
+                );
+                if light {
+                    assert_eq!(ui.ctx().theme(), egui::Theme::Light);
+                }
+                fixture.draw(ui.ctx());
+            },
+            fixture,
+        );
     h.run_steps(8);
     for label in ["操作から探す","入力から決める","動きの設定","  OK  ","キャンセル"] {
         assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()),"{name}: {label}");

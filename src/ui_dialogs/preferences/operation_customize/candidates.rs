@@ -32,23 +32,32 @@ pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
         .unwrap_or_else(|| action.assignment_category())
 }
 pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
-    let combo = egui::ComboBox::from_id_salt(id)
-        .width(90.0)
-        .truncate()
-        .selected_text(format!(
-            "分類: {}",
-            if value.is_empty() {
-                "すべて"
-            } else {
-                value.as_str()
-            }
-        ))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(value, String::new(), "すべて");
-            for &c in CATEGORIES {
-                ui.selectable_value(value, c.into(), c);
-            }
-        });
+    let combo = ui
+        .allocate_ui_with_layout(
+            egui::vec2(90.0, ui.spacing().interact_size.y),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_width(90.0);
+                egui::ComboBox::from_id_salt(id)
+                    .width(90.0)
+                    .truncate()
+                    .selected_text(format!(
+                        "分類: {}",
+                        if value.is_empty() {
+                            "すべて"
+                        } else {
+                            value.as_str()
+                        }
+                    ))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(value, String::new(), "すべて");
+                        for &c in CATEGORIES {
+                            ui.selectable_value(value, c.into(), c);
+                        }
+                    })
+            },
+        )
+        .inner;
     crate::ui_helpers::set_accessibility_label_with(&combo.response, || {
         "分類で絞り込む".to_owned()
     });
@@ -117,16 +126,23 @@ pub fn draw(
             selected = Some(None);
         }
     }
-    if ui
-        .add(egui::RadioButton::new(
-            current == Some(&RingActionId::None),
-            if current == Some(&RingActionId::None) {
-                "今の設定: なし"
-            } else {
-                "なし"
-            },
-        ))
-        .clicked()
+    table_header(
+        ui,
+        &[("    操作", 0.62), ("分類", 0.18), ("今のキー", 0.20)],
+    );
+    if candidate_row(
+        ui,
+        "none",
+        current == Some(&RingActionId::None),
+        if current == Some(&RingActionId::None) {
+            "今の設定: なし"
+        } else {
+            "なし"
+        },
+        "",
+        "",
+    )
+    .clicked()
     {
         selected = Some(Some(RingActionId::None));
     }
@@ -202,50 +218,70 @@ pub fn draw(
         .filter(|(a, r)| *a != RingActionId::None && r.is_ok() && matches(a))
         .collect();
     available.sort_by_key(|(a, _)| current != Some(a));
-    virtual_rows(ui, available.len(), 28.0, |ui, range| {
+    virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
         for index in range {
-            let (action, reason) = available[index];
-            let condition = reason.as_ref().unwrap();
-            let name = action.label_for_context(route::legacy_context(screen));
-            let name = if current == Some(action) {
-                format!("今の設定: {name}")
-            } else if condition.is_empty() {
-                name.to_owned()
+            let (action, result) = available[index];
+            let condition = result.as_ref().unwrap();
+            let label = action.label_for_context(route::legacy_context(screen));
+            let label = if current == Some(action) {
+                format!("今の設定: {label}")
             } else {
-                format!("{name} ({condition})")
+                label.to_owned()
             };
-            ui.horizontal(|ui| {
-                let width = ui.available_width();
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let response = ui
-                    .add_sized(
-                        [width * 0.58, 22.0],
-                        egui::RadioButton::new(current == Some(action), &name),
-                    )
-                    .on_hover_text(&name);
-                access(
-                    &response,
-                    format!(
-                        "{}に割り当てる: {}",
-                        screen.label(),
-                        action.label_for_context(route::legacy_context(screen))
-                    ),
-                );
-                if response.clicked() {
-                    selected = Some(Some(action.clone()));
-                }
-                ui.add_sized(
-                    [width * 0.18, 22.0],
-                    egui::Label::new(egui::RichText::new(category(action, screen)).weak())
-                        .truncate(),
-                );
-                if let Some(key) = route::row_key(action, screen) {
-                    ui.add_sized(
-                        [width * 0.20, 22.0],
-                        egui::Label::new(keymap.keymap.chord_labels(key).join(" / ")).truncate(),
-                    );
-                }
-            });
+            let display = if !grouped && !condition.is_empty() {
+                format!(
+                    "{}\t{}",
+                    label,
+                    condition.replace(" (", "。").replace(')', "")
+                )
+            } else {
+                label.clone()
+            };
+            let keys = route::row_key(action, screen)
+                .map(|k| keymap.keymap.chord_labels(k).join(" / "))
+                .unwrap_or_default();
+            let response = candidate_row(
+                ui,
+                index,
+                current == Some(action),
+                &display,
+                category(action, screen),
+                &keys,
+            );
+            let clicked = response.clicked();
+            let hover = if grouped {
+                model::PRIMARY
+                    .iter()
+                    .map(|&s| {
+                        let a = route::canonical(action.clone(), s, input.kind());
+                        let r =
+                            route::assigned_route(&a, s, input.kind(), state.assignment_screens);
+                        let detail = match r.selectable {
+                            Err(e) => e.message(),
+                            Ok(()) => r
+                                .execution
+                                .map(|r| r.condition.message().to_owned())
+                                .unwrap_or_else(|e| e.message()),
+                        };
+                        format!(
+                            "{}: {}",
+                            s.label(),
+                            if detail.is_empty() {
+                                "使えます"
+                            } else {
+                                &detail
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                format!("{} / {}", label, condition)
+            };
+            response.on_hover_text(hover);
+            if clicked {
+                selected = Some(Some(action.clone()));
+            }
         }
     });
     ui.collapsing("選べない操作と理由", |ui| {
@@ -316,41 +352,35 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         })
         .collect();
     let mut selected = None;
-    virtual_rows(ui, actions.len(), 28.0, |ui, range| {
+    table_header(ui, &[("操作", 0.62), ("分類", 0.18), ("今のキー", 0.20)]);
+    virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
         for index in range {
             let a = actions[index];
-            ui.horizontal(|ui| {
-                let width = ui.available_width();
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                let name = format!(
-                    "{} / {}",
+            let label = format!(
+                "{}\t{}",
+                crate::keymap::compact_key_action_label(a),
+                a.context().description()
+            );
+            let keys = cache.keymap.chord_labels(a).join(" / ");
+            let response = table_row(
+                ui,
+                index,
+                &format!(
+                    "キーに追加: {} / {}",
                     a.context().description(),
                     crate::keymap::compact_key_action_label(a)
-                );
-                let response = ui
-                    .add_sized([width * 0.58, 24.0], egui::Button::new(&name).truncate())
-                    .on_hover_text(&name);
-                access(
-                    &response,
-                    format!(
-                        "キーに追加: {} / {}",
-                        a.context().description(),
-                        crate::keymap::compact_key_action_label(a)
-                    ),
-                );
-                if response.clicked() {
-                    selected = Some(a);
-                }
-                ui.add_sized(
-                    [width * 0.18, 24.0],
-                    egui::Label::new(egui::RichText::new(a.assignment_category()).weak())
-                        .truncate(),
-                );
-                ui.add_sized(
-                    [width * 0.20, 24.0],
-                    egui::Label::new(cache.keymap.chord_labels(a).join(" / ")).truncate(),
-                );
-            });
+                ),
+                false,
+                index % 2 == 1,
+                &[
+                    (&label, 0.62),
+                    (a.assignment_category(), 0.18),
+                    (&keys, 0.20),
+                ],
+            );
+            if response.on_hover_text(a.description()).clicked() {
+                selected = Some(a);
+            }
         }
     });
     selected
@@ -371,4 +401,34 @@ fn virtual_rows(
     ui.add_space(start as f32 * height);
     draw(ui, start..end);
     ui.add_space((top + len as f32 * height - ui.cursor().min.y).max(0.0));
+}
+
+fn candidate_row(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    selected: bool,
+    label: &str,
+    category: &str,
+    keys: &str,
+) -> egui::Response {
+    let display = format!("    {label}");
+    let response = table_row(
+        ui,
+        id,
+        &format!("候補: {label}"),
+        selected,
+        false,
+        &[(&display, 0.62), (category, 0.18), (keys, 0.20)],
+    );
+    let center = egui::pos2(response.rect.left() + 10.0, response.rect.center().y);
+    ui.painter().circle_stroke(
+        center,
+        4.0,
+        egui::Stroke::new(1.0, ui.visuals().text_color()),
+    );
+    if selected {
+        ui.painter()
+            .circle_filled(center, 2.0, ui.visuals().text_color());
+    }
+    response
 }

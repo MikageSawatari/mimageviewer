@@ -87,6 +87,10 @@ impl OperationCustomizeSnapshot {
                 }
             }
             "replace" => {
+                assert_ne!(
+                    state.settings.ring_shortcuts.mouse_buttons_grid.back,
+                    RingActionId::None
+                );
                 state.operation_view.pending = Some(model::Proposal::new(
                     &state.settings.ring_shortcuts,
                     Input::Button(MouseButtonSlot::Back),
@@ -174,7 +178,31 @@ impl OperationCustomizeSnapshot {
                 }
             }
         }
-        state.operation_view.reveal_confirmation = state.operation_view.pending.is_some();
+        if matches!(scene, "unassigned" | "many" | "replace") {
+            state.operation_view.filter_screen = Some(Screen::Grid);
+            state.operation_view.category = "ファイル".into();
+            state.command_filter =
+                crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+        }
+        if scene == "many" {
+            state.settings.keymap.set_override_chords(
+                KeyAction::GridCopyFiles,
+                vec![Chord::key(KeyName::F13), Chord::key(KeyName::F14)],
+            );
+            let pattern = vec![D::Left, D::Down];
+            model::write(
+                &mut state.settings.ring_shortcuts,
+                Screen::Grid,
+                &Input::Gesture(pattern),
+                Some(RingActionId::CopyFiles),
+            );
+            model::write(
+                &mut state.settings.ring_shortcuts,
+                Screen::Grid,
+                &Input::Ring(RingDirection::Up),
+                Some(RingActionId::CopyFiles),
+            );
+        }
         Self { state }
     }
     pub fn draw(&mut self, ctx: &egui::Context) {
@@ -183,17 +211,22 @@ impl OperationCustomizeSnapshot {
             .id(egui::Id::unique("operation_customize_snapshot"))
             .collapsible(false)
             .fixed_pos(safe.min)
-            .fixed_size(egui::vec2(1100.0, 760.0).min(safe.size()))
+            .fixed_size(DIALOG_SIZE.min(safe.size()))
             .show(ctx, |ui| {
+                ui.spacing_mut().scroll = pref_panel_scroll_style();
                 tabs(ui, &mut self.state);
                 ui.separator();
-                let height = (ui.available_height() - 48.0).max(80.0);
+                let height = body_height(ui.available_height());
+                let panel_size = egui::vec2(ui.available_width(), height);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width(), height),
+                    panel_size,
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| draw(ui, &mut self.state, true),
+                    |ui| {
+                        ui.set_max_size(panel_size);
+                        draw(ui, &mut self.state, true);
+                    },
                 );
-                ui.separator();
+                footer_separator(ui);
                 ui.horizontal(|ui| {
                     let _ = ui.button("  OK  ");
                     let _ = ui.button("キャンセル");

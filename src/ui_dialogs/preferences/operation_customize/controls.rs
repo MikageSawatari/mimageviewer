@@ -1,8 +1,9 @@
 use super::super::*;
+#[cfg(test)]
+use crate::keymap::compact_operation_label;
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
-    Keymap, ModKind, ReservedBindingKind, compact_key_action_label, compact_operation_label,
-    parse_chord_for_action,
+    Keymap, ModKind, ReservedBindingKind, compact_key_action_label, parse_chord_for_action,
 };
 use crate::ring_shortcut::ring_bindings_for_key_action;
 use crate::ring_shortcut::{
@@ -36,7 +37,7 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
     let settings = &mut state.settings.ring_shortcuts;
 
     ui.label(egui::RichText::new("マウス右ドラッグ").strong());
-    ui.small("右ドラッグの用途を文脈ごとに選びます。画像と動画では、移動しない短い右クリックの動作も個別に選べます。");
+    ui.small("右ドラッグの用途を画面ごとに選びます。画像と動画では、移動しない短い右クリックの動作も個別に選べます。");
     egui::Grid::new("right_drag_mode_grid")
         .num_columns(3)
         .spacing([10.0, 6.0])
@@ -175,7 +176,7 @@ pub(crate) struct CommandRowsCache {
 
 #[cfg(test)]
 pub(crate) struct CommandRowsInput {
-    pub(crate) keymap: Arc<CommandKeymapCache>,
+    pub(in crate::ui_dialogs::preferences) keymap: Arc<CommandKeymapCache>,
     pub(crate) raw_source: crate::keymap::KeymapSettings,
     pub(crate) ring: RingShortcutSettings,
     pub(crate) gamepad_enabled: bool,
@@ -187,7 +188,7 @@ pub(crate) struct CommandRowsInput {
 
 #[cfg(test)]
 impl CommandRowsInput {
-    pub(crate) fn matches(
+    pub(in crate::ui_dialogs::preferences) fn matches(
         &self,
         state: &PreferencesState,
         keymap: &Arc<CommandKeymapCache>,
@@ -202,7 +203,10 @@ impl CommandRowsInput {
             && self.assignment_filter == state.command_assignment_filter
     }
 
-    pub(crate) fn new(state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> Self {
+    pub(in crate::ui_dialogs::preferences) fn new(
+        state: &PreferencesState,
+        keymap: &Arc<CommandKeymapCache>,
+    ) -> Self {
         Self {
             keymap: Arc::clone(keymap),
             raw_source: state.settings.keymap.clone(),
@@ -286,7 +290,7 @@ pub(crate) struct CommandAssignmentWidth {
 }
 
 #[cfg(test)]
-pub(crate) fn cached_command_rows(
+pub(in crate::ui_dialogs::preferences) fn cached_command_rows(
     state: &mut PreferencesState,
     keymap: &Arc<CommandKeymapCache>,
     overview: bool,
@@ -1198,7 +1202,7 @@ pub(crate) fn close_assignment_editors(state: &mut PreferencesState) {
     state.command_edit_notice = None;
 }
 
-pub(crate) fn keyboard_chord_picker(
+pub(in crate::ui_dialogs::preferences) fn keyboard_chord_picker(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     keymap: &Arc<CommandKeymapCache>,
@@ -1241,7 +1245,7 @@ pub(crate) fn keyboard_chord_picker(
     });
 }
 
-pub(crate) fn draw_keyboard_picker_rows(
+pub(in crate::ui_dialogs::preferences) fn draw_keyboard_picker_rows(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     keymap: &Arc<CommandKeymapCache>,
@@ -1506,13 +1510,13 @@ pub(crate) fn command_row_tooltip(response: egui::Response, text: &'static str) 
 }
 
 pub(crate) struct KeyboardTooltipCache {
-    pub(crate) keymap: Arc<CommandKeymapCache>,
+    pub(in crate::ui_dialogs::preferences) keymap: Arc<CommandKeymapCache>,
     pub(crate) context: Option<KeyContext>,
     pub(crate) modifiers: [bool; 3],
     pub(crate) text: std::collections::HashMap<Chord, egui::WidgetText>,
 }
 
-pub(crate) fn cached_keyboard_chord_tooltip(
+pub(in crate::ui_dialogs::preferences) fn cached_keyboard_chord_tooltip(
     state: &mut PreferencesState,
     keymap: &Arc<CommandKeymapCache>,
     chord: Chord,
@@ -2038,7 +2042,7 @@ pub(crate) fn raw_overridden_actions(
 }
 
 #[cfg(test)]
-pub(crate) fn command_list(
+pub(in crate::ui_dialogs::preferences) fn command_list(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
     keymap: &Arc<CommandKeymapCache>,

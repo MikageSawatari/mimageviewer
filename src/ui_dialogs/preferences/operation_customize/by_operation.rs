@@ -133,20 +133,19 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 || !r.mouse.is_empty()
                 || !r.gestures.is_empty()
                 || !r.ring.is_empty();
-            (true)
-                && (r.label.to_lowercase().contains(&query)
-                    || match &r.target {
-                        Target::Key(k) => {
-                            k.description().to_lowercase().contains(&query)
-                                || k.context().description().to_lowercase().contains(&query)
-                        }
-                        Target::Ring { context, action } => {
-                            context.label().to_lowercase().contains(&query)
-                                || controls::ring_action_detail_label(action, *context)
-                                    .to_lowercase()
-                                    .contains(&query)
-                        }
-                    })
+            (r.label.to_lowercase().contains(&query)
+                || match &r.target {
+                    Target::Key(k) => {
+                        k.description().to_lowercase().contains(&query)
+                            || k.context().description().to_lowercase().contains(&query)
+                    }
+                    Target::Ring { context, action } => {
+                        context.label().to_lowercase().contains(&query)
+                            || controls::ring_action_detail_label(action, *context)
+                                .to_lowercase()
+                                .contains(&query)
+                    }
+                })
                 && (state.operation_view.category.is_empty()
                     || state.operation_view.category == r.category)
                 && (state.command_key_filter.is_empty()
@@ -187,23 +186,26 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     })
         })
         .collect();
-    let width = ui.available_width();
-    ui.horizontal(|ui| {
-        for (name, fraction) in [
-            ("操作", 0.30),
-            ("キー", 0.16),
-            ("マウス", 0.18),
-            ("ジェスチャ", 0.18),
-            ("リング / X+方向", 0.18),
-        ] {
-            ui.add_sized(
-                [width * fraction - 8.0, 20.0],
-                egui::Label::new(egui::RichText::new(name).strong()),
-            );
-        }
-    });
+    let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ROW_HEIGHT),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            table_header(
+                ui,
+                &[
+                    ("操作", 0.30),
+                    ("キー", 0.16),
+                    ("マウス", 0.18),
+                    ("ジェスチャ", 0.18),
+                    ("リング / X+方向", 0.18),
+                ],
+            )
+        },
+    );
     egui::ScrollArea::vertical()
         .id_salt("operation_virtual_rows")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .max_height(
             (ui.available_height()
                 - if state.operation_view.selected.is_some() {
@@ -213,7 +215,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 })
             .max(56.0),
         )
-        .show_rows(ui, 28.0, visible.len(), |ui, range| {
+        .show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
             for i in range {
                 let r = visible[i];
                 let context = match &r.target {
@@ -221,6 +223,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     Target::Ring { context, .. } => context.label(),
                 };
                 let name = format!("操作を選ぶ: {} / {}", context, r.label);
+                let operation = if state.operation_view.filter_screen.is_none() {
+                    format!("{}\t{}", r.label, context)
+                } else {
+                    r.label.clone()
+                };
                 let keys = r.keys.join(" / ");
                 let mouse = r.mouse.join(" / ");
                 let gestures = r.gestures.join(" / ");
@@ -232,7 +239,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     state.operation_view.selected.as_ref() == Some(&r.target),
                     i % 2 == 1,
                     &[
-                        (&r.label, 0.30),
+                        (&operation, 0.30),
                         (&keys, 0.16),
                         (&mouse, 0.18),
                         (&gestures, 0.18),
@@ -248,24 +255,30 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 };
                 controls::command_row_tooltip(response, hover).on_hover_ui(|ui| {
                     ui.label(context);
+                    if !keys.is_empty() {
+                        ui.monospace(&keys);
+                    }
+                    for values in [&mouse, &gestures, &ring] {
+                        if !values.is_empty() {
+                            ui.label(values);
+                        }
+                    }
                 });
                 if clicked && state.operation_view.pending.is_none() {
+                    cancel_capture(state);
                     state.operation_view.selected = Some(r.target.clone());
                     select_targets(state, &r.target);
                 }
             }
         });
-    if let Some(target) = state.operation_view.selected.clone() {
+    if state.operation_view.pending.is_some() {
+        confirmation(ui, state);
+    } else if let Some(target) = state.operation_view.selected.clone() {
         egui::ScrollArea::vertical()
             .id_salt("operation_inline_editor")
             .max_height(ui.available_height())
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_enabled_ui(state.operation_view.pending.is_none(), |ui| {
-                    editor(ui, state, &target, blocked)
-                });
-                confirmation(ui, state);
-            });
+            .show(ui, |ui| editor(ui, state, &target, blocked));
     }
 }
 
@@ -311,35 +324,64 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
     ui.horizontal(|ui| {
         let width = ui.available_width();
         ui.spacing_mut().item_spacing.x = 4.0;
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let text_width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), ui.visuals().text_color())
+                .size()
+                .x
+        };
+        let fixed = text_width("割り当てのあるものだけ")
+            + ui.spacing().icon_width
+            + ui.spacing().icon_spacing
+            + text_width("クリア")
+            + ui.spacing().button_padding.x * 2.0
+            + 90.0
+            + 24.0
+            + 16.0;
+        let flexible = (width - fixed).max(0.0);
         let r = crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
-            e.desired_width(width * 0.17).hint_text("検索")
+            e.desired_width(flexible * 0.28).hint_text("検索")
         });
         access(&r, "操作を検索");
         let r = crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
-            e.desired_width(width * 0.10).hint_text("キー")
+            e.desired_width(flexible * 0.16).hint_text("キー")
         });
         access(&r, "キーで絞り込む");
-        let combo = egui::ComboBox::from_id_salt("assignment_screen_filter")
-            .width(width * 0.13)
-            .truncate()
-            .selected_text(format!(
-                "画面: {}",
-                state
-                    .operation_view
-                    .filter_screen
-                    .map(|s| s.label())
-                    .unwrap_or("すべて")
-            ))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut state.operation_view.filter_screen, None, "すべて");
-                for s in model::screens(state.assignment_screens) {
-                    ui.selectable_value(
-                        &mut state.operation_view.filter_screen,
-                        Some(s),
-                        s.label(),
-                    );
-                }
-            });
+        let combo = ui
+            .allocate_ui_with_layout(
+                egui::vec2(flexible * 0.27, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(flexible * 0.27);
+                    egui::ComboBox::from_id_salt("assignment_screen_filter")
+                        .width(flexible * 0.27)
+                        .truncate()
+                        .selected_text(format!(
+                            "画面: {}",
+                            state
+                                .operation_view
+                                .filter_screen
+                                .map(|s| s.label())
+                                .unwrap_or("すべて")
+                        ))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut state.operation_view.filter_screen,
+                                None,
+                                "すべて",
+                            );
+                            for s in model::screens(state.assignment_screens) {
+                                ui.selectable_value(
+                                    &mut state.operation_view.filter_screen,
+                                    Some(s),
+                                    s.label(),
+                                );
+                            }
+                        })
+                },
+            )
+            .inner;
         access(&combo.response, "画面で絞り込む");
         candidates::category_filter(ui, &mut state.operation_view.category, "operation_category");
         let names = [
@@ -350,18 +392,27 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             "リングあり",
             "重なりあり",
         ];
-        let c = egui::ComboBox::from_id_salt("assignment_input_filter")
-            .width(width * 0.12)
-            .truncate()
-            .selected_text(format!(
-                "入力: {}",
-                names[state.operation_view.input_filter]
-            ))
-            .show_ui(ui, |ui| {
-                for (i, n) in names.iter().enumerate() {
-                    ui.selectable_value(&mut state.operation_view.input_filter, i, *n);
-                }
-            });
+        let c = ui
+            .allocate_ui_with_layout(
+                egui::vec2(flexible * 0.29, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(flexible * 0.29);
+                    egui::ComboBox::from_id_salt("assignment_input_filter")
+                        .width(flexible * 0.29)
+                        .truncate()
+                        .selected_text(format!(
+                            "入力: {}",
+                            names[state.operation_view.input_filter]
+                        ))
+                        .show_ui(ui, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                ui.selectable_value(&mut state.operation_view.input_filter, i, *n);
+                            }
+                        })
+                },
+            )
+            .inner;
         access(&c.response, "入力の種類で絞り込む");
         let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
         if ui
@@ -377,32 +428,44 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
         if ui.button("クリア").clicked() {
             state.command_filter.clear();
             state.command_key_filter.clear();
+            state.operation_view.filter_screen = None;
+            state.operation_view.category.clear();
+            state.operation_view.input_filter = 0;
+            state.command_assignment_filter = CommandAssignmentFilter::All;
         }
     });
 }
 fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, blocked: bool) {
     let a = action(target);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
             let title = match target {
                 Target::Key(k) => compact_key_action_label(*k),
                 Target::Ring { context, action } => action.label_for_context(*context).into(),
             };
-            ui.add_sized(
-                [ui.available_width() * 0.45, 24.0],
-                egui::Label::new(egui::RichText::new(&title).strong()).truncate(),
-            )
-            .on_hover_text(&title);
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2((width - 300.0).max(100.0), 28.0),
+                egui::Sense::hover(),
+            );
+            paint_text(ui, rect, &title, false, false, false);
+            response.on_hover_text(&title);
+            let place = match target {
+                Target::Key(k) => k.context().description(),
+                Target::Ring { context, .. } => context.label(),
+            };
+            ui.weak(place);
             if let Target::Key(k) = target {
-                ui.weak(k.context().description());
-                if ui
-                    .button("この操作のキーを既定に戻す")
-                    .on_hover_text("マウス・ジェスチャ・リングは戻しません")
-                    .clicked()
-                {
-                    state.settings.keymap.remove_override(*k);
-                    state.command_edit_loaded_for = None;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("この操作のキーを既定に戻す")
+                        .on_hover_text("マウス・ジェスチャ・リングは戻しません")
+                        .clicked()
+                    {
+                        state.settings.keymap.remove_override(*k);
+                        state.command_edit_loaded_for = None;
+                    }
+                });
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -431,16 +494,20 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
             }
         });
         let targets = state.operation_view.targets.clone();
-        egui::Grid::new("operation_edit_rows")
-            .num_columns(3)
-            .striped(true)
-            .spacing([8.0, 5.0])
-            .show(ui, |ui| {
-                ui.label("キー");
+        let mut key_toggle = false;
+        edit_row(
+            ui,
+            "キー",
+            false,
+            |ui| {
                 if let Target::Key(k) = target {
                     let cache = state.command_keymap();
+                    let chords = cache.keymap.effective_chords(*k);
                     ui.horizontal_wrapped(|ui| {
-                        for chord in cache.keymap.effective_chords(*k) {
+                        if chords.is_empty() {
+                            ui.weak("なし");
+                        }
+                        for chord in chords {
                             egui::Frame::group(ui.style())
                                 .inner_margin(2.0)
                                 .show(ui, |ui| {
@@ -469,61 +536,71 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                                 });
                         }
                     });
-                    if ui.button("キーを追加").clicked() {
-                        state.operation_view.key_editor_open =
-                            !state.operation_view.key_editor_open;
-                    }
                 } else {
                     ui.weak("この操作にはキーを追加できません");
-                    ui.label("-");
                 }
-                ui.end_row();
-                for (title, kind, inputs, menu) in [
-                    (
-                        "マウスのボタン",
-                        route::AssignmentInput::MouseButton,
-                        vec![
-                            Input::Button(MouseButtonSlot::Back),
-                            Input::Button(MouseButtonSlot::Forward),
-                            Input::Button(MouseButtonSlot::Middle),
-                        ],
-                        "ボタンを追加",
-                    ),
-                    (
-                        "ジェスチャ",
-                        route::AssignmentInput::Gesture,
-                        by_input::patterns(state)
-                            .into_iter()
-                            .map(Input::Gesture)
-                            .collect(),
-                        "形を追加",
-                    ),
-                    (
-                        "リング (右ドラッグとパッド X+方向で共通)",
-                        route::AssignmentInput::Ring,
-                        RingDirection::all()
-                            .iter()
-                            .copied()
-                            .map(Input::Ring)
-                            .collect(),
-                        "方向を追加",
-                    ),
-                ] {
-                    ui.add_sized(
-                        [ui.available_width() * 0.20, 24.0],
-                        egui::Label::new(title).truncate(),
-                    )
-                    .on_hover_text(title);
-                    let usable = targets.iter().any(|&s| {
-                        route::assigned_route(
-                            &route::canonical(a.clone(), s, kind),
-                            s,
-                            kind,
-                            state.assignment_screens,
-                        )
-                        .selectable
-                        .is_ok()
-                    });
+            },
+            |ui| {
+                if matches!(target, Target::Key(_)) {
+                    key_toggle = ui.button("キーを追加").clicked();
+                }
+            },
+        );
+        if key_toggle {
+            state.operation_view.key_editor_open = !state.operation_view.key_editor_open;
+            if !state.operation_view.key_editor_open {
+                cancel_capture(state);
+            }
+        }
+        for (title, kind, inputs, menu) in [
+            (
+                "マウスのボタン",
+                route::AssignmentInput::MouseButton,
+                vec![
+                    Input::Button(MouseButtonSlot::Back),
+                    Input::Button(MouseButtonSlot::Forward),
+                    Input::Button(MouseButtonSlot::Middle),
+                ],
+                "ボタンを追加",
+            ),
+            (
+                "ジェスチャ",
+                route::AssignmentInput::Gesture,
+                by_input::patterns(state)
+                    .into_iter()
+                    .map(Input::Gesture)
+                    .collect(),
+                "形を追加",
+            ),
+            (
+                "リング (右ドラッグとパッド X+方向で共通)",
+                route::AssignmentInput::Ring,
+                RingDirection::all()
+                    .iter()
+                    .copied()
+                    .map(Input::Ring)
+                    .collect(),
+                "方向を追加",
+            ),
+        ] {
+            let usable = targets.iter().any(|&s| {
+                route::assigned_route(
+                    &route::canonical(a.clone(), s, kind),
+                    s,
+                    kind,
+                    state.assignment_screens,
+                )
+                .selectable
+                .is_ok()
+            });
+            let mut removal = Vec::new();
+            let mut addition = None;
+            let mut draw_new = false;
+            edit_row(
+                ui,
+                title,
+                title != "ジェスチャ",
+                |ui| {
                     if !usable {
                         let reason = route::assigned_route(
                             &a,
@@ -535,14 +612,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                         .err()
                         .unwrap_or(route::Unavailable::KeyOnly)
                         .message();
-                        ui.add(egui::Label::new(&reason).truncate())
-                            .on_hover_text(&reason);
-                        ui.label("-");
-                        ui.end_row();
-                        continue;
+                        ui.label(reason);
+                        return;
                     }
                     ui.horizontal_wrapped(|ui| {
-                        ui.set_max_width((ui.available_width() * 0.60).max(140.0));
                         let mut any = false;
                         for input in &inputs {
                             let assigned: Vec<_> = targets
@@ -602,7 +675,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                                 } else {
                                     format!(" ({})", screens[0].label())
                                 };
-                                ui.label(format!(
+                                let value = format!(
                                     "{}{}{}",
                                     input.label(),
                                     suffix,
@@ -623,40 +696,72 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                                     } else {
                                         ""
                                     }
-                                ));
-                                let r = ui.small_button("×").on_hover_text(if inherited {
-                                    "この画面では使わない"
-                                } else {
-                                    "割り当てを外す"
-                                });
-                                access(
-                                    &r,
-                                    format!(
-                                        "{}{}の割り当てを外す: {}",
-                                        if inherited {
-                                            "この画面では使わない: "
-                                        } else {
-                                            ""
-                                        },
-                                        input.label(),
-                                        screens
-                                            .iter()
-                                            .map(|s| s.label())
-                                            .collect::<Vec<_>>()
-                                            .join("、")
-                                    ),
                                 );
-                                if r.clicked() {
-                                    for s in screens {
-                                        model::remove(&mut state.settings.ring_shortcuts, s, input);
-                                    }
-                                }
+                                let value_width = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        value.clone(),
+                                        egui::TextStyle::Body.resolve(ui.style()),
+                                        ui.visuals().text_color(),
+                                    )
+                                    .size()
+                                    .x;
+                                let group_width = (value_width + 32.0).min(ui.max_rect().width());
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(group_width, ui.spacing().interact_size.y),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                        let label_width = (group_width - 32.0).max(0.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(label_width, ui.spacing().interact_size.y),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.set_width(label_width);
+                                                ui.add(egui::Label::new(&value).truncate())
+                                                    .on_hover_text(&value);
+                                            },
+                                        );
+                                        let r = ui.small_button("×").on_hover_text(if inherited {
+                                            "この画面では使わない"
+                                        } else {
+                                            "割り当てを外す"
+                                        });
+                                        access(
+                                            &r,
+                                            format!(
+                                                "{}{}の割り当てを外す: {}",
+                                                if inherited {
+                                                    "この画面では使わない: "
+                                                } else {
+                                                    ""
+                                                },
+                                                input.label(),
+                                                screens
+                                                    .iter()
+                                                    .map(|s| s.label())
+                                                    .collect::<Vec<_>>()
+                                                    .join("、")
+                                            ),
+                                        );
+                                        if r.clicked() {
+                                            for s in screens {
+                                                removal.push((s, input.clone()));
+                                            }
+                                        }
+                                    },
+                                );
                             }
                         }
                         if !any {
-                            ui.weak("-");
+                            ui.weak("なし");
                         }
                     });
+                },
+                |ui| {
+                    if !usable {
+                        return;
+                    }
                     ui.menu_button(menu, |ui| {
                         for input in &inputs {
                             let current = targets
@@ -682,7 +787,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                                     ),
                                 );
                                 if r.clicked() {
-                                    propose(state, input.clone(), a.clone(), &targets, false);
+                                    addition = Some(input.clone());
                                     ui.close();
                                 }
                                 ui.add(
@@ -695,16 +800,25 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                         if kind == route::AssignmentInput::Gesture
                             && ui.button("描いて追加…").clicked()
                         {
-                            by_input::record(state, a.clone(), None);
-                            if let Some(r) = state.operation_mouse_gesture_recorder.as_mut() {
-                                r.destination = GestureDestination::Assign(targets.clone());
-                            }
+                            draw_new = true;
                             ui.close();
                         }
                     });
-                    ui.end_row();
+                },
+            );
+            for (s, input) in removal {
+                model::remove(&mut state.settings.ring_shortcuts, s, &input);
+            }
+            if let Some(input) = addition {
+                propose(state, input, a.clone(), &targets, false);
+            }
+            if draw_new {
+                by_input::record(state, a.clone(), None);
+                if let Some(recorder) = state.operation_mouse_gesture_recorder.as_mut() {
+                    recorder.destination = GestureDestination::Assign(targets.clone());
                 }
-            });
+            }
+        }
         ui.small("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
         if state.operation_view.key_editor_open {
             if let Target::Key(k) = target {
@@ -733,4 +847,57 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
             }
         }
     });
+}
+
+fn edit_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    stripe: bool,
+    values: impl FnOnce(&mut egui::Ui),
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let width = ui.available_width();
+    let name_width = width * 0.30;
+    let add_width = 114.0;
+    let top = ui.cursor().min;
+    let background = ui.painter().add(egui::Shape::Noop);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 28.0),
+        egui::Layout::left_to_right(egui::Align::TOP),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(name_width, 28.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(name_width);
+                    ui.label(title);
+                },
+            );
+            let value_width = (width - name_width - add_width - 12.0).max(40.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(value_width, 28.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(value_width);
+                    values(ui);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(add_width, 28.0),
+                egui::Layout::top_down(egui::Align::Min),
+                add,
+            );
+        },
+    );
+    if stripe {
+        ui.painter().set(
+            background,
+            egui::Shape::rect_filled(
+                egui::Rect::from_min_max(top, egui::pos2(top.x + width, ui.cursor().min.y)),
+                0.0,
+                ui.visuals().faint_bg_color,
+            ),
+        );
+    }
 }

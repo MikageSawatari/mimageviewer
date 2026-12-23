@@ -28,8 +28,8 @@ pub fn patterns(state: &PreferencesState) -> Vec<Vec<MouseGestureDirection>> {
 }
 pub fn summary(state: &PreferencesState, input: &Input) -> String {
     match input {
-        Input::Keyboard => "押して選ぶ・図から選ぶ".into(),
-        Input::Fixed => "変更できません".into(),
+        Input::Keyboard => String::new(),
+        Input::Fixed => "固定".into(),
         Input::EditCommon => format!(
             "{} 個",
             state
@@ -50,27 +50,37 @@ pub fn summary(state: &PreferencesState, input: &Input) -> String {
     }
 }
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
+    let pending = state.operation_view.pending.is_some();
     let height = ui.available_height();
     let width = ui.available_width();
     if width < 720.0 {
         let mut input = state.operation_view.input.clone();
-        let combo = egui::ComboBox::from_id_salt("compact_input_picker")
-            .width(width - 12.0)
-            .truncate()
-            .selected_text(input.label())
-            .show_ui(ui, |ui| {
-                for value in all_inputs(state) {
-                    ui.selectable_value(&mut input, value.clone(), value.label());
-                }
-                if ui.button("ジェスチャを追加").clicked() {
-                    record(state, RingActionId::None, None);
-                    ui.close();
-                }
-            });
+        let combo = ui
+            .add_enabled_ui(!pending, |ui| {
+                egui::ComboBox::from_id_salt("compact_input_picker")
+                    .width(width - 12.0)
+                    .truncate()
+                    .selected_text(input.label())
+                    .show_ui(ui, |ui| {
+                        for value in all_inputs(state) {
+                            ui.selectable_value(&mut input, value.clone(), value.label());
+                        }
+                        if ui.button("ジェスチャを追加").clicked() {
+                            record(state, RingActionId::None, None);
+                            ui.close();
+                        }
+                    })
+            })
+            .inner;
         access(&combo.response, "入力を選ぶ");
-        if input != state.operation_view.input {
+        if input != state.operation_view.input && state.operation_view.pending.is_none() {
+            cancel_capture(state);
             state.operation_view.input = input;
             state.operation_view.input_screen = None;
+        }
+        if pending {
+            confirmation(ui, state);
+            return;
         }
         egui::ScrollArea::vertical()
             .id_salt("input_right")
@@ -80,19 +90,22 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         return;
     }
     ui.horizontal_top(|ui| {
-        let left = 220.0;
+        let left = 250.0;
         ui.allocate_ui_with_layout(
             egui::vec2(left, height),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 ui.set_max_width(left);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                    if pending {
+                        ui.disable();
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt("input_left")
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.small("マウスのボタン");
+                            ui.weak("マウスのボタン");
                             for b in [
                                 MouseButtonSlot::Back,
                                 MouseButtonSlot::Forward,
@@ -100,9 +113,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                             ] {
                                 selector(ui, state, Input::Button(b));
                             }
-                            ui.small("右ドラッグのリング / パッド X+方向");
+                            ui.weak("右ドラッグのリング / パッド X+方向");
                             ring_picker(ui, state);
-                            ui.small("右ドラッグのジェスチャ");
+                            ui.weak("右ドラッグのジェスチャ");
                             for p in patterns(state) {
                                 selector(ui, state, Input::Gesture(p));
                             }
@@ -110,9 +123,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                                 record(state, RingActionId::None, None);
                             }
                             selector(ui, state, Input::EditCommon);
-                            ui.small("ゲームパッド");
+                            ui.weak("ゲームパッド");
                             selector(ui, state, Input::Fixed);
-                            ui.small("キーボード");
+                            ui.weak("キーボード");
                             selector(ui, state, Input::Keyboard);
                         });
                 });
@@ -125,6 +138,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             |ui| {
                 ui.set_max_width(right_width);
                 egui::Frame::group(ui.style()).show(ui, |ui| {
+                    if pending {
+                        confirmation(ui, state);
+                        return;
+                    }
                     egui::ScrollArea::vertical()
                         .id_salt("input_right")
                         .max_height(height - 16.0)
@@ -164,7 +181,8 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
                             .selected(state.operation_view.input == Input::Ring(d)),
                     );
                     access(&r, format!("リングの方向を選ぶ: {}", d.label()));
-                    if r.clicked() {
+                    if r.clicked() && state.operation_view.pending.is_none() {
+                        cancel_capture(state);
                         state.operation_view.input = Input::Ring(d);
                         state.operation_view.input_screen = None;
                     }
@@ -179,16 +197,29 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
 fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
     let label = input.label();
     let value = summary(state, &input);
+    let width = ui.available_width();
+    let name_width = (ui
+        .painter()
+        .layout_no_wrap(
+            label.clone(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        + 8.0)
+        .min(width - 20.0);
     let response = table_row(
         ui,
         ("input", &label),
         &format!("入力を選ぶ: {}", label),
         state.operation_view.input == input,
         false,
-        &[(&label, 0.48), (&value, 0.52)],
+        &[(&label, name_width), (&value, width - name_width)],
     )
     .on_hover_text(format!("{} / {}", label, value));
-    if response.clicked() {
+    if response.clicked() && state.operation_view.pending.is_none() {
+        cancel_capture(state);
         state.operation_view.input = input;
         state.operation_view.input_screen = None;
     }
@@ -218,11 +249,6 @@ pub fn record(state: &mut PreferencesState, action: RingActionId, index: Option<
     });
 }
 fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
-    if state.operation_view.pending.is_some() {
-        confirmation(ui, state);
-        return;
-    }
-
     let input = state.operation_view.input.clone();
     ui.heading(input.label());
     match input {
@@ -291,6 +317,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     egui::CollapsingHeader::new(format!("画面ごとの設定 ({} 画面に設定あり)", primary_count))
         .default_open(common.is_none())
         .show(ui, |ui| {
+            table_header(ui, &[("画面", 0.28), ("この入力の操作", 0.72)]);
             for &s in model::PRIMARY {
                 screen_row(ui, state, s, &input);
             }
@@ -374,7 +401,6 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 }
             });
     }
-    confirmation(ui, state);
 }
 fn screen_gestures(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen) {
     let rows = state
@@ -449,7 +475,8 @@ fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, i
         &[(screen.label(), 0.28), (&text, 0.72)],
     )
     .on_hover_text(&text);
-    if response.clicked() {
+    if response.clicked() && state.operation_view.pending.is_none() {
+        cancel_capture(state);
         state.operation_view.input_screen = Some(screen);
     }
 }
@@ -586,9 +613,11 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
 fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     ui.horizontal(|ui| {
         ui.label("キーを押して選ぶ:");
-        crate::ime_focus::add_singleline(ui, &mut state.operation_view.key_input, None, |e| {
-            e.desired_width(180.0).hint_text("キーの組み合わせ")
-        });
+        let response =
+            crate::ime_focus::add_singleline(ui, &mut state.operation_view.key_input, None, |e| {
+                e.desired_width(180.0).hint_text("キーの組み合わせ")
+            });
+        access(&response, "操作を決めるキーの組み合わせ");
         if ui.button("押して選ぶ").clicked() {
             state.command_capture_slot = Some(0);
         }

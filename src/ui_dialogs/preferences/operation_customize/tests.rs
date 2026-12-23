@@ -638,6 +638,8 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
         .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
     h.run();
     let name = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    h.get_by_label("操作を検索").click();
+    h.run();
     h.get_by_label("操作を検索").type_text(&name);
     h.run();
     h.get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
@@ -692,4 +694,228 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
     h.get_by_label("キャンセル").click();
     h.run();
     assert!(h.state().show_operation_customize_discard_confirm);
+}
+
+#[test]
+fn painted_row_stride_last_row_and_header_alignment() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(700.0, 300.0))
+        .build_ui_state(
+            |ui, state: &mut (bool, Vec<egui::Rect>, Option<usize>, f32)| {
+                state.1.clear();
+                state.3 = row_step(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .vertical_scroll_offset(if state.0 { 100000.0 } else { 0.0 })
+                    .show_rows(ui, ROW_HEIGHT, 100, |ui, range| {
+                        for i in range {
+                            let response = table_row(
+                                ui,
+                                i,
+                                &format!("row {i}"),
+                                false,
+                                i % 2 == 1,
+                                &[("first", 0.4), ("second", 0.6)],
+                            );
+                            state.1.push(response.rect);
+                            if response.clicked() {
+                                state.2 = Some(i);
+                            }
+                        }
+                    });
+            },
+            (false, Vec::new(), None, 0.0),
+        );
+    h.run();
+    assert!(h.state().1.len() > 1);
+    for pair in h.state().1.windows(2) {
+        assert!((pair[1].top() - pair[0].top() - h.state().3).abs() < 0.1);
+    }
+    h.state_mut().0 = true;
+    h.run();
+    h.get_by_label("row 99").click();
+    h.run();
+    assert_eq!(h.state().2, Some(99));
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(Default::default(), |ui| {
+        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, ROW_HEIGHT),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| table_header(ui, &[("header-left", 0.4), ("header-right", 0.6)]),
+        );
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .max_height(100.0)
+            .show_rows(ui, ROW_HEIGHT, 100, |ui, range| {
+                for i in range {
+                    table_row(
+                        ui,
+                        i,
+                        "aligned",
+                        false,
+                        false,
+                        &[("body-left", 0.4), ("body-right", 0.6)],
+                    );
+                }
+            });
+    });
+    let x = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::epaint::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == label).then_some(t.pos.x)
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    assert_eq!(x("header-left"), x("body-left"));
+    assert_eq!(x("header-right"), x("body-right"));
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn closing_key_editor_changing_operation_and_input_cancel_capture() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.operation_view.key_editor_open = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| draw(ui, s, true), s);
+    h.run();
+    h.state_mut().command_capture_slot = Some(0);
+    h.get_by_label("キーを追加").click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+    h.state_mut().command_capture_slot = Some(1);
+    let name = crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder);
+    h.get_by_label(&format!("操作を選ぶ: 全体共通 / {name}"))
+        .click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+    change_tab(h.state_mut(), OperationCustomizeTab::Input);
+    h.run();
+    h.state_mut().command_capture_slot = Some(2);
+    h.get_by_label("入力を選ぶ: 進むボタン").click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+}
+
+#[test]
+fn confirmation_heading_change_and_actions_are_visible_at_both_sizes() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        for (scene, grouped) in [("replace", false), ("grouped", true)] {
+            let input = Input::Button(if grouped {
+                MouseButtonSlot::Middle
+            } else {
+                MouseButtonSlot::Back
+            });
+            let proposal = model::Proposal::new(
+                &RingShortcutSettings::default(),
+                input.clone(),
+                RingActionId::CopyFiles,
+                if grouped {
+                    model::PRIMARY
+                } else {
+                    &[Screen::Grid]
+                },
+                ALL_SCREENS,
+                grouped,
+            );
+            let change = proposal.changes.first().unwrap();
+            let context = route::legacy_context(change.screen);
+            let row = format!(
+                "{}: {} → {}",
+                change.screen.label(),
+                change.before.label_for_context(context),
+                change.after.label_for_context(context)
+            );
+            let heading = format!(
+                "{}{}",
+                input.label(),
+                if grouped {
+                    "をまとめて設定しますか"
+                } else {
+                    "の割り当てを入れ替えますか"
+                }
+            );
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(
+                    |ui, fixture: &mut snapshots::OperationCustomizeSnapshot| {
+                        fixture.draw(ui.ctx())
+                    },
+                    snapshots::OperationCustomizeSnapshot::new(scene),
+                );
+            h.run();
+            let action = if grouped {
+                "変更する"
+            } else {
+                "入れ替える"
+            };
+            let viewport = h.ctx.content_rect();
+            for label in [
+                heading.as_str(),
+                row.as_str(),
+                action,
+                "やめる",
+                "  OK  ",
+                "キャンセル",
+            ] {
+                assert!(
+                    viewport.contains_rect(h.get_by_label(label).rect()),
+                    "{scene}: {size:?}, {scale}, {label}"
+                );
+            }
+            assert!(h.get_by_label(action).rect().top() >= h.get_by_label(&row).rect().bottom());
+        }
+    }
+}
+
+#[test]
+fn clear_restores_every_operation_filter() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.command_filter = "コピー".into();
+    s.command_key_filter = "Ctrl".into();
+    s.operation_view.filter_screen = Some(Screen::Grid);
+    s.operation_view.category = "ファイル".into();
+    s.operation_view.input_filter = 2;
+    s.command_assignment_filter = CommandAssignmentFilter::Assigned;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(900.0, 200.0))
+        .build_ui_state(by_operation::filters, s);
+    h.run();
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("クリア").rect())
+    );
+    h.get_by_label("クリア").click();
+    h.run();
+    assert!(h.state().command_filter.is_empty());
+    assert!(h.state().command_key_filter.is_empty());
+    assert!(h.state().operation_view.filter_screen.is_none());
+    assert!(h.state().operation_view.category.is_empty());
+    assert_eq!(h.state().operation_view.input_filter, 0);
+    assert!(h.state().command_assignment_filter == CommandAssignmentFilter::All);
 }

@@ -1682,7 +1682,6 @@ pub(crate) struct PreferencesState {
     pub assignment_screens: &'static [crate::keymap::OperationScreenId],
     pub operation_view: operation_customize::View,
     pub operation_assignment_editor: Option<OperationAssignmentEditor>,
-    /// コマンド一覧 / キーボード図を絞り込む、利用者が選んだ場所。
     /// 開いている割り当て編集セッションだけが使う場所。Key target では action から導出する。
     pub operation_assignment_keyboard_context: Option<crate::keymap::KeyContext>,
     pub operation_keyboard_ctrl: bool,
@@ -4879,7 +4878,7 @@ impl App {
         let content_rect = ctx.content_rect();
         let safe_rect = content_rect.shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::vec2(360.0, 300.0));
-        let dialog_size = egui::vec2(900.0, 640.0).min(safe_size);
+        let dialog_size = operation_customize::DIALOG_SIZE.min(safe_size);
         let min_dialog_size = egui::vec2(560.0, 420.0).min(safe_size);
         let dialog_rect = egui::Rect::from_center_size(safe_rect.center(), dialog_size);
 
@@ -4906,9 +4905,8 @@ impl App {
                 draw_operation_customize_tabs(ui, state);
                 ui.separator();
 
-                let bottom_height = 42.0;
                 let available = ui.available_size();
-                let main_height = (available.y - bottom_height - 12.0).max(140.0);
+                let main_height = operation_customize::body_height(available.y);
                 let panel_size = egui::vec2(available.x, main_height);
                 ui.allocate_ui_with_layout(
                     panel_size,
@@ -4920,9 +4918,7 @@ impl App {
                     },
                 );
 
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
+                operation_customize::footer_separator(ui);
                 ui.horizontal(|ui| {
                     if ui.button("  OK  ").clicked() {
                         apply = true;
@@ -10255,6 +10251,10 @@ mod tests {
         harness.run();
         harness
             .get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+            .scroll_to_me();
+        harness.run();
+        harness
+            .get_by_label("クリックでは送らず、ダブルクリックで閉じる")
             .click();
         harness.run();
         assert_eq!(
@@ -10512,7 +10512,7 @@ mod tests {
                 );
             harness.run();
             if !preferences {
-                harness.get_by_label("マウスボタン").click();
+                harness.get_by_label("動きの設定").click();
                 harness.run();
             }
             let draft = if preferences {
@@ -10565,7 +10565,7 @@ mod tests {
             }
             harness.run();
             if !preferences {
-                harness.get_by_label("マウスボタン").click();
+                harness.get_by_label("動きの設定").click();
                 harness.run();
             }
             let reopened = if preferences {
