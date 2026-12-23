@@ -483,6 +483,10 @@ fn run_timeline_raster_worker_with_publish_hook(
 pub struct MusicTimelineOutcome {
     /// クリック/ドラッグでシークを要求した位置 (呼び出し側が `player.seek`)。
     pub seek_request: Option<f64>,
+    /// シーク先を決めた操作位置 (同じ batch の後続移動とは分ける)。
+    pub seek_pointer_pos: Option<egui::Pos2>,
+    /// 左クリックがシーク先のない余白に着地した。
+    pub background_clicked: bool,
     /// この frame に実際に描画できた timeline texture row 数。0 の場合、呼び出し側は
     /// 解析済みでもまだ texture が無い初回 frame と判断できる。
     pub displayed_texture_rows: usize,
@@ -551,6 +555,13 @@ pub fn draw_music_timeline(
         );
     }
     let ppp = ui.ctx().pixels_per_point().clamp(1.0, 3.0);
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("music_click_1211_timeline_geometry"),
+            (rect, graph_rect, ui.clip_rect(), row_h, row_gap),
+        );
+    });
     let width_px =
         ((graph_rect.width() * ppp).round() as usize).clamp(1, TIMELINE_TEXTURE_MAX_WIDTH);
     let waveform_h_px = ((TIMELINE_WAVEFORM_H * ppp).round() as usize).max(1);
@@ -735,7 +746,13 @@ pub fn draw_music_timeline(
             duration_secs,
         );
     }
+    let background_clicked = response.clicked()
+        && response.interact_pointer_pos().is_some()
+        && seek_request.is_none()
+        && !response.drag_stopped_by(egui::PointerButton::Primary);
     MusicTimelineOutcome {
+        seek_pointer_pos: response.interact_pointer_pos(),
+        background_clicked,
         seek_request,
         displayed_texture_rows,
         manual_scroll,

@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::HistoryTrigger;
+use crate::settings::FullscreenPrimaryClickMode;
 
 fn click_pos() -> egui::Pos2 {
     egui::pos2(450.0, 200.0)
@@ -400,6 +401,40 @@ fn video_click_1147_disabled_video_has_no_canvas_click_action() {
             planned_click(&mut app, true, false),
             FsCanvasClickAction::None
         ));
+    }
+}
+
+#[test]
+fn music_click_1211_canvas_ignores_image_transform_and_click_mode() {
+    for video_audio in [false, true] {
+        for enabled in [false, true] {
+            for double in [false, true] {
+                for mode in [
+                    FullscreenPrimaryClickMode::PageTurn,
+                    FullscreenPrimaryClickMode::DoubleClickClose,
+                ] {
+                    let ctx = egui::Context::default();
+                    let mut app = reading_app(&ctx, SpreadMode::Single);
+                    app.items[0] = if video_audio {
+                        GridItem::Video(PathBuf::from("click.mp4"))
+                    } else {
+                        GridItem::Audio(PathBuf::from("click.flac"))
+                    };
+                    app.video_audio_mode = video_audio.then_some(0);
+                    app.settings.video_click_toggles_playback = enabled;
+                    app.settings.fullscreen_primary_click = mode;
+                    app.fs_zoom = 2.0;
+                    app.fs_pan = egui::vec2(80.0, 40.0);
+                    app.fs_free_rotation = 15.0;
+                    assert!(app.fs_music_view_active(0));
+                    assert!(matches!(
+                        (enabled, planned_click(&mut app, video_audio, double)),
+                        (true, FsCanvasClickAction::ToggleVideo(0))
+                            | (false, FsCanvasClickAction::None)
+                    ));
+                }
+            }
+        }
     }
 }
 
