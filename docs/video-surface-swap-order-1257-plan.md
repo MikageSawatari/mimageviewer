@@ -54,6 +54,8 @@
 
 ## 4. 直しの案
 
+実装の細部は §8。食い違ったら §8 を正とする。
+
 ### 案 A: 描き終えてから見せる (推奨)
 
 `present_with_surface_swap` で、`SetContent` の前に、GPU が描く命令を終えるのを待つ。待つ位置 (`Present` の前か後か) は §3 で決める。
@@ -122,3 +124,86 @@
 
 detached: 「述語・viewport・窓の寿命・placement・App の状態に触れず、症状パッチではなく順番を正す構造的な直し」という主張に、レビュー担当も**合意**。
 条件は、直しを共通の差し替え経路に限ることと、100 ms を失敗したときの打ち切りだけに使うこと。
+
+## 8. 製品版の差分の案 (方式 1 か 3 が決まったら、このまま実装の指示にする)
+
+**着手の条件**: §3 の比べで方式 1 か 3 に決まること。それまで実装しない。試験用の枝は使わず、master から新しい枝を作る。環境変数・方式の切り替え・段階ごとの時刻は持ち込まない。
+
+### 8.1 方式 1 と 3 の違い
+
+違うのは待つ位置だけで、部品・記録・失敗の扱い・テストは同じ。
+
+| 方式 | `present_with_surface_swap` の手順 3〜4 |
+| --- | --- |
+| 1 | `Present` → 待つ → `SetContent`・`SetTransform2`・`Commit` |
+| 3 | 待つ → `Present` → `SetContent`・`SetTransform2`・`Commit` |
+
+選んだ順番だけを書く。もう片方を残したり、設定で選べるようにしたりしない。
+
+### 8.2 触る所 (`src/video/native_presenter/render_core.rs` だけ)
+
+1. `VIDEO_SURFACE_DRAW_WAIT_LIMIT_MS: u32 = 100`。
+2. 待ちの結果の型 `SurfaceDrawWait { Done, TimedOut, Unavailable }`。`Unavailable` はイベントを作れない・登録できない・待ちが失敗した場合。
+3. 待つ関数。差し替えごとに手動リセットのイベントを作り、`IDXGIDevice2::EnqueueSetEvent` で登録して 100 ms まで待つ。登録・上限・デバイスの確認は引数で受け、GPU の無いテストから呼べるようにする。
+4. 順番だけを持つ小さい関数。`Present`・待ち・付け替えの 3 つを受け取り、選んだ順に呼ぶ。どれかが `Err` なら、そこで止めて返す。
+5. `present_with_surface_swap` は 4 を呼ぶ。待ちは `begin_render_operation(NativeRenderOperation::FenceWait, ..)` で囲む。
+6. 手順 6 (`self.*` を新しい面へ進める) の位置は変えない。
+
+`copy_fence` に `SetEventOnCompletion` を使う案もあるが、採らない。fence を作れないことがあり、サブ PC2 で確かめるのも `EnqueueSetEvent` だから。
+`present_reusing_surface`、`wait_for_video_transform_commit`、面の作り方、detached の述語・viewport・窓の処理・App の状態には触れない。
+
+### 8.3 結果ごとの動き
+
+| 待ちの結果 | デバイスは無事 | デバイスを失っている |
+| --- | --- | --- |
+| `Done` | 続ける | `Err` を返す |
+| `TimedOut` | ログを残して続ける | `Err` を返す |
+| `Unavailable` | ログを残して続ける | `Err` を返す |
+
+- 待った後に毎回 1 度だけ `GetDeviceRemovedReason` を見る。失われたときもイベントは来るので、`Done` でも省かない。登録がデバイスの喪失で失敗した場合も、ここで同じ扱いになる。
+- `Err` は `VideoSurfaceSwapError::Other`。今の `Present` の失敗と同じ経路を通る: 新しい面を捨て、古い面と `self.*` は変わらない。後は呼び出し元 (`mod.rs`) の今の扱いに任せ、普段のコマなら `discard_failed_native_present` がログを出して絵を捨てる。`DisplayCreation` にはしない (拡大縮小の方式の切り替えが起きるため)。
+- **時間切れと `Unavailable` は、それだけでは決して `Err` にしない**。`Err` にすると、GPU が重いだけで絵が捨てられる。全画面や別ウィンドウへの切り替えでは、新しい表示先の最初の `present` の `Err` で切り替えそのものが取りやめになる。
+- デバイスの作り直し・再試行・利用者への通知は足さない (既定の割り切り。失われたときは今も同じ経路で描画の失敗になる。時間切れで起き得るのは今と同じ一瞬の黒だけ)。
+
+### 8.4 イベントの後始末
+
+- 登録する前の失敗と `Done` では閉じる。登録した後に知らせが来ていなければ、**閉じずに残す**。登録済みのイベントを知らせの前に閉じてよいという記述を、公式の文書で確かめられていないため。
+- 残るのは時間切れ 1 回につき 1 個。後から回収する仕組みは作らない。コメントに理由を 1 行書く。
+
+### 8.5 記録
+
+- 既存の 1 行 `native-presenter: video surface swapped to …` の末尾に `draw_wait=done|timed_out|unavailable draw_wait_ms=…` を足す。
+- perf の `video_surface_swap` に `draw_wait_result` と `draw_wait_ms` を足す。既存の項目の名前と意味は変えない (`geom_ms` は差し替え全体なので、待ちの分だけ増える)。
+- `TimedOut` と `Unavailable` では、続ける前に別の 1 行を出す。後の `Commit` が失敗しても残すため。
+  - `native-presenter: surface draw wait timed out after 100 ms; attaching {w}x{h} anyway`
+  - `native-presenter: surface draw wait unavailable ({段階}: {エラー}); attaching {w}x{h} anyway`
+- デバイスを失っていれば、理由のコードを `Err` の文に入れる。呼び出し元がログに出すので、二重に出さない。
+
+### 8.6 テスト
+
+GPU 無しで動くもの (普通のテスト):
+
+1. 順番: 選んだ方式の順に 3 つが 1 回ずつ呼ばれる。
+2. 時間切れと `Unavailable` でも付け替えまで進み、結果がそのまま返る。
+3. `Present` の失敗、待ちの `Err` (デバイスの喪失) では付け替えを呼ばない。方式 3 では、待ちの `Err` で `Present` も呼ばない。
+4. 待つ関数: 登録した所で知らせれば `Done`。知らせなければ短い上限で `TimedOut` になり、イベントはまだ使える (テストの側で `SetEvent` が成功し、閉じる)。登録の失敗は `Unavailable`。
+5. 待つ関数: 上の 3 つのどれでも、デバイスを失っていれば `Err`。確認は 1 回だけ。
+
+GPU を使うもの (既存の `gpu_tests` に 1 件): 本物のデバイスで小さいテクスチャを塗り、待ちが `Done` になる。黒が見えるかは確かめられない。
+
+**落ちることを確かめる変異**: (a) 待ちを外す、(b) 待ちを付け替えの後へ移す、(c) 時間切れを `Err` にする、(d) `Done` のときデバイスの確認を省く、(e) 時間切れでイベントを閉じる。
+
+`Commit` の失敗で `self.*` が進まないことは、3 と「手順 6 の位置を変えない」ことの差分の確認で見る。`NativeRenderCore` を丸ごと作るテストの土台は足さない。
+
+### 8.7 同時に直す文書
+
+- `docs/video-architecture.md` の「swap chain の原子的差し替え」: 手順 3〜4 に待ちを足し、「フレーム投入済み」が命令の順番までの保証だったことと、perf の新しい項目を書く。
+- `docs/detached-rework-plan.md` §11: 触れた範囲、設計レビューの合意、実機の結果。
+- この文書の状態と §3 の結果。利用者向けの更新履歴の文は統括に渡す。
+
+### 8.8 進め方
+
+1. 実装 (Codex GPT-6.1 Sol / high)。cargo と git の書き込みはさせない。
+2. 関連テスト (足したテスト、`surface_swap`、`settled_resize`、`frame_refresh`) と、変異の確認。
+3. 独立レビュー (GPT-6.3 Astra / high) と、1 回目だけ agy。差し替え 1 回あたりの待ちの分布を渡す。
+4. サブ PC2 で、製品版の「固定を切り替えて矢印キー」「つまむ」を各 10 回。試験用の版の結果で代用しない。
