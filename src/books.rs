@@ -1965,6 +1965,21 @@ fn compose_book_path_mapping_phases(phases: &[&[BookPathMapping]]) -> Vec<BookPa
         .collect()
 }
 
+/// Reject names that the shared path-key normalization cannot distinguish.
+/// Names are in directory enumeration order, excluding only mIV internals.
+fn validate_book_entry_names(names: &[std::ffi::OsString]) -> Result<(), String> {
+    let mut keys = HashSet::with_capacity(names.len());
+    for name in names {
+        if !keys.insert(crate::path_key::normalize_keep_drive(Path::new(name))) {
+            return Err(format!(
+                "大文字と小文字だけが違う名前の項目があるため、番号を付け直せません。どちらかの名前を変えてからやり直してください: {}",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Merge on the structural worker before planning any filesystem changes.
 /// Hidden pages keep their slots in the book's Numeric order; visible pages
 /// fill the other slots in the caller's order. Reject stale caller paths
@@ -1976,11 +1991,17 @@ fn merge_and_validate_book_pages(
     let read_error = |error| format!("本のページを列挙できません: {}: {error}", folder.display());
     let sort = crate::settings::SortOrder::Numeric;
     let mut pages = Vec::new();
+    let mut entry_names = Vec::new();
     for entry in fs::read_dir(folder).map_err(read_error)? {
         let entry = entry.map_err(read_error)?;
-        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name())
-            || crate::fs_entry::should_hide_fs_entry(&entry, true)
-        {
+        let name = entry.file_name();
+        if crate::fs_entry::is_internal_app_entry_name(&name) {
+            continue;
+        }
+        // Include directories, protected files and unsupported media in the
+        // ambiguity check, even though they are not part of the page inventory.
+        entry_names.push(name);
+        if crate::fs_entry::should_hide_fs_entry(&entry, true) {
             continue;
         }
         let file_type = entry.file_type().map_err(read_error)?;
@@ -2003,6 +2024,7 @@ fn merge_and_validate_book_pages(
         );
         pages.push((path, key));
     }
+    validate_book_entry_names(&entry_names)?;
     let meta = crate::settings::ListingSortMetadata::new(0, None);
     pages.sort_by(|(_, left), (_, right)| sort.compare_listing_keys(left, meta, right, meta));
     let enumerated_keys = pages

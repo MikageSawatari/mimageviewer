@@ -1,6 +1,47 @@
 use super::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[test]
+fn book_entry_names_reject_case_aliases_with_later_name() {
+    for (first, later) in [
+        ("0001_a.jpg", "0001_A.jpg"),
+        ("0001_a.jpg", "0001_a.JPG"),
+        ("0001_画像_A.png", "0001_画像_a.png"),
+        ("画像_Ä.png", "画像_ä.png"),
+        ("folder", "FOLDER"),
+        ("notes.txt", "NOTES.TXT"),
+    ] {
+        let names = [
+            std::ffi::OsString::from(first),
+            std::ffi::OsString::from(later),
+        ];
+        assert_eq!(
+            validate_book_entry_names(&names).unwrap_err(),
+            format!(
+                "大文字と小文字だけが違う名前の項目があるため、番号を付け直せません。どちらかの名前を変えてからやり直してください: {later}"
+            ),
+        );
+    }
+}
+
+#[test]
+fn book_entry_names_accept_distinct_names() {
+    let names = [
+        "0001_a.jpg",
+        "0001_a.png",
+        "0002_a.JPG",
+        "0001_画像_A.png",
+        "0001_画像_b.png",
+        "folder",
+        "notes.txt",
+    ]
+    .into_iter()
+    .map(std::ffi::OsString::from)
+    .collect::<Vec<_>>();
+    assert!(validate_book_entry_names(&names).is_ok());
+    assert!(validate_book_entry_names(&[]).is_ok());
+}
+
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
