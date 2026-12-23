@@ -2391,7 +2391,6 @@ fn color_with_alpha(color: egui::Color32, alpha: u8) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-/// タイムライン行ラベル / ホバー用の時刻整形 (h:mm:ss / m:ss)。
 const TIMELINE_LABEL_GAP: f32 = 6.0;
 const TIMELINE_LABEL_FONT: f32 = 12.0;
 
@@ -2408,6 +2407,7 @@ pub(crate) fn music_timeline_label_column_width(painter: &egui::Painter, duratio
         + TIMELINE_LABEL_GAP * 2.0
 }
 
+/// タイムライン行ラベル / ホバー用の時刻整形 (h:mm:ss / m:ss)。
 fn format_time(secs: f64) -> String {
     if !secs.is_finite() {
         return "--:--".to_string();

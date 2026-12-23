@@ -27809,6 +27809,8 @@ impl App {
                 );
             }
             self.open_still_side_panel_by_touch(StillSidePanelAction::OpenAdjustment);
+            // Opening keeps an earlier mouse owner; the unlock belongs to this release.
+            self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
         } else {
             self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
         }

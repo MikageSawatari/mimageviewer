@@ -1005,7 +1005,12 @@ pub(crate) fn real_still_unlock_after_navigation(opposite_edit: bool) {
         crate::settings::FsSidePanelMode::Hover,
         crate::settings::FsSidePanelMode::ClickToShow,
     ] {
-        for (touch, mouse_latched) in [(true, false), (false, false), (false, true)] {
+        for (touch, mouse_latched, mouse_opened) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             page_turn::install(&ctx);
@@ -1100,7 +1105,7 @@ pub(crate) fn real_still_unlock_after_navigation(opposite_edit: bool) {
             );
             let idx = app.fullscreen_idx.unwrap();
             let case = format!(
-                "mode={mode:?}, touch={touch}, mouse_latched={mouse_latched}, opposite_edit={opposite_edit}, idx={idx}"
+                "mode={mode:?}, touch={touch}, mouse_latched={mouse_latched}, mouse_opened={mouse_opened}, opposite_edit={opposite_edit}, idx={idx}"
             );
             assert_ne!(idx, 0, "{case}: real wheel must navigate");
             assert!(
@@ -1118,6 +1123,10 @@ pub(crate) fn real_still_unlock_after_navigation(opposite_edit: bool) {
             );
             if opposite_edit {
                 app.adjust_spread_target = Some(crate::app::AdjustSpreadTarget::Right);
+            }
+            if mouse_opened {
+                // Pinned after a mouse opened the panel on this very page.
+                app.adjustment_mode = Open::ByPointer;
             }
             if mouse_latched {
                 toggle_still_touch_chrome_latch(&ctx, idx, app.fullscreen_opened_at());
