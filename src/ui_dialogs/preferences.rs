@@ -5806,6 +5806,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn section1202_operation_edit_reopens_above_parent_and_receives_close() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1800.0, 1100.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(6);
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_tab = OperationCustomizeTab::Commands;
+        h.run_steps(6);
+        let parent = egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::unique("operation_customize_dialog_v2"),
+        );
+        let mut child = None;
+        for _ in 0..2 {
+            let pos = h
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, "編集")
+                .next()
+                .unwrap()
+                .rect()
+                .center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            h.run_steps(1);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_assignment_editor
+                    .is_some()
+            );
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let actual = *layers
+                .iter()
+                .rfind(|l| l.order == egui::Order::Middle && **l != parent)
+                .unwrap();
+            if let Some(child) = child {
+                assert_eq!(actual, child);
+            }
+            child = Some(actual);
+            assert!(
+                layers.iter().position(|l| *l == actual).unwrap()
+                    > layers.iter().position(|l| *l == parent).unwrap()
+            );
+            h.run_steps(6);
+            // Close through the child's real title-bar response, without applying edits.
+            h.get_all_by_label("Close window")
+                .find(|node| {
+                    let id = unsafe {
+                        egui::Id::from_high_entropy_bits(
+                            (u128::from(node.accesskit_node().id()) >> 64) as u64,
+                        )
+                    };
+                    h.ctx
+                        .read_response(id)
+                        .is_some_and(|r| r.layer_id == actual)
+                })
+                .unwrap()
+                .click();
+            h.run_steps(6);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_assignment_editor
+                    .is_none()
+            );
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+        }
+    }
+
+    #[test]
     fn trt_1159_current_backend_repaint_only_while_visible_and_starting() {
         use crate::ai::trt_worker_lifecycle::TrtWorkerPhase;
 

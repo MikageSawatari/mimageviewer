@@ -3,6 +3,8 @@
 //! For instance, a [`Frame`] adds a frame and background to some contained UI.
 
 mod aligned;
+#[cfg(test)]
+mod section1202_tests;
 pub(crate) mod area;
 mod close_tag;
 pub mod collapsing_header;
