@@ -306,7 +306,7 @@ fn bookmark_empty_book_and_sibling_tab_change_retire_at_render() {
                 .clone()
                 .unwrap_or(BookBookmarkProjectionKey {
                     container_key: String::new(),
-                    visibility: *owner.listing_file_type_visibility(),
+                    visibility: owner.listing_file_type_visibility().clone(),
                     context_id: owner.virtual_list_context_id(),
                     items_generation: owner.items_generation,
                 });

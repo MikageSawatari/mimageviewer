@@ -130,7 +130,7 @@ fn snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool, b
                         app.current_book_bookmarks = rows;
                         let key = crate::app::BookBookmarkProjectionKey {
                             container_key: crate::book_bookmarks::container_key(&book_path),
-                            visibility: *app.listing_file_type_visibility(),
+                            visibility: app.listing_file_type_visibility().clone(),
                             context_id: app.virtual_list_context_id(),
                             items_generation: app.items_generation,
                         };
