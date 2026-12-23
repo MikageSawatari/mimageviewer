@@ -20154,8 +20154,8 @@ pub struct App {
     pub(crate) pending_rating_view_zipdir_open: Option<PendingRatingViewZipDirOpen>,
 
     // ── ファイル名 prefix スタック (v2.0.0、`docs/filename-stack-plan.md`) ──
-    /// ユーザーのスタックモード ON 意図。トグルで切り替え、別フォルダへ移動すると
-    /// 自動解除 (= `load_folder_with_scan` の folder_changes 時に false)。同一フォルダの
+    /// ユーザーのスタックモード ON 意図。通常のフォルダ移動でも維持し、特殊な一覧では
+    /// 解除する。同一フォルダの
     /// 再読込 (ソート変更・外部更新) では維持して再グループ化する。
     pub(crate) stack_mode_requested: bool,
     /// 集約ビューの実体 (groups + passthrough)。`stack_mode_requested` && 通常フォルダのとき
@@ -31019,6 +31019,14 @@ impl App {
         self.reload_current_view_in_place(CurrentViewRefresh::Full);
     }
 
+    pub(crate) fn reload_current_folder_for_stack_toggle(&mut self) {
+        let mut intent = self.current_list_refresh_intent();
+        if let StartupListIntent::RefreshList { stack_origin, .. } = &mut intent {
+            *stack_origin = crate::filename_stack_ui::StackGroupingOrigin::ExplicitToggle;
+        }
+        self.reload_current_folder_preserving_override_with_intent(intent);
+    }
+
     fn reload_current_view_in_place(&mut self, refresh: CurrentViewRefresh) {
         self.reload_current_view_in_place_with_intent(refresh, None);
     }
@@ -36571,6 +36579,10 @@ impl App {
                         *search_draft = None;
                     }
                     StartupListIntent::InternalHydration(Box::new(policy))
+                },
+                match restore_intent.materialization_intent() {
+                    StartupListIntent::RefreshList { stack_origin, .. } => *stack_origin,
+                    _ => crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
                 },
             );
         }

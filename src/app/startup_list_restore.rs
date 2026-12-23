@@ -17,6 +17,7 @@ pub(crate) enum StartupListIntent {
     PreservePresentation,
     /// Re-enumerate an adopted physical list, retaining its logical ZIP level and cursor.
     RefreshList {
+        stack_origin: crate::filename_stack_ui::StackGroupingOrigin,
         automatic_observation: bool,
         book_append_refresh: Option<super::book_append_refresh::BookAppendRefresh>,
         target: StartupListTarget,
@@ -212,6 +213,7 @@ impl App {
             zip_prefix: None,
         });
         StartupListIntent::RefreshList {
+            stack_origin: crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
             automatic_observation: false,
             book_append_refresh: None,
             target,
