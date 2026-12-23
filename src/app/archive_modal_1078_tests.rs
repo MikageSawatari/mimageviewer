@@ -69,6 +69,7 @@ mod section1259 {
             ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
             crate::ui_fonts::configure_fonts(&ctx);
             crate::ime_focus::install_ime_input_policy(&ctx);
+            crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
             let input = Rc::new(RefCell::new((Vec::new(), false)));
             let paint = Rc::new(RefCell::new(Vec::new()));
             let events = input.clone();
