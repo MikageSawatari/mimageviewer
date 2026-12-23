@@ -1,5 +1,37 @@
 # カラー検索（色で絞り込み）機能 設計計画
 
+## ★条件変更の共通処理 (§1.1206 (1))
+
+ツールバーの★・一時解除バッジと「絞り込み:」バーは、同じ
+`finish_listing_filter_changes` で条件変更を完了する。UI pass 内の変更内容を
+`ListingFilterChanges` に渡し、App に追加の状態は置かない。
+★変更時は一時解除を破棄し、色の適用済み scope を無効にして一覧を再計算し、
+同じ pass で `ensure_color_scan_for_current_scope` を呼ぶ。
+既存パレットが揃えば直ちに再適用し、候補が増えれば既存の差分スキャンへ進む。
+「全解除」の★と色の同時解除、場所だけの変更での件数持ち越し、名前との同時変更、
+Ctrl+G 合成ビューの items 再構築は同じ処理内で従来の順序を保つ。
+
+回帰は `ui_main::rating_color_1206_tests` の実ツールバークリック、候補増加、
+一時解除の復元、★と色の同時解除。
+
+書き手の棚卸し (製品経路。テスト内の設定注入は除く):
+
+- `settings.rating_filter`: `ui_main::draw_rating_filter_button` →
+  `apply_rating_filter_op`、`draw_facet_rating_menu` (全て表示 / 各★)、
+  絞り込みバーの全解除。読み込み・復元は `Settings` の default / serde / DB と
+  `overwrite_non_preferences_from` による設定全体の引き継ぎ。
+- `rating_filter_suppressed_at`: `app.rs` の初期化、
+  `maybe_suppress_rating_filter_for_opened_container_path`、
+  `commit_rating_filter_suppression`、`maybe_suppress_rating_filter_for_opened_zip_book`、
+  `restore_rating_filter_suppression` (`take`)、
+  `drop_rating_filter_suppression_on_user_edit`。
+  `smart_folder.rs` の子採用・合成一覧復元でもアンカーを設定 / 書き換える。
+  `viewer_context_registry.rs` は payload の初期化・退避 / 復元・swap と
+  detached 子生成時のクリアを持つ。これらの所有境界は変更しない。
+- キー・ゲームパッド・リングに★の絞り込み条件を編集する経路は見つからなかった。
+  ★の付与は別操作で、`apply_rating_to_selection` などの既存の色再適用を維持する。
+  バッジ復元は保存条件を書き戻すのでなく、一時解除アンカーを消して実効条件を戻す。
+
 > ステータス: **Phase 1/2 + Phase 3 実装済み（Codex 実装 + ClaudeCode レビュー/追補、2026-06-23）**。今回リリースの対象ビューは通常フォルダ / ZIP / PDF 表示に固定（集約ビューは見送り確定）。Eagle 風の色指定 UI（SV 面 + Hue、プリセット、HEX/RGB/HSL 入力）まで実装済み。スポイトは実機確認で UI 応答と入力透過のリスクが大きかったため削除済み。マニュアル（grid.html）・製品ページ（index.html）更新済み。UI snapshot は任意（既存 facet バー snapshot は無く、追加は forward-looking なので未実施）。
 > Eagle for Windows のカラー検索を参考に、mIV のグリッド表示を「指定した色を主要色として
 > 含む画像」で絞り込む機能を追加する。
