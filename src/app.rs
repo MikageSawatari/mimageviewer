@@ -59154,13 +59154,14 @@ impl App {
         self.book_bookmark_pending_requests.insert(request_id);
     }
 
-    pub(crate) fn ensure_current_book_bookmarks_loaded(&mut self, idx: usize) {
+    /// Returns whether the rows are confirmed for this book, context and generation.
+    pub(crate) fn ensure_current_book_bookmarks_loaded(&mut self, idx: usize) -> bool {
         let Some(entry) = self.current_book_bookmark_draft(idx) else {
             self.current_book_bookmarks.clear();
             self.current_book_bookmarks_key = None;
             self.current_book_bookmarks_request = None;
             self.clear_book_bookmark_title_edit();
-            return;
+            return false;
         };
         let key = BookBookmarkProjectionKey {
             container_key: crate::book_bookmarks::container_key(&entry.container_path),
@@ -59178,7 +59179,7 @@ impl App {
             })
         {
             self.current_book_bookmarks_key = Some(key);
-            return;
+            return true;
         }
         if self
             .current_book_bookmarks_request
@@ -59188,7 +59189,7 @@ impl App {
                     && self.book_bookmark_projection_current(&pending.key)
             })
         {
-            return;
+            return false;
         }
         self.current_book_bookmarks.clear();
         self.current_book_bookmarks_key = None;
@@ -59204,6 +59205,7 @@ impl App {
             });
             self.book_bookmark_pending_requests.insert(request_id);
         }
+        false
     }
 
     fn invalidate_current_book_bookmark_edit(&mut self, id: i64) {
@@ -59956,16 +59958,27 @@ impl App {
     }
 
     /// Main has its regular projection. Other contexts retire only the retained
-    /// pages no longer used by navigation, hover, seek, or the displayed spread.
+    /// pages no longer used by navigation, hover, seek, or the displayed layout.
     pub(crate) fn release_bookmark_thumbnail_retention(&mut self) {
         let Some(owner) = self.requested.bookmark_retention.take() else {
             return;
         };
-        if owner.generation != self.items_generation
-            || self.projected_context_owns_grid_thumbnail_band()
-        {
+        if owner.generation != self.items_generation {
             return;
         }
+        // Other consumers own protected pages after this consumer departs.
+        let _ = self.release_bookmark_thumbnail_pages(owner.pages);
+    }
+
+    /// Shared retirement for closing a retained list and removing rows from it.
+    fn release_bookmark_thumbnail_pages(
+        &mut self,
+        pages: impl IntoIterator<Item = usize>,
+    ) -> HashSet<usize> {
+        if self.projected_context_owns_grid_thumbnail_band() {
+            return HashSet::new();
+        }
+        let mut retained = HashSet::new();
         let navigation: HashSet<_> = self
             .current_navigation_thumbnail_pages()
             .into_iter()
@@ -59973,14 +59986,9 @@ impl App {
         let displayed = self
             .fullscreen_idx
             .map(|idx| (idx, self.peek_display_spread_pair(idx)));
-        let painted_spread = self.fullscreen_page_layout.spread_occurrences();
-        let painted_single = self
-            .fullscreen_page_layout
-            .single_page()
-            .map(|page| page.page_idx());
-        for idx in owner.pages {
-            if painted_single == Some(idx)
-                || painted_spread.is_some_and(|pages| pages.iter().any(|page| page.idx == idx))
+        let painted: HashSet<_> = self.fullscreen_page_layout.page_indices().collect();
+        for idx in pages {
+            if painted.contains(&idx)
                 || displayed.is_some_and(|(anchor, pair)| {
                     anchor == idx
                         || matches!(pair,
@@ -59991,6 +59999,7 @@ impl App {
                 || self.details_hover_thumb_idx == Some(idx)
                 || self.still_seek_thumbnail_pages.contains(&idx)
             {
+                retained.insert(idx);
                 continue;
             }
             self.keep_set.remove(&idx);
@@ -60018,6 +60027,7 @@ impl App {
             .store(self.keep_range.0, Ordering::Relaxed);
         self.keep_end_shared
             .store(self.keep_range.1, Ordering::Relaxed);
+        retained
     }
 
     pub(crate) fn ensure_bookmark_panel_thumbnails(&mut self, indices: &[usize]) {
@@ -60045,7 +60055,22 @@ impl App {
                     pages: HashSet::new(),
                 }
             });
-            owner.pages.extend(valid_indices.iter().copied());
+            if owner.pages.len() != valid_indices.len()
+                || !valid_indices.iter().all(|idx| owner.pages.contains(idx))
+            {
+                let pages = valid_indices.iter().copied().collect::<HashSet<_>>();
+                let removed = owner.pages.difference(&pages).copied().collect::<Vec<_>>();
+                owner.pages = pages;
+                if !removed.is_empty() {
+                    let retained = self.release_bookmark_thumbnail_pages(removed);
+                    self.requested
+                        .bookmark_retention
+                        .as_mut()
+                        .unwrap()
+                        .pages
+                        .extend(retained);
+                }
+            }
         }
         let Some((&first, &last)) = valid_indices.first().zip(valid_indices.last()) else {
             return;

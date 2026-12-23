@@ -788,3 +788,74 @@ fn section1674_visible_neighbor_keeps_raw_load_but_retires_old_animation_promoti
         crate::app::FsLoadPurpose::Prefetch
     );
 }
+
+#[test]
+fn bookmark_retirement_preserves_every_painted_continuous_neighbor_thumbnail() {
+    let ctx = egui::Context::default();
+    let _probe = Probe::start();
+    for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+        let mut app = book(&ctx, false, flow, SpreadMode::Single, false);
+        let items = app.items.clone();
+        let thumbnails = app.thumbnails.clone();
+        let child = app.build_window_context_for_test(114_810, |owner| {
+            owner.items = items;
+            owner.current_folder = owner.items.first().map(|item| match item {
+                GridItem::ZipImage { zip_path, .. } => zip_path.clone(),
+                _ => unreachable!(),
+            });
+            owner.visible_indices = (0..24).collect();
+            owner.details_order = (0..24).collect();
+            owner.thumbnails = thumbnails;
+            owner.fullscreen_idx = Some(3);
+            owner.reading_flow = flow;
+            owner.spread_mode = SpreadMode::Single;
+            owner.fs_zoom = 0.55;
+            owner.settings.fullscreen_fit_mode = FullscreenFitMode::Page;
+            owner.settings.page_turn_animation_enabled = false;
+            owner.settings.fullscreen_left_panel_tab =
+                crate::settings::FullscreenLeftPanelTab::Bookmarks;
+            owner.fs_info_panel.left_locked = true;
+            for idx in 0..24 {
+                owner
+                    .rotation_cache
+                    .insert(idx, crate::rotation_db::Rotation::None);
+                owner.record_page_dims_for_spread(idx, (600, 900));
+            }
+        });
+        app.with_window_context_for_test(child, |owner| {
+            owner.ensure_bookmark_panel_thumbnails(&(0..24).collect::<Vec<_>>());
+            draw(owner, &ctx);
+            assert_eq!(
+                owner.fullscreen_page_layout.kind(),
+                FullscreenPageLayoutKind::Continuous
+            );
+            let painted = owner
+                .fullscreen_page_layout
+                .page_indices()
+                .collect::<Vec<_>>();
+            assert!(
+                painted.iter().any(|idx| *idx != 3),
+                "the fixture must paint a neighbor"
+            );
+            owner.release_bookmark_thumbnail_retention();
+            for idx in painted {
+                assert!(
+                    owner.keep_set.contains(&idx),
+                    "painted page {idx} must survive"
+                );
+                assert!(matches!(
+                    owner.thumbnails[idx],
+                    ThumbnailState::Loaded { .. }
+                ));
+            }
+            assert!(
+                !owner.keep_set.contains(&23),
+                "unpainted bookmark pages must retire"
+            );
+        });
+        assert!(
+            matches!(app.thumbnails[23], ThumbnailState::Loaded { .. }),
+            "the sibling's texture clone is independent"
+        );
+    }
+}

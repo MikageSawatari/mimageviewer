@@ -16156,7 +16156,7 @@ impl App {
             return;
         }
 
-        self.ensure_current_book_bookmarks_loaded(fs_idx);
+        let rows_loaded = self.ensure_current_book_bookmarks_loaded(fs_idx);
         let rows = self.current_book_bookmarks.clone();
         let resolutions: Vec<_> = rows
             .iter()
@@ -16166,7 +16166,9 @@ impl App {
             .iter()
             .filter_map(|resolution| resolution.current_item_index)
             .collect();
-        self.ensure_bookmark_panel_thumbnails(&thumb_indices);
+        if rows_loaded {
+            self.ensure_bookmark_panel_thumbnails(&thumb_indices);
+        }
 
         let add_tooltip = self
             .keymap
@@ -16196,7 +16198,7 @@ impl App {
             self.add_current_book_bookmark(fs_idx);
         }
         ui.separator();
-        if self.current_book_bookmarks_request.is_some() && rows.is_empty() {
+        if !rows_loaded && self.current_book_bookmarks_request.is_some() {
             ui.add_space(12.0);
             ui.spinner();
             ui.label("読み込み中…");
