@@ -154,6 +154,8 @@ JSON の不正 UTF-8・raw NUL・途中 EOF は拒否する。stdout は枠だ�
 2. `load {model_path, device_luid}` → `load {status:"ok", model_load_s, cpu_threads, device}`。
    `device_luid` は選択したDXGI adapterの空でない `HIGH:LOW` 形式のLUID。
    workerが最新の一覧へそのLUIDを直接照合するので、列挙順が変わっても別のGPUを選ばない。
+   同じ LUID が複数あれば Dozen 以外を優先し、なお複数なら全行の PCI ID と名前が一致する場合だけ先頭を使う。
+   代表を確定できない場合は停止する (Dozen だけの複数行も同じ規則)。
    `device_index` は受理しない。DXGI のソフトウェア adapter を除外し、
    PCI ID (無ければ一意の名前) も照合して、その時点の物理番号だけを Vulkan0 に公開する。
    whisper に渡す番号はその0。内蔵 GPU を含め VRAM 下限なし。GPU 初期化失敗を CPU 実行へ落とさない。
