@@ -32,6 +32,11 @@ fn draw(overlay: &mut NativeEguiOverlayState) {
         overlay.jump_panel_visible
     );
     if let Some(rect) = output.draw_facts.left_rect {
+        // The HUD region is clipped to the window; a short window can cut the panel.
+        let rect = rect.intersect(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(overlay.width as f32, overlay.height as f32) / overlay.pixels_per_point,
+        ));
         assert!(
             overlay
                 .compute_hud_regions()
