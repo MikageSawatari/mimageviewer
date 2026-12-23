@@ -314,7 +314,7 @@ fn left_panel_lock_music_right_handle_and_hover_fit_central_gutter() {
 }
 
 #[test]
-fn left_panel_lock_music_vst_compact_and_analysis_keep_legacy_right_reservation() {
+fn left_panel_lock_music_vst_settings_do_not_drop_the_right_reservation() {
     for video_audio in [false, true] {
         let (mut app, _) = music_click_1211_fixture(video_audio, true);
         let full = egui::Rect::from_min_size(egui::pos2(13.0, 29.0), egui::vec2(1280.0, 720.0));
@@ -322,10 +322,8 @@ fn left_panel_lock_music_vst_compact_and_analysis_keep_legacy_right_reservation(
             app.settings.vst3_enabled = compact;
             app.settings.vst3_gui_visible = compact;
             app.settings.vst3_video_compact = compact;
-            assert_eq!(
-                app.music_side_panel_reserve(full, 0).right,
-                if video_audio && compact { 0.0 } else { 430.0 }
-            );
+            // The full-viewport music view never shrinks for the VST video layout.
+            assert_eq!(app.music_side_panel_reserve(full, 0).right, 430.0);
             app.analysis_mode = true;
             assert_eq!(app.music_side_panel_reserve(full, 0).right, 0.0);
             app.analysis_mode = false;
@@ -376,4 +374,53 @@ fn left_panel_lock_non_music_shared_geometry_keeps_existing_bar_and_right_band()
         app.fullscreen_media_rect_with_geometry(full, 0, false, seek),
         seek.media_rect(full, right)
     );
+}
+
+/// Observed on a real machine (sub PC, 2026-12-23): in the audio mode of a video the
+/// lock icon closed, but the panel left with the pointer and the waveform kept its width.
+#[test]
+fn left_panel_lock_music_video_audio_right_lock_survives_pointer_leave_and_mode_roundtrip() {
+    let _input = crate::key_input::lock_test_input();
+    for video_audio in [false, true] {
+        let (mut app, ctx) = music_click_1211_fixture(video_audio, false);
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::Hover;
+        let size = egui::vec2(1400.0, 720.0);
+        let center = egui::pos2(500.0, 360.0);
+        let move_to = |pos| vec![egui::Event::PointerMoved(pos)];
+        for _ in 0..3 {
+            music_click_1211_frame(&mut app, &ctx, size, move_to(center));
+        }
+        let unlocked = music_click_1211_geometry(&ctx).0.width();
+        let mut hovered = None;
+        for _ in 0..3 {
+            hovered = music_click_1211_frame(
+                &mut app,
+                &ctx,
+                size,
+                move_to(egui::pos2(size.x - 2.0, 300.0)),
+            )
+            .panel;
+        }
+        let panel = hovered.expect("hovering the edge shows the information panel");
+        // The lock sits at the right end of the panel title bar.
+        let lock = panel.right_top() + egui::vec2(-16.0, 14.0);
+        music_click_1211_frame(&mut app, &ctx, size, move_to(lock));
+        music_click_1211_click(&mut app, &ctx, size, lock, false);
+        assert!(app.fs_info_panel.locked);
+        let assert_pinned = |app: &mut App| {
+            let mut probe = None;
+            for _ in 0..3 {
+                probe = Some(music_click_1211_frame(app, &ctx, size, move_to(center)));
+            }
+            assert!(probe.unwrap().panel.is_some());
+            assert!(music_click_1211_geometry(&ctx).0.width() < unlocked - 300.0);
+        };
+        assert_pinned(&mut app);
+        if video_audio {
+            app.video_audio_mode = None;
+            assert!(!app.fs_music_view_active(0) && app.fs_info_panel.locked);
+            app.video_audio_mode = Some(0);
+            assert_pinned(&mut app);
+        }
+    }
 }

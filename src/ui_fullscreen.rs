@@ -68432,16 +68432,10 @@ impl App {
         }) {
             return crate::ui_helpers::SidePanelReserve::default();
         }
-        let compact_video = cfg!(windows)
-            && matches!(self.items.get(fs_idx), Some(GridItem::Video(_)))
-            && self.settings.vst3_enabled
-            && self.settings.vst3_gui_visible
-            && self.settings.vst3_video_compact;
-        let right = if !compact_video
-            && self.still_info_panel_lock_effective_for_idx(
-                fs_idx,
-                matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
-            ) {
+        let right = if self.still_info_panel_lock_effective_for_idx(
+            fs_idx,
+            matches!(self.items.get(fs_idx), Some(GridItem::Video(_))),
+        ) {
             crate::ui_music_panels::MUSIC_RIGHT_PANEL_WIDTH.min(full.width() * 0.5)
         } else {
             0.0
