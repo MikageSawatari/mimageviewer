@@ -4226,6 +4226,84 @@ mod file_type_visibility_tests {
     }
 
     #[test]
+    fn compiled_book_reorder_from_listing_preserves_type_and_duplicate_omissions() {
+        let names = ["0001_a.jpg", "0001_a.png", "0002_b.webp", "0003_c.png"];
+        let temp = fixture(&names);
+        for name in names {
+            std::fs::write(temp.path().join(name), name.as_bytes()).unwrap();
+        }
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().parent().unwrap().to_path_buf());
+        settings.skip_duplicate_images = true;
+        settings.image_ext_priority = vec!["png".into(), "jpg".into()];
+        settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("webp".into());
+        let scan = scan_directory_with_settings(temp.path(), &settings).unwrap();
+        let listing = materialize_local_folder_listing(
+            temp.path(),
+            scan,
+            &settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.omitted.counts.file_type, 1);
+        assert_eq!(listing.omitted.counts.same_name, 1);
+        let mut paths = listing
+            .items
+            .into_iter()
+            .map(|item| match item {
+                GridItem::Image(path) => path,
+                _ => panic!("expected image"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            vec![
+                temp.path().join("0001_a.png"),
+                temp.path().join("0003_c.png")
+            ]
+        );
+        paths.reverse();
+        let data = tempfile::tempdir().unwrap();
+        let result =
+            crate::books::flush_reorder_at(data.path(), temp.path().to_path_buf(), paths).unwrap();
+        assert!(matches!(
+            result,
+            crate::books::BookOpResult::Reordered {
+                count: 2,
+                hidden_pages: 2,
+                ..
+            }
+        ));
+        let actual = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let expected = [
+            ("0001_a.jpg", "0001_a.jpg"),
+            ("0002_c.png", "0003_c.png"),
+            ("0003_b.webp", "0002_b.webp"),
+            ("0004_a.png", "0001_a.png"),
+        ]
+        .into_iter()
+        .map(|(name, content)| (name.to_owned(), content.as_bytes().to_vec()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(actual, expected);
+        let prefixes = actual
+            .keys()
+            .map(|name| &name[..4])
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(prefixes.len(), 4);
+    }
+
+    #[test]
     fn policy_precedes_same_name_winners_and_keeps_aligned_metadata() {
         let temp = fixture(&[
             "movie.mp4",
