@@ -178,6 +178,116 @@ mod tests {
     use crate::app::setup_app_for_test;
     use crate::settings::GridViewMode;
 
+    fn sample_file(root: &std::path::Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    fn requested_sample(app: &mut App) -> String {
+        let pending = app.tq.load_pending.take().expect("sample decode requested");
+        let (image, _) = pending
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("sample worker completed")
+            .expect("sample decoded");
+        assert_eq!((image.width(), image.height()), (2, 2));
+        pending.display_name
+    }
+
+    #[test]
+    fn thumb_quality_open_uses_automatic_selection_without_saved_sample() {
+        let mut app = setup_app_for_test();
+        let path = sample_file(app.tmp.path(), "automatic.png");
+        app.items = vec![GridItem::Image(path.clone())];
+        app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+        assert!(app.last_selected_thumb_sample.is_none());
+        app.open_thumb_quality_dialog(&egui::Context::default());
+        assert!(app.tq.show);
+        assert_eq!(
+            requested_sample(&mut app),
+            path.to_string_lossy().into_owned()
+        );
+        assert_eq!(app.selected, Some(0));
+    }
+
+    #[test]
+    fn thumb_quality_open_replaces_stale_sample_after_automatic_restore() {
+        let mut app = setup_app_for_test();
+        let old = sample_file(app.tmp.path(), "old.png");
+        let current = sample_file(app.tmp.path(), "current.png");
+        app.items = vec![GridItem::Image(old)];
+        app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+        app.update_last_selected_image();
+        // Folder reload / external rescan installs a different item at this cursor.
+        app.items = vec![GridItem::Image(current.clone())];
+        app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+        app.open_thumb_quality_dialog(&egui::Context::default());
+        assert_eq!(
+            requested_sample(&mut app),
+            current.to_string_lossy().into_owned()
+        );
+    }
+
+    #[test]
+    fn thumb_quality_open_uses_automatically_restored_zip_image() {
+        use std::io::Write as _;
+        let mut app = setup_app_for_test();
+        let png = sample_file(app.tmp.path(), "zip-source.png");
+        let zip_path = app.tmp.path().join("sample.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        writer
+            .start_file("nested/page.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(&std::fs::read(png).unwrap()).unwrap();
+        writer.finish().unwrap();
+        app.items = vec![GridItem::ZipImage {
+            zip_path,
+            entry_name: "nested/page.png".into(),
+        }];
+        app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+        app.open_thumb_quality_dialog(&egui::Context::default());
+        assert_eq!(requested_sample(&mut app), "sample.zip > page.png");
+    }
+
+    #[test]
+    fn thumb_quality_open_keeps_last_image_for_unsupported_or_no_selection() {
+        let mut app = setup_app_for_test();
+        let saved = sample_file(app.tmp.path(), "saved.png");
+        app.items = vec![GridItem::Image(saved.clone())];
+        app.move_grid_cursor(Some(0), crate::app::GridCursorIntent::Automatic);
+        app.update_last_selected_image();
+        app.items = vec![
+            GridItem::Folder(app.tmp.path().to_path_buf()),
+            GridItem::Video(app.tmp.path().join("video.mp4")),
+            GridItem::PdfPage {
+                pdf_path: app.tmp.path().join("book.pdf"),
+                page_num: 0,
+                content_type: None,
+            },
+        ];
+        for selected in [Some(0), Some(1), Some(2), None] {
+            app.move_grid_cursor(selected, crate::app::GridCursorIntent::Automatic);
+            app.open_thumb_quality_dialog(&egui::Context::default());
+            assert_eq!(
+                requested_sample(&mut app),
+                saved.to_string_lossy().into_owned()
+            );
+            assert_eq!(app.selected, selected);
+        }
+        app.last_selected_thumb_sample = None;
+        app.items = vec![GridItem::Image(saved)];
+        app.open_thumb_quality_dialog(&egui::Context::default());
+        assert!(app.tq.show);
+        assert!(app.tq.load_pending.is_none());
+        assert!(
+            app.selected.is_none(),
+            "opening never selects a sample automatically"
+        );
+    }
+
     fn raw_input(size: egui::Vec2, events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),

@@ -441,50 +441,57 @@ fn draw_dialog(
         .default_height((screen.height() - 2.0 * margin).min(380.0))
         .max_height((screen.height() - 2.0 * margin).max(120.0))
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
-            let body_height = (ui.available_height() - footer).max(20.0);
-            ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
-            egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
-                match dialog {
-                    Dialog::Checking => { ui.label("モデルを確認中..."); }
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match dialog {
                     Dialog::Confirm => {
-                        ui.label("画像に AI でタグと内容の区分を付ける追加モデルを取得します。");
-                        ui.label("取得するもの: haruka-tagger (約 0.84 GB)");
-                        crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Tagger);
-                        ui.label("ライセンス: Apache License 2.0 (土台: MIT。LICENSE と NOTICE を同時に取得)");
-                        ui.label("取得元: mImageViewer の GitHub Releases (tagger-model-v1)");
-                        ui.label("画像は PC の外へ出ません。");
+                        if ui.button("ダウンロード").clicked() { action = Action::Download; }
+                        if ui.button("今はしない").clicked() { action = Action::Close; }
                     }
-                    Dialog::Running => super::model_addon::draw_download_status(ui, progress, operation),
                     Dialog::RemoveConfirm => {
-                        ui.label("AI タグ付けの追加モデルを削除しますか？");
-                        ui.label("作成済みのタグと辞書は残ります。必要になったら再ダウンロードできます。");
+                        if ui.button("削除する").clicked_by(egui::PointerButton::Primary) { action = Action::Remove; }
+                        if ui.button("今はしない").clicked() { action = Action::Close; }
                     }
-                    Dialog::Done => { ui.label("AI タグ付けモデルの準備ができました。"); }
-                    Dialog::Cancelled => { ui.label("ダウンロードをキャンセルしました。"); }
-                    Dialog::Error(error) => {
-                        ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました");
-                        ui.label(error);
+                    Dialog::Running => {
+                        if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
                     }
-                }
-                ui.add_space(8.0);
-                ui.label(format!("保存先: {}", root.display()));
+                    _ => { if ui.button("閉じる").clicked() { action = Action::Close; } }
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            let body_height = footer.body_height_at_least(ui, 20.0);
+            ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
+            super::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(body_height).auto_shrink([false, true]).show(ui, |ui| {
+                    match dialog {
+                        Dialog::Checking => { ui.label("モデルを確認中..."); }
+                        Dialog::Confirm => {
+                            ui.label("画像に AI でタグと内容の区分を付ける追加モデルを取得します。");
+                            ui.label("取得するもの: haruka-tagger (約 0.84 GB)");
+                            crate::ai::model_footprint::draw_addon(ui, crate::ai::model_footprint::AddonKind::Tagger);
+                            ui.label("ライセンス: Apache License 2.0 (土台: MIT。LICENSE と NOTICE を同時に取得)");
+                            ui.label("取得元: mImageViewer の GitHub Releases (tagger-model-v1)");
+                            ui.label("画像は PC の外へ出ません。");
+                        }
+                        Dialog::Running => super::model_addon::draw_download_status(ui, progress, operation),
+                        Dialog::RemoveConfirm => {
+                            ui.label("AI タグ付けの追加モデルを削除しますか？");
+                            ui.label("作成済みのタグと辞書は残ります。必要になったら再ダウンロードできます。");
+                        }
+                        Dialog::Done => { ui.label("AI タグ付けモデルの準備ができました。"); }
+                        Dialog::Cancelled => { ui.label("ダウンロードをキャンセルしました。"); }
+                        Dialog::Error(error) => {
+                            ui.colored_label(ui.visuals().error_fg_color, "モデルの処理に失敗しました");
+                            ui.label(error);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(format!("保存先: {}", root.display()));
+                })
             });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match dialog {
-                Dialog::Confirm => {
-                    if ui.button("ダウンロード").clicked() { action = Action::Download; }
-                    if ui.button("今はしない").clicked() { action = Action::Close; }
-                }
-                Dialog::RemoveConfirm => {
-                    if ui.button("削除する").clicked_by(egui::PointerButton::Primary) { action = Action::Remove; }
-                    if ui.button("今はしない").clicked() { action = Action::Close; }
-                }
-                Dialog::Running => {
-                    if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
-                }
-                _ => { if ui.button("閉じる").clicked() { action = Action::Close; } }
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -1242,4 +1249,15 @@ mod backdrop_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Dialog::Error("Long error message. ".repeat(200)),
+        &InstallProgress::Idle,
+        AddonOperation::None,
+        std::path::Path::new("model"),
+    );
 }

@@ -20,6 +20,7 @@ pub(crate) mod user_upscale_models;
 #[doc(hidden)]
 pub use hq_model_addon::draw_hq_model_snapshot_fixture;
 pub(crate) mod mangajanai_addon;
+pub(crate) mod measured_footer;
 mod modal_backdrop;
 mod model_addon;
 mod name_part;

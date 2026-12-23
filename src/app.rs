@@ -14927,6 +14927,16 @@ pub(crate) fn reading_history_synthetic_path() -> PathBuf {
 
 /// ブックマーク一覧ビューで current_folder に設定する合成パス。
 /// `%APPDATA%/mimageviewer/__bookmarks__` (実在させない、カタログキーとしてのみ使用)。
+const BOOKMARK_LOADING_ADDRESS: &str = "ブックマークを読み込み中…";
+
+fn bookmark_address_after_completion(address: &str, was_bookmark_view: bool) -> String {
+    if !was_bookmark_view || address == BOOKMARK_LOADING_ADDRESS {
+        "ブックマーク".to_string()
+    } else {
+        address.to_string()
+    }
+}
+
 pub(crate) fn bookmark_view_synthetic_path() -> PathBuf {
     crate::data_dir::get().join("__bookmarks__")
 }
@@ -60312,7 +60322,7 @@ impl App {
         self.items_are_bookmark_view = true;
         self.top_level_grid_view
             .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
-        self.address = "ブックマークを読み込み中…".to_string();
+        self.address = BOOKMARK_LOADING_ADDRESS.to_string();
         self.refresh_bookmark_browser();
         hydration
     }
@@ -60410,6 +60420,8 @@ impl App {
         if self.projected_viewer_context_id() != self.viewer_context_main() {
             return false;
         }
+        let address =
+            bookmark_address_after_completion(&self.address, self.items_are_bookmark_view);
         let (items, image_metas) =
             crate::bookmark_browser::sort_and_materialize_rows_with_visibility(
                 &mut rows,
@@ -60485,7 +60497,7 @@ impl App {
             pending.source = source;
             self.bookmark_browser_pending = Some(pending);
         }
-        self.address = "ブックマーク".to_string();
+        self.address = address;
         for (idx, image) in self
             .bookmark_browser_rows
             .iter()
@@ -60909,6 +60921,9 @@ impl App {
             });
         if let Some(result) = build_result {
             self.bookmark_browser_pending = None;
+            // Completion belongs to the still-mounted bookmark surface, including
+            // unchanged rows and errors. Stale builds were retired above.
+            self.address = bookmark_address_after_completion(&self.address, true);
             match result {
                 Ok(prepared) => {
                     if let Some(notice) = prepared.visibility_notice {
@@ -104155,6 +104170,18 @@ impl App {
         if let Some(msg) = combined {
             self.show_feedback_warning(msg);
         }
+    }
+
+    pub(crate) fn show_combined_output_feedback(&mut self, text: String) {
+        self.publish_feedback_toast(
+            text,
+            None,
+            crate::feedback::FeedbackKind::Info,
+            crate::feedback::FeedbackTiming::SurfaceSeconds {
+                egui: 4.0,
+                native: 4.0,
+            },
+        );
     }
 
     pub(crate) fn show_saved_output_feedback(&mut self, text: String) {

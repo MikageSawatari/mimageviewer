@@ -60,45 +60,59 @@ pub(crate) fn draw(
         .default_size(egui::vec2(width,height)).max_size(egui::vec2(width,height))
         .show(ctx, |ui| {
             ui.style_mut().spacing.scroll.floating_allocated_width = ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-            let action_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0;
-            let body_height = (ui.available_height()-action_height).max(40.0);
-            egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() }).auto_shrink([false,true]).max_height(body_height).show(ui, |ui| {
-                ui.label("元のフォルダは残します。画像を再圧縮せずに保存します。");
-                ui.label(egui::RichText::new(source.display().to_string()).strong());
-                ui.label("作成先:");
-                ui.label(destination.display().to_string());
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = None;
                 ui.separator();
-                match phase {
-                    Phase::Preparing => { ui.spinner(); ui.label("画像と作成先を確認しています。"); },
-                    Phase::Waiting => { ui.spinner(); ui.label("先に始めた保存処理の完了を待っています。"); },
-                    Phase::GuideConfirm(summary) | Phase::Confirm(summary) => {
-                        if notice {ui.label("画像だけのフォルダでは本の構成を作れません。ZIP に変換してから行ってください。");}
-                        ui.label(format!("画像 {} 枚、合計 {:.1} MB",summary.images,summary.bytes as f64/1_000_000.0));
-                        ui.label(format!("登録・編集など {} 件を引き継ぎます。",summary.rows));
-                        ui.label("表示設定で隠している画像も全て含めます。画像以外のファイルは元のフォルダに残します。");
-                        if summary.auxiliary > 0 { ui.label(format!("画像以外 {} 件は ZIP に入れません。",summary.auxiliary)); }
-                        ui.label("画像のタグはまとめて ZIP 本体のタグにします。コレクションは元の画像を指したままです。");
-                    },
-                    Phase::Copying { images,total,bytes } => {
-                        ui.add(egui::ProgressBar::new(images as f32 / total.max(1) as f32).show_percentage());
-                        ui.label(format!("画像 {images}/{total} 枚、{:.1} MB を保存しました。",bytes as f64/1_000_000.0));
-                    },
-                    Phase::Saving => { ui.spinner(); ui.label("登録と編集の保存を完了しています。ここからは取り消せません。"); },
-                    Phase::Adopting => { ui.spinner(); ui.label("保存した内容を表示に反映しています。"); },
-                    Phase::Result {message,success} => {
-                        ui.colored_label(if success {ui.visuals().text_color()} else {ui.visuals().warn_fg_color},message);
-                    },
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if notice || matches!(phase,Phase::Confirm(_)) {
+                        if ui.button("ZIP に変換").clicked() { action = Some(Action::Convert); }
+                    }
+                    if result {
+                        if ui.button("閉じる").clicked() { action=Some(Action::Close); }
+                    } else if ui.add_enabled(can_cancel,egui::Button::new("取消")).clicked() { action=Some(Action::Cancel); }
+                });
+                action
+            };
+            let footer = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            let body_height = footer.body_height_at_least(ui, 40.0);
+            crate::ui_dialogs::measured_footer::MeasuredFooter::observe(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Always,
+                        ..Default::default()
+                    })
+                    .auto_shrink([false, true])
+                    .max_height(body_height)
+                    .show(ui, |ui| {
+                        ui.label("元のフォルダは残します。画像を再圧縮せずに保存します。");
+                        ui.label(egui::RichText::new(source.display().to_string()).strong());
+                        ui.label("作成先:");
+                        ui.label(destination.display().to_string());
+                        ui.separator();
+                        match phase {
+                            Phase::Preparing => { ui.spinner(); ui.label("画像と作成先を確認しています。"); },
+                            Phase::Waiting => { ui.spinner(); ui.label("先に始めた保存処理の完了を待っています。"); },
+                            Phase::GuideConfirm(summary) | Phase::Confirm(summary) => {
+                                if notice {ui.label("画像だけのフォルダでは本の構成を作れません。ZIP に変換してから行ってください。");}
+                                ui.label(format!("画像 {} 枚、合計 {:.1} MB",summary.images,summary.bytes as f64/1_000_000.0));
+                                ui.label(format!("登録・編集など {} 件を引き継ぎます。",summary.rows));
+                                ui.label("表示設定で隠している画像も全て含めます。画像以外のファイルは元のフォルダに残します。");
+                                if summary.auxiliary > 0 { ui.label(format!("画像以外 {} 件は ZIP に入れません。",summary.auxiliary)); }
+                                ui.label("画像のタグはまとめて ZIP 本体のタグにします。コレクションは元の画像を指したままです。");
+                            },
+                            Phase::Copying { images,total,bytes } => {
+                                ui.add(egui::ProgressBar::new(images as f32 / total.max(1) as f32).show_percentage());
+                                ui.label(format!("画像 {images}/{total} 枚、{:.1} MB を保存しました。",bytes as f64/1_000_000.0));
+                            },
+                            Phase::Saving => { ui.spinner(); ui.label("登録と編集の保存を完了しています。ここからは取り消せません。"); },
+                            Phase::Adopting => { ui.spinner(); ui.label("保存した内容を表示に反映しています。"); },
+                            Phase::Result {message,success} => {
+                                ui.colored_label(if success {ui.visuals().text_color()} else {ui.visuals().warn_fg_color},message);
+                            },
+                        }
+                    })
             });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                if notice || matches!(phase,Phase::Confirm(_)) {
-                    if ui.button("ZIP に変換").clicked() { action = Some(Action::Convert); }
-                }
-                if result {
-                    if ui.button("閉じる").clicked() { action=Some(Action::Close); }
-                } else if ui.add_enabled(can_cancel,egui::Button::new("取消")).clicked() { action=Some(Action::Cancel); }
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open || escape {
         if result {

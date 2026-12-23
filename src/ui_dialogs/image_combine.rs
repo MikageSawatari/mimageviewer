@@ -1103,7 +1103,7 @@ impl App {
             self.image_combine.index.mark_stale();
             self.refresh_image_combine_output(ctx, &path);
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.show_saved_output_feedback(format!("結合しました: {name}"));
+            self.show_combined_output_feedback(format!("結合しました: {name}"));
             self.fs_feedback_toast_action =
                 Some(crate::feedback::FeedbackAction::OpenInViewer(path));
             self.fs_feedback_toast_surface = None;
