@@ -24073,7 +24073,6 @@ impl App {
         full_rect: egui::Rect,
         enabled: bool,
         left_locked: bool,
-        central_width: f32,
     ) {
         if !enabled
             || self.settings.fullscreen_side_panel_mode.normalized()
@@ -24221,6 +24220,7 @@ impl App {
         left_panel_visible: bool,
         right_panel_visible: bool,
         left_locked: bool,
+        central_width: f32,
     ) {
         if !enabled {
             return;
