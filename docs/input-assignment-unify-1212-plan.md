@@ -91,8 +91,8 @@
 | | 案 F: 操作ごとに実行関数を作る | 案 K: キーの問い合わせに答えさせる (**おすすめ**) |
 | --- | --- | --- |
 | 形 | 操作のスクリプトの共用関数 (`execute_grid_key_action`・`execute_fullscreen_script_action`・`execute_video_key_action`) を、残りの操作へ広げる | 認識した 1 回の入力を「その操作のキーが押された」として、キーの問い合わせ関数 (`Keymap::consume_action` など) に答えさせる |
-| 新しく作る対応 | 選べる 687 操作のうち、解決済みの操作を受ける関数が既にあるのは 304。残りの 383 を足す: 既存の関数を呼ぶだけの 287、本体がキー処理の中にあり切り出しの設計が要る 84、反復が前提の 12 | 問い合わせ関数 7 つと native 動画の照合 2 つに 1 段足す。操作ごとの作業は無い |
-| キーとの一致 | 条件 (文字入力中・編集中・モーダル・連打の扱い) を操作ごとに写す。食い違いが残る | 同じ処理を通るので、条件・連打の扱い・通知・閉じ方が同じになる |
+| 新しく作る対応 | 選べる 687 操作のうち、解決済みの操作を受ける関数が既にあるのは 304。残りの 383 を足す: 既存の関数を呼ぶだけの 287、本体がキー処理の中にあり切り出しの設計が要る 84、反復が前提の 12 | 問い合わせ関数 8 つと native 動画の照合 2 つに 1 段足し、「キーのイベントが無い」で抜ける 7 か所を通す。操作ごとの作業は例外 3 つだけ (§5.2) |
+| キーとの一致 | 条件 (文字入力中・編集中・モーダル・連打の扱い) を操作ごとに写す。食い違いが残る | 同じ処理を通るので、条件・通知・閉じ方が揃う。物理キーに頼る所だけ決めておく (§5.2) |
 | 編集モード・ページ一覧 | 別の実行関数が要る | 同じ形で届く |
 | 後で操作を足したとき | 対応を足し忘れる | 自動で選べて動く |
 
@@ -104,26 +104,56 @@
 
 ### 5.2 案 K の形
 
-- `AssignedPress { action, repeat, viewport, pass, identity }`。
-  - `pass`: 渡す先の viewport の「次に来る pass」1 つだけ。その pass の終わりに、使われなくても消える。
-  - `identity`: 表示の識別 (viewer の context・表示中の項目・画面の種類)。渡す時点と違っていたら捨ててログに書く。
-  - 置き場所は、その viewport の pass に付ける一時の値。App に「処理待ち」の欄を足さない。
+**渡すもの**: `AssignedPress { action, repeat, 出所, viewport, pass, identity }`。
+
+- 1 つの pass に渡せるのは**順番付きの短い列**。1 件だけにすると、描画が遅れたときの続けての入力を取りこぼす。同じ操作が 2 つ入ったときは、
+  キーと同じ「1 pass に 1 回」になる (`PressMultiplicity`)。
+- `pass`: 渡す先の viewport の、まだキー処理をしていない最初の pass 1 つだけ。その viewport の pass の途中で認識したら次の pass、
+  外で認識したら次に来る pass (一覧のパッドは、キー処理の後に届くので次の pass。`src/app.rs:111883`〜`111902`)。
+- 消える時点: その pass の終わりに、使われなくても必ず消す。閉じた viewport の分も消す。
+- `identity`: viewer の context と、その items の世代、表示中の項目、画面の種類、窓の作り直しの番号。違っていたら捨ててログに書く。
+- 置き場所は、viewport ごとの egui の一時の値。**App に「処理待ち」の欄を足さない**。egui の一時の値は自動では消えないので、
+  pass の終わりの消去を 1 か所に置く。
+
+**作る所と使う所**
+
 - 作るのは 1 関数 `App::press_assigned_action(...)`。呼ぶのは次の 2 か所:
   1. マウスのボタンの共通の入口 `dispatch_mouse_button_with_repeat`
   2. リング・ジェスチャの共通の入口 `execute_right_drag_command_in_phase` (パッドの X+方向も、描画前にここを通る)
-- egui の画面 (一覧・画像・音楽・編集・ページ一覧): 次の pass のキー処理で、問い合わせ関数がその操作にだけ「押された」と答える。
-  pass の頭で「キーのイベントが無いので何もしない」と抜ける所は、`AssignedPress` があるときも通す (今の試験用の `probe_targeted_action` と同じ所)。
-- native 動画: `NativeVideoKeyEvent` に「解決済みの操作」を持たせた合成のイベントを `handle_native_video_key_event` にその場で渡す。
-  `resolve_native_video_key_action` と `matches_vk_action` は、解決済みの操作があればそれだけと比べる。閉じる結果 (`DetachedCloseOwner`) は
-  戻り値で受けて、呼び元のイベントの閉じる所有者に合流させる。
-- 文字入力中・IME の変換中 (今のマウスのボタンの入口には無い判定)・モーダル・右クリックメニュー・Remote の操作中は、キーと同じ判定で働かない。
-- **既存の `RingActionId` の実行経路は変えない**。`Key(..)` だけがこの入口を通る。
-- 試験用の注入口は、この入口に乗せ換えて 1 つにする (2 つの注入口を並べない)。
+- 使うのは問い合わせ関数 8 つ: `consume_action`・`consume_action_no_repeat`・`consume_action_press`・`consume_action_press_count`・
+  `consume_page_turn_action`・`consume_edit_history_key`・`consume_context_shortcuts_help_action`・`pressed_action`。
+  ほかの問い合わせ (`consume_first_action`・`consume_rating_action` など) は中でこれらを呼ぶ。
+- 答える前に、キーと同じ所有の判定 (文字入力・IME・ポップアップ・モーダル・Remote) を通す。試験用の注入口はこの判定より前にあるので、
+  そのまま製品にはしない (`src/keymap.rs:10232`)。試験用と製品用は、同じ 1 つの呼び出し口に並べる。
+- **受け付けの許可**: `AssignedPress` がある pass は「離散の入力が 1 つある」とみなす (`src/keyboard_input.rs:355`)。
+  物理キーの状態を読む許可 (`FocusedKeyStatePermit`) は出さない。これで、窓に焦点が無いときと、キーのイベントが無いと抜ける 7 か所
+  (`src/app.rs:65577`・`70778`、`src/ui_fullscreen.rs:36778`・`36903`・`37033`・`37158`、`src/ui_fullscreen/page_overview.rs:290`) を通る。
+- **既存の `RingActionId` の実行経路は変えない**。`Key(..)` だけがこの入口を通る。検索欄に入力中の履歴の戻る・進むも、既存の ID なので今のまま。
+
+**native 動画**
+
+- その場で `handle_native_video_key_event` の処理に渡す。渡すのは「物理キー」と「割り当てた操作」を分けた型にし、割り当てた操作では
+  VK を持たない (戻る・進むの VK を残すと、固定の分岐からもう一度マウスの割り当てに入る。`src/app/native_video.rs:14398`)。
+  `resolve_native_video_key_action` と `matches_vk_action` は、割り当てた操作ならそれだけと比べる。
+- 物理キーは、文字入力中・モーダル中には presenter が App へ渡さない (`src/video/native_presenter/render_core.rs:7052`)。その場で渡すと
+  この門を通らないので、**同じ条件を先に判定する**。スクリプトの受け付け (`native_video_script_action_admitted`、`native_video.rs:13334`) が
+  使っている presenter の状態を共用する。
+- 閉じる結果 (`DetachedCloseOwner`) は戻り値で受けて、呼び元のイベントの閉じる所有者に合流させる。戻る・進むの Browser キーの経路は
+  今 `navigation` しか返していないので、閉じる結果も返すように直す (`src/app/gamepad_input.rs:8552`)。
+
+**物理キーに頼っている所の決まり (例外 3 つ)**
+
+| 所 | 割り当てからの動き |
+| --- | --- |
+| ページ送り (`consume_page_turn_action`) | 「最初の 1 回の押下」として扱い、入力の識別はマウス側の入力のものを渡す。押し続けて連続でめくる動きは付けない (連打の入力が来た分だけめくる) |
+| 全画面を閉じる操作の「Enter を離すまで待つ」 | 物理の Enter だけの決まりなので、割り当てからは適用しない |
+| native 動画のショートカットのヘルプ | presenter が自分で開閉している (`render_core.rs:13326`)。開閉の指示を 1 つ足す |
 
 ### 5.3 連打 (押しっぱなし) と 2 回届く件
 
 - 戻る・進むを押しっぱなしにしたときの連打は、`repeat` をそのままキーの問い合わせに渡す。再生・停止のような切り替えは 1 回、
-  音量・シークは連続になる (どちらもキーと同じ)。既存の割り当ての連打の動きは変えない。
+  音量・シークは連続になる。連打を受けるかどうかは各画面のキー処理の決まりのまま (例: 再生・停止は native 動画では 1 回だけ、
+  音楽の画面では連打も受ける)。既存の割り当ての連打の動きは変えない。
 - §1.864 (v5.8.0) で直していない組み合わせ (変換ツールが合成する入力、APPCOMMAND が先に届く場合など) では、1 回の押下が 2 回分に
   数えられ得る。再生・停止を割り当てると「何も起きない」ように見える。今のミュート・ループの割り当ても同じ条件にある。
   時間の窓で 2 回目を捨てる直し方はしない (本物の 2 回押しと区別できない、`next-version-mouse-seek-plan.md` §9)。
@@ -235,12 +265,12 @@
 
 | 部分 | 主なファイル | 製品コード | テスト |
 | --- | --- | --- | --- |
-| A 操作の統一 | `ring_shortcut.rs`・`keymap.rs`・`gamepad_input.rs`・`native_video.rs`・`ui_fullscreen.rs`・`update_phases.rs`・`page_overview.rs`・`test_script.rs`・`operation_customize_agent.rs`・`operation_customize_share.rs` (10) | +1,300 / -200 | +1,500 |
+| A 操作の統一 | `ring_shortcut.rs`・`keymap.rs`・`keyboard_input.rs`・`native_window.rs`・`render_core.rs`・`gamepad_input.rs`・`native_video.rs`・`ui_fullscreen.rs`・`update_phases.rs`・`page_overview.rs`・`test_script.rs`・`operation_customize_agent.rs`・`operation_customize_share.rs` (13) | +2,000 / -200 (うち実行の入口 900〜1,800) | +2,300 |
 | B 新しい設定の画面 | `ui_dialogs/preferences/pages.rs`・`preferences.rs`・新しい module 1 つ (3) | +1,800 / -1,400 | +900、スナップショット 8〜12 枚 |
 | C 画面を足す | A・B と同じファイルの一部 | +350 / -50 | +400 |
-| 合計 | 13 ファイル前後 + 文書 10 前後 | **+3,450 / -1,650** | **+2,800** |
+| 合計 | 16 ファイル前後 + 文書 10 前後 | **+4,150 / -1,650** | **+3,600** |
 
-案 F で「操作の統一」を作ると、383 操作の配送と 84 操作の切り出しで製品コードだけで数千行になり、年末年始には入らない。
+案 F で「操作の統一」を作ると、383 操作の配送と 84 操作の切り出しで、実行の入口だけで製品コード 2,500〜4,500 行の見込み。
 
 ## 9. ほかのブランチとの重なりと順番
 
