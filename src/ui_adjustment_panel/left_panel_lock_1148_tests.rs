@@ -281,7 +281,8 @@ fn left_panel_lock_1148_control_owner_uses_context_and_page_key_only() {
     assert_eq!(owner, app.still_panel_control_owner(0));
     app.items_generation = app.items_generation.wrapping_add(1);
     assert_eq!(owner, app.still_panel_control_owner(0));
-    app.items.push(app.items[0].clone());
+    let item = app.items[0].clone();
+    app.items.push(item);
     assert_eq!(owner, app.still_panel_control_owner(1));
     app.items[1] = crate::grid_item::GridItem::Image(app.tmp.path().join("other.png"));
     assert_ne!(owner, app.still_panel_control_owner(1));
