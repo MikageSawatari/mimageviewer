@@ -17,6 +17,7 @@ pub(crate) enum StartupListIntent {
     PreservePresentation,
     /// Re-enumerate an adopted physical list, retaining its logical ZIP level and cursor.
     RefreshList {
+        stack_origin: crate::filename_stack_ui::StackGroupingOrigin,
         automatic_observation: bool,
         book_append_refresh: Option<super::book_append_refresh::BookAppendRefresh>,
         target: StartupListTarget,
@@ -33,6 +34,9 @@ pub(crate) enum StartupListIntent {
         target: StartupListTarget,
         cursor: Option<ListCursorHint>,
     },
+    /// Same presentation/search semantics as PreservePresentation, but the
+    /// accepted CurrentViewOrderRefresh owns a same-folder color-filter refresh.
+    PhysicalOrderRefresh,
 }
 
 impl StartupListIntent {
@@ -100,7 +104,16 @@ impl StartupListIntent {
     pub(crate) fn materialization_intent(&self) -> &Self {
         match self {
             Self::InternalHydration(intent) => intent.materialization_intent(),
+            Self::PhysicalOrderRefresh => &Self::PreservePresentation,
             intent => intent,
+        }
+    }
+
+    pub(super) fn is_physical_order_refresh(&self) -> bool {
+        match self {
+            Self::InternalHydration(intent) => intent.is_physical_order_refresh(),
+            Self::PhysicalOrderRefresh => true,
+            _ => false,
         }
     }
 
@@ -212,6 +225,7 @@ impl App {
             zip_prefix: None,
         });
         StartupListIntent::RefreshList {
+            stack_origin: crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
             automatic_observation: false,
             book_append_refresh: None,
             target,

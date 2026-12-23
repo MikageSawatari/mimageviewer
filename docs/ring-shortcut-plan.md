@@ -282,6 +282,10 @@ fitは画像閲覧専用として編集モードの候補／マウス実行か�
 → **`BootSource` ([settings_db.rs:2184](../src/settings_db.rs:2184)) と `previous_last_seen_version` を含む
 load meta を `Settings::load` から返す** (current で上書きする前に旧値を保持)。判定:
 - `CleanInstall` → **新規**: 既定 = Alt+←/→ を無言で設定、`prompt_done = true`、ダイアログ無し。
+  新規・操作カスタマイズのリセット・標準との差分比較はすべて
+  `RingShortcutSettings::clean_install_defaults()` を使う (§1.1204(4,8)、2026-12-23)。
+  `Default` / serde の欠落値は旧設定向けの `prompt_done=false` を保ち、既存 DB・JSON の読み込みには
+  新規用の既定を差し込まない。リセットを保存して次回 `LoadedExistingDb` で読んでも選択を再表示しない。
 - `LoadedExistingDb` / `MigratedFromJson` / `RestoredFromDbBackup` → **アップグレード**
   (`last_seen_version == None` でも): 当面は従来の Ctrl+↑↓ を維持しつつ **一度だけ選択ダイアログ**。
 - `FailedFallbackDefault` → **戻る/進む移行 prompt は出さず、保存もしない**

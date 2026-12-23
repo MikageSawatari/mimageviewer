@@ -54,6 +54,7 @@ fn finish_refresh_adoption(app: &mut App) {
         if let Some(ready) = app.poll_folder_pane_open(&ctx) {
             let FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } = ready.purpose
             else {
@@ -64,6 +65,7 @@ fn finish_refresh_adoption(app: &mut App) {
                 ready.scan.unwrap(),
                 order,
                 *reload_owner,
+                color_policy,
             ));
             return;
         }
@@ -265,7 +267,13 @@ fn thumbnail_standins_rejected_adoption_preserves_loaded_and_existing_standins()
     order.sort_order = crate::settings::SortOrder::FileNameDesc;
     let scan = app.folder_scan_policy().scan(&folder, None).unwrap();
     let owner = app.current_folder_reload_owner(&folder);
-    assert!(!app.apply_current_view_order_refresh(folder, scan, order, owner));
+    assert!(!app.apply_current_view_order_refresh(
+        folder,
+        scan,
+        order,
+        owner,
+        CurrentViewOrderRefreshColorPolicy::Clear,
+    ));
     assert_eq!(app.items_generation, generation);
     assert_eq!(app.thumbnail_standins.images.len(), before.len());
     assert!(matches!(app.thumbnails[0], ThumbnailState::Loaded { .. }));

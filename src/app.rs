@@ -685,7 +685,7 @@ use book_preferred_rating::{ContainerRatingTarget, ContainerRatingToast};
 #[cfg(test)]
 mod book_preferred_rating_tests;
 #[cfg(test)]
-mod folder_manual_filter_tests;
+pub(crate) mod folder_manual_filter_tests;
 mod folder_manual_order;
 mod folder_order_drag;
 pub(crate) use folder_manual_order::FolderSortChoice;
@@ -7555,6 +7555,14 @@ pub(crate) struct FolderOpenScanResult {
     policy_mixed: bool,
 }
 
+/// Retention is granted at the order-editing entry point, never inferred from
+/// the shared listing reload used by preferences and conversion completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentViewOrderRefreshColorPolicy {
+    Clear,
+    RetainForSort,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FolderOpenScanAdmission {
     Accepted,
@@ -7599,6 +7607,7 @@ pub(crate) enum FolderOpenScanPurpose {
     /// path・並び設定の snapshot・typed reload owner が一致する context だけが完了を適用する。
     CurrentViewOrderRefresh {
         order: CurrentViewOrderSnapshot,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
         reload_owner: Box<OpenRequestOwner>,
     },
 }
@@ -19399,7 +19408,7 @@ pub struct App {
     pub(crate) color_filter: crate::color_search::ColorFilterState,
     /// `egui::Context` を持たない軽量 items 差し替え経路で、次フレームに色スキャンを
     /// 起動し、その可視集合の公開まで選択方針を運ぶ one-shot 要求。
-    pub(crate) color_filter_scope_refresh_pending: Option<VisibleSelectionPolicy>,
+    pub(crate) color_filter_scope_refresh_pending: Option<color_filter::ColorFilterScopeRefresh>,
 
     // ── スクロール体感ロギング (--log 時) ──────────────────────────
     /// 直近のフレームで計算した可視範囲 (raw idx)。
@@ -20154,8 +20163,8 @@ pub struct App {
     pub(crate) pending_rating_view_zipdir_open: Option<PendingRatingViewZipDirOpen>,
 
     // ── ファイル名 prefix スタック (v2.0.0、`docs/filename-stack-plan.md`) ──
-    /// ユーザーのスタックモード ON 意図。トグルで切り替え、別フォルダへ移動すると
-    /// 自動解除 (= `load_folder_with_scan` の folder_changes 時に false)。同一フォルダの
+    /// ユーザーのスタックモード ON 意図。通常のフォルダ移動でも維持し、特殊な一覧では
+    /// 解除する。同一フォルダの
     /// 再読込 (ソート変更・外部更新) では維持して再グループ化する。
     pub(crate) stack_mode_requested: bool,
     /// 集約ビューの実体 (groups + passthrough)。`stack_mode_requested` && 通常フォルダのとき
@@ -31019,6 +31028,14 @@ impl App {
         self.reload_current_view_in_place(CurrentViewRefresh::Full);
     }
 
+    pub(crate) fn reload_current_folder_for_stack_toggle(&mut self) {
+        let mut intent = self.current_list_refresh_intent();
+        if let StartupListIntent::RefreshList { stack_origin, .. } = &mut intent {
+            *stack_origin = crate::filename_stack_ui::StackGroupingOrigin::ExplicitToggle;
+        }
+        self.reload_current_folder_preserving_override_with_intent(intent);
+    }
+
     fn reload_current_view_in_place(&mut self, refresh: CurrentViewRefresh) {
         self.reload_current_view_in_place_with_intent(refresh, None);
     }
@@ -31517,6 +31534,13 @@ impl App {
     }
 
     pub(crate) fn apply_sort_change_reload(&mut self) {
+        self.apply_sort_change_reload_with_color_policy(CurrentViewOrderRefreshColorPolicy::Clear);
+    }
+
+    pub(crate) fn apply_sort_change_reload_with_color_policy(
+        &mut self,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
+    ) {
         if self.collection_grid_root_order().is_some() {
             return;
         }
@@ -31599,6 +31623,7 @@ impl App {
                 path,
                 FolderOpenScanPurpose::CurrentViewOrderRefresh {
                     order,
+                    color_policy,
                     reload_owner,
                 },
             );
@@ -36442,15 +36467,19 @@ impl App {
         // The common installer retires the old stack presentation. The accepted
         // request's stack policy still owns this new physical projection's key.
         let requested_stack = self.stack_mode_requested;
+        let retain_manual_filters = folder_order.applies_to_physical_listing(
+            &self.settings,
+            &path,
+            &items,
+        ) && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
+                    target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
+                } if crate::folder_tree::path_eq(logical_path, &path));
         let filter_policy = if !requested_stack
-            && folder_order.applies_to_physical_listing(&self.settings, &path, &items)
             && self
                 .current_folder
                 .as_deref()
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
-            && matches!(restore_intent.materialization_intent(), StartupListIntent::RefreshList {
-                target: crate::settings::StartupListTarget::PhysicalList { logical_path, zip_prefix: None }, ..
-            } if crate::folder_tree::path_eq(logical_path, &path))
+            && (restore_intent.is_physical_order_refresh() || retain_manual_filters)
         {
             MainListFilterPolicy::RetainCurrentPhysicalFolder
         } else {
@@ -36571,6 +36600,10 @@ impl App {
                         *search_draft = None;
                     }
                     StartupListIntent::InternalHydration(Box::new(policy))
+                },
+                match restore_intent.materialization_intent() {
+                    StartupListIntent::RefreshList { stack_origin, .. } => *stack_origin,
+                    _ => crate::filename_stack_ui::StackGroupingOrigin::ListingRefresh,
                 },
             );
         }
@@ -46072,7 +46105,9 @@ impl App {
             self.color_filter.applied_scope_signature = None;
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
-            self.color_filter_scope_refresh_pending = Some(VisibleSelectionPolicy::General);
+            self.color_filter_scope_refresh_pending = Some(
+                color_filter::ColorFilterScopeRefresh::Fresh(VisibleSelectionPolicy::General),
+            );
         }
         // ZIP 内の階層ごとに Shift+F のコンテナ★キーが変わるため、アドレスバー★の
         // メモ化値も階層切替ごとに捨てる。
@@ -67829,6 +67864,7 @@ impl App {
                 StartupListIntent::RefreshList { .. } => "refresh_list",
                 StartupListIntent::RestoreList { .. } => "restore_list",
                 StartupListIntent::ResumeList { .. } => "resume_list",
+                StartupListIntent::PhysicalOrderRefresh => "physical_order_refresh",
             };
             Some((
                 owner,
@@ -68416,9 +68452,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner);
+                self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                );
                 None
             }
         }
@@ -68430,6 +68473,7 @@ impl App {
         scan: ScannedDir,
         order: CurrentViewOrderSnapshot,
         owner: OpenRequestOwner,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
     ) -> bool {
         if order.order_revision != self.folder_order.order_revision
             && self
@@ -68438,7 +68482,7 @@ impl App {
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
             && self.open_request_owner_is_current(&path, &owner)
         {
-            self.apply_sort_change_reload();
+            self.apply_sort_change_reload_with_color_policy(color_policy);
             return false;
         }
         if !self
@@ -68464,12 +68508,19 @@ impl App {
             .and_then(|index| self.items.get(index))
             .and_then(folder_manual_order::selection_key);
         // A manual permutation is still the same filtered physical list. Use
-        // the existing typed search replay; ordinary sort changes keep their
-        // released PreservePresentation behavior.
+        // the existing typed search replay. Only an explicit order edit grants
+        // ordinary sort color retention; other listing reloads keep clearing it.
         let intent = if self.folder_manual_order_applied() {
             self.current_list_refresh_intent()
         } else {
-            StartupListIntent::PreservePresentation
+            match color_policy {
+                CurrentViewOrderRefreshColorPolicy::Clear => {
+                    StartupListIntent::PreservePresentation
+                }
+                CurrentViewOrderRefreshColorPolicy::RetainForSort => {
+                    StartupListIntent::PhysicalOrderRefresh
+                }
+            }
         };
         let accepted = if self.epub_batch_convert.is_some() {
             // The batch modal owns this same-location listing refresh. It is a completion of
@@ -68653,9 +68704,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                if self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner) {
+                if self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                ) {
                     DetachedPhysicalFolderOpenPoll::Applied
                 } else {
                     DetachedPhysicalFolderOpenPoll::Failed
@@ -118425,6 +118483,7 @@ mod favorite_view_state_tests {
                     match ready.purpose {
                         FolderOpenScanPurpose::CurrentViewOrderRefresh {
                             order,
+                            color_policy,
                             reload_owner,
                         } => {
                             assert!(app.apply_current_view_order_refresh(
@@ -118432,6 +118491,7 @@ mod favorite_view_state_tests {
                                 scan,
                                 order,
                                 *reload_owner,
+                                color_policy,
                             ));
                         }
                         _ => panic!("unexpected folder scan purpose"),

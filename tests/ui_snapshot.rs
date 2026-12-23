@@ -2503,8 +2503,8 @@ const STARTUP_DIALOG_CASES: &[(&str, &[&str])] = &[
         &["リモート設定readerを再接続", "アプリを終了"],
     ),
     ("restore_list", &["設定を完全リセット…"]),
-    ("restore_confirm", &["復元して終了", "キャンセル"]),
-    ("restore_reset", &["リセットして終了", "キャンセル"]),
+    ("restore_confirm", &["復元する", "キャンセル"]),
+    ("restore_reset", &["リセットする", "キャンセル"]),
     ("pdf_notice", &["閉じる"]),
     ("susie_notice", &["閉じる"]),
     ("trt_notice", &["ワーカーを再起動", "閉じる"]),
@@ -2722,6 +2722,9 @@ fn startup_dialogs_small_viewport() {
                     && matches!(
                         kind,
                         "first_setup"
+                            | "restore_list"
+                            | "restore_confirm"
+                            | "restore_reset"
                             | "archive_confirm"
                             | "archive_publish_error"
                             | "archive_later_volume_error"

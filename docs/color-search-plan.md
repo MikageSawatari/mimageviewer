@@ -1,5 +1,37 @@
 # カラー検索（色で絞り込み）機能 設計計画
 
+## ★条件変更の共通処理 (§1.1206 (1))
+
+ツールバーの★・一時解除バッジと「絞り込み:」バーは、同じ
+`finish_listing_filter_changes` で条件変更を完了する。UI pass 内の変更内容を
+`ListingFilterChanges` に渡し、App に追加の状態は置かない。
+★変更時は一時解除を破棄し、色の適用済み scope を無効にして一覧を再計算し、
+同じ pass で `ensure_color_scan_for_current_scope` を呼ぶ。
+既存パレットが揃えば直ちに再適用し、候補が増えれば既存の差分スキャンへ進む。
+「全解除」の★と色の同時解除、場所だけの変更での件数持ち越し、名前との同時変更、
+Ctrl+G 合成ビューの items 再構築は同じ処理内で従来の順序を保つ。
+
+回帰は `ui_main::rating_color_1206_tests` の実ツールバークリック、候補増加、
+一時解除の復元、★と色の同時解除。
+
+書き手の棚卸し (製品経路。テスト内の設定注入は除く):
+
+- `settings.rating_filter`: `ui_main::draw_rating_filter_button` →
+  `apply_rating_filter_op`、`draw_facet_rating_menu` (全て表示 / 各★)、
+  絞り込みバーの全解除。読み込み・復元は `Settings` の default / serde / DB と
+  `overwrite_non_preferences_from` による設定全体の引き継ぎ。
+- `rating_filter_suppressed_at`: `app.rs` の初期化、
+  `maybe_suppress_rating_filter_for_opened_container_path`、
+  `commit_rating_filter_suppression`、`maybe_suppress_rating_filter_for_opened_zip_book`、
+  `restore_rating_filter_suppression` (`take`)、
+  `drop_rating_filter_suppression_on_user_edit`。
+  `smart_folder.rs` の子採用・合成一覧復元でもアンカーを設定 / 書き換える。
+  `viewer_context_registry.rs` は payload の初期化・退避 / 復元・swap と
+  detached 子生成時のクリアを持つ。これらの所有境界は変更しない。
+- キー・ゲームパッド・リングに★の絞り込み条件を編集する経路は見つからなかった。
+  ★の付与は別操作で、`apply_rating_to_selection` などの既存の色再適用を維持する。
+  バッジ復元は保存条件を書き戻すのでなく、一時解除アンカーを消して実効条件を戻す。
+
 > ステータス: **Phase 1/2 + Phase 3 実装済み（Codex 実装 + ClaudeCode レビュー/追補、2026-06-23）**。今回リリースの対象ビューは通常フォルダ / ZIP / PDF 表示に固定（集約ビューは見送り確定）。Eagle 風の色指定 UI（SV 面 + Hue、プリセット、HEX/RGB/HSL 入力）まで実装済み。スポイトは実機確認で UI 応答と入力透過のリスクが大きかったため削除済み。マニュアル（grid.html）・製品ページ（index.html）更新済み。UI snapshot は任意（既存 facet バー snapshot は無く、追加は forward-looking なので未実施）。
 > Eagle for Windows のカラー検索を参考に、mIV のグリッド表示を「指定した色を主要色として
 > 含む画像」で絞り込む機能を追加する。
@@ -509,3 +541,43 @@ Eagle はサムネ/プレビュー下に**抽出済みパレットをスウォ�
 - 抽出は量子化 + **知覚マージ + 再割当**（ビン割れ対策、Codex P2）、照合は CIELAB ΔE76 +
   ratio_floor（主要色ゲート＝Eagle の「多く使われている色」挙動）。
 - 重い処理はすべて worker、UI スレッドは止めない。
+
+## 14. 通常フォルダの並べ替え (§1.1206 (5))
+
+同じ実フォルダを通常の並び順変更で再採用するときは、既存の
+`RetainCurrentPhysicalFolder` で画像色の条件・パレットを保持し、新しい一覧の scope に
+再適用する。並べ替え操作の入口だけが色保持を要求し、`CurrentViewOrderRefresh` が
+その方針を `CurrentViewOrderRefreshColorPolicy::{Clear, RetainForSort}` として運ぶ。
+完了時に owner・フォルダ・並び順 revision を
+照合し、保持要求の場合だけ `StartupListIntent::PhysicalOrderRefresh` を作る。
+revision が古く再提出する場合も元の要求の方針を引き継ぐ。
+この起点は `materialization_intent` では `PreservePresentation` として扱うため、
+Ctrl+F の解除など従来の採用処理は変えない。色の保持判定だけが専用の起点を読み、
+同じフォルダかつスタック OFF のときだけ既存の保持処理を選ぶ。
+新しい待機・再読込方式・App の一回限りの状態は追加しない。
+
+通常の `PreservePresentation`、F5、別フォルダへの移動、スタック中の並べ替えは
+この保持対象にしない。手動順の既存 `RefreshList` 判定と、ZIP・サブ展開・
+スマートフォルダ・検索結果等の専用の並べ替え経路も維持する。
+表示するファイル種類・環境設定・お気に入りごとの表示の反映、書庫・EPUB の変換後など、
+共通の再読込入口を使うだけの操作は色保持を要求しない。
+マニュアルの `grid.html` と `tut-color-search.html` は別フォルダへの移動時の破棄を
+説明しており、この変更とは矛盾しないため修正しない。
+
+回帰は `app::folder_manual_filter_tests::folder_standard_sort_1206_*`。
+色・許容幅・新 scope・パレット再利用、★との積、Ctrl+F の解除、移動・F5・スタック、
+移動後の古い要求の棄却と通常の `PreservePresentation` を対象とする。
+
+並べ替え後の採用では、サイドカー復元・ページ識別準備の完了前に色の poll が走る。
+未取得パレットが必要でキャッシュがまだ用意されていない間は、既存の再適用予約を
+`ColorFilterScopeRefresh::AwaitingListCache` として残す。予約の初回と範囲変更時は
+`Fresh` とし、不足を判定してから待機へ移る。待機中の poll はキャッシュの有無と
+読み込み状態だけを確認して戻り、候補走査・署名計算・可視一覧の再構築を繰り返さない。
+キャッシュ設置または読み込み終了後の poll が予約を処理する。待機中でも条件や
+メタデータの変更による dirty 通知は `Fresh` に戻し、次の poll で一度見直す。
+パレットが揃っている場合はキャッシュが無くても従来の同期経路で直ちに適用する。
+読み込み中でないキャッシュなしの一覧には予約を残さず、移動時の既存クリアも維持する。
+予約は色フィルタと同じメイン一覧所有であり、viewer context の payload へ移さない。
+context ごとのキャッシュの入れ替えと、既存のメイン所有者への無効化通知を維持する。
+入口の回帰は UI の `apply_sort_control_change` とゲームパッドの並べ替えハンドラを
+直接通し、要求値をテストから注入せずに最終的な色条件の保持を検査する。
