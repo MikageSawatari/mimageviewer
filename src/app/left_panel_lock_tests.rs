@@ -1,11 +1,12 @@
 //! Scene/action and viewer ownership regressions for the still left-panel lock.
 use super::tests::phase_c_support::setup_app;
 use super::*;
-use crate::ui_helpers::{LeftPanelPresentation, MetadataPanelOpenState};
+use crate::ui_helpers::MetadataPanelOpenState;
 
 fn install(app: &mut App) {
     app.items = vec![GridItem::Image("left-panel.png".into())];
     app.fullscreen_idx = Some(0);
+    app.visible_indices = (0..app.items.len()).collect();
     app.viewer_presentation = ViewerPresentation::MainWindow;
     app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
 }
@@ -18,6 +19,8 @@ fn install_bookmarks(app: &mut App) {
         zip_path: "left-lock-book.zip".into(),
         entry_name: "page.png".into(),
     }];
+    app.visible_indices = (0..app.items.len()).collect();
+    app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
     let draft = app.current_book_bookmark_draft(0).unwrap();
     let key = crate::book_bookmarks::container_key(&draft.container_path);
     app.current_book_bookmarks_key = Some(BookBookmarkProjectionKey {
@@ -74,65 +77,12 @@ fn ineligible_scene_does_not_reinterpret_retained_open_as_adjustment_work() {
         app.adjustment_mode = open;
         app.analysis_mode = true;
         for _ in 0..3 {
-            assert!(!app.still_left_panel_eligible(0, false, false));
+            assert!(!app.still_left_panel_eligible(0, false));
             assert!(!app.still_adjustment_blocks_actions());
         }
         app.analysis_mode = false;
-        assert!(app.still_left_panel_eligible(0, false, false));
+        assert!(app.still_left_panel_eligible(0, false));
         assert!(!app.still_adjustment_blocks_actions());
-    }
-}
-
-#[test]
-fn narrow_hidden_bookmark_panel_has_no_retained_thumbnail_consumer() {
-    let mut app = setup_app();
-    install(&mut app);
-    install_bookmarks(&mut app);
-    app.keep_set.insert(0);
-    let rect = egui::Rect::from_min_size(egui::pos2(30., 20.), egui::vec2(800., 600.));
-    let wide = egui::Rect::from_min_size(rect.min, egui::vec2(1200., 600.));
-    assert_eq!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(wide)),
-        vec![0]
-    );
-    assert_eq!(
-        app.still_left_panel_presentation_for_rect(rect, 0, false, false, 0.),
-        LeftPanelPresentation::Hidden
-    );
-    assert!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(rect))
-            .is_empty()
-    );
-    assert!(app.current_bookmark_panel_thumbnail_pages().is_empty());
-    app.adjustment_mode = MetadataPanelOpenState::ByPointer;
-    assert_eq!(
-        app.still_left_panel_presentation_for_rect(rect, 0, false, false, 0.),
-        LeftPanelPresentation::Transient
-    );
-    assert_eq!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(rect)),
-        vec![0]
-    );
-    app.adjustment_mode = MetadataPanelOpenState::Closed;
-    app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
-    let ctx = egui::Context::default();
-    for (bounds, expected) in [(wide, true), (rect, false)] {
-        app.keep_set.insert(0);
-        let mut input = egui::RawInput {
-            screen_rect: Some(bounds),
-            ..Default::default()
-        };
-        input
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .inner_rect = Some(bounds);
-        ctx.run_pass(input, |ctx| {
-            // The seek/overview producer must not erase the visible bookmark owner.
-            app.ensure_still_seek_thumbnail_requests(ctx, &[]);
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(app.keep_set.contains(&0), expected);
     }
 }
 
@@ -158,49 +108,6 @@ fn left_panel_lock_and_transient_state_belong_to_each_viewer_context() {
 }
 
 #[test]
-fn detached_bookmark_keep_uses_its_window_width_and_drops_hidden_demand() {
-    let mut app = setup_app();
-    install(&mut app);
-    app.keep_set.insert(0);
-    let main_keep = app.keep_set.clone();
-    let child = app.build_window_context_for_test(114_801, |owner| {
-        install(owner);
-        install_bookmarks(owner);
-        owner.keep_set.insert(0);
-    });
-    let child_viewport = App::detached_image_window_viewport_id(114_801);
-    let ctx = egui::Context::default();
-    for (width, expected) in [(1200., true), (800., false), (1200., true)] {
-        let root = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 480.));
-        let child_rect = egui::Rect::from_min_size(egui::pos2(100., 40.), egui::vec2(width, 700.));
-        let mut input = egui::RawInput {
-            screen_rect: Some(root),
-            ..Default::default()
-        };
-        input
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .inner_rect = Some(root);
-        input
-            .viewports
-            .entry(child_viewport)
-            .or_default()
-            .inner_rect = Some(child_rect);
-        ctx.run_pass(input, |ctx| {
-            app.with_window_context_for_test(child, |owner| {
-                assert_eq!(owner.projected_viewer_context_id(), child);
-                owner.keep_set.insert(0);
-                owner.reconcile_still_bookmark_thumbnail_keep_for_frame(ctx);
-                assert_eq!(owner.keep_set.contains(&0), expected);
-            });
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(app.keep_set, main_keep);
-    }
-}
-
-#[test]
 fn close_fullscreen_releases_only_its_left_lock() {
     let mut app = setup_app();
     install(&mut app);
@@ -220,78 +127,206 @@ fn close_fullscreen_releases_only_its_left_lock() {
     .unwrap();
 }
 
-#[test]
-fn hidden_bookmark_keep_never_hydrates_cold_spread_rotations() {
-    let mut app = setup_app();
-    install(&mut app);
-    install_bookmarks(&mut app);
-    app.spread_mode = crate::settings::SpreadMode::Ltr;
-    app.items.push(GridItem::ZipImage {
-        zip_path: "left-lock-book.zip".into(),
-        entry_name: "second.png".into(),
-    });
-    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 600.));
-    assert!(app.rotation_cache.is_empty());
-    assert!(app.current_bookmark_panel_thumbnail_pages().is_empty());
-    assert!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(rect))
-            .is_empty()
-    );
-    assert!(
-        app.rotation_cache.is_empty(),
-        "hidden consumer must not read cold topology"
-    );
-    app.analysis_mode = true;
-    assert!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(rect))
-            .is_empty()
-    );
-    assert!(
-        app.rotation_cache.is_empty(),
-        "analysis must only peek the prepared spread"
-    );
+fn retained_texture(ctx: &egui::Context, name: &str) -> ThumbnailState {
+    ThumbnailState::loaded_raster(
+        ctx.load_texture(
+            name,
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        ),
+        crate::thumb_loader::ThumbLoadOrigin::SourceGenerated {
+            evaluated_display_px: 2,
+        },
+        false,
+        2,
+        crate::source_coverage::SourceCoverage::FullSource,
+        Some((2, 2)),
+        None,
+    )
 }
 
 #[test]
-fn overview_retires_locked_bookmark_keep_without_resolving_spread() {
-    use crate::page_overview::{
-        PageOverviewEntry, PageOverviewMetadata, PageOverviewPage, PageOverviewProjection,
-        PageOverviewStamp, PageOverviewState,
-    };
+fn bookmark_retention_ignores_width_details_and_preserves_seek_requests() {
+    let ctx = egui::Context::default();
+    let mut app = setup_app();
+    install(&mut app);
+    install_bookmarks(&mut app);
+    app.items.push(GridItem::ZipImage {
+        zip_path: "left-lock-book.zip".into(),
+        entry_name: "seek.png".into(),
+    });
+    app.visible_indices = vec![0, 1];
+    app.thumbnails = vec![ThumbnailState::Pending; 2];
+    app.ensure_bookmark_panel_thumbnails(&[0]);
+    app.thumbnails[0] = retained_texture(&ctx, "retained-bookmark");
+    app.requested.remove(&0);
+    let before = app.thumbnails[0].clone();
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+    for width in [1200.0, 800.0, 0.0, 1200.0] {
+        ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.ensure_still_seek_thumbnail_requests(ctx, &[1]);
+                app.ensure_bookmark_panel_thumbnails(&[0]);
+                app.reconcile_details_thumbnail_keep_owners();
+                assert_eq!(app.current_bookmark_panel_thumbnail_pages(), vec![0]);
+                assert_eq!(app.still_seek_thumbnail_pages, HashSet::from([1]));
+                assert!(app.keep_set.contains(&0));
+                assert!(matches!(app.thumbnails[0], ThumbnailState::Loaded { .. }));
+                assert!(
+                    !app.requested.contains_key(&0),
+                    "retained bookmark must not be requested again"
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    // A copied handle is independent of this consumer's departure.
+    app.settings.fullscreen_left_panel_tab = crate::settings::FullscreenLeftPanelTab::Adjustment;
+    app.release_bookmark_thumbnail_retention();
+    assert!(!app.keep_set.contains(&0));
+    assert!(app.keep_set.contains(&1));
+    assert!(matches!(before, ThumbnailState::Loaded { .. }));
+    assert!(matches!(app.thumbnails[0], ThumbnailState::Evicted));
+}
+
+#[test]
+fn bookmark_departure_removes_only_its_exclusive_pages() {
+    let mut app = setup_app();
+    install(&mut app);
+    install_bookmarks(&mut app);
+    app.items.resize(5, app.items[0].clone());
+    app.visible_indices = (0..5).collect();
+    app.thumbnails = vec![ThumbnailState::Pending; 5];
+    app.ensure_bookmark_panel_thumbnails(&[0, 1, 2, 3, 4]);
+    // Existing owner projection: grid=1, navigation=2, hover=3, seek=4.
+    let projection = thumbnail_keep_projection(5, [1], [2], Some(3), [0, 1, 2, 3, 4], [4]);
+    app.install_thumbnail_keep_projection(projection, false);
+    app.release_bookmark_thumbnail_retention();
+    assert_eq!(app.keep_set, HashSet::from([1, 2, 3, 4]));
+}
+
+#[test]
+fn bookmark_unlock_close_and_book_replacement_do_not_accumulate_pages() {
+    let mut app = setup_app();
+    install(&mut app);
+    install_bookmarks(&mut app);
+    app.ensure_bookmark_panel_thumbnails(&[0]);
+    app.fs_info_panel.left_locked = false;
+    app.close_fullscreen_adjustment_panel();
+    assert!(!app.keep_set.contains(&0));
+    app.fs_info_panel.left_locked = true;
+    app.ensure_bookmark_panel_thumbnails(&[0]);
+    app.close_fullscreen();
+    assert!(!app.keep_set.contains(&0));
+    app.items = (0..4)
+        .map(|n| GridItem::ZipImage {
+            zip_path: format!("book-{n}.zip").into(),
+            entry_name: "page.png".into(),
+        })
+        .collect();
+    app.visible_indices = (0..4).collect();
+    app.thumbnails = vec![ThumbnailState::Pending; 4];
+    for n in 0..4 {
+        // Exercise actual book identity departure, without clearing the keep set in the test.
+        app.fullscreen_idx = Some(n);
+        app.fs_info_panel.left_locked = true;
+        app.ensure_bookmark_panel_thumbnails(&[n]);
+        assert_eq!(app.keep_set, HashSet::from([n]));
+        assert_eq!(app.keep_range, (n, n + 1));
+        let owner = app.requested.bookmark_retention.as_ref().unwrap();
+        assert_eq!(owner.generation, app.items_generation);
+        assert_eq!(owner.only_pages, HashSet::from([n]));
+    }
+}
+
+#[test]
+fn detached_bookmarks_keep_without_viewport_geometry_and_do_not_touch_sibling_clones() {
+    let ctx = egui::Context::default();
+    let mut app = setup_app();
+    install(&mut app);
+    install_bookmarks(&mut app);
+    app.thumbnails[0] = retained_texture(&ctx, "shared-bookmark");
+    let copied = app.thumbnails[0].clone();
+    let child = app.build_window_context_for_test(114_805, |owner| {
+        install(owner);
+        install_bookmarks(owner);
+        owner.thumbnails[0] = copied.clone();
+        owner.ensure_bookmark_panel_thumbnails(&[0]);
+    });
+    app.with_window_context_for_test(child, |owner| {
+        assert_eq!(owner.current_bookmark_panel_thumbnail_pages(), vec![0]);
+        for _ in 0..3 {
+            owner.reconcile_details_thumbnail_keep_owners();
+            owner.ensure_bookmark_panel_thumbnails(&[0]);
+            assert!(matches!(owner.thumbnails[0], ThumbnailState::Loaded { .. }));
+            assert!(!owner.requested.contains_key(&0));
+        }
+        owner.release_bookmark_thumbnail_retention();
+        assert!(matches!(owner.thumbnails[0], ThumbnailState::Evicted));
+    });
+    assert!(matches!(app.thumbnails[0], ThumbnailState::Loaded { .. }));
+}
+
+#[test]
+fn book_identity_and_analysis_keep_never_build_reading_order_or_cold_spread() {
+    let mut app = setup_app();
+    install(&mut app);
+    install_bookmarks(&mut app);
+    app.visible_indices.clear();
+    assert!(app.current_book_identity(0).is_some());
+    app.visible_indices = vec![0];
+    app.keep_set.insert(0);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    app.analysis_mode = true;
+    assert!(app.current_bookmark_panel_thumbnail_pages().is_empty());
+    assert!(app.rotation_cache.is_empty());
+}
+
+#[test]
+fn bookmark_f11_suppression_uses_open_and_detached_unlocked_keep_matches_other_owners() {
     let mut app = setup_app();
     install(&mut app);
     install_bookmarks(&mut app);
     app.keep_set.insert(0);
-    let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 700.));
-    assert_eq!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(wide)),
-        vec![0]
-    );
-    let metadata = Arc::new(
-        PageOverviewMetadata::new([PageOverviewEntry {
-            items_idx: 0,
-            page: Arc::new(PageOverviewPage {
-                identity: crate::book_resume_db::PageIdentity::for_item(&app.items[0], None)
-                    .unwrap(),
-                label: Arc::from("page"),
-                white_companion: None,
-            }),
-        }])
-        .unwrap(),
-    );
-    let projection = Arc::new(PageOverviewProjection::new(metadata, Arc::new(vec![0])).unwrap());
-    let stamp = PageOverviewStamp {
-        context_serial: app.projected_viewer_context_id().serial(),
-        items_generation: app.items_generation,
-        reader_order_revision: 1,
-        incarnation: 1,
-    };
-    app.page_overview =
-        PageOverviewState::open(projection, stamp, 0, 5, wide, Default::default()).unwrap();
-    assert!(!app.still_left_panel_eligible(0, false, false));
-    assert!(
-        app.bookmark_panel_thumbnail_pages_for_rect(Some(wide))
-            .is_empty()
-    );
-    assert!(app.rotation_cache.is_empty());
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.settings.fullscreen_chrome_suppression.info = true;
+    assert!(app.current_bookmark_panel_thumbnail_pages().is_empty());
+    app.adjustment_mode = MetadataPanelOpenState::ByTouchHandle;
+    assert_eq!(app.current_bookmark_panel_thumbnail_pages(), vec![0]);
+    let child = app.build_window_context_for_test(114_806, |owner| {
+        install(owner);
+        install_bookmarks(owner);
+        owner.fs_info_panel.left_locked = false;
+        owner.keep_set = HashSet::from([0]);
+        owner.settings.grid_view_mode = crate::settings::GridViewMode::Details;
+    });
+    let ctx = egui::Context::default();
+    app.with_window_context_for_test(child, |owner| {
+        assert!(owner.current_bookmark_panel_thumbnail_pages().is_empty());
+        owner.ensure_still_seek_thumbnail_requests(&ctx, &[0]);
+        assert_eq!(owner.keep_set, HashSet::from([0]));
+        owner.ensure_still_seek_thumbnail_requests(&ctx, &[]);
+        assert!(owner.keep_set.is_empty());
+        owner.adjustment_mode = MetadataPanelOpenState::ByPointer;
+        owner.ensure_bookmark_panel_thumbnails(&[0]);
+        assert!(
+            owner.requested.bookmark_retention.is_none(),
+            "unlocked viewers retain the master lifecycle"
+        );
+        owner.close_fullscreen_adjustment_panel();
+        assert_eq!(
+            owner.keep_set,
+            HashSet::from([0]),
+            "no new detached per-frame withdrawal"
+        );
+        owner.reconcile_details_thumbnail_keep_owners();
+        assert!(owner.keep_set.is_empty());
+    });
 }

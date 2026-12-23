@@ -1516,7 +1516,16 @@ impl App {
                 };
                 ui.add_space(6.0);
 
-                ui.push_id(control_owner, |ui| match apply_mode {
+                let scope_owner = if apply_mode == ViewTrimApplyMode::Book {
+                    egui::Id::unique((
+                        "book_trim_controls",
+                        self.edit_request_owner_context(),
+                        self.spread_container_key(),
+                    ))
+                } else {
+                    egui::Id::unique(control_owner)
+                };
+                ui.push_id(scope_owner, |ui| match apply_mode {
                     ViewTrimApplyMode::None | ViewTrimApplyMode::Auto => {}
                     ViewTrimApplyMode::Book => {
                         book.enabled = true;

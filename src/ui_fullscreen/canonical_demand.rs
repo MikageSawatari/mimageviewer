@@ -462,7 +462,7 @@ impl App {
             seek_eligible: seek_allowed,
             strip_has_content: seek_allowed && strip_has_content,
             info_panel_eligible: self.still_info_panel_eligible_for_idx(next, false),
-            left_panel_eligible: self.still_left_panel_eligible(next, false, false),
+            left_panel_eligible: self.still_left_panel_eligible(next, false),
         };
         let seek = self.still_seek_geometry_for_navigation_chrome(view.full_rect, chrome);
         let panels = self.still_side_panel_layout(view.full_rect, next, false, false, seek);

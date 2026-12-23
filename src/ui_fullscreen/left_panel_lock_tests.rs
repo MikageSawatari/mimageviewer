@@ -9,6 +9,216 @@ fn image_app() -> crate::app::AppTestEnvForTest {
 }
 
 #[test]
+fn still_left_lock_800_panel_receives_slider_and_wheel_in_the_real_renderer() {
+    use egui_kittest::kittest::Queryable;
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let app = crate::app::setup_app_for_test();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            page_turn::install(ctx);
+            install_fs_navigator_input_tracking(ctx);
+        })
+        .with_size(egui::vec2(800.0, 700.0))
+        .build_ui_state(
+            |ui, app: &mut crate::app::AppTestEnvForTest| {
+                if app.items.is_empty() {
+                    *app = page_turn_submission_tests::ready_app(ui.ctx(), SpreadMode::Single);
+                    #[cfg(windows)]
+                    {
+                        app.native_video_in_window_active = true;
+                    }
+                    app.fs_info_panel.left_locked = true;
+                    app.fs_info_panel.locked = true;
+                    app.adjustment_mode = Open::ByPointer;
+                    app.settings.fullscreen_side_panel_mode =
+                        crate::settings::FsSidePanelMode::ClickToShow;
+                    app.settings.adjustment_settings_tab =
+                        crate::settings::AdjustmentSettingsTab::ColorTone;
+                    app.settings.fullscreen_navigator_visible = false;
+                    app.settings.still_seek_strip_visible = false;
+                    app.settings.touch_still_chrome_learned = true;
+                    app.set_page_params(
+                        0,
+                        crate::adjustment::AdjustParams {
+                            brightness: 10.0,
+                            ..Default::default()
+                        },
+                    );
+                }
+                app.render_fullscreen_viewport(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    let slider = h
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "明るさ")
+        .rect();
+    let before = h.state().effective_params(0).brightness;
+    h.hover_at(slider.center());
+    h.run_steps(2);
+    h.drag_at(slider.center());
+    let end = egui::pos2(slider.right() - 2.0, slider.center().y);
+    h.hover_at(end);
+    h.run_steps(3);
+    h.drop_at(end);
+    h.run_steps(3);
+    assert_ne!(h.state().effective_params(0).brightness, before);
+    let before_y = h
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "明るさ")
+        .rect()
+        .top();
+    h.hover_at(egui::pos2(150.0, 400.0));
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -180.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(12);
+    let after_y = h
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "明るさ")
+        .rect()
+        .top();
+    assert!(
+        after_y < before_y,
+        "the panel ScrollArea must actually receive wheel input"
+    );
+    assert_eq!(h.state().fullscreen_idx, Some(0));
+}
+
+#[test]
+fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    page_turn::install(&ctx);
+    install_fs_navigator_input_tracking(&ctx);
+    let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+    #[cfg(windows)]
+    {
+        app.native_video_in_window_active = true;
+    }
+    app.fs_info_panel.left_locked = true;
+    app.settings.fullscreen_wheel_action = crate::settings::FullscreenWheelAction::PageTurn;
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.fullscreen_navigator_visible = false;
+    app.settings.still_seek_strip_visible = false;
+    app.settings.touch_still_chrome_learned = true;
+    let FsCacheEntry::Static { tex, pixels, .. } = app.fs_cache.remove(&1).unwrap() else {
+        panic!()
+    };
+    app.fs_cache.insert(
+        1,
+        FsCacheEntry::Animated {
+            frames: vec![(tex, 1.0)],
+            frame_pixels: vec![pixels],
+            current_frame: 0,
+            playback: crate::fs_animation::AnimationPlayback::Paused,
+            stream: None,
+            source_dims: Some([80, 120]),
+            load_seq: 1,
+        },
+    );
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+    let draw = |app: &mut App, events| {
+        app.frame_counter += 1;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(full),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_fullscreen_viewport(ui),
+        )
+        .drop_without_applying_deltas();
+    };
+    draw(&mut app, vec![]);
+    assert!(
+        app.fullscreen_page_layout
+            .single_page()
+            .unwrap()
+            .transform
+            .viewport_rect
+            .left()
+            > full.left()
+    );
+    draw(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(700.0, 400.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -1.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ],
+    );
+    assert_eq!(
+        app.fullscreen_idx,
+        Some(1),
+        "the production wheel handler must change the scene"
+    );
+    draw(&mut app, vec![]);
+    assert_eq!(
+        app.fullscreen_page_layout
+            .single_page()
+            .unwrap()
+            .transform
+            .viewport_rect
+            .left(),
+        full.left()
+    );
+}
+
+#[test]
+fn still_left_lock_zero_width_compares_reservation_and_visibility_not_raw_right_lock() {
+    let mut app = image_app();
+    app.fs_info_panel.locked = true;
+    app.fs_info_panel.left_locked = true;
+    let full = egui::Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(0.0, 600.0));
+    let first = app.still_side_panel_layout(full, 0, false, false, StillSeekGeometry::bar_only());
+    app.fs_info_panel.locked = false;
+    let again = app.still_side_panel_layout(full, 0, false, false, StillSeekGeometry::bar_only());
+    assert_eq!(first.reserve, again.reserve);
+    assert_eq!(first.left, again.left);
+    assert_eq!(first.right_visible, again.right_visible);
+    assert_eq!(first.reserve.right, 0.0);
+}
+
+#[test]
+fn still_left_lock_analysis_uses_the_installed_pair_in_every_left_predicate() {
+    let ctx = egui::Context::default();
+    page_turn::install(&ctx);
+    let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+    page_turn_submission_tests::frame(&ctx, |ui, ctx| {
+        page_turn_submission_tests::draw_current(&mut app, ui, ctx);
+    });
+    assert!(matches!(
+        app.peek_visible_spread_output_pair(0),
+        Some(SpreadPair::Double { .. })
+    ));
+    app.analysis_mode = true;
+    app.fs_info_panel.left_locked = true;
+    assert!(app.still_left_panel_eligible(0, false));
+    let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+    // Neither a stale Single nor Double argument at a caller changes the answer.
+    for supplied_pair in [false, true] {
+        assert_eq!(
+            app.still_left_panel_presentation_for_rect(full, 0, false, supplied_pair, 0.0),
+            Presentation::Locked
+        );
+    }
+}
+
+#[test]
 fn still_left_lock_frame_geometry_and_stale_open_states() {
     let mut app = image_app();
     app.fs_info_panel.left_locked = true;
@@ -494,7 +704,7 @@ fn still_left_lock_scene_matrix_keeps_draw_and_reservation_together() {
             app.adjustment_mode = open;
             configure(&mut app);
             let video = matches!(app.items.get(0), Some(GridItem::Video(_)));
-            assert!(!app.still_left_panel_eligible(0, video, false), "{name}");
+            assert!(!app.still_left_panel_eligible(0, video), "{name}");
             let layout = app.still_side_panel_layout(full, 0, video, false, seek);
             assert_eq!(layout.left, Presentation::Hidden, "{name}");
             assert_eq!(layout.reserve.left, 0.0, "{name}");

@@ -49758,6 +49758,7 @@ mod favorite_adjustment_defaults_tests {
             app.reload_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
             app.heavy_io_queue = Some(Arc::new((Mutex::new(Vec::new()), Condvar::new())));
             let projection = || ThumbnailKeepProjection {
+                bookmark_only: HashSet::new(),
                 pages: HashSet::from([0]),
                 bounded_range: (0, 1),
                 interactive_pages: HashSet::new(),

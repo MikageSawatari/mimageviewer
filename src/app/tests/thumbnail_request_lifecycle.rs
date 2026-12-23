@@ -1080,6 +1080,7 @@ fn lifecycle_keep_exit_discards_queued_source_but_waits_for_finalized() {
 
     app.install_thumbnail_keep_projection(
         ThumbnailKeepProjection {
+            bookmark_only: HashSet::new(),
             pages: (0..8).collect(),
             bounded_range: (0, 8),
             interactive_pages: HashSet::new(),
@@ -1094,6 +1095,7 @@ fn lifecycle_keep_exit_discards_queued_source_but_waits_for_finalized() {
 
     app.install_thumbnail_keep_projection(
         ThumbnailKeepProjection {
+            bookmark_only: HashSet::new(),
             pages: (0..9).collect(),
             bounded_range: (0, 9),
             interactive_pages: HashSet::new(),
@@ -2733,6 +2735,7 @@ fn lifecycle_cache_only_miss_outside_keep_allows_other_image_upgrade() {
     app.poll_thumbnails(&ctx, ThumbnailConsumptionPolicy::Grid);
     app.install_thumbnail_keep_projection(
         ThumbnailKeepProjection {
+            bookmark_only: HashSet::new(),
             pages: HashSet::from([0]),
             bounded_range: (0, 1),
             interactive_pages: HashSet::new(),

@@ -3585,7 +3585,7 @@ mod left_panel_lock {
                     assert!(!app.still_adjustment_blocks_actions());
                 }
                 app.set_fs_exclusive_view(FsExclusiveView::None, "left_lock_plane_return_test");
-                assert!(app.still_left_panel_eligible(0, false, false));
+                assert!(app.still_left_panel_eligible(0, false));
                 assert_eq!(app.adjustment_mode, open);
                 assert!(app.fs_info_panel.left_locked);
                 assert!(!app.still_adjustment_blocks_actions());

@@ -272,7 +272,7 @@ fn left_panel_lock_1148_held_slider_cannot_edit_next_page_or_shared_standard() {
 }
 
 #[test]
-fn left_panel_lock_1148_control_owner_is_stable_and_distinguishes_new_occurrences() {
+fn left_panel_lock_1148_control_owner_uses_context_and_page_key_only() {
     let mut app = crate::app::setup_app_for_test();
     app.items = vec![crate::grid_item::GridItem::Image(
         app.tmp.path().join("same.png"),
@@ -280,16 +280,21 @@ fn left_panel_lock_1148_control_owner_is_stable_and_distinguishes_new_occurrence
     let owner = app.still_panel_control_owner(0);
     assert_eq!(owner, app.still_panel_control_owner(0));
     app.items_generation = app.items_generation.wrapping_add(1);
-    assert_ne!(owner, app.still_panel_control_owner(0));
+    assert_eq!(owner, app.still_panel_control_owner(0));
+    app.items.push(app.items[0].clone());
+    assert_eq!(owner, app.still_panel_control_owner(1));
+    app.items[1] = crate::grid_item::GridItem::Image(app.tmp.path().join("other.png"));
+    assert_ne!(owner, app.still_panel_control_owner(1));
 }
 
 #[test]
-fn left_panel_lock_1148_held_trim_slider_does_not_resume_after_page_change() {
+fn left_panel_lock_1148_held_book_trim_slider_keeps_its_book_owner() {
     let mut app = crate::app::setup_app_for_test();
     app.items = vec![
         crate::grid_item::GridItem::Image(app.tmp.path().join("trim-a.png")),
         crate::grid_item::GridItem::Image(app.tmp.path().join("trim-b.png")),
     ];
+    app.current_folder = Some(app.tmp.path().to_path_buf());
     app.visible_indices = vec![0, 1];
     app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 2];
     app.image_metas = vec![Some((100, 200)); 2];
@@ -318,6 +323,7 @@ fn left_panel_lock_1148_held_trim_slider_does_not_resume_after_page_change() {
     let slider = h
         .get_by_role_and_label(egui::accesskit::Role::Slider, "上")
         .rect();
+    let before = h.state().view_trim_book_settings.single;
     h.hover_at(slider.center());
     h.run_steps(2);
     h.drag_at(slider.center());
@@ -325,12 +331,149 @@ fn left_panel_lock_1148_held_trim_slider_does_not_resume_after_page_change() {
     h.run_steps(3);
     h.state_mut().reset_fs_side_panel_runtime_for_file_change();
     let margins = h.state().view_trim_book_settings.single;
+    assert_ne!(
+        before, margins,
+        "the initial trim input must change its value"
+    );
     h.state_mut().fullscreen_idx = Some(1);
     let end = egui::pos2(slider.left() + 1.0, slider.center().y);
     h.hover_at(end);
     h.run_steps(4);
-    assert_eq!(h.state().view_trim_book_settings.single, margins);
+    assert_ne!(h.state().view_trim_book_settings.single, margins);
     h.drop_at(end);
     h.run_steps(3);
-    assert_eq!(h.state().view_trim_book_settings.single, margins);
+    assert_ne!(h.state().view_trim_book_settings.single, margins);
+}
+
+#[test]
+fn left_panel_lock_1148_touch_unlock_closes_and_consumes_the_outside_tap() {
+    let mut app = crate::app::setup_app_for_test();
+    app.items = vec![crate::grid_item::GridItem::Image(
+        app.tmp.path().join("touch.png"),
+    )];
+    app.visible_indices = vec![0];
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+    app.fullscreen_idx = Some(0);
+    app.fs_info_panel.left_locked = true;
+    app.adjustment_mode = MetadataPanelOpenState::ByTouchHandle;
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    draw_frame(&ctx, &mut app, LeftPanelPresentation::Locked, vec![]);
+    click_lock(&ctx, &mut app, LeftPanelPresentation::Locked);
+    assert!(!app.fs_info_panel.left_locked);
+    assert_eq!(app.adjustment_mode, MetadataPanelOpenState::ByTouchHandle);
+    assert!(
+        app.close_touch_owned_side_panels_with_left_transient(true),
+        "the tap is consumed"
+    );
+    assert_eq!(app.adjustment_mode, MetadataPanelOpenState::Closed);
+    assert_eq!(app.fullscreen_idx, Some(0), "closing must not navigate");
+}
+
+#[test]
+fn left_panel_lock_1148_tab_click_withdraws_the_bookmark_consumer() {
+    let mut app = crate::app::setup_app_for_test();
+    app.items = vec![crate::grid_item::GridItem::ZipImage {
+        zip_path: app.tmp.path().join("tab-book.zip"),
+        entry_name: "page.png".into(),
+    }];
+    app.visible_indices = vec![0];
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
+    app.fullscreen_idx = Some(0);
+    app.fs_info_panel.left_locked = true;
+    app.settings.fullscreen_left_panel_tab = crate::settings::FullscreenLeftPanelTab::Bookmarks;
+    app.ensure_bookmark_panel_thumbnails(&[0]);
+    assert!(app.keep_set.contains(&0));
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    draw_frame(&ctx, &mut app, LeftPanelPresentation::Locked, vec![]);
+    let pos = left_panel_header_layout(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(292.0, HEADER_H)),
+        false,
+        LeftPanelPresentation::Locked,
+        [52.0, 65.0, 78.0],
+    )
+    .tabs[0]
+        .center();
+    draw_frame(
+        &ctx,
+        &mut app,
+        LeftPanelPresentation::Locked,
+        vec![egui::Event::PointerMoved(pos)],
+    );
+    for pressed in [true, false] {
+        draw_frame(
+            &ctx,
+            &mut app,
+            LeftPanelPresentation::Locked,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.settings.fullscreen_left_panel_tab,
+        crate::settings::FullscreenLeftPanelTab::Adjustment
+    );
+    assert!(!app.keep_set.contains(&0));
+}
+
+#[test]
+fn left_panel_lock_1148_common_smoothing_drag_survives_page_and_generation_change() {
+    let mut app = crate::app::setup_app_for_test();
+    app.items = vec![
+        crate::grid_item::GridItem::Image(app.tmp.path().join("common-a.png")),
+        crate::grid_item::GridItem::Image(app.tmp.path().join("common-b.png")),
+    ];
+    app.visible_indices = vec![0, 1];
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 2];
+    app.image_metas = vec![Some((100, 200)); 2];
+    app.fullscreen_idx = Some(0);
+    app.settings.adjustment_settings_tab = crate::settings::AdjustmentSettingsTab::PostFilter;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1000.0, 1700.0))
+        .build_ui_state(
+            |root_ui, app| {
+                crate::test_ui::full_viewport_ui(root_ui, |ui| {
+                    app.draw_adjustment_panel_with_presentation(
+                        ui,
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 1600.0)),
+                        Some((100, 200)),
+                        Default::default(),
+                        LeftPanelPresentation::Locked,
+                    );
+                });
+            },
+            app,
+        );
+    h.run_steps(3);
+    let slider = h
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "縮小時のなめらかさ")
+        .rect();
+    h.hover_at(slider.center());
+    h.run_steps(2);
+    h.drag_at(slider.center());
+    h.hover_at(egui::pos2(
+        slider.left() + slider.width() * 0.3,
+        slider.center().y,
+    ));
+    h.run_steps(3);
+    let before = h.state().settings.downscale_smoothing_percent;
+    h.state_mut().reset_fs_side_panel_runtime_for_file_change();
+    h.state_mut().fullscreen_idx = Some(1);
+    h.state_mut().items_generation += 1;
+    let end = egui::pos2(slider.left() + slider.width() * 0.7, slider.center().y);
+    h.hover_at(end);
+    h.run_steps(3);
+    assert_ne!(h.state().settings.downscale_smoothing_percent, before);
+    h.drop_at(end);
+    h.run_steps(3);
+    assert!(!h.state().adjustment_dragging);
 }

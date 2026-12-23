@@ -10025,8 +10025,6 @@ fn draw_sliders_for_owner(
     ui.separator();
     ui.add_space(6.0);
 
-    // Tabs and scrolling retain their IDs. Editing controls belong to the displayed
-    // page, so a held slider cannot resume against a new page or shared standard.
     let mut controls = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(control_owner)
@@ -10527,55 +10525,66 @@ fn draw_sliders_for_owner(
             ui.separator();
             ui.add_space(4.0);
         });
-        settings_changed |=
-            draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
-        // Proofing never owns an image-adjustment drag or undo boundary.
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+        let mut common = parent_ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("common_panel_controls")
+                .max_rect(ui.available_rect_before_wrap())
+                .layout(*ui.layout()),
+        );
+        let common_bottom = {
+            let ui = &mut common;
+            settings_changed |=
+                draw_cvd_sim_controls(ui, cvd_sim_enabled, cvd_sim_kind, cvd_sim_severity_percent);
+            // Proofing never owns an image-adjustment drag or undo boundary.
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
-        // ── 縮小表示とポストフィルタ (レトロ系 + 写真系エフェクト) ──
-        ui.horizontal(|ui| {
-            ui.label("縮小時のなめらかさ");
-            if *downscale_smoothing_percent != crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
-                && ui
-                    .small_button("↩")
-                    .on_hover_text("既定の 0% に戻す")
-                    .clicked()
+            // ── 縮小表示とポストフィルタ (レトロ系 + 写真系エフェクト) ──
+            ui.horizontal(|ui| {
+                ui.label("縮小時のなめらかさ");
+                if *downscale_smoothing_percent != crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
+                    && ui
+                        .small_button("↩")
+                        .on_hover_text("既定の 0% に戻す")
+                        .clicked()
+                {
+                    *downscale_smoothing_percent = crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN;
+                    settings_changed = true;
+                }
+            });
+            let smoothing_response = ui
+                .add(
+                    PanelSlider::new(
+                        downscale_smoothing_percent,
+                        crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
+                            ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
+                    )
+                    .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
+                    .accessibility_label("縮小時のなめらかさ")
+                    .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
+                    .suffix("%"),
+                )
+                .on_hover_text(
+                    "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
+                 上げるほど細部は柔らかくなります",
+                );
+            crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
+            if smoothing_response.dragged() {
+                dragging = true;
+            }
+            if smoothing_response.drag_stopped()
+                || (smoothing_response.changed() && !smoothing_response.dragged())
             {
-                *downscale_smoothing_percent = crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN;
                 settings_changed = true;
             }
-        });
-        let smoothing_response = ui
-            .add(
-                PanelSlider::new(
-                    downscale_smoothing_percent,
-                    crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN
-                        ..=crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MAX,
-                )
-                .reset_to(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_MIN)
-                .accessibility_label("縮小時のなめらかさ")
-                .step_by(crate::settings::DOWNSCALE_SMOOTHING_PERCENT_STEP as f64)
-                .suffix("%"),
-            )
-            .on_hover_text(
-                "縮小表示で網点やトーンのちらつきが気になるときに上げます。\n\
-                 上げるほど細部は柔らかくなります",
-            );
-        crate::ui_helpers::set_accessibility_label(&smoothing_response, "縮小時のなめらかさ");
-        if smoothing_response.dragged() {
-            dragging = true;
-        }
-        if smoothing_response.drag_stopped()
-            || (smoothing_response.changed() && !smoothing_response.dragged())
-        {
-            settings_changed = true;
-        }
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(4.0);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
+            ui.min_rect()
+        };
+        ui.advance_cursor_after_rect(common_bottom);
         ui.add_enabled_ui(!read_only_params, |ui| {
             ui.label(
                 egui::RichText::new(keymap.ui_cycle_label(
@@ -16133,7 +16142,7 @@ impl App {
         body_height: f32,
         overflow_pointer_input: crate::ui_fullscreen::FsFrontPointerFrameInput,
     ) {
-        if self.current_book_bookmark_draft(fs_idx).is_none() {
+        if self.current_book_identity(fs_idx).is_none() {
             ui.add_space(12.0);
             ui.label("この画像は本のブックマーク対象ではありません。");
             ui.add_space(4.0);
@@ -16607,8 +16616,6 @@ impl App {
         egui::Id::unique((
             "still_panel_controls",
             self.edit_request_owner_context(),
-            self.items_generation,
-            idx,
             self.page_path_key(idx),
         ))
     }
@@ -16778,7 +16785,14 @@ impl App {
             if raw_locked {
                 // This also seeds the existing hover retention when the cursor reached the
                 // key without passing through the left edge (for example after navigation).
-                self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+                self.adjustment_mode = if self.still_panel_touch_chrome_latched(child.ctx(), fs_idx)
+                    || self.adjustment_mode
+                        == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
+                {
+                    crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle
+                } else {
+                    crate::ui_helpers::MetadataPanelOpenState::ByPointer
+                };
             }
             child.ctx().request_repaint();
         }
@@ -16815,6 +16829,7 @@ impl App {
             {
                 self.persist_pending_view_trim_state();
             }
+            self.release_bookmark_thumbnail_retention();
             self.settings.fullscreen_left_panel_tab = selected_tab;
             self.settings.save();
             child.ctx().request_repaint();

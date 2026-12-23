@@ -5575,6 +5575,7 @@ pub(crate) struct SidePanelLayout {
     left: crate::ui_helpers::LeftPanelPresentation,
     left_rect: Option<egui::Rect>,
     reserve: crate::ui_helpers::SidePanelReserve,
+    right_visible: bool,
     media_rect: egui::Rect,
     seek_height: f32,
 }
@@ -27722,7 +27723,7 @@ impl App {
             seek_eligible,
             strip_has_content,
             info_panel_eligible: self.still_info_panel_eligible_for_idx(fs_idx, false),
-            left_panel_eligible: self.still_left_panel_eligible(fs_idx, false, false),
+            left_panel_eligible: self.still_left_panel_eligible(fs_idx, false),
         })
     }
 
@@ -27763,12 +27764,16 @@ impl App {
             .unwrap_or(0.0)
     }
 
+    pub(crate) fn still_panel_touch_chrome_latched(&self, ctx: &egui::Context, idx: usize) -> bool {
+        still_touch_chrome_latched(ctx, idx, self.fullscreen_opened_at())
+    }
+
     pub(crate) fn still_left_panel_presentation_for_rect(
         &self,
         full_rect: egui::Rect,
         fs_idx: usize,
         is_video: bool,
-        is_spread_double: bool,
+        _is_spread_double: bool,
         seek_height: f32,
     ) -> crate::ui_helpers::LeftPanelPresentation {
         let right = self.locked_info_panel_reserved_width_for_eligibility(
@@ -27778,7 +27783,7 @@ impl App {
         );
         let left = adjustment_panel_rect_with_seek_height(full_rect, seek_height).width();
         crate::ui_helpers::resolve_left_panel_presentation(
-            self.still_left_panel_eligible(fs_idx, is_video, is_spread_double),
+            self.still_left_panel_eligible(fs_idx, is_video),
             self.fs_info_panel.left_locked,
             self.viewer_chrome_surface().is_f11_fullscreen()
                 && self.settings.fullscreen_chrome_suppression.info,
@@ -27820,6 +27825,9 @@ impl App {
             left,
             left_rect,
             reserve,
+            right_visible: self.still_info_panel_eligible_for_idx(fs_idx, is_video)
+                && self.fullscreen_info_panel_visible_for_idx(Some(fs_idx), is_video)
+                && metadata_panel_rect_with_seek_height(full_rect, seek.total_height).is_positive(),
             media_rect: seek.media_rect_with_side_panels(full_rect, reserve),
             seek_height: seek.total_height,
         }
@@ -30788,17 +30796,13 @@ impl App {
                         if self.viewer_mutation_modal_active() { ui.disable(); }
                         let full_rect = ui.max_rect();
                         let left_still_visible = self.fullscreen_idx.is_some_and(|idx| {
-                            let spread = matches!(self.peek_visible_spread_output_pair(idx), Some(SpreadPair::Double { .. }));
                             self.page_overview.session().is_none() && self.still_left_panel_presentation_for_rect(
-                                full_rect, idx, matches!(self.items.get(idx), Some(GridItem::Video(_))), spread, 0.0)
+                                full_rect, idx, matches!(self.items.get(idx), Some(GridItem::Video(_))), false, 0.0)
                                 != crate::ui_helpers::LeftPanelPresentation::Hidden
                         });
                         if !left_still_visible {
                             self.finish_adjustment_drag_context_boundary();
                             self.persist_pending_view_trim_state();
-                        }
-                        if detached && !state.is_video && self.items.get(fs_idx).is_some_and(GridItem::has_page_data) {
-                            self.reconcile_still_bookmark_thumbnail_keep_for_frame(ctx);
                         }
 
                         crate::cvd_sim::publish_indicator_layout(ctx, crate::cvd_sim::IndicatorLayout {
@@ -31309,23 +31313,22 @@ impl App {
                         let current_info_lock = self.still_info_panel_lock_effective_for_idx(fs_idx, state.is_video);
                         let info_panel_lock_effective = current_info_lock && side_panel_layout.reserve.right > 0.0;
                         let right_panel_frame_allowed = !current_info_lock || side_panel_layout.reserve.right > 0.0;
-                        if current_info_lock != (side_panel_layout.reserve.right > 0.0) {
-                            ctx.request_repaint();
-                        }
+
                         let analysis_active =
                             self.analysis_mode && !is_spread_double && !panorama_mode_active_now;
                         // 補正パネルは見開き Double でも使えるようにする (左右独立補正 + コピー)。
                         // 編集対象 (画面上の左/右) は `adjust_spread_target` で切替。
                         let adjustment_active = side_panel_layout.left_visible()
-                            && self.still_left_panel_eligible(fs_idx, state.is_video, is_spread_double);
+                            && self.still_left_panel_eligible(fs_idx, state.is_video);
                         if !adjustment_active {
                             self.finish_adjustment_drag_context_boundary();
                             self.persist_pending_view_trim_state();
                         }
-                        let current_left_visible = self.still_left_panel_presentation_for_rect(
-                            full_rect, fs_idx, state.is_video, is_spread_double, still_seek_geometry.total_height,
-                        ) != crate::ui_helpers::LeftPanelPresentation::Hidden;
-                        if current_left_visible != side_panel_layout.left_visible() {
+                        let current_panel_layout = self.still_side_panel_layout(
+                            full_rect, fs_idx, state.is_video, is_spread_double, still_seek_geometry);
+                        if current_panel_layout.reserve != side_panel_layout.reserve
+                            || current_panel_layout.left != side_panel_layout.left
+                            || current_panel_layout.right_visible != side_panel_layout.right_visible {
                             ctx.request_repaint();
                         }
                         // VST3 動画コンパクト表示モード: 動画のときだけ右上 1/4 に縮小し、
@@ -32080,8 +32083,10 @@ impl App {
                         }
                         // 連結読みではシークバーと同じ current page を左パネルの編集対象にする。
                         // 見開きは L/R セレクタで選んだ片側だけを、パネルより下のレイヤーで囲む。
+                        let adjustment_active_before_draw = adjustment_active;
                         let adjustment_active = adjustment_active && self.fullscreen_idx.is_some_and(|idx|
-                            self.still_left_panel_eligible(idx, matches!(self.items.get(idx), Some(GridItem::Video(_))), is_spread_double));
+                            self.still_left_panel_eligible(idx, matches!(self.items.get(idx), Some(GridItem::Video(_)))));
+                        if adjustment_active_before_draw && !adjustment_active { ctx.request_repaint(); }
                         if !adjustment_active {
                             self.finish_adjustment_drag_context_boundary();
                             self.persist_pending_view_trim_state();
@@ -45635,6 +45640,9 @@ impl App {
                     self.persist_pending_view_trim_state();
                 }
                 self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
+                if !self.fs_info_panel.left_locked {
+                    self.release_bookmark_thumbnail_retention();
+                }
             }
         }
 
