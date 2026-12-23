@@ -7555,6 +7555,14 @@ pub(crate) struct FolderOpenScanResult {
     policy_mixed: bool,
 }
 
+/// Retention is granted at the order-editing entry point, never inferred from
+/// the shared listing reload used by preferences and conversion completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentViewOrderRefreshColorPolicy {
+    Clear,
+    RetainForSort,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FolderOpenScanAdmission {
     Accepted,
@@ -7599,6 +7607,7 @@ pub(crate) enum FolderOpenScanPurpose {
     /// path・並び設定の snapshot・typed reload owner が一致する context だけが完了を適用する。
     CurrentViewOrderRefresh {
         order: CurrentViewOrderSnapshot,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
         reload_owner: Box<OpenRequestOwner>,
     },
 }
@@ -31525,6 +31534,13 @@ impl App {
     }
 
     pub(crate) fn apply_sort_change_reload(&mut self) {
+        self.apply_sort_change_reload_with_color_policy(CurrentViewOrderRefreshColorPolicy::Clear);
+    }
+
+    pub(crate) fn apply_sort_change_reload_with_color_policy(
+        &mut self,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
+    ) {
         if self.collection_grid_root_order().is_some() {
             return;
         }
@@ -31607,6 +31623,7 @@ impl App {
                 path,
                 FolderOpenScanPurpose::CurrentViewOrderRefresh {
                     order,
+                    color_policy,
                     reload_owner,
                 },
             );
@@ -68431,9 +68448,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner);
+                self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                );
                 None
             }
         }
@@ -68445,6 +68469,7 @@ impl App {
         scan: ScannedDir,
         order: CurrentViewOrderSnapshot,
         owner: OpenRequestOwner,
+        color_policy: CurrentViewOrderRefreshColorPolicy,
     ) -> bool {
         if order.order_revision != self.folder_order.order_revision
             && self
@@ -68453,7 +68478,7 @@ impl App {
                 .is_some_and(|current| crate::folder_tree::path_eq(current, &path))
             && self.open_request_owner_is_current(&path, &owner)
         {
-            self.apply_sort_change_reload();
+            self.apply_sort_change_reload_with_color_policy(color_policy);
             return false;
         }
         if !self
@@ -68479,12 +68504,19 @@ impl App {
             .and_then(|index| self.items.get(index))
             .and_then(folder_manual_order::selection_key);
         // A manual permutation is still the same filtered physical list. Use
-        // the existing typed search replay; ordinary sort changes keep their
-        // released PreservePresentation behavior, with a typed color-retention origin.
+        // the existing typed search replay. Only an explicit order edit grants
+        // ordinary sort color retention; other listing reloads keep clearing it.
         let intent = if self.folder_manual_order_applied() {
             self.current_list_refresh_intent()
         } else {
-            StartupListIntent::PhysicalOrderRefresh
+            match color_policy {
+                CurrentViewOrderRefreshColorPolicy::Clear => {
+                    StartupListIntent::PreservePresentation
+                }
+                CurrentViewOrderRefreshColorPolicy::RetainForSort => {
+                    StartupListIntent::PhysicalOrderRefresh
+                }
+            }
         };
         let accepted = if self.epub_batch_convert.is_some() {
             // The batch modal owns this same-location listing refresh. It is a completion of
@@ -68668,9 +68700,16 @@ impl App {
             }
             FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } => {
-                if self.apply_current_view_order_refresh(ready.path, scan, order, *reload_owner) {
+                if self.apply_current_view_order_refresh(
+                    ready.path,
+                    scan,
+                    order,
+                    *reload_owner,
+                    color_policy,
+                ) {
                     DetachedPhysicalFolderOpenPoll::Applied
                 } else {
                     DetachedPhysicalFolderOpenPoll::Failed
@@ -118440,6 +118479,7 @@ mod favorite_view_state_tests {
                     match ready.purpose {
                         FolderOpenScanPurpose::CurrentViewOrderRefresh {
                             order,
+                            color_policy,
                             reload_owner,
                         } => {
                             assert!(app.apply_current_view_order_refresh(
@@ -118447,6 +118487,7 @@ mod favorite_view_state_tests {
                                 scan,
                                 order,
                                 *reload_owner,
+                                color_policy,
                             ));
                         }
                         _ => panic!("unexpected folder scan purpose"),

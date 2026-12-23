@@ -92,6 +92,7 @@ fn finish_refresh_adoption(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
         if let Some(ready) = app.poll_folder_pane_open(&ctx) {
             let FolderOpenScanPurpose::CurrentViewOrderRefresh {
                 order,
+                color_policy,
                 reload_owner,
             } = ready.purpose
             else {
@@ -102,7 +103,8 @@ fn finish_refresh_adoption(app: &mut App, before_adopt: impl FnOnce(&mut App)) {
                 ready.path,
                 ready.scan.unwrap(),
                 order,
-                *reload_owner
+                *reload_owner,
+                color_policy,
             ));
             app.finish_page_identity_preparation_for_test();
             return;
@@ -260,7 +262,9 @@ fn folder_standard_sort_1206_retains_color_and_clears_ctrl_f() {
     apply_filters(&mut app, true, true);
     assert_eq!(visible_keys(&app).len(), 2);
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
-    app.apply_sort_change_reload();
+    app.apply_sort_change_reload_with_color_policy(
+        CurrentViewOrderRefreshColorPolicy::RetainForSort,
+    );
     finish_refresh(&mut app);
     assert!(app.color_filter.enabled);
     assert_eq!(app.color_filter.query_rgb, [255, 0, 0]);
@@ -410,7 +414,9 @@ fn folder_standard_sort_1206_reuses_palettes_and_publishes_current_scope() {
         .collect::<HashSet<_>>();
     let generation = app.items_generation;
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
-    app.apply_sort_change_reload();
+    app.apply_sort_change_reload_with_color_policy(
+        CurrentViewOrderRefreshColorPolicy::RetainForSort,
+    );
     finish_refresh(&mut app);
     assert!(app.items_generation > generation);
     assert!(app.color_filter.enabled);
@@ -450,7 +456,9 @@ fn folder_standard_sort_1206_keeps_rating_and_color_intersection() {
     assert_eq!(visible_keys(&app), vec![a.clone(), d.clone()]);
     let scan_id = app.color_filter.palettes.active_scan_id;
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
-    app.apply_sort_change_reload();
+    app.apply_sort_change_reload_with_color_policy(
+        CurrentViewOrderRefreshColorPolicy::RetainForSort,
+    );
     finish_refresh(&mut app);
     assert_eq!(visible_keys(&app), vec![d, a]);
     assert_eq!(
@@ -491,7 +499,9 @@ fn folder_standard_sort_1206_stale_order_result_cannot_retain_destination_color(
     let destination = other_folder_1206(&app);
     apply_filters(&mut app, true, false);
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
-    app.apply_sort_change_reload();
+    app.apply_sort_change_reload_with_color_policy(
+        CurrentViewOrderRefreshColorPolicy::RetainForSort,
+    );
     // Take the real worker result, then navigate before its adoption boundary.
     let ctx = egui::Context::default();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -504,6 +514,7 @@ fn folder_standard_sort_1206_stale_order_result_cannot_retain_destination_color(
     };
     let FolderOpenScanPurpose::CurrentViewOrderRefresh {
         order,
+        color_policy,
         reload_owner,
     } = ready.purpose
     else {
@@ -514,7 +525,8 @@ fn folder_standard_sort_1206_stale_order_result_cannot_retain_destination_color(
         ready.path,
         ready.scan.unwrap(),
         order,
-        *reload_owner
+        *reload_owner,
+        color_policy,
     ));
     finish_filters(&mut app);
     assert_eq!(app.current_folder.as_ref(), Some(&destination));
@@ -564,7 +576,9 @@ fn folder_standard_sort_1206_stack_sort_still_clears_color() {
     apply_filters(&mut app, true, false);
     assert!(app.stack_mode_requested);
     app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
-    app.apply_sort_change_reload();
+    app.apply_sort_change_reload_with_color_policy(
+        CurrentViewOrderRefreshColorPolicy::RetainForSort,
+    );
     finish_refresh(&mut app);
     assert!(!app.color_filter.enabled);
     assert!(app.color_filter.palettes.map.is_empty());
@@ -608,3 +622,6 @@ fn folder_standard_sort_1206_plain_preserve_presentation_still_clears_color() {
     assert!(!app.color_filter.enabled);
     assert!(app.color_filter.palettes.map.is_empty());
 }
+
+mod color_refresh_ready;
+mod sort_reload_origin;

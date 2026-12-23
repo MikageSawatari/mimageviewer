@@ -546,8 +546,11 @@ Eagle はサムネ/プレビュー下に**抽出済みパレットをスウォ�
 
 同じ実フォルダを通常の並び順変更で再採用するときは、既存の
 `RetainCurrentPhysicalFolder` で画像色の条件・パレットを保持し、新しい一覧の scope に
-再適用する。`CurrentViewOrderRefresh` の完了が owner・フォルダ・並び順 revision を
-照合した後に `StartupListIntent::PhysicalOrderRefresh` を作り、通常の読み込み要求へ渡す。
+再適用する。並べ替え操作の入口だけが色保持を要求し、`CurrentViewOrderRefresh` が
+その方針を `CurrentViewOrderRefreshColorPolicy::{Clear, RetainForSort}` として運ぶ。
+完了時に owner・フォルダ・並び順 revision を
+照合し、保持要求の場合だけ `StartupListIntent::PhysicalOrderRefresh` を作る。
+revision が古く再提出する場合も元の要求の方針を引き継ぐ。
 この起点は `materialization_intent` では `PreservePresentation` として扱うため、
 Ctrl+F の解除など従来の採用処理は変えない。色の保持判定だけが専用の起点を読み、
 同じフォルダかつスタック OFF のときだけ既存の保持処理を選ぶ。
@@ -556,9 +559,17 @@ Ctrl+F の解除など従来の採用処理は変えない。色の保持判定�
 通常の `PreservePresentation`、F5、別フォルダへの移動、スタック中の並べ替えは
 この保持対象にしない。手動順の既存 `RefreshList` 判定と、ZIP・サブ展開・
 スマートフォルダ・検索結果等の専用の並べ替え経路も維持する。
+表示するファイル種類・環境設定・お気に入りごとの表示の反映、書庫・EPUB の変換後など、
+共通の再読込入口を使うだけの操作は色保持を要求しない。
 マニュアルの `grid.html` と `tut-color-search.html` は別フォルダへの移動時の破棄を
 説明しており、この変更とは矛盾しないため修正しない。
 
 回帰は `app::folder_manual_filter_tests::folder_standard_sort_1206_*`。
 色・許容幅・新 scope・パレット再利用、★との積、Ctrl+F の解除、移動・F5・スタック、
 移動後の古い要求の棄却と通常の `PreservePresentation` を対象とする。
+
+並べ替え後の採用では、サイドカー復元・ページ識別準備の完了前に色の poll が走る。
+未取得パレットが必要でキャッシュがまだ用意されていない間は、既存の再適用予約を
+残し、可視一覧を繰り返し再構築しない。読み込み完了後の poll が予約を処理する。
+パレットが揃っている場合はキャッシュが無くても従来の同期経路で直ちに適用する。
+読み込み中でないキャッシュなしの一覧には予約を残さず、移動時の既存クリアも維持する。

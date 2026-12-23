@@ -11551,7 +11551,9 @@ impl App {
     }
 
     fn apply_sort_control_change(&mut self) {
-        self.apply_sort_change_reload();
+        self.apply_sort_change_reload_with_color_policy(
+            crate::app::CurrentViewOrderRefreshColorPolicy::RetainForSort,
+        );
     }
 
     fn reload_from_sort_control(&mut self, ctx: &egui::Context) {

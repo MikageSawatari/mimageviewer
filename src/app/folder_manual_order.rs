@@ -420,6 +420,7 @@ mod tests {
             if let Some(ready) = app.poll_folder_pane_open(&ctx) {
                 let FolderOpenScanPurpose::CurrentViewOrderRefresh {
                     order,
+                    color_policy,
                     reload_owner,
                 } = ready.purpose
                 else {
@@ -429,7 +430,8 @@ mod tests {
                     ready.path,
                     ready.scan.unwrap(),
                     order,
-                    *reload_owner
+                    *reload_owner,
+                    color_policy,
                 ));
                 app.finish_page_identity_preparation_for_test();
                 return;
@@ -1115,7 +1117,13 @@ mod tests {
         app.folder_order.enter_manual();
         let generation = app.items_generation;
         let owner = app.current_folder_reload_owner(&folder);
-        assert!(!app.apply_current_view_order_refresh(folder, scan, order, owner));
+        assert!(!app.apply_current_view_order_refresh(
+            folder,
+            scan,
+            order,
+            owner,
+            CurrentViewOrderRefreshColorPolicy::Clear,
+        ));
         assert_eq!(app.items_generation, generation);
         assert!(
             app.folder_pane_open_pending.is_some(),

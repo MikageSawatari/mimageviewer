@@ -541,6 +541,17 @@ impl App {
 
         let Some(cache_map) = self.current_color_cache_map.as_ref().cloned() else {
             self.color_filter.applied_scope_signature = None;
+            if self.sidecar_restore_active() {
+                // List adoption clears the old cache before its hydration continuation
+                // installs the new one. Keep this scope's replay until a later poll
+                // can start its missing work; rebuilding here every frame would also
+                // repeatedly publish an unfiltered list. Fresh palettes already took
+                // the synchronous reuse path above, so they never wait for hydration.
+                self.color_filter_scope_refresh_pending = Some(selection_policy);
+                return;
+            }
+            // A cacheless settled/unsupported listing has no continuation to wait for.
+            self.color_filter_scope_refresh_pending = None;
             self.rebuild_visible_indices_with_selection(selection_policy);
             return;
         };

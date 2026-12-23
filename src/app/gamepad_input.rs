@@ -374,8 +374,9 @@ use eframe::egui;
 #[cfg(windows)]
 use super::ViewerPresentation;
 use super::{
-    App, ContainerRatingTarget, FolderNavMode, FolderSortChoice, GridContainerOpenMode,
-    GridCursorDirection, GridCursorMove, GridScrollIntent, grid_cursor_nav_target_pos,
+    App, ContainerRatingTarget, CurrentViewOrderRefreshColorPolicy, FolderNavMode,
+    FolderSortChoice, GridContainerOpenMode, GridCursorDirection, GridCursorMove, GridScrollIntent,
+    grid_cursor_nav_target_pos,
 };
 use crate::adjustment::{POST_FILTER_GROUPS, PostFilter};
 use crate::folder_pane::{FolderPaneCommand, FolderPaneTreeKey};
@@ -8199,7 +8200,9 @@ impl App {
             if self.settings.sort_order != before_order {
                 self.settings.save();
             }
-            self.apply_sort_change_reload();
+            self.apply_sort_change_reload_with_color_policy(
+                CurrentViewOrderRefreshColorPolicy::RetainForSort,
+            );
             self.grid_scroll.set_reveal_requested(true);
         }
     }
