@@ -429,9 +429,9 @@
 - 実パネルの回帰を追加: `camera_zoom_text_preserves_base_center_per_character_in_both_panel_frames`、`camera_zoom_text_blur_and_history_change_start_a_new_center_base`、`camera_zoom_text_uses_current_aspect_even_when_pose_bits_did_not_change`、`camera_zoom_rail_and_number_drags_keep_incremental_center_clamping`。両方の枠の1.3倍 (上限)/中心(.61,.39)から1.25を1文字ずつ入力し、途中の制約とX/Yのつまみの値、削除/打ち直し、Enterなしの設定切替、離脱、履歴のUndo、縦横比変更、両ドラッグを検査する。既存の1.2003打ち直しの回帰は維持。直す前の動きに戻すと、1文字ずつの入力・縦横比・同じpassのクリックの検査が落ちる (nextest)。
 - 1文字ずつの入力では追加の整定frameを挟まず、その入力frameのX/Y表示値と文書を照合する。`camera_zoom_text_does_not_adopt_sibling_writes_as_its_last_written_pose` は、focusを保ったまま拡大率の文字とX/Yのaccessibility SetValueを1つのRawInputで同じ描画へ送り、次の文字入力がX/Y変更後の中心を基準にすることを両方の枠で検査する。宛先にはAccessKitの`locate()`で得るNodeId/TreeIdを使う。
 
-### §1.1221 (1) 位置 X/Y の文字入力 (2026-12-23、v6.6 実装・テスト実行と実機は未確認)
+### §1.1221 (1) 位置 X/Y の文字入力 (2026-12-23、v6.6 実装・関連テスト成功・実機は未確認)
 
 - 原因は、位置のknobを描いた後の`constrained`が値を変え、次のpassで`DragValue::EditState.value`との不一致から入力中の文字を破棄すること。`CameraPose::center_ranges`に中心の範囲を集約し、拡大率の欄を処理した後の`next`から求める。マスクの`mask_pair_knob`を共通の`bounded_knob`に改名し、位置もsetter内で制限する。後段の`next.constrained`は残し、拡大率のドラッグによる制約も維持する。
 - getterが制限後の保存値を返すため、egui自身の編集状態だけで入力文字を保持できる。新しい状態・id・一時データは足さず、文字ごとの文書への即時反映と、離脱時の通常表示を維持する。§1.1163の`CameraZoomTextEdit`の処理・コメントは変更しない。
 - コード照合: `PanelSlider`とeguiの両コンストラクタは非整数の同じ既定設定を使う。`SliderClamping::Edits`でも書き込みの丸め、0〜1の溝、smart aim、数値の表示桁・ドラッグ速度、矢印キー、AccessKit SetValueは同じ経路を通る。表示時だけのsetter呼び出しは無くなる。範囲外への操作では、制限後の値を同じpassでgetterと溝の描画へ返す。
-- テスト追加 (未実行): `camera_position_text_preserves_each_character_and_commits_on_enter_or_blur`、`camera_position_text_accepts_in_range_values_and_backspace_retyping`、`camera_position_text_external_undo_or_aspect_change_replaces_stale_text`、`camera_position_text_rail_and_number_drags_stop_at_center_bounds`。既存の§1.1163 fixtureで両方の枠×X/Yを検査する。先頭2件は修正を外すと入力文字と保存値の照合で落ちる想定 (比較実行は未実施)。既存の§1.1163・mask_pairテストは変更していない。
+- テスト: `camera_position_text_preserves_each_character_and_commits_on_enter_or_blur`、`camera_position_text_accepts_in_range_values_and_backspace_retyping`、`camera_position_text_external_undo_or_aspect_change_replaces_stale_text`、`camera_position_text_rail_and_number_drags_stop_at_center_bounds`。既存の§1.1163 fixtureで両方の枠×X/Yを検査する。修正を外すと4件とも落ちる (nextest)。既存の§1.1163・mask_pairテストは変更していない。
