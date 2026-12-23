@@ -16441,6 +16441,8 @@ impl NativeEguiOverlayState {
         let mut seek_strip_preview_hover = NativeSeekStripPreviewHover::Outside;
         let bottom_front_regions = self.bottom_front_regions();
         let egui_run_t0 = Instant::now();
+        let left_lock_effective = self.left_lock_effective();
+        let side_panel_reach_height = self.side_panel_reach_height();
         let full_output = self.egui_ctx.run_ui(raw_input, |root_ui| {
             let ctx = root_ui.ctx();
             ctx.data_mut(|data| {
@@ -16812,7 +16814,7 @@ impl NativeEguiOverlayState {
                         &mut commands,
                         self.side_panel_mode.normalized() == FsSidePanelMode::ClickToShow,
                         self.left_panel_locked,
-                        self.left_lock_effective(),
+                        left_lock_effective,
                         self.chrome_projection.0.is_f11_fullscreen()
                             && self.chrome_projection.1.info,
                         record_draw_rects.then_some(&mut draw_facts.left_rect),
@@ -16826,7 +16828,7 @@ impl NativeEguiOverlayState {
                     && draw_native_panel_callout(
                         ctx,
                         overlay_width_points,
-                        self.side_panel_reach_height(),
+                        side_panel_reach_height,
                         true,
                         left_panel_open.is_open(),
                     )
@@ -16840,7 +16842,7 @@ impl NativeEguiOverlayState {
                     && draw_native_panel_callout(
                         ctx,
                         overlay_width_points,
-                        self.side_panel_reach_height(),
+                        side_panel_reach_height,
                         false,
                         crate::ui_helpers::metadata_panel_explicit_shown(
                             self.side_panel_mode,
