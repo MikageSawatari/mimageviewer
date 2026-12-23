@@ -2032,7 +2032,10 @@ fn merge_and_validate_book_pages(
         .map(|(path, _)| crate::search_index_db::normalize_path(path))
         .collect::<HashSet<_>>();
     for path in &ordered_paths {
-        if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path)) {
+        if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path))
+            // A case-only rename in a case-sensitive directory keeps the key.
+            || filesystem_path_is_missing(path)?
+        {
             return Err(format!(
                 "一覧と本の中身が変わっています。並べ替えをやめて、本を開き直してからやり直してください: {}",
                 path.file_name().unwrap_or_default().to_string_lossy()
