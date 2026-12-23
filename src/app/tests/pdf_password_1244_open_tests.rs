@@ -571,3 +571,58 @@ fn pdf_password_1244_retired_input_cannot_save_on_later_same_path_success() {
     app.finish_page_identity_preparation_for_test();
     assert!(app.pdf_passwords.get(&path).is_none());
 }
+
+#[cfg(windows)]
+#[test]
+fn pdf_password_1244_reopening_the_same_pdf_while_checking_keeps_the_typed_value() {
+    for save in [false, true] {
+        let mut app = phase_c_support::setup_app();
+        let path = app.tmp.path().join("twice.pdf");
+        let other = app.tmp.path().join("other.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&other, b"%PDF-1.4\n").unwrap();
+        let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+        let _other_pool = crate::pdf_loader::TestPdfEnumeratePool::new(&other);
+        app.pdf_current_password = Some("source-session".into());
+        open_candidate(&mut app, &path, None);
+        fail_candidate(&mut app, &path);
+        assert!(app.retry_pdf_password_dialog_request("typed".into(), save));
+        // The list has not changed yet, so the same row can be opened again.
+        open_candidate(&mut app, &path, None);
+        {
+            let pending = app.pdf_enumerate_pending.as_ref().unwrap();
+            let password = pending.1.as_ref().unwrap();
+            assert!(password.value == "typed");
+            assert_eq!(password.origin, PdfPasswordOrigin::Entered { save });
+        }
+        app.pdf_enumerate_pending.as_deref_mut().unwrap().2 =
+            crate::pdf_loader::completed_enumerate_handle_for_test(
+                &path,
+                Ok(vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 10,
+                }]),
+            );
+        app.poll_pdf_enumerate();
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.pdf_current_password.as_deref() == Some("typed"));
+        assert_eq!(app.pdf_passwords.get(&path).is_some(), save);
+
+        // Another PDF opened during the check must not inherit the input.
+        assert!(app.pdf_enumerate_pending.is_none());
+        app.pdf_passwords.remove(&path);
+        app.pdf_current_password = Some("source-session".into());
+        app.current_folder = Some(app.tmp.path().to_path_buf());
+        open_candidate(&mut app, &path, Some("typed".into()));
+        open_candidate(&mut app, &other, None);
+        let pending = app.pdf_enumerate_pending.as_ref().unwrap();
+        assert!(pending.0 == other);
+        assert!(
+            !pending.1.as_ref().is_some_and(|password| matches!(
+                password.origin,
+                PdfPasswordOrigin::Entered { .. }
+            ))
+        );
+    }
+}

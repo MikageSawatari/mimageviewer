@@ -47281,6 +47281,29 @@ impl App {
             "=== load_pdf_as_folder: {} ===",
             pdf_path.display()
         ));
+        // Opening the same PDF again while a typed password is still being checked keeps that
+        // input and its save choice. A cancelled request or another PDF never lends its value.
+        let password_override = password_override.or_else(|| {
+            if prepared_pages.is_some() {
+                return None;
+            }
+            [
+                previous_pdf_enumerate.as_deref(),
+                retained_source.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|pending| {
+                crate::path_key::eq_keep_drive(&pending.0, &pdf_path)
+                    && !pending.2.cancel.load(Ordering::Relaxed)
+            })
+            .find_map(|pending| {
+                pending
+                    .1
+                    .clone()
+                    .filter(|password| matches!(password.origin, PdfPasswordOrigin::Entered { .. }))
+            })
+        });
         // Resolve once against the departing session, before adoption can replace its context.
         let password = self.pdf_open_password_attempt(&pdf_path, password_override);
         if prepared_pages.is_some() {
