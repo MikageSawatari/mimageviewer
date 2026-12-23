@@ -8846,6 +8846,11 @@ impl App {
                             crate::video::InternalContinuation::Normalize,
                         );
                         player.set_audio_preroll_suspended(false);
+                        // The scan has repaid its playback debt. Later terminal paths must
+                        // preserve any subsequent user pause while this worker continues.
+                        if let Some(state) = self.normalize_state.as_mut() {
+                            state.was_playing = false;
+                        }
                     }
                 }
                 self.normalize_ui_states.insert(
@@ -22483,6 +22488,156 @@ mod configurable_video_seek_dispatch_tests {
             _join: std::thread::spawn(|| {}),
         });
         assert!(app.normalize_scan_is_modal_for_current_player(idx));
+    }
+
+    fn normalize_1229_scan(
+        app: &mut App,
+        idx: usize,
+    ) -> mpsc::Sender<crate::app::normalize::NormalizeMessage> {
+        install_normal_wheel_modal_scan(app, idx);
+        app.settings.audio_normalize_enabled = true;
+        let (tx, rx) = mpsc::channel();
+        let state = app.normalize_state.as_mut().unwrap();
+        state.rx = rx;
+        state.was_playing = true;
+        let player = app.fs_video_player(idx).unwrap();
+        player.set_playing(false);
+        player.set_audio_preroll_suspended(true);
+        tx
+    }
+
+    fn normalize_1229_result() -> crate::video::normalize_types::NormalizeResult {
+        crate::video::normalize_types::NormalizeResult {
+            gain_db: -3.0,
+            integrated_lufs: -11.0,
+            true_peak_db: -1.0,
+            target_lufs_milli: -14_000,
+        }
+    }
+
+    #[test]
+    fn normalize_1229_provisional_without_resume_keeps_playback_debt() {
+        use crate::app::normalize::NormalizeMessage as Message;
+        let ctx = egui::Context::default();
+        for stale_path in [false, true] {
+            let (mut app, idx) = setup_seek_app();
+            let tx = normalize_1229_scan(&mut app, idx);
+            if stale_path {
+                app.normalize_state.as_mut().unwrap().file_path = PathBuf::from("stale.mp4");
+            } else if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&idx) {
+                player.set_opened_audio_stream_for_test(2, 0);
+            }
+            tx.send(Message::Provisional(normalize_1229_result()))
+                .unwrap();
+            app.poll_normalize_scan(&ctx);
+            assert!(app.normalize_state.as_ref().unwrap().was_playing);
+            assert!(!app.fs_video_player(idx).unwrap().intent_playing());
+            assert!(app.fs_video_player(idx).unwrap().audio_preroll_suspended());
+        }
+    }
+
+    #[test]
+    fn normalize_1229_provisional_consumes_resume_before_user_pause_and_terminal_paths() {
+        use crate::app::normalize::NormalizeMessage as Message;
+        let ctx = egui::Context::default();
+        for terminal in [
+            "done",
+            "error",
+            "cancelled",
+            "disconnected",
+            "cancel",
+            "off",
+            "superseded",
+        ] {
+            let (mut app, idx) = setup_seek_app();
+            let tx = normalize_1229_scan(&mut app, idx);
+            tx.send(Message::Provisional(normalize_1229_result()))
+                .unwrap();
+            app.poll_normalize_scan(&ctx);
+            assert!(app.fs_video_player(idx).unwrap().intent_playing());
+            assert!(!app.fs_video_player(idx).unwrap().audio_preroll_suspended());
+            assert!(!app.normalize_state.as_ref().unwrap().was_playing);
+            app.fs_video_player(idx).unwrap().set_playing(false);
+            match terminal {
+                "done" => {
+                    tx.send(Message::Done(normalize_1229_result())).unwrap();
+                    app.poll_normalize_scan(&ctx);
+                }
+                "error" => {
+                    tx.send(Message::Error("fixture error".into())).unwrap();
+                    app.poll_normalize_scan(&ctx);
+                }
+                "cancelled" => {
+                    tx.send(Message::Cancelled).unwrap();
+                    app.poll_normalize_scan(&ctx);
+                }
+                "disconnected" => {
+                    drop(tx);
+                    app.poll_normalize_scan(&ctx);
+                }
+                "cancel" => app.handle_cancel_normalize_scan(&ctx, idx),
+                "off" => app.disable_normalize_globally(),
+                "superseded" => {
+                    // The superseding scan's owner-release boundary, without starting a scanner.
+                    let previous = app.normalize_state.take().unwrap();
+                    previous.cancel();
+                    app.resume_cancelled_normalize_scan_owner(&previous);
+                    let other = idx + 1;
+                    app.fs_cache.insert(
+                        other,
+                        FsCacheEntry::Video {
+                            player: Box::new(
+                                crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+                                    PathBuf::from(r"C:\clips\other.mp4"),
+                                ),
+                            ),
+                            load_seq: 0,
+                        },
+                    );
+                    let _other_tx = normalize_1229_scan(&mut app, other);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                !app.fs_video_player(idx).unwrap().intent_playing(),
+                "{terminal}"
+            );
+            assert!(
+                !app.fs_video_player(idx).unwrap().audio_preroll_suspended(),
+                "{terminal}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_1229_pending_resume_and_uninterrupted_provisional_keep_playing() {
+        use crate::app::normalize::NormalizeMessage as Message;
+        let ctx = egui::Context::default();
+        for terminal in ["done", "provisional_done", "cancel", "off"] {
+            let (mut app, idx) = setup_seek_app();
+            let tx = normalize_1229_scan(&mut app, idx);
+            if terminal == "provisional_done" {
+                tx.send(Message::Provisional(normalize_1229_result()))
+                    .unwrap();
+                app.poll_normalize_scan(&ctx);
+            }
+            match terminal {
+                "cancel" => app.handle_cancel_normalize_scan(&ctx, idx),
+                "off" => app.disable_normalize_globally(),
+                _ => {
+                    tx.send(Message::Done(normalize_1229_result())).unwrap();
+                    app.poll_normalize_scan(&ctx);
+                }
+            }
+            assert!(
+                app.fs_video_player(idx).unwrap().intent_playing(),
+                "{terminal}"
+            );
+            assert!(
+                !app.fs_video_player(idx).unwrap().audio_preroll_suspended(),
+                "{terminal}"
+            );
+        }
     }
 
     #[test]

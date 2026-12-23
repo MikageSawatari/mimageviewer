@@ -665,7 +665,7 @@ fn search_nav_boundary_receipt_prevents_pdf_and_loading_items_from_closing_again
                 assert_eq!(app.presentation_demand_count_for_test(), 1);
                 if pdf {
                     let lease = crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap();
-                    app.prepare_pdf_visible_adoption(&lease, boundary);
+                    app.prepare_pdf_visible_adoption(&lease, None, boundary);
                     assert_eq!(
                         app.top_level_grid_view.collection_navigation_sequence(),
                         sequence,
@@ -725,6 +725,7 @@ fn search_nav_boundary_direct_pdf_preserves_search_before_destination_presentati
             &path,
             &OpenRequestOwner::Navigation,
             &source,
+            None,
             Some(adoption),
             vec![GridItem::PdfPage {
                 pdf_path: path.clone(),

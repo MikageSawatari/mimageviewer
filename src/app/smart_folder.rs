@@ -4421,11 +4421,14 @@ impl App {
         // Smart PDF pages and warm placeholders both become visible at this boundary.
         // Use the same one-time cleanup as ordinary PDF adoption before installing
         // their rows; the later enumerate result only verifies the adopted view.
-        if matches!(
-            &child,
-            SmartPhysicalReady::PdfPages { .. } | SmartPhysicalReady::PdfWarm { .. }
-        ) {
-            self.prepare_pdf_visible_adoption(&source.logical_source, install_boundary);
+        if let SmartPhysicalReady::PdfPages { password, .. }
+        | SmartPhysicalReady::PdfWarm { password, .. } = &child
+        {
+            self.prepare_pdf_visible_adoption(
+                &source.logical_source,
+                password.clone(),
+                install_boundary,
+            );
         }
         if auto_fullscreen {
             if matches!(&child, SmartPhysicalReady::FolderPrepared(_)) {
@@ -11070,6 +11073,83 @@ mod tests {
     #[test]
     fn smart_pdf_grid_double_click_keeps_row_file_proof_418() {
         assert_smart_pdf_grid_open_418(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1230_smart_warm_and_pages_adopt_resolved_password_with_rows() {
+        for warm in [true, false] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("smart-password.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+            app.pdf_current_password = Some("previous-session".into());
+            app.pdf_passwords.set(&path, "smart-saved");
+            assert!(app.begin_smart_grid_container_navigation_classified(
+                0,
+                path.clone(),
+                false,
+                super::super::OpenPathKind::PdfFile(super::super::PdfFileOpenProof {
+                    warm: None,
+                    want_direction: true,
+                }),
+                None,
+                super::super::StartupListIntent::ExplicitList,
+                None,
+                MainListRequestStage::Admission,
+            ));
+            let transition = app.smart_folder_transition.as_mut().unwrap();
+            let SmartFolderTransitionPhase::ChildPreflight {
+                root,
+                child:
+                    SmartPhysicalPreflight::Pdf {
+                        password, handle, ..
+                    },
+            } = std::mem::replace(&mut transition.phase, SmartFolderTransitionPhase::Retired)
+            else {
+                panic!("PDF preflight fixture");
+            };
+            assert!(password.as_deref() == Some("smart-saved"));
+            let child = if warm {
+                SmartPhysicalReady::PdfWarm {
+                    page_count: 2,
+                    mtime: 1,
+                    file_size: 10,
+                    password,
+                    save_password: false,
+                    handle,
+                }
+            } else {
+                drop(handle);
+                SmartPhysicalReady::PdfPages {
+                    pages: (0..2)
+                        .map(|page_num| crate::pdf_loader::PdfPageEntry {
+                            page_num,
+                            mtime: 1,
+                            file_size: 10,
+                        })
+                        .collect(),
+                    direction: None,
+                    password,
+                    save_password: false,
+                }
+            };
+            transition.phase = SmartFolderTransitionPhase::ChildReady { root, child };
+            app.poll_smart_folder(&egui::Context::default());
+            // Inspect immediately after row adoption, before sidecar/verification completion.
+            assert!(app.pdf_current_password.as_deref() == Some("smart-saved"));
+            assert!(
+                matches!(&app.items[0], GridItem::PdfPage { pdf_path, .. } if pdf_path == &path)
+            );
+            assert!(
+                app.folder_grid_request_for_test(0)
+                    .unwrap()
+                    .pdf_password
+                    .as_deref()
+                    == Some("smart-saved")
+            );
+        }
     }
 
     #[cfg(windows)]

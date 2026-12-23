@@ -1066,6 +1066,16 @@ reader clone だけで目次を再解析しないが、内側 bytes が残って
 
 PDF は **非同期**で開く:
 
+キャッシュ済みページ数で一覧を先に採用する場合は、その要求で解決済みのパスワードも
+同じ install で切り替える（`None` は旧値を消す）。採用拒否では変更しない。
+直接 open・準備済み物理一覧・Smart の仮ページ／確定ページは、解決済みパスワードを
+必須とする `prepare_pdf_visible_adoption` に集約し、context 切り替え後に設定する。
+★一覧などに混在する `PdfPage` は、サムネイル・全画面・再描画・色判定・本への追加や
+合成素材の取得時に、項目の PDF ごとに `pdf_open_password` で解決する。
+PDF 本体やフォルダ代表のタイルは従来のセッション値を使う。保存値の復号結果は暗号文を
+鍵としたメモリ内の控えを store ごとに持ち、clone は空の控えから始める。置換・削除時に
+その store の旧値を除く。控えは保存しない。
+
 ```
 1. 即座に items = [] で画面を更新
 2. 背景 admission で解決し、`PdfEnumerateCoordinator` で同じ `(実読込パス, password, want_direction)` の実行中 enumerate を確認する

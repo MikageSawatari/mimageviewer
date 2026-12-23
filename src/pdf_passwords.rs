@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[cfg(windows)]
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -24,12 +25,16 @@ use windows_dpapi::{Scope, decrypt_data, encrypt_data};
 /// PDF パスワードの暗号化ストア。
 ///
 /// `Clone` は Ctrl+F の PDF document info 照合 (`run_metadata_search`) が
-/// ワーカースレッドへストアごと渡せるようにするため。中身は小さな
-/// `HashMap<String, String>` 1 個なので clone コストは無視できる。
-#[derive(Clone, Default)]
+/// ワーカースレッドへストアごと渡せるようにするため。
+/// 暗号文の表を複写し、メモリ内の復号結果の控えは store ごとに持ち、clone は空の控えから始める。
+#[derive(Default)]
 pub struct PdfPasswordStore {
     /// path_hash → base64-encoded DPAPI-encrypted password
     entries: HashMap<String, String>,
+    /// Process-only plaintext cache keyed by ciphertext; never shared with clones.
+    decrypted: Mutex<HashMap<String, String>>,
+    #[cfg(test)]
+    decrypt_calls: std::sync::atomic::AtomicUsize,
     /// path_hash → process-local credential revision.
     ///
     /// This is deliberately not persisted and contains no password-derived data.  It lets
@@ -42,6 +47,17 @@ pub struct PdfPasswordStore {
     /// reconcile snapshots the whole credential set, so any successful mutation must retire
     /// that snapshot without exposing password-derived material.
     configuration_revision: u64,
+}
+
+impl Clone for PdfPasswordStore {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            credential_revisions: self.credential_revisions.clone(),
+            configuration_revision: self.configuration_revision,
+            ..Self::default()
+        }
+    }
 }
 
 /// Immutable preparation input: only selected PDFs' encrypted entries and the
@@ -164,6 +180,7 @@ impl PdfPasswordStore {
             entries,
             credential_revisions: HashMap::new(),
             configuration_revision: 0,
+            ..Self::default()
         }
     }
 
@@ -199,9 +216,18 @@ impl PdfPasswordStore {
         {
             let hash = Self::path_hash(pdf_path);
             let b64 = self.entries.get(&hash)?;
+            let mut cache = self.decrypted.lock().unwrap();
+            if let Some(password) = cache.get(b64) {
+                return Some(password.clone());
+            }
             let encrypted = BASE64.decode(b64).ok()?;
+            #[cfg(test)]
+            self.decrypt_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let decrypted = decrypt_data(&encrypted, Scope::User, None).ok()?;
-            String::from_utf8(decrypted).ok()
+            let password = String::from_utf8(decrypted).ok()?;
+            cache.insert(b64.clone(), password.clone());
+            Some(password)
         }
         #[cfg(not(windows))]
         {
@@ -217,7 +243,11 @@ impl PdfPasswordStore {
             let hash = Self::path_hash(pdf_path);
             match encrypt_data(password.as_bytes(), Scope::User, None) {
                 Ok(encrypted) => {
-                    self.entries.insert(hash.clone(), BASE64.encode(&encrypted));
+                    if let Some(previous) =
+                        self.entries.insert(hash.clone(), BASE64.encode(&encrypted))
+                    {
+                        self.decrypted.lock().unwrap().remove(&previous);
+                    }
                     self.bump_credential_revision(&hash);
                 }
                 Err(e) => {
@@ -234,7 +264,8 @@ impl PdfPasswordStore {
     /// 保存済みパスワードを削除する。
     pub fn remove(&mut self, pdf_path: &Path) {
         let hash = Self::path_hash(pdf_path);
-        if self.entries.remove(&hash).is_some() {
+        if let Some(previous) = self.entries.remove(&hash) {
+            self.decrypted.lock().unwrap().remove(&previous);
             self.bump_credential_revision(&hash);
         }
     }
@@ -309,6 +340,7 @@ impl PdfPasswordStore {
             entries: HashMap::new(),
             credential_revisions: HashMap::new(),
             configuration_revision: 0,
+            ..Self::default()
         }
     }
 
@@ -417,5 +449,81 @@ mod tests {
         assert_eq!(store.configuration_revision(), 1);
         store.bump_credential_revision_for_test(path);
         assert_eq!(store.configuration_revision(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1230_cache_reuses_decryption_and_evicts_replaced_removed_values() {
+        use std::sync::atomic::Ordering;
+        let path = Path::new("c:/books/cache.pdf");
+        let mut store = PdfPasswordStore::empty_for_test();
+        store.set(path, "first");
+        let old = store.entries[&PdfPasswordStore::path_hash(path)].clone();
+        assert!(store.get(path).as_deref() == Some("first"));
+        assert!(store.get(path).as_deref() == Some("first"));
+        assert_eq!(store.decrypt_calls.load(Ordering::Relaxed), 1);
+        let cloned = store.clone();
+        store.set(path, "second");
+        assert!(!store.decrypted.lock().unwrap().contains_key(&old));
+        assert!(store.get(path).as_deref() == Some("second"));
+        assert!(cloned.get(path).as_deref() == Some("first"));
+        let current = store.entries[&PdfPasswordStore::path_hash(path)].clone();
+        store.remove(path);
+        assert!(store.get(path).is_none());
+        assert!(!store.decrypted.lock().unwrap().contains_key(&current));
+        assert!(cloned.get(path).as_deref() == Some("first"));
+        let snapshot = cloned.snapshot_for_paths([path], None, None);
+        assert!(snapshot.store.decrypted.lock().unwrap().is_empty());
+        assert_eq!(snapshot.store.decrypt_calls.load(Ordering::Relaxed), 0);
+        // Serialization remains ciphertext-only, even after a cache hit.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("passwords.json");
+        cloned.save_at(&file).unwrap();
+        let persisted: HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert!(persisted == cloned.entries);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1230_clone_cache_cannot_repopulate_removed_store_plaintext() {
+        let path = Path::new("c:/books/clone-cache.pdf");
+        let mut store = PdfPasswordStore::empty_for_test();
+        store.set(path, "saved");
+        assert!(store.get(path).is_some());
+        let ciphertext = store.entries[&PdfPasswordStore::path_hash(path)].clone();
+        let cloned = store.clone();
+        assert!(cloned.decrypted.lock().unwrap().is_empty());
+        store.decrypted.lock().unwrap().clear();
+        assert!(cloned.get(path).as_deref() == Some("saved"));
+        assert!(store.decrypted.lock().unwrap().is_empty());
+        assert!(store.get(path).is_some());
+        store.remove(path);
+        assert!(!store.decrypted.lock().unwrap().contains_key(&ciphertext));
+        // Force the stale clone to decrypt again, rather than merely return a cached value.
+        cloned.decrypted.lock().unwrap().clear();
+        assert!(cloned.get(path).as_deref() == Some("saved"));
+        assert!(!store.decrypted.lock().unwrap().contains_key(&ciphertext));
+        assert!(store.get(path).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1230_failed_decryption_is_not_cached() {
+        let path = Path::new("c:/books/invalid.pdf");
+        let mut store = PdfPasswordStore::empty_for_test();
+        store.entries.insert(
+            PdfPasswordStore::path_hash(path),
+            BASE64.encode(b"invalid DPAPI"),
+        );
+        assert!(store.get(path).is_none());
+        assert!(store.get(path).is_none());
+        assert!(store.decrypted.lock().unwrap().is_empty());
+        assert_eq!(
+            store
+                .decrypt_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
     }
 }
