@@ -606,7 +606,27 @@ impl App {
             self.clear_page_edit_state();
         }
         self.finish_book_page_edit_mapping_after_idx_refresh("restore", errors);
+        // One synchronous tag DB read per context, limited to the restored files.
+        let started = crate::perf::is_enabled().then(std::time::Instant::now);
         self.refresh_tags_matching_for_contexts(&|key| destination_tag_keys.contains(key));
+        if let Some(started) = started {
+            crate::perf::event(
+                "content_identity",
+                "restore_tag_refresh",
+                None,
+                0,
+                &[
+                    (
+                        "targets",
+                        serde_json::Value::from(destination_tag_keys.len()),
+                    ),
+                    (
+                        "ms",
+                        serde_json::Value::from(started.elapsed().as_secs_f64() * 1000.0),
+                    ),
+                ],
+            );
+        }
     }
 }
 
@@ -872,6 +892,12 @@ mod tests {
             owner.items = paths.iter().cloned().map(GridItem::Image).collect();
             owner.items[1] = GridItem::Folder(paths[1].clone());
             owner.hydrate_tags_cache_for_paths(&paths);
+            for index in [1, 3] {
+                owner.set_tags_cache_entry(
+                    crate::tags_db::item_key_for_path(&paths[index]),
+                    vec![format!("#cached{index}")],
+                );
+            }
         };
         install(app);
         if other_context {
@@ -899,9 +925,14 @@ mod tests {
         app.content_identity_restore_pending = Some(ContentIdentityRestorePending { rx });
         app.poll_content_identity_restore(&egui::Context::default());
         let assert_tags = |owner: &mut App| {
-            for (index, expected) in [vec!["#restored"], vec!["#old1"], vec![], vec!["#old3"]]
-                .iter()
-                .enumerate()
+            for (index, expected) in [
+                vec!["#restored"],
+                vec!["#cached1"],
+                vec![],
+                vec!["#cached3"],
+            ]
+            .iter()
+            .enumerate()
             {
                 let actual = owner
                     .tags_cache

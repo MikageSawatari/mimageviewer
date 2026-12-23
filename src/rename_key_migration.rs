@@ -2123,12 +2123,14 @@ pub(crate) fn stale_destination_original_path(path: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let mut name = std::ffi::OsString::from(original);
+    let prefix = path.to_str()?.strip_suffix(path.file_name()?.to_str()?)?;
+    let mut name = std::ffi::OsString::from(prefix);
+    name.push(original);
     if let Some(extension) = path.extension() {
         name.push(".");
         name.push(extension);
     }
-    Some(path.with_file_name(name))
+    Some(PathBuf::from(name))
 }
 
 pub(crate) fn park_stale_destination_at(
@@ -7452,6 +7454,24 @@ mod tests {
             &composition,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rename1227_restore_original_path_preserves_separator_spelling() {
+        for prefix in ["C:/original/", r"C:\original\", ""] {
+            for (parked_name, original_name) in [
+                ("b (前の項目 20261224-002017).jpg", "b.jpg"),
+                ("a.tar (前の項目 20261224-002017).gz", "a.tar.gz"),
+                ("a (前の項目 20261224-002017)", "a"),
+            ] {
+                let parked = format!("{prefix}{parked_name}");
+                let restored = stale_destination_original_path(Path::new(&parked)).unwrap();
+                assert_eq!(
+                    restored.to_str().unwrap(),
+                    format!("{prefix}{original_name}")
+                );
+            }
+        }
     }
 
     #[test]
