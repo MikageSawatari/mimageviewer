@@ -488,6 +488,10 @@ pub(crate) struct NativeTouchAdapterReset {
 }
 
 impl NativeTouchAdapter {
+    pub(crate) fn is_contact_active(&self) -> bool {
+        self.recognizer.is_active()
+    }
+
     pub(crate) fn configure_panorama(&mut self, active: bool) -> bool {
         if self.panorama_active == active {
             return false;
