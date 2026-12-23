@@ -59956,14 +59956,20 @@ impl App {
     }
 
     /// Main has its regular projection. Other contexts retire only the retained
-    /// pages no longer used by navigation, hover, seek, or the displayed spread.
+    /// pages no longer used by navigation, hover, seek, or the displayed layout.
     pub(crate) fn release_bookmark_thumbnail_retention(&mut self) {
         let Some(owner) = self.requested.bookmark_retention.take() else {
             return;
         };
-        if owner.generation != self.items_generation
-            || self.projected_context_owns_grid_thumbnail_band()
-        {
+        if owner.generation != self.items_generation {
+            return;
+        }
+        self.release_bookmark_thumbnail_pages(owner.pages);
+    }
+
+    /// Shared retirement for closing a retained list and removing rows from it.
+    fn release_bookmark_thumbnail_pages(&mut self, pages: impl IntoIterator<Item = usize>) {
+        if self.projected_context_owns_grid_thumbnail_band() {
             return;
         }
         let navigation: HashSet<_> = self
@@ -59973,14 +59979,9 @@ impl App {
         let displayed = self
             .fullscreen_idx
             .map(|idx| (idx, self.peek_display_spread_pair(idx)));
-        let painted_spread = self.fullscreen_page_layout.spread_occurrences();
-        let painted_single = self
-            .fullscreen_page_layout
-            .single_page()
-            .map(|page| page.page_idx());
-        for idx in owner.pages {
-            if painted_single == Some(idx)
-                || painted_spread.is_some_and(|pages| pages.iter().any(|page| page.idx == idx))
+        let painted: HashSet<_> = self.fullscreen_page_layout.page_indices().collect();
+        for idx in pages {
+            if painted.contains(&idx)
                 || displayed.is_some_and(|(anchor, pair)| {
                     anchor == idx
                         || matches!(pair,
@@ -60045,7 +60046,16 @@ impl App {
                     pages: HashSet::new(),
                 }
             });
-            owner.pages.extend(valid_indices.iter().copied());
+            if owner.pages.len() != valid_indices.len()
+                || !valid_indices.iter().all(|idx| owner.pages.contains(idx))
+            {
+                let pages = valid_indices.iter().copied().collect::<HashSet<_>>();
+                let removed = owner.pages.difference(&pages).copied().collect::<Vec<_>>();
+                owner.pages = pages;
+                if !removed.is_empty() {
+                    self.release_bookmark_thumbnail_pages(removed);
+                }
+            }
         }
         let Some((&first, &last)) = valid_indices.first().zip(valid_indices.last()) else {
             return;

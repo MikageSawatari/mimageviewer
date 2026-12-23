@@ -457,3 +457,74 @@ fn bookmark_departure_preserves_hover_seek_display_and_unrelated_copies() {
         assert_eq!(owner.keep_set, HashSet::from([1, 2, 3, 5]));
     });
 }
+
+#[test]
+fn detached_locked_bookmark_rows_replace_retention_instead_of_accumulating() {
+    use crate::ui_adjustment_panel::left_panel_lock_1148_tests::draw_frame;
+    use crate::ui_helpers::LeftPanelPresentation::Locked;
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let mut app = setup_app();
+    install(&mut app);
+    let child = app.build_window_context_for_test(114_809, |owner| {
+        install(owner);
+        install_bookmarks(owner);
+        owner.items = (0..26)
+            .map(|idx| GridItem::ZipImage {
+                zip_path: "left-lock-book.zip".into(),
+                entry_name: format!("page-{idx}.png"),
+            })
+            .collect();
+        owner.visible_indices = (0..26).collect();
+        owner.thumbnails = vec![retained_texture(&ctx, "row-retention"); 26];
+        owner.details_hover_thumb_idx = Some(1);
+        owner.still_seek_thumbnail_pages.insert(2);
+        owner.keep_set = HashSet::from([1, 2, 25]);
+    });
+    app.with_window_context_for_test(child, |owner| {
+        // Include protected hover/seek pages once, then delete them from the list.
+        let lists = std::iter::once(vec![1, 2, 3])
+            .chain((3..24).map(|idx| vec![idx, idx + 1]))
+            .chain(std::iter::once(Vec::new()));
+        for indices in lists {
+            owner.current_book_bookmarks = indices
+                .iter()
+                .map(|&idx| {
+                    let draft = owner.current_book_bookmark_draft(idx).unwrap();
+                    crate::book_bookmarks::BookBookmark {
+                        id: idx as i64 + 1,
+                        container_key: crate::book_bookmarks::container_key(&draft.container_path),
+                        container_path: draft.container_path,
+                        container_kind: draft.container_kind,
+                        page_identity: draft.page_identity,
+                        page_index_hint: idx,
+                        created_at_ms: 0,
+                        title: None,
+                    }
+                })
+                .collect();
+            let expected: HashSet<_> = indices.into_iter().collect();
+            // Repeat an unchanged draw as well as the deletion/addition transition.
+            for _ in 0..2 {
+                draw_frame(&ctx, owner, Locked, vec![]);
+                assert!(owner.fs_info_panel.left_locked);
+                assert_eq!(
+                    owner.requested.bookmark_retention.as_ref().unwrap().pages,
+                    expected
+                );
+                let mut kept = expected.clone();
+                kept.extend([1, 2, 25]);
+                assert_eq!(owner.keep_set, kept);
+                assert!(matches!(
+                    owner.thumbnails[25],
+                    ThumbnailState::Loaded { .. }
+                ));
+                for idx in 3..25 {
+                    if !expected.contains(&idx) && idx < *expected.iter().min().unwrap_or(&25) {
+                        assert!(matches!(owner.thumbnails[idx], ThumbnailState::Evicted));
+                    }
+                }
+            }
+        }
+    });
+}
