@@ -513,19 +513,12 @@ fn reorder_hidden_page_with_same_original_name_and_extension() {
 #[test]
 #[cfg(windows)]
 fn reorder_hidden_attribute_and_unnumbered_image_excludes_other_media() {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
     let fixture = Fixture::new();
     let a = fixture.page("source", "0001_a.png", b"a");
     let hidden = fixture.page("source", "0002_b.jpg", b"hidden");
-    let wide = hidden
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    unsafe { SetFileAttributesW(windows::core::PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_HIDDEN) }
-        .unwrap();
+    set_book_test_attributes(&hidden, FILE_ATTRIBUTE_HIDDEN);
     assert!(
         fs::read_dir(hidden.parent().unwrap())
             .unwrap()
@@ -553,10 +546,10 @@ fn reorder_hidden_attribute_and_unnumbered_image_excludes_other_media() {
     assert_hidden_page_files(
         &fixture.root.join("source"),
         &[
-            ("0001_c.png", b"c"),
-            ("0002_b.jpg", b"hidden"),
-            ("0003_a.png", b"a"),
-            ("0004_loose.PNG", b"loose"),
+            ("0001_loose.PNG", b"loose"),
+            ("0002_c.png", b"c"),
+            ("0003_b.jpg", b"hidden"),
+            ("0004_a.png", b"a"),
             ("note.txt", b"text"),
             ("clip.mp4", b"video"),
             ("sound.mp3", b"audio"),
@@ -649,29 +642,37 @@ fn copy_hidden_page_preserves_slot_during_source_order_commit() {
 }
 
 #[test]
-fn merge_hidden_pages_keeps_missing_caller_path_and_no_hidden_order() {
+fn reorder_missing_caller_page_rejected_before_journal_preparation() {
     let fixture = Fixture::new();
     let a = fixture.page("source", "0001_a.png", b"a");
     let missing = fixture.root.join("source/0003_missing.png");
-    let ordered = vec![missing.clone(), a.clone()];
-    let (merged, hidden) =
-        merge_hidden_pages(&fixture.root.join("source"), ordered.clone()).unwrap();
-    assert_eq!(merged, ordered);
-    assert!(hidden.is_empty());
-    fixture.page("source", "0002_b.png", b"b");
-    let (merged, hidden) = merge_hidden_pages(&fixture.root.join("source"), ordered).unwrap();
-    assert_eq!(
-        merged,
-        vec![
-            missing.clone(),
-            fixture.root.join("source/0002_b.png"),
-            a.clone()
-        ]
-    );
-    assert_eq!(hidden.len(), 1);
-    assert!(
-        flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![missing, a]).is_err()
-    );
+    let bookmarks = fixture.bookmark("source", "0001_a.png");
+    for with_hidden in [false, true] {
+        if with_hidden {
+            fixture.page("source", "0002_b.png", b"b");
+        }
+        let error = flush_reorder_at(
+            &fixture.data,
+            fixture.root.join("source"),
+            vec![missing.clone(), a.clone()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "ページが見つかりません。本を開き直してからやり直してください: 0003_missing.png"
+        );
+        let rows: usize = bookmarks
+            .query_row(
+                "SELECT COUNT(*) FROM book_bookmark_path_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        if !with_hidden {
+            assert_hidden_page_files(&fixture.root.join("source"), &[("0001_a.png", b"a")]);
+        }
+    }
     assert_hidden_page_files(
         &fixture.root.join("source"),
         &[("0001_a.png", b"a"), ("0002_b.png", b"b")],
@@ -679,10 +680,230 @@ fn merge_hidden_pages_keeps_missing_caller_path_and_no_hidden_order() {
 }
 
 #[test]
-fn merge_hidden_pages_enumeration_failure_precedes_filesystem_changes() {
+fn merge_and_validate_book_pages_enumeration_failure_precedes_filesystem_changes() {
     let fixture = Fixture::new();
     let missing = fixture.root.join("missing");
     assert!(flush_reorder_at(&fixture.data, missing.clone(), vec![]).is_err());
     assert!(!missing.exists());
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 0);
+}
+
+#[test]
+fn book_completion_messages_cover_hidden_and_visible_only_pages() {
+    assert_eq!(
+        reorder_completion_message(5, 0),
+        "ページ順を保存しました: 5 ページ"
+    );
+    assert_eq!(
+        reorder_completion_message(5, 3),
+        "ページ順を保存しました: 5 ページ (一覧に出ていない 3 ページは元の順番のままです)"
+    );
+    assert_eq!(
+        transfer_completion_message("本", 2, BookTransferKind::Move, 0),
+        "「本」へ 2 ページ移動しました"
+    );
+    assert_eq!(
+        transfer_completion_message("本", 2, BookTransferKind::Move, 3),
+        "「本」へ 2 ページ移動しました (一覧に出ていない 3 ページは元の本に残しました)"
+    );
+    assert_eq!(
+        transfer_completion_message("本", 2, BookTransferKind::Copy, 0),
+        "「本」へ 2 ページコピーしました"
+    );
+    assert_eq!(
+        transfer_completion_message("本", 2, BookTransferKind::Copy, 3),
+        "「本」へ 2 ページコピーしました (元の本の一覧に出ていない 3 ページは元の順番のままです)"
+    );
+}
+
+#[test]
+fn reorder_existing_nonpage_caller_path_is_retained() {
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    let text = fixture.page("source", "note.txt", b"text");
+    let ordered = vec![text, a];
+    let (merged, hidden) =
+        merge_and_validate_book_pages(&fixture.root.join("source"), ordered.clone()).unwrap();
+    assert_eq!(merged, ordered);
+    assert!(hidden.is_empty());
+}
+
+#[cfg(windows)]
+fn set_book_test_attributes(
+    path: &Path,
+    attributes: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::SetFileAttributesW;
+    let wide = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    unsafe { SetFileAttributesW(windows::core::PCWSTR(wide.as_ptr()), attributes) }.unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn reorder_hidden_only_is_page_but_hidden_system_is_untouched() {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    let hidden = fixture.page("source", "0002_b.png", b"hidden");
+    let system = fixture.page("source", "0000_os.png", b"system");
+    let c = fixture.page("source", "0003_c.png", b"c");
+    set_book_test_attributes(&hidden, FILE_ATTRIBUTE_HIDDEN);
+    set_book_test_attributes(&system, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+    let result = flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![c, a]).unwrap();
+    let BookOpResult::Reordered {
+        count,
+        hidden_pages,
+        edit_moves,
+        ..
+    } = result
+    else {
+        panic!("expected reorder");
+    };
+    assert_eq!((count, hidden_pages, edit_moves.len()), (2, 1, 3));
+    assert!(edit_moves.iter().all(|mapping| mapping.from != system));
+    assert_hidden_page_files(
+        &fixture.root.join("source"),
+        &[
+            ("0000_os.png", b"system"),
+            ("0001_c.png", b"c"),
+            ("0002_b.png", b"hidden"),
+            ("0003_a.png", b"a"),
+        ],
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn reorder_unchanged_hidden_page_can_stay_exclusively_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    let hidden = fixture.page("source", "0002_b.png", b"hidden");
+    let c = fixture.page("source", "0003_c.png", b"c");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&hidden)
+        .unwrap();
+    let result = flush_reorder_at(&fixture.data, fixture.root.join("source"), vec![c, a]).unwrap();
+    assert!(matches!(
+        result,
+        BookOpResult::Reordered {
+            hidden_pages: 1,
+            ..
+        }
+    ));
+    drop(lock);
+    assert_hidden_page_files(
+        &fixture.root.join("source"),
+        &[
+            ("0001_c.png", b"c"),
+            ("0002_b.png", b"hidden"),
+            ("0003_a.png", b"a"),
+        ],
+    );
+}
+
+#[test]
+fn reorder_unchanged_names_succeeds_with_empty_plan_and_no_journal() {
+    let fixture = Fixture::new();
+    let a = fixture.page("source", "0001_a.png", b"a");
+    let b = fixture.page("source", "0002_b.png", b"b");
+    let bookmarks = fixture.bookmark("source", "0002_b.png");
+    let folder = fixture.root.join("source");
+    let mappings = plan_reorder_paths(&folder, &[a.clone(), b.clone()]).unwrap();
+    for label in ["reorder", "commit", "compact"] {
+        assert!(
+            plan_reorder_filesystem_steps(&folder, &mappings, "test", label)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let result = flush_reorder_at(&fixture.data, folder.clone(), vec![a, b]).unwrap();
+    let BookOpResult::Reordered {
+        count,
+        hidden_pages,
+        edit_moves,
+        bookmark_migration_journal_id,
+        metadata,
+        ..
+    } = result
+    else {
+        panic!("expected reorder");
+    };
+    assert_eq!((count, hidden_pages, edit_moves.len()), (2, 0, 2));
+    assert!(edit_moves.iter().all(|mapping| mapping.from == mapping.to));
+    assert!(metadata.errors.is_empty());
+    assert!(bookmark_migration_journal_id.is_none());
+    let rows: usize = bookmarks
+        .query_row(
+            "SELECT COUNT(*) FROM book_bookmark_path_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_hidden_page_files(&folder, &[("0001_a.png", b"a"), ("0002_b.png", b"b")]);
+}
+
+#[test]
+fn move_hidden_same_name_reuses_selected_old_path_without_stealing_metadata_or_bookmark() {
+    let fixture = Fixture::new();
+    let selected = fixture.page("source", "0001_same.png", b"selected");
+    let hidden = fixture.page("source", "0002_same.png", b"hidden");
+    fixture.seed(&selected, "selected");
+    fixture.seed(&hidden, "hidden");
+    let bookmarks = fixture.bookmark("source", "0002_same.png");
+    drop(fixture.bookmark("source", "0001_same.png"));
+    let result = transfer_pages_between_books_at(
+        &fixture.data,
+        fixture.root.clone(),
+        fixture.root.join("source"),
+        vec![selected.clone()],
+        vec![selected.clone()],
+        "target".into(),
+        BookTransferKind::Move,
+    )
+    .unwrap();
+    let BookOpResult::Transfer(summary) = result else {
+        panic!("expected transfer");
+    };
+    assert_metadata(&summary.metadata);
+    assert!(summary.source_entries.is_empty());
+    fixture.assert_page(&selected, Some("hidden"));
+    fixture.assert_page(&hidden, None);
+    fixture.assert_page(&fixture.root.join("target/0001_same.png"), Some("selected"));
+    assert_hidden_page_files(
+        &fixture.root.join("source"),
+        &[("0001_same.png", b"hidden")],
+    );
+    assert_hidden_page_files(
+        &fixture.root.join("target"),
+        &[("0001_same.png", b"selected")],
+    );
+    let mappings = summary
+        .edit_moves
+        .iter()
+        .map(|mapping| (mapping.from.clone(), mapping.to.clone()))
+        .collect::<Vec<_>>();
+    crate::book_bookmarks::migrate_paths_at(&fixture.data.join("book_bookmarks.db"), &mappings)
+        .unwrap();
+    // Relative paths become identical, but the two bookmark IDs retain their owners.
+    for (id, book) in [(1, "source"), (2, "target")] {
+        let (container, relative, hint): (String, String, usize) = bookmarks.query_row(
+            "SELECT container_key, page_value, page_index_hint FROM book_bookmarks WHERE id = ?1",
+            [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(
+            container,
+            crate::path_key::normalize_keep_drive(&fixture.root.join(book))
+        );
+        assert_eq!(relative, "0001_same.png");
+        assert_eq!(hint, 0);
+    }
 }

@@ -61850,21 +61850,12 @@ impl App {
                 }) {
                     self.pending_reload = true;
                 }
-                let verb = match summary.kind {
-                    crate::books::BookTransferKind::Copy => "コピー",
-                    crate::books::BookTransferKind::Move => "移動",
-                };
-                let mut message = format!(
-                    "「{}」へ {} ページ{}しました",
-                    summary.target_book_name, summary.pages, verb
-                );
-                if summary.hidden_pages > 0 {
-                    message.push_str(&format!(
-                        " (元の本の一覧に出ていない {} ページはそのまま残しました)",
-                        summary.hidden_pages
-                    ));
-                }
-                self.show_feedback_toast(message);
+                self.show_feedback_toast(crate::books::transfer_completion_message(
+                    &summary.target_book_name,
+                    summary.pages,
+                    summary.kind,
+                    summary.hidden_pages,
+                ));
             }
             #[cfg(test)]
             Ok(crate::books::BookOpResult::List(rows)) => {
@@ -62001,13 +61992,10 @@ impl App {
                 {
                     self.pending_reload = true;
                 }
-                let mut message = format!("ページ順を保存しました: {count} ページ");
-                if hidden_pages > 0 {
-                    message.push_str(&format!(
-                        " (一覧に出ていない {hidden_pages} ページは元の順番のままです)"
-                    ));
-                }
-                self.show_feedback_toast(message);
+                self.show_feedback_toast(crate::books::reorder_completion_message(
+                    count,
+                    hidden_pages,
+                ));
             }
             Err(err) => {
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {
