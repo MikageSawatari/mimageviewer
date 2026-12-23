@@ -1765,20 +1765,36 @@ mod row_tests {
                 .click();
             h.run_steps(6);
             assert_eq!(h.state().0.confirmation, EditorConfirmation::None);
-            // Recreate the old parent-above-child order before a simultaneous click.
-            h.ctx.move_to_top(parent);
+            // Raise the parent through a real press after closing the child.
+            let outside = egui::pos2(30.0, 40.0);
+            assert_eq!(h.ctx.layer_id_at(outside), Some(parent));
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
             h.run_steps(1);
             let pos = h.get_by_label(opening_label).rect().center();
             h.event(egui::Event::PointerMoved(pos));
             h.run_steps(1);
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton {
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
-                });
-            }
+                }));
             h.run_steps(1);
             assert_eq!(h.state().0.confirmation, confirmation);
             let assert_above = |ctx: &egui::Context| {
@@ -1789,20 +1805,24 @@ mod row_tests {
                 );
             };
             assert_above(&h.ctx);
-            // Deliberately touch the parent, as an outside press can do while
-            // the previous pass's top-modal identity still names the editor.
-            h.ctx.move_to_top(parent);
-            let outside = egui::pos2(30.0, 40.0);
-            h.event(egui::Event::PointerMoved(outside));
-            h.event(egui::Event::PointerButton {
-                pos: outside,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            });
+            // The very next pass combines movement and an outside press,
+            // without an explicit raise replacing the real interaction route.
+            let parent_rect = egui::AreaState::load(&h.ctx, parent.id).unwrap().rect();
+            let child_rect = egui::AreaState::load(&h.ctx, child.id).unwrap().rect();
+            assert!(parent_rect.contains(outside));
+            assert!(!child_rect.contains(outside));
+            h.input_mut().events.extend([
+                egui::Event::PointerMoved(outside),
+                egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
             h.run_steps(1);
             assert_above(&h.ctx);
-            h.event(egui::Event::PointerButton {
+            h.input_mut().events.push(egui::Event::PointerButton {
                 pos: outside,
                 button: egui::PointerButton::Primary,
                 pressed: false,
@@ -1810,17 +1830,21 @@ mod row_tests {
             });
             h.run_steps(1);
             assert_above(&h.ctx);
+            // Also retain the stronger explicit-raise regression separately.
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
+            assert_above(&h.ctx);
             let pos = h.get_by_label(accept).rect().center();
             h.event(egui::Event::PointerMoved(pos));
             h.run_steps(1);
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton {
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
-                });
-            }
+                }));
             h.run_steps(1);
             assert_eq!(h.state().0.confirmation, EditorConfirmation::None);
             assert!(

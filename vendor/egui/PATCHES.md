@@ -25,6 +25,14 @@
 HUD 再表示中のパネル操作、Foreground ComboBox の sizing 後の選択、discard 後の順序、
 別 viewport、旧 serde 形式 (`--features persistence`) が保たれることを確認してから差分を外す。
 本体の `section1202` と自動検出・modal_backdrop の回帰も対象。
+テスト修正 (2026-12-23): 本体の編集・構成確認の押下/離しは `input_mut().events` へまとめ、
+同じ RawInput で再表示する。「編集」は Button role に限定。実Windowの親は内容の最小サイズを
+確保し、押下前の親へのhitと子ボタンの包含を検査する。ComboBoxは毎回選択値を0へ戻す。
+構成確認では再表示直後の次passに移動+外側押下をまとめ、明示昇格なしで順序を検査する。
+明示昇格に耐える別の検査も保持する。今回のテスト修正後のcargo・テスト・fmtは未実施。
+旧動作との比較はテストを変えず、`Areas::end_pass` の段を2集合のORへ統合し、構成確認の
+`set_sublayer` 登録だけ外す。具体的な製品コードの差分は
+`target/ui66/1202-implementation.md` の「旧動作への戻し方」に記録。ここでは戻し操作はしていない。
 fade 中の即再表示と本の構成エディタの frame 単位の二重描画抑止は対象外。
 
 ## §1.1115: focus が続く1行欄の押下と入力を届いた順に処理する (2026-12-16)

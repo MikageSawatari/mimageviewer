@@ -5827,17 +5827,22 @@ mod tests {
         );
         let mut child = None;
         for _ in 0..2 {
-            let pos = h.get_all_by_label("編集").next().unwrap().rect().center();
+            let pos = h
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, "編集")
+                .next()
+                .unwrap()
+                .rect()
+                .center();
             h.event(egui::Event::PointerMoved(pos));
             h.run_steps(1);
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton {
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
-                });
-            }
+                }));
             h.run_steps(1);
             assert!(
                 h.state()

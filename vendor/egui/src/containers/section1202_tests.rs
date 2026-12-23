@@ -93,6 +93,7 @@ fn section1202_real_windows_reopen_and_route_clicks() {
                 .fixed_pos(pos2(20.0, 20.0))
                 .fixed_size(vec2(360.0, 300.0))
                 .show(ctx, |ui| {
+                    ui.set_min_size(vec2(360.0, 300.0));
                     let button = ui.button("open child");
                     open_rect = button.rect;
                     if button.clicked() {
@@ -116,6 +117,12 @@ fn section1202_real_windows_reopen_and_route_clicks() {
             pass(&ctx, vec![], &mut draw);
         }
         drop(draw);
+        assert!(
+            AreaState::load(&ctx, parent.id)
+                .unwrap()
+                .rect()
+                .contains_rect(child_rect)
+        );
         opened = false;
         // Use a fresh closure per pass so the state can be changed between passes.
         let mut frame = |events: Vec<Event>, opened: &mut bool| {
@@ -126,6 +133,7 @@ fn section1202_real_windows_reopen_and_route_clicks() {
                     .fixed_pos(pos2(20.0, 20.0))
                     .fixed_size(vec2(360.0, 300.0))
                     .show(ctx, |ui| {
+                        ui.set_min_size(vec2(360.0, 300.0));
                         let button = ui.button("open child");
                         if button.clicked() {
                             *opened = true;
@@ -139,15 +147,18 @@ fn section1202_real_windows_reopen_and_route_clicks() {
                         .fixed_size(vec2(180.0, 120.0))
                         .show(ctx, |ui| {
                             let button = ui.button("child target");
+                            child_rect = button.rect;
                             hits += usize::from(button.clicked());
                         });
                 }
             });
+            child_rect
         };
         for _ in 0..2 {
             frame(vec![], &mut opened);
         }
         let parent_point = pos2(50.0, 280.0);
+        assert_eq!(ctx.layer_id_at(parent_point), Some(parent));
         frame(
             vec![
                 Event::PointerMoved(parent_point),
@@ -159,9 +170,10 @@ fn section1202_real_windows_reopen_and_route_clicks() {
         above(&ctx, parent, child);
         let p = open_rect.center();
         frame(vec![Event::PointerMoved(p)], &mut opened);
-        if mode == 1 {
+        assert_eq!(ctx.layer_id_at(p), Some(parent));
+        let reopened_child_rect = if mode == 1 {
             frame(vec![pointer(p, true)], &mut opened);
-            frame(vec![pointer(p, false)], &mut opened);
+            frame(vec![pointer(p, false)], &mut opened)
         } else {
             let mut events = vec![pointer(p, true), pointer(p, false)];
             if mode == 2 {
@@ -184,14 +196,21 @@ fn section1202_real_windows_reopen_and_route_clicks() {
                     force: None,
                 });
             }
-            frame(events, &mut opened);
-        }
+            frame(events, &mut opened)
+        };
         assert!(opened);
         above(&ctx, child, parent);
-        let p = child_rect.center();
+        assert!(
+            AreaState::load(&ctx, parent.id)
+                .unwrap()
+                .rect()
+                .contains_rect(reopened_child_rect)
+        );
+        let p = reopened_child_rect.center();
         frame(vec![Event::PointerMoved(p)], &mut opened);
         frame(vec![pointer(p, true), pointer(p, false)], &mut opened);
         // Existing, visible windows still rise on interaction alone.
+        assert_eq!(ctx.layer_id_at(parent_point), Some(parent));
         frame(
             vec![
                 Event::PointerMoved(parent_point),
@@ -280,9 +299,10 @@ fn section1202_foreground_combobox_reopens_after_sizing_and_selects() {
     let parent = layer("combo parent");
     let mut combo = Rect::NOTHING;
     let mut item = Rect::NOTHING;
-    let mut selected = 0;
+    let selected = std::cell::Cell::new(0);
     let mut popup = Id::NULL;
     let mut frame = |events: Vec<Event>, raise_parent: bool| {
+        let mut value = selected.get();
         pass(&ctx, events, |ctx| {
             if raise_parent {
                 ctx.move_to_top(parent);
@@ -292,23 +312,28 @@ fn section1202_foreground_combobox_reopens_after_sizing_and_selects() {
                 .order(parent.order)
                 .fixed_pos(pos2(40.0, 40.0))
                 .show(ctx, |ui| {
+                    // Tall enough that the drop-down opens over the parent.
+                    ui.set_min_size(vec2(240.0, 220.0));
                     let response = ComboBox::from_id_salt("combo")
                         .selected_text("choose")
                         .show_ui(ui, |ui| {
-                            item = ui.selectable_value(&mut selected, 1, "one").rect;
+                            item = ui.selectable_value(&mut value, 1, "one").rect;
                         })
                         .response;
                     combo = response.rect;
                     popup = response.id.with("popup");
                 });
         });
-        (combo, item, popup, selected)
+        selected.set(value);
+        (combo, item, popup, value)
     };
     let mut rect = Rect::NOTHING;
     for _ in 0..3 {
         rect = frame(vec![], false).0;
     }
     for _ in 0..2 {
+        selected.set(0);
+        assert_eq!(frame(vec![], false).3, 0);
         let p = rect.center();
         frame(vec![Event::PointerMoved(p)], true);
         frame(vec![pointer(p, true), pointer(p, false)], false);
@@ -317,6 +342,7 @@ fn section1202_foreground_combobox_reopens_after_sizing_and_selects() {
         let (_, item, popup, _) = frame(vec![], false);
         above(&ctx, LayerId::new(Order::Foreground, popup), parent);
         let p = item.center();
+        assert!(AreaState::load(&ctx, parent.id).unwrap().rect().contains(p));
         frame(vec![Event::PointerMoved(p)], false);
         let result = frame(vec![pointer(p, true), pointer(p, false)], false);
         assert_eq!(result.3, 1);
