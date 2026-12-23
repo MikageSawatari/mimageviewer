@@ -1303,6 +1303,8 @@ fn snapshot_with_preview(
         draw_native_metadata_panel, draw_native_panel_callout, draw_native_top_bar,
         draw_native_video_left_panel,
     };
+    // Keep the handle across frames; dropping it frees the texture before the capture.
+    let mut thumbnail: Option<egui::TextureHandle> = None;
     let mut harness = crate::test_ui::builder()
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
@@ -1479,11 +1481,16 @@ fn snapshot_with_preview(
                                     .intersects(native_jump_panel_rect(size.y, HUD_BOTTOM_HEIGHT))
                             );
                             let (_, painter) = native_seek_hud_painters(ui, hud);
-                            let thumbnail = ui.ctx().load_texture(
-                                "scrub_1253_snapshot_thumbnail",
-                                egui::ColorImage::filled([16, 9], egui::Color32::LIGHT_BLUE),
-                                egui::TextureOptions::LINEAR,
-                            );
+                            let thumbnail = thumbnail.get_or_insert_with(|| {
+                                let mut image =
+                                    egui::ColorImage::filled([16, 9], egui::Color32::LIGHT_BLUE);
+                                image.pixels[16 * 6..].fill(egui::Color32::DARK_GREEN);
+                                ui.ctx().load_texture(
+                                    "scrub_1253_snapshot_thumbnail",
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
                             paint_native_seek_preview(
                                 &painter,
                                 layout,
