@@ -408,7 +408,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
     installer / portable に `LIBAVIF-LICENSE.txt` / `DAV1D-LICENSE.txt` /
     `LIBYUV-LICENSE.txt` の全文が入ることを確認する。
 10.3. 同梱 AI モデルのライセンス全文・著作権表記を確認する。
-    Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause) / Real-CUGAN (MIT、改変版) の
+    Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause) / Real-CUGAN (MIT、改変版) / MI-GAN (MIT、改変版) の
     `AI-MODELS-LICENSE.txt` と YuNet の `YUNET-LICENSE.txt` が installer / portable に入り、
     アプリの「バージョン情報」からも全文を開けることを確認する (§1.1214)。
 11. VST3 host bridge の確認 (v0.9.0+):
@@ -676,9 +676,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 
 - **省けるのは、上流に新しい版があるかの問い合わせだけ**: 6.3 (`check-dependency-updates.ps1`) と、7・10・10.1・10.2 の `check`、
   11 の VST3 SDK の版の確認。条件は `git diff --quiet v<前版> <配布ビルドの入力> -- Cargo.lock rust-toolchain.toml .cargo` が成功すること
-  (依存を上げないので、上げるかの判断が要らない)。
+  (依存を上げないので、上げるかの判断が要らない)。10.3 のライセンス本文確認は省略しない。
 - **省けないもの**: 8 (ORT の配置)、9 (Susie ワーカーの再ビルド。build-dist は vendor の worker を作り直さないので、`crates/susie-worker` の
-  修正が配布物に入るのはこの手順だけ)、11 の VST3 host が最新のソースでビルド済みであること、7・10・10.1・10.2 のライセンス・実体・
+  修正が配布物に入るのはこの手順だけ)、11 の VST3 host が最新のソースでビルド済みであること、7・10・10.1・10.2・10.3 のライセンス・実体・
   同一性の確認、9.5 の bench (今の実施条件のまま。検索の修正は依存を変えずに性能を変え得る)、Phase 0 の承認、Phase 1 の版番号・
   更新履歴・既知の問題・サイトマップ、6.4 (panic.log の棚卸し)、9.8 の 2 つのテスト、build-dist、署名の確認、Phase 4〜6。
 - 12.6 (VirusTotal) は今の決まり (中身が変わったときだけ) のまま。9.6・9.7 (ReleaseChecks) を省けるのは、利用者が決めたときだけ。

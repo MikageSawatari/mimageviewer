@@ -96,7 +96,7 @@ https://mikage.to/mimageviewer/manual/faq.html#offline-ai-models
   LIBRAW-LICENSE.txt              RAW 表示・現像のライセンス本文
   PDFIUM-LICENSE.txt              PDF 表示と内部部品のライセンス全文と著作権表記
   YUNET-LICENSE.txt               YuNet 顔検出器の MIT ライセンス本文と著作権表記
-  AI-MODELS-LICENSE.txt           Real-ESRGAN (高速汎用) / Real-CUGAN のライセンス全文と著作権表記
+  AI-MODELS-LICENSE.txt           Real-ESRGAN (高速汎用) / Real-CUGAN / MI-GAN のライセンス全文と著作権表記
   LIBAVIF-LICENSE.txt             AVIF 表示のライセンス本文
   DAV1D-LICENSE.txt               AVIF 表示のライセンス本文
   LIBYUV-LICENSE.txt              AVIF 表示のライセンス本文
@@ -189,7 +189,8 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.ja
     ライセンス全文と著作権表記: YUNET-LICENSE.txt
   - Real-ESRGAN realesr-general-x4v3 — BSD-3-Clause, Copyright (c) 2021, Xintao Wang
   - Real-CUGAN — MIT, Copyright (c) 2022 bilibili (改変版)
-    上記 2 モデルのライセンス全文と著作権表記: AI-MODELS-LICENSE.txt
+  - MI-GAN — MIT, Copyright (c) 2024 Picsart AI Research (PAIR)
+    上記 3 モデルのライセンス全文と著作権表記: AI-MODELS-LICENSE.txt
     アプリの「バージョン情報」からも全文を確認できます。
   - DirectML (Microsoft の再頒布ライセンス): Microsoft
     ライセンス全文と著作権表記:

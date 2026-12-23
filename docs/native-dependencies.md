@@ -139,6 +139,43 @@ TensorRT の既存エンジンの計測はプロセス内経路だけで、worke
 今後エンジンを作り直すときは新モデルから作り、`trt_engine_table` も更新する。旧モデルで作った
 build-summary は、`build_trt_pack` が埋め込み ONNX と照合して不一致にする。
 
+### MI-GAN の抽出版 (§1.1214)
+
+作者の ONNX 変換物は uint8 の `image` / `mask`（可変サイズ）を受け取り、内部でリサイズ・正規化・合成する。
+mIV の `ui_erase.rs` / `edit_source.rs` は float の `input` [1,4,512,512] → `output` [1,3,512,512] を渡すため、
+ラッパーを外して generator だけを抽出し、入出力名を合わせる。重みの内容は旧同梱版と同じで、製品側の前後処理は変えない。
+出荷ファイルを作る唯一の経路は `scripts/extract_migan_core.py INPUT OUTPUT`。
+再現環境は onnx 1.21.0 / protobuf 7.34.1。入力・出力の SHA-256 が違えば書き込まず終了する。
+
+- 上流: [Picsart-AI-Research/MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN)、重みは `LICENSE-WEIGHTS` の MIT。
+- 作者の変換物: [andraniksargsyan/migan の migan.onnx](https://huggingface.co/andraniksargsyan/migan)。
+- 旧同梱版の取得元: [lxfater/inpaint-web](https://huggingface.co/lxfater/inpaint-web)。
+
+| ファイル | bytes | SHA-256 |
+| --- | ---: | --- |
+| 作者の変換物 (入力) | 29,546,882 | `593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae` |
+| 抽出 generator (同梱) | 29,542,969 | `9cad7dd327ce07f0f5b16126f946a4555e3a663d8b7dd11e5112b3fe9a3d93c9` |
+| 旧同梱版 (lxfater) | 29,541,096 | `bb7189b2523b8485d9dd6baa2e7e8bccce4493760daa33ffcd432f667945bf62` |
+
+統合担当が行う配置手順（抽出スクリプトは配置しない）:
+
+1. 控えの `models/`（既定 `C:/home/mimageviewer_vendor_backup/models`、`MIV_MODEL_BACKUP` 指定時はそのフォルダ）で、
+   旧版を `migan.original-lxfater.onnx`、取得した作者の変換物を `migan.upstream-andraniksargsyan.onnx` として保持し、上表と照合する。
+2. 下のコマンドで抽出版を作り、控えの `migan.onnx` に配置する。
+3. `bash scripts/bootstrap-vendor.sh` で vendor を戻す。`src/ai/embedded_model_pins.rs` の pin を読み、
+   控えも違えばコピーせずエラーになる。bootstrap 自体の変更は不要。
+
+```bash
+python scripts/extract_migan_core.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.upstream-andraniksargsyan.onnx" "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
+```
+
+Git LFS の `models/migan.onnx` は引き続き旧版であり、`vendor/` へコピーしてはいけない。
+通常版の展開済みモデルはサイズが違うため既存の展開処理で置き換わる。portable は新しい同梱ファイルを使う。
+管理者の CPU 比較は合成入力 36 件で bit-identical。DirectML 比較は計測待ち。
+MI-GAN は TensorRT 設定でも本体プロセスの DirectML で実行し、worker は拒否するため、エンジンの再作成・再取得は不要。
+Real-CUGAN と MI-GAN の MIT 全文・著作権表記と変更内容はルートの `AI-MODELS-LICENSE.txt` に収録し、
+配布物とアプリの「バージョン情報」から確認できる。
+
 ### 前提環境変数 / ツール
 
 - `gh` (GitHub CLI) 認証済み — pdfium / ffmpeg の release 取得に必要

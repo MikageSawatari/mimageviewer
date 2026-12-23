@@ -22,8 +22,8 @@ pub const EMBEDDED_MODEL_PINS: &[EmbeddedModelPin] = &[
     },
     EmbeddedModelPin {
         filename: "migan.onnx",
-        bytes: 29_541_096,
-        sha256: "bb7189b2523b8485d9dd6baa2e7e8bccce4493760daa33ffcd432f667945bf62",
+        bytes: 29_542_969,
+        sha256: "9cad7dd327ce07f0f5b16126f946a4555e3a663d8b7dd11e5112b3fe9a3d93c9",
     },
     EmbeddedModelPin {
         filename: "face_detection_yunet_2026may.onnx",

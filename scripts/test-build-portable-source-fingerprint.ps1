@@ -81,6 +81,39 @@ finally {
 
 $records = @(Get-MivSourceFingerprintRecords $repoRoot)
 $fingerprint = Get-MivSourceFingerprint $repoRoot
+$licensePrefix = "AI-MODELS-LICENSE.txt`t"
+if ($records.Where({ $_.StartsWith($licensePrefix, [StringComparison]::Ordinal) }).Count -ne 1) {
+    throw 'AI-MODELS-LICENSE.txt is missing from the portable source fingerprint'
+}
+# Change a disposable repository copy, never the manager-owned root notice.
+$fixtureParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$licenseFixture = Join-Path $fixtureParent ('miv-license-fingerprint-' + [Guid]::NewGuid().ToString('N'))
+try {
+    [IO.Directory]::CreateDirectory((Join-Path $licenseFixture 'htdocs\mimageviewer\manual\sound')) | Out-Null
+    & git -c init.templateDir= init --quiet $licenseFixture
+    if ($LASTEXITCODE -ne 0) { throw 'failed to initialize the license fingerprint fixture' }
+    $licenseCopy = Join-Path $licenseFixture 'AI-MODELS-LICENSE.txt'
+    [IO.File]::Copy((Join-Path $repoRoot 'AI-MODELS-LICENSE.txt'), $licenseCopy)
+    $beforeLicenseChange = Get-MivSourceFingerprint $licenseFixture
+    [IO.File]::AppendAllText($licenseCopy, "`nfingerprint-probe`n")
+    if ([StringComparer]::Ordinal.Equals($beforeLicenseChange, (Get-MivSourceFingerprint $licenseFixture))) {
+        throw 'an AI-MODELS-LICENSE.txt change did not invalidate portable reuse'
+    }
+}
+finally {
+    if (Test-Path -LiteralPath $licenseFixture) {
+        $resolvedFixture = (Resolve-Path -LiteralPath $licenseFixture).Path
+        if (-not [StringComparer]::OrdinalIgnoreCase.Equals($resolvedFixture, $licenseFixture) -or
+            -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetDirectoryName($resolvedFixture), $fixtureParent)) {
+            throw 'refusing to remove an unexpected license fingerprint fixture path'
+        }
+        $fixtureItems = @((Get-Item -LiteralPath $resolvedFixture -Force)) + @(Get-ChildItem -LiteralPath $resolvedFixture -Recurse -Force)
+        if (@($fixtureItems | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) {
+            throw 'refusing to remove a license fingerprint fixture containing reparse points'
+        }
+        Remove-Item -LiteralPath $resolvedFixture -Recurse -Force
+    }
+}
 $hostPrefix = "crates/browser-host/src/main.rs`t"
 if ($records.Where({ $_.StartsWith($hostPrefix, [System.StringComparison]::Ordinal) }).Count -ne 1) {
     throw 'browser818_bundle: browser host is missing from the portable source fingerprint'

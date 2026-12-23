@@ -894,7 +894,7 @@ fn check_vendor_files() {
         ),
         (
             "AI-MODELS-LICENSE.txt",
-            "リポジトリの Real-ESRGAN / Real-CUGAN ライセンス本文を復元",
+            "git checkout -- AI-MODELS-LICENSE.txt でライセンス本文を復元",
         ),
     ];
 

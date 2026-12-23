@@ -140,6 +140,10 @@ function Get-MivSourceFingerprintRecords {
         'Cargo.toml',
         'Cargo.lock',
         'build.rs',
+        # Root notices embedded by about.rs must invalidate -SkipBuild reuse.
+        ':(glob)*-LICENSE.txt',
+        ':(glob)*-NOTICE.txt',
+        ':(glob)*-NOTICES.txt',
         '.cargo',
         'src',
         'crates',
