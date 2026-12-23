@@ -814,10 +814,8 @@ mod tests {
     fn rename1227_restore_prompt_changes_only_missing_source_display() {
         for exists in [false, true] {
             let mut row = candidate("target");
-            let path = crate::rename_key_migration::stale_destination_parked_path(
-                Path::new("C:/original/b.jpg"),
-                "20261224-002017",
-            );
+            // Candidate paths come from ledger keys, which only use forward slashes.
+            let path = PathBuf::from("C:/original/b (前の項目 20261224-002017).jpg");
             row.sources[0].path = path.clone();
             row.sources[0].file_key = crate::path_key::normalize_keep_drive(&path);
             row.sources[0].source_exists = exists;
