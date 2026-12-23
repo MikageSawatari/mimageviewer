@@ -1268,8 +1268,8 @@ fn list_order_everything_pdf_password_wait_resumes_original_owner_or_cancels() {
             matches!(app.top_level_grid_view.history_navigation_transition(),
             Some(HistoryNavigationTransition::Physical(request))
                 if matches!(&request.phase, PhysicalHistoryPhase::Preflighting {
-                    pdf_password_submission: Some((password, false)), ..
-                } if password == "secret"))
+                    pdf_password_submission: Some(password), ..
+                } if password.value == "secret" && matches!(password.origin, crate::app::PdfPasswordOrigin::Entered { save: false })))
         );
         let resumed = pool.take();
         assert_eq!(resumed.priority(), crate::pdf_loader::JobPriority::Critical);

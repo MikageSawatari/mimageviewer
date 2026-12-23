@@ -327,7 +327,6 @@ fn page_edit_920_smart_child_ready_saves_before_capturing_the_old_root() {
             }],
             direction: None,
             password: None,
-            save_password: false,
         },
         false,
         SmartPhysicalOpenEffects::default(),

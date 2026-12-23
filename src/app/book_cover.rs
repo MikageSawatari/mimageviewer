@@ -455,12 +455,6 @@ impl CoverResolver<'_> {
             }
             converted.insert(archive_key, state);
         }
-        let password = crate::pdf_passwords::pdf_open_password(
-            &self.env.pdf_passwords,
-            self.env.current_pdf.as_deref(),
-            self.env.current_password.as_deref(),
-            path,
-        );
         let mut request = make_load_request_with_visibility(
             &item,
             0,
@@ -471,7 +465,11 @@ impl CoverResolver<'_> {
                 metadata.len() as i64
             },
             true,
-            password.as_deref(),
+            Some(crate::pdf_passwords::PdfCredentialScope {
+                store: &self.env.pdf_passwords,
+                current_pdf: self.env.current_pdf.as_deref(),
+                current_password: self.env.current_password.as_deref(),
+            }),
             Some(self.env.folder_thumb_sort),
             self.env.folder_thumb_depth,
             &pins,

@@ -314,7 +314,7 @@ pub(super) enum FirstDisplayAction {
     WarmPdf,
     Pdf {
         pages: crate::pdf_loader::PdfEnumerateResult,
-        password: Option<String>,
+        password: Option<super::PdfOpenPassword>,
     },
 }
 

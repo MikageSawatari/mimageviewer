@@ -2606,7 +2606,7 @@ impl App {
         payload: super::collection_navigation::PhysicalHistoryPreflightPayload,
         return_to: Option<TopLevelGridOrigin>,
         backing_path: Option<std::path::PathBuf>,
-        pdf_password_override: Option<String>,
+        pdf_password_override: Option<super::PdfOpenPassword>,
         navigation: super::MainListNavigation,
     ) -> bool {
         use super::collection_navigation::PhysicalHistoryPreflightPayload;

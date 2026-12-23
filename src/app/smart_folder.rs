@@ -1072,8 +1072,7 @@ enum SmartPhysicalPreflight {
     },
     Pdf {
         path: PathBuf,
-        password: Option<String>,
-        save_password: bool,
+        password: Option<super::PdfOpenPassword>,
         handle: crate::pdf_loader::PdfEnumerateHandle,
         warm: Option<(u32, i64, u64)>,
     },
@@ -1096,15 +1095,13 @@ enum SmartPhysicalReady {
     PdfPages {
         pages: Vec<crate::pdf_loader::PdfPageEntry>,
         direction: Option<crate::pdf_loader::PdfReadingDirection>,
-        password: Option<String>,
-        save_password: bool,
+        password: Option<super::PdfOpenPassword>,
     },
     PdfWarm {
         page_count: u32,
         mtime: i64,
         file_size: u64,
-        password: Option<String>,
-        save_password: bool,
+        password: Option<super::PdfOpenPassword>,
         handle: crate::pdf_loader::PdfEnumerateHandle,
     },
     Zip(crate::zip_loader::PreparedZipEnumeration),
@@ -1118,7 +1115,7 @@ enum SmartPhysicalPoll {
     Ready(SmartPhysicalReady),
     PasswordRequired {
         path: PathBuf,
-        invalid_password: bool,
+        origin: Option<super::PdfPasswordOrigin>,
     },
     OpenFailure {
         path: PathBuf,
@@ -1185,7 +1182,6 @@ impl SmartPhysicalPreflight {
             Self::Pdf {
                 path,
                 password,
-                save_password,
                 handle,
                 warm,
             } => {
@@ -1198,7 +1194,6 @@ impl SmartPhysicalPreflight {
                         mtime,
                         file_size,
                         password,
-                        save_password,
                         handle,
                     });
                 }
@@ -1207,7 +1202,6 @@ impl SmartPhysicalPreflight {
                         pages: result.pages,
                         direction: result.direction,
                         password,
-                        save_password,
                     }),
                     Ok(Err(error)) if error.kind() == std::io::ErrorKind::Interrupted => {
                         SmartPhysicalPoll::Cancelled
@@ -1217,7 +1211,7 @@ impl SmartPhysicalPreflight {
                         if matches!(error, crate::pdf_loader::PdfReadError::PasswordRequired) {
                             SmartPhysicalPoll::PasswordRequired {
                                 path,
-                                invalid_password: password.is_some(),
+                                origin: password.as_ref().map(|password| password.origin),
                             }
                         } else if matches!(
                             error,
@@ -1239,7 +1233,6 @@ impl SmartPhysicalPreflight {
                     Err(mpsc::TryRecvError::Empty) => SmartPhysicalPoll::Waiting(Self::Pdf {
                         path,
                         password,
-                        save_password,
                         handle,
                         warm: None,
                     }),
@@ -2044,8 +2037,12 @@ impl App {
                     root,
                     child: SmartPhysicalPreflight::Pdf {
                         path,
-                        password: Some(password),
-                        save_password,
+                        password: Some(super::PdfOpenPassword {
+                            value: password,
+                            origin: super::PdfPasswordOrigin::Entered {
+                                save: save_password,
+                            },
+                        }),
                         handle,
                         warm: None,
                     },
@@ -2237,7 +2234,6 @@ impl App {
                     SmartPhysicalPreflight::Pdf {
                         path: pending_path,
                         password,
-                        save_password,
                         handle,
                         ..
                     },
@@ -2248,7 +2244,6 @@ impl App {
                     child: SmartPhysicalPreflight::Pdf {
                         path: pending_path.clone(),
                         password,
-                        save_password,
                         handle: crate::pdf_loader::completed_enumerate_handle_for_test(
                             &pending_path,
                             result,
@@ -2969,8 +2964,7 @@ impl App {
                     child: SmartPhysicalReady::PdfPages {
                         pages: result.pages,
                         direction: result.direction,
-                        password: self.pdf_open_password(&path),
-                        save_password: false,
+                        password: self.pdf_open_password_attempt(&path, None),
                     },
                 },
                 None,
@@ -4426,7 +4420,7 @@ impl App {
         {
             self.prepare_pdf_visible_adoption(
                 &source.logical_source,
-                password.clone(),
+                password.as_ref().map(|password| password.value.clone()),
                 install_boundary,
             );
         }
@@ -4459,11 +4453,7 @@ impl App {
                 pages,
                 direction,
                 password,
-                save_password,
             } => {
-                if save_password && let Some(password) = password.as_ref() {
-                    self.pdf_password_pending_save = Some((path.clone(), password.clone()));
-                }
                 let page_count = pages.len() as u32;
                 let (items, image_metas, existing_keys) = rows.expect("prepared PDF page rows");
                 let hydration = self.install_loading_items_inner(
@@ -4527,12 +4517,8 @@ impl App {
                 mtime: _,
                 file_size: _,
                 password,
-                save_password,
                 handle,
             } => {
-                if save_password && let Some(password) = password.as_ref() {
-                    self.pdf_password_pending_save = Some((path.clone(), password.clone()));
-                }
                 let (items, image_metas, existing_keys) =
                     rows.expect("prepared PDF placeholder rows");
                 let hydration = self.install_loading_items_inner(
@@ -4783,7 +4769,7 @@ impl App {
                     return Err("設定により EPUB を無視しています".into());
                 }
                 let saved_password = self.pdf_passwords.get(&path);
-                let password = self.pdf_open_password(&path);
+                let password = self.pdf_open_password_attempt(&path, None);
                 let is_epub = path
                     .extension()
                     .and_then(|ext| ext.to_str())
@@ -4870,7 +4856,6 @@ impl App {
                 Ok(SmartPhysicalPreflight::Pdf {
                     path,
                     password,
-                    save_password: false,
                     handle,
                     warm,
                 })
@@ -5467,10 +5452,9 @@ impl App {
                 {
                     None
                 }
-                SmartPhysicalPoll::PasswordRequired {
-                    path,
-                    invalid_password,
-                } => {
+                SmartPhysicalPoll::PasswordRequired { path, origin } => {
+                    let invalid_password =
+                        origin.is_some_and(super::PdfPasswordOrigin::reports_invalid);
                     if !self.pdf_password_request_pending_in_any_context() {
                         self.pdf_password_input.clear();
                         self.pdf_password_error =
@@ -11117,7 +11101,6 @@ mod tests {
                     mtime: 1,
                     file_size: 10,
                     password,
-                    save_password: false,
                     handle,
                 }
             } else {
@@ -11132,7 +11115,6 @@ mod tests {
                         .collect(),
                     direction: None,
                     password,
-                    save_password: false,
                 }
             };
             transition.phase = SmartFolderTransitionPhase::ChildReady { root, child };
@@ -11145,7 +11127,8 @@ mod tests {
             assert!(
                 app.folder_grid_request_for_test(0)
                     .unwrap()
-                    .pdf_password
+                    .pdf_credential
+                    .resolve()
                     .as_deref()
                     == Some("smart-saved")
             );
@@ -11191,7 +11174,6 @@ mod tests {
                 }],
                 direction: None,
                 password: None,
-                save_password: false,
             },
         };
         app.poll_smart_folder(&egui::Context::default());
@@ -12138,7 +12120,6 @@ mod tests {
                     }],
                     direction: None,
                     password: None,
-                    save_password: false,
                 },
             };
         assert!(crate::pdf_loader::acquire_epub_delete_coverage(&source).is_err());
@@ -12284,7 +12265,6 @@ mod tests {
                 }],
                 direction: None,
                 password: None,
-                save_password: false,
             },
         };
         app.poll_smart_folder(&ctx);
@@ -12445,6 +12425,180 @@ mod tests {
     }
 
     #[test]
+    fn pdf_password_1244_smart_preflight_preserves_credential_origin() {
+        for origin in [
+            super::super::PdfPasswordOrigin::Entered { save: false },
+            super::super::PdfPasswordOrigin::Saved,
+            super::super::PdfPasswordOrigin::Session,
+        ] {
+            let path = PathBuf::from("C:/books/password-origin.pdf");
+            let handle = crate::pdf_loader::completed_enumerate_result_handle(
+                &path,
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    crate::pdf_loader::PdfReadError::PasswordRequired,
+                )),
+            );
+            let result = SmartPhysicalPreflight::Pdf {
+                path: path.clone(),
+                password: Some(super::super::PdfOpenPassword {
+                    value: "redacted-test-value".into(),
+                    origin,
+                }),
+                handle,
+                warm: None,
+            }
+            .poll();
+            assert!(matches!(
+                result,
+                SmartPhysicalPoll::PasswordRequired { path: actual, origin: Some(actual_origin) }
+                    if actual == path && actual_origin == origin
+            ));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_smart_password_prompt_uses_attempt_origin() {
+        for origin in [
+            super::super::PdfPasswordOrigin::Entered { save: false },
+            super::super::PdfPasswordOrigin::Saved,
+            super::super::PdfPasswordOrigin::Session,
+        ] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let a = app.tmp.path().join("mounted.pdf");
+            let path = app.tmp.path().join("smart-password.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+            app.current_folder = Some(a);
+            app.pdf_current_password = Some("mounted-session".into());
+            if origin == super::super::PdfPasswordOrigin::Saved {
+                app.pdf_passwords.set(&path, "saved-value");
+            }
+            assert!(app.begin_smart_grid_container_navigation_classified(
+                0,
+                path.clone(),
+                false,
+                super::super::OpenPathKind::PdfFile(super::super::PdfFileOpenProof {
+                    warm: None,
+                    want_direction: false,
+                }),
+                None,
+                super::super::StartupListIntent::ExplicitList,
+                None,
+                MainListRequestStage::Admission,
+            ));
+            let fail = |app: &mut App| {
+                assert!(app.replace_staged_pdf_enumeration_for_test(
+                    &path,
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        crate::pdf_loader::PdfReadError::PasswordRequired,
+                    )),
+                ));
+                app.poll_smart_folder(&egui::Context::default());
+            };
+            fail(&mut app);
+            if origin == (super::super::PdfPasswordOrigin::Entered { save: false }) {
+                assert!(app.retry_smart_pdf_password_request("entered-value".into(), false));
+                fail(&mut app);
+            }
+            assert_eq!(app.pdf_password_error.is_some(), origin.reports_invalid());
+            assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
+            assert_eq!(
+                app.pdf_passwords.get(&path).is_some(),
+                origin == super::super::PdfPasswordOrigin::Saved
+            );
+            assert!(app.cancel_smart_pdf_password_request());
+            assert!(app.pdf_current_password.as_deref() == Some("mounted-session"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_password_1244_smart_and_prepared_dfs_success_remove_stale_saved_value() {
+        use crate::app::collection_navigation::PhysicalHistoryPreflightPayload as Payload;
+        use crate::app::{
+            FolderNavMode, HistoryTrigger, OpenPathKind, PdfFileOpenProof,
+            PhysicalHistoryDfsContinuation, StartupListIntent,
+        };
+        for dfs in [false, true] {
+            let mut app = crate::app::tests::phase_c_support::setup_app();
+            let path = app.tmp.path().join("smart-stale.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&path);
+            install_proof_grid_418(&mut app, GridItem::PdfFile(path.clone()));
+            app.settings.follow_document_reading_direction = false;
+            app.pdf_passwords.set(&path, "old-value");
+            if dfs {
+                assert!(app.adopt_prepared_smart_dfs(
+                    path.clone(),
+                    path.clone(),
+                    SmartChildKind::Pdf,
+                    Payload::PdfPasswordRequired,
+                    None,
+                    PhysicalHistoryDfsContinuation {
+                        queued_steps: 0,
+                        mode: FolderNavMode::Grid,
+                        history_trigger: HistoryTrigger::UserChosen,
+                        restore_video_tile: false,
+                        resume_slideshow: false,
+                        fullscreen: false,
+                        target: None,
+                    },
+                    StartupListIntent::ExplicitList,
+                ));
+            } else {
+                assert!(app.begin_smart_grid_container_navigation_classified(
+                    0,
+                    path.clone(),
+                    false,
+                    OpenPathKind::PdfFile(PdfFileOpenProof {
+                        warm: None,
+                        want_direction: false
+                    }),
+                    None,
+                    StartupListIntent::ExplicitList,
+                    None,
+                    MainListRequestStage::Admission,
+                ));
+                assert!(app.replace_staged_pdf_enumeration_for_test(
+                    &path,
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        crate::pdf_loader::PdfReadError::PasswordRequired
+                    ))
+                ));
+            }
+            let ctx = egui::Context::default();
+            app.poll_smart_folder(&ctx);
+            assert!(app.pdf_passwords.get(&path).as_deref() == Some("old-value"));
+            assert!(app.retry_smart_pdf_password_request("new-value".into(), false));
+            assert!(app.replace_staged_pdf_enumeration_for_test(
+                &path,
+                Ok(vec![crate::pdf_loader::PdfPageEntry {
+                    page_num: 0,
+                    mtime: 1,
+                    file_size: 10
+                },])
+            ));
+            // The first poll accepts the pages, the second one adopts the child.
+            app.poll_smart_folder(&ctx);
+            app.poll_smart_folder(&ctx);
+            assert_eq!(app.current_folder.as_deref(), Some(path.as_path()));
+            app.finish_page_identity_preparation_for_test();
+            assert!(app.pdf_current_password.as_deref() == Some("new-value"));
+            // Smart adoption hands the store change to the ordinary enumeration tail.
+            app.poll_pdf_enumerate();
+            assert!(app.pdf_enumerate_pending.is_none());
+            assert!(app.pdf_current_password.as_deref() == Some("new-value"));
+            assert!(app.pdf_passwords.get(&path).is_none());
+            assert!(app.pdf_password_dialog_path().is_none());
+        }
+    }
+
+    #[test]
     fn epub_pdf_preflight_preserves_typed_failures() {
         let path = PathBuf::from("C:/books/book.epub");
         for error in [
@@ -12458,7 +12612,6 @@ mod tests {
             let result = SmartPhysicalPreflight::Pdf {
                 path: path.clone(),
                 password: None,
-                save_password: false,
                 handle,
                 warm: None,
             }

@@ -279,13 +279,13 @@ mod ime_handler_tests {
                     "{dialog:?}, {key:?}, same_pass={same_pass}"
                 );
                 if key == egui::Key::Enter {
-                    assert_eq!(
-                        app.pdf_current_password.as_deref(),
-                        Some(committed.as_str())
-                    );
+                    // The retried request owns the input until the PDF opens.
+                    let pending = app.pdf_enumerate_pending.as_deref().unwrap();
+                    assert_eq!(pending.1.as_deref(), Some(committed.as_str()));
                 } else {
-                    assert!(app.pdf_current_password.is_none());
+                    assert!(app.pdf_enumerate_pending.is_none());
                 }
+                assert!(app.pdf_current_password.is_none());
                 assert!(app.pdf_password_input.is_empty());
                 assert!(app.pdf_password_error.is_none());
             }
