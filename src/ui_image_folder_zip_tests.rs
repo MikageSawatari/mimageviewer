@@ -19,6 +19,9 @@ struct State {
     canvas_actions: usize,
     panel_actions: usize,
     panel_rect: egui::Rect,
+    later_window_open: bool,
+    later_window_actions: usize,
+    later_button_rect: egui::Rect,
 }
 
 impl Default for State {
@@ -30,6 +33,9 @@ impl Default for State {
             canvas_actions: 0,
             panel_actions: 0,
             panel_rect: egui::Rect::NOTHING,
+            later_window_open: false,
+            later_window_actions: 0,
+            later_button_rect: egui::Rect::NOTHING,
         }
     }
 }
@@ -94,6 +100,22 @@ fn harness() -> Harness<'static, State> {
                     }
                 } else if state.barrier_only {
                     block_background(ctx);
+                }
+                if state.later_window_open {
+                    egui::Window::new("後から開いた窓")
+                        .id(egui::Id::unique("zip_1224_later_window"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::pos2(820.0, 280.0))
+                        .fixed_size(egui::vec2(180.0, 100.0))
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            let response = ui.button("後から開いた窓のボタン");
+                            state.later_button_rect = response.rect;
+                            if response.clicked() {
+                                state.later_window_actions += 1;
+                            }
+                        });
                 }
             },
             State::default(),
@@ -263,5 +285,104 @@ fn image_folder_zip_1224_barrier_only_blocks_until_removed() {
         }
         click(&mut h, panel, batched);
         assert_eq!((h.state().canvas_actions, h.state().panel_actions), (3, 2));
+    }
+}
+
+fn assert_later_window_order(h: &Harness<'_, State>, above_barrier: bool) {
+    let barrier = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("image_folder_zip_input_barrier"),
+    );
+    let later = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("zip_1224_later_window"),
+    );
+    h.ctx.memory(|memory| {
+        let layers: Vec<_> = memory.layer_ids().collect();
+        let at = |layer| {
+            layers
+                .iter()
+                .position(|&candidate| candidate == layer)
+                .unwrap()
+        };
+        assert_eq!(at(later) > at(barrier), above_barrier);
+        assert_eq!(memory.allows_interaction(later), above_barrier);
+    });
+}
+
+#[test]
+fn image_folder_zip_1224_later_window_stays_interactive_until_closed() {
+    for batched in [false, true] {
+        let mut h = harness();
+        h.state_mut().phase = Some(TestPhase::Copying);
+        h.run();
+        // Create a separate Foreground window only after ZIP is already visible.
+        h.state_mut().later_window_open = true;
+        h.run();
+        for expected in 1..=3 {
+            h.step();
+            h.run();
+            assert_later_window_order(&h, true);
+            let button = h.state().later_button_rect.center();
+            click(&mut h, button, batched);
+            assert_eq!(h.state().later_window_actions, expected);
+            assert_later_window_order(&h, true);
+        }
+        h.state_mut().later_window_open = false;
+        h.run();
+        h.get_by_label("取消").click();
+        h.run();
+        assert_eq!(h.state().last_action, Some(Action::Cancel));
+        assert!(h.state().phase.is_none());
+    }
+}
+
+#[test]
+fn image_folder_zip_1224_outside_click_raises_group_above_later_window() {
+    for batched in [false, true] {
+        for outside in OUTSIDE {
+            let mut h = harness();
+            h.state_mut().phase = Some(TestPhase::Copying);
+            h.run();
+            h.state_mut().later_window_open = true;
+            h.run();
+            assert_later_window_order(&h, true);
+            click(&mut h, outside, batched);
+            assert_modal_ownership(&h);
+            assert_later_window_order(&h, false);
+            h.get_by_label("取消").click();
+            h.run();
+            assert_eq!(h.state().last_action, Some(Action::Cancel));
+            assert_eq!(h.state().later_window_actions, 0);
+            assert!(h.state().phase.is_none());
+        }
+    }
+}
+
+#[test]
+fn image_folder_zip_1224_reopen_preserves_ownership_without_outside_click() {
+    for batched in [false, true] {
+        for outside in OUTSIDE {
+            let mut h = harness();
+            h.state_mut().phase = Some(TestPhase::Result);
+            h.run();
+            click(&mut h, outside, batched);
+            h.get_by_label("閉じる").click();
+            h.run();
+            assert_eq!(h.state().last_action, Some(Action::Close));
+            assert!(h.state().phase.is_none());
+            for _ in 0..3 {
+                h.step();
+            }
+            h.run();
+            h.state_mut().last_action = None;
+            h.state_mut().phase = Some(TestPhase::Confirm);
+            h.run();
+            assert_modal_ownership(&h);
+            h.get_by_label("取消").click();
+            h.run();
+            assert_eq!(h.state().last_action, Some(Action::Cancel));
+            assert!(h.state().phase.is_none());
+        }
     }
 }

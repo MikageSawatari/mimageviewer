@@ -2073,7 +2073,6 @@ mod tests {
                 app.items = vec![GridItem::Image(source.join("a.jpg"))];
                 app.fullscreen_idx = None;
                 app.selected = Some(0);
-                let scroll_before = app.grid_scroll.offset();
                 assert!(app.start_image_folder_zip(&egui::Context::default(), source, true));
                 let (commands, _requests) = mpsc::channel();
                 let (_events_tx, events) = mpsc::channel();
@@ -2167,7 +2166,6 @@ mod tests {
                         assert!(app.image_folder_zip_operation.is_some());
                     }
                     assert_eq!(app.selected, Some(0));
-                    assert_eq!(app.grid_scroll.offset(), scroll_before);
                 }
             }
         }

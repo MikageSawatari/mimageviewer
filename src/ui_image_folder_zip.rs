@@ -50,14 +50,12 @@ pub(crate) fn draw(
     let barrier = input_barrier();
     let barrier_layer = barrier.area.layer();
     let window_id = egui::Id::unique("image_folder_zip_modal");
-    // Keep the Window directly above its own barrier, as in ui_depth_export.
-    // Pressing outside raises the pressed layer, so the unbound barrier used to
-    // cover the Window and leave every control in the app unreachable (1.1224).
+    // Outside presses raise the barrier together with its Window (1.1224).
+    // Unlike ui_depth_export, do not raise every pass: keep later windows in front.
     ctx.set_sublayer(
         barrier_layer,
         egui::LayerId::new(egui::Order::Foreground, window_id),
     );
-    ctx.move_to_top(barrier_layer);
     let _ = barrier.show(ctx, |_| {});
     let rect = ctx.content_rect();
     let width = 600.0_f32.min((rect.width() - 40.0).max(180.0));
