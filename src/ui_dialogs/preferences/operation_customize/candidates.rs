@@ -33,11 +33,16 @@ pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
 }
 pub fn category_filter(ui: &mut egui::Ui, value: &mut String, id: &str) {
     let combo = egui::ComboBox::from_id_salt(id)
-        .selected_text(if value.is_empty() {
-            "分類: すべて"
-        } else {
-            value.as_str()
-        })
+        .width(90.0)
+        .truncate()
+        .selected_text(format!(
+            "分類: {}",
+            if value.is_empty() {
+                "すべて"
+            } else {
+                value.as_str()
+            }
+        ))
         .show_ui(ui, |ui| {
             ui.selectable_value(value, String::new(), "すべて");
             for &c in CATEGORIES {
@@ -113,7 +118,14 @@ pub fn draw(
         }
     }
     if ui
-        .selectable_label(current == Some(&RingActionId::None), "なし")
+        .add(egui::RadioButton::new(
+            current == Some(&RingActionId::None),
+            if current == Some(&RingActionId::None) {
+                "今の設定: なし"
+            } else {
+                "なし"
+            },
+        ))
         .clicked()
     {
         selected = Some(Some(RingActionId::None));
@@ -124,7 +136,7 @@ pub fn draw(
     let edit_common = *input == Input::EditCommon;
     let grouped = !edit_common
         && state.operation_tab == OperationCustomizeTab::Input
-        && state.operation_view.screen.is_none();
+        && state.operation_view.input_screen.is_none();
     let cached = state.operation_view.candidates.as_ref().filter(|c| {
         c.screen == screen
             && c.input == input.kind()
@@ -185,59 +197,57 @@ pub fn draw(
             .contains(&query)
             && (category_query.is_empty() || category(a, screen) == category_query)
     };
-    let available: Vec<_> = candidates
+    let mut available: Vec<_> = candidates
         .iter()
         .filter(|(a, r)| *a != RingActionId::None && r.is_ok() && matches(a))
         .collect();
-    egui::ScrollArea::vertical()
-        .id_salt(("assignment_candidates", screen.name()))
-        .max_height(190.0)
-        .show_rows(ui, 24.0, available.len(), |ui, range| {
-            for index in range {
-                let (action, reason) = available[index];
-                let condition = reason.as_ref().unwrap();
-                let name = action.label_for_context(route::legacy_context(screen));
-                let name = if condition.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{name} ({condition})")
-                };
-                ui.horizontal(|ui| {
-                    let width = ui.available_width();
-                    let response = ui
-                        .add_sized(
-                            [width * 0.58, 22.0],
-                            egui::Button::new(&name)
-                                .selected(current == Some(action))
-                                .truncate(),
-                        )
-                        .on_hover_text(&name);
-                    access(
-                        &response,
-                        format!(
-                            "{}に割り当てる: {}",
-                            screen.label(),
-                            action.label_for_context(route::legacy_context(screen))
-                        ),
-                    );
-                    if response.clicked() {
-                        selected = Some(Some(action.clone()));
-                    }
+    available.sort_by_key(|(a, _)| current != Some(a));
+    virtual_rows(ui, available.len(), 28.0, |ui, range| {
+        for index in range {
+            let (action, reason) = available[index];
+            let condition = reason.as_ref().unwrap();
+            let name = action.label_for_context(route::legacy_context(screen));
+            let name = if current == Some(action) {
+                format!("今の設定: {name}")
+            } else if condition.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} ({condition})")
+            };
+            ui.horizontal(|ui| {
+                let width = ui.available_width();
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let response = ui
+                    .add_sized(
+                        [width * 0.58, 22.0],
+                        egui::RadioButton::new(current == Some(action), &name),
+                    )
+                    .on_hover_text(&name);
+                access(
+                    &response,
+                    format!(
+                        "{}に割り当てる: {}",
+                        screen.label(),
+                        action.label_for_context(route::legacy_context(screen))
+                    ),
+                );
+                if response.clicked() {
+                    selected = Some(Some(action.clone()));
+                }
+                ui.add_sized(
+                    [width * 0.18, 22.0],
+                    egui::Label::new(egui::RichText::new(category(action, screen)).weak())
+                        .truncate(),
+                );
+                if let Some(key) = route::row_key(action, screen) {
                     ui.add_sized(
-                        [width * 0.18, 22.0],
-                        egui::Label::new(egui::RichText::new(category(action, screen)).weak())
-                            .truncate(),
+                        [width * 0.20, 22.0],
+                        egui::Label::new(keymap.keymap.chord_labels(key).join(" / ")).truncate(),
                     );
-                    if let Some(key) = route::row_key(action, screen) {
-                        ui.add_sized(
-                            [width * 0.20, 22.0],
-                            egui::Label::new(keymap.keymap.chord_labels(key).join(" / "))
-                                .truncate(),
-                        );
-                    }
-                });
-            }
-        });
+                }
+            });
+        }
+    });
     ui.collapsing("選べない操作と理由", |ui| {
         for (action, result) in candidates.iter().filter(|(a, r)| r.is_err() && matches(a)) {
             if let Err(reason) = result {
@@ -306,44 +316,59 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         })
         .collect();
     let mut selected = None;
-    egui::ScrollArea::vertical()
-        .id_salt("key_candidates")
-        .max_height(190.0)
-        .show_rows(ui, 26.0, actions.len(), |ui, range| {
-            for index in range {
-                let a = actions[index];
-                ui.horizontal(|ui| {
-                    let width = ui.available_width();
-                    let name = format!(
-                        "{} / {}",
+    virtual_rows(ui, actions.len(), 28.0, |ui, range| {
+        for index in range {
+            let a = actions[index];
+            ui.horizontal(|ui| {
+                let width = ui.available_width();
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                let name = format!(
+                    "{} / {}",
+                    a.context().description(),
+                    crate::keymap::compact_key_action_label(a)
+                );
+                let response = ui
+                    .add_sized([width * 0.58, 24.0], egui::Button::new(&name).truncate())
+                    .on_hover_text(&name);
+                access(
+                    &response,
+                    format!(
+                        "キーに追加: {} / {}",
                         a.context().description(),
                         crate::keymap::compact_key_action_label(a)
-                    );
-                    let response = ui
-                        .add_sized([width * 0.58, 24.0], egui::Button::new(&name).truncate())
-                        .on_hover_text(&name);
-                    access(
-                        &response,
-                        format!(
-                            "キーに追加: {} / {}",
-                            a.context().description(),
-                            crate::keymap::compact_key_action_label(a)
-                        ),
-                    );
-                    if response.clicked() {
-                        selected = Some(a);
-                    }
-                    ui.add_sized(
-                        [width * 0.18, 24.0],
-                        egui::Label::new(egui::RichText::new(a.assignment_category()).weak())
-                            .truncate(),
-                    );
-                    ui.add_sized(
-                        [width * 0.20, 24.0],
-                        egui::Label::new(cache.keymap.chord_labels(a).join(" / ")).truncate(),
-                    );
-                });
-            }
-        });
+                    ),
+                );
+                if response.clicked() {
+                    selected = Some(a);
+                }
+                ui.add_sized(
+                    [width * 0.18, 24.0],
+                    egui::Label::new(egui::RichText::new(a.assignment_category()).weak())
+                        .truncate(),
+                );
+                ui.add_sized(
+                    [width * 0.20, 24.0],
+                    egui::Label::new(cache.keymap.chord_labels(a).join(" / ")).truncate(),
+                );
+            });
+        }
+    });
     selected
+}
+
+/// Virtual rows inside the owning pane's single ScrollArea.
+fn virtual_rows(
+    ui: &mut egui::Ui,
+    len: usize,
+    height: f32,
+    draw: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>),
+) {
+    let top = ui.cursor().min.y;
+    let start = (((ui.clip_rect().top() - top) / height).floor().max(0.0) as usize).min(len);
+    let end = (((ui.clip_rect().bottom() - top) / height).ceil().max(0.0) as usize + 1)
+        .min(len)
+        .max(start);
+    ui.add_space(start as f32 * height);
+    draw(ui, start..end);
+    ui.add_space((top + len as f32 * height - ui.cursor().min.y).max(0.0));
 }

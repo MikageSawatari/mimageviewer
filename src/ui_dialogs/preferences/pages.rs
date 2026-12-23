@@ -11604,7 +11604,7 @@ mod tests {
             KeyAction::LaScrubZoomHold,
         ];
         let mut state = zoom_key_editor_state();
-        state.operation_keyboard_context = None;
+        state.operation_assignment_keyboard_context = None;
         state.command_filter.clear();
         state.command_key_filter.clear();
         let keymap = crate::keymap::Keymap::default();
@@ -11686,7 +11686,7 @@ mod tests {
             (crate::keymap::KeyContext::FsImage, "FsImageScriptSlot"),
             (crate::keymap::KeyContext::FsVideo, "FsVideoScriptSlot"),
         ] {
-            state.operation_keyboard_context = Some(context);
+            state.operation_assignment_keyboard_context = Some(context);
             let rows = super::command_overview_rows(&state, &keymap, &Default::default());
             for number in 1..=20 {
                 let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
@@ -12181,7 +12181,7 @@ mod tests {
             let mut state = hover811_state(true);
             let snapshot = state.command_keymap();
             for context in hover811_contexts() {
-                state.operation_keyboard_context = context;
+                state.operation_assignment_keyboard_context = context;
                 for (filter, key_filter) in
                     [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
                 {
@@ -12210,7 +12210,7 @@ mod tests {
                 .settings
                 .keymap
                 .set_override_chords(action, vec![Chord::key(KeyName::F24)]);
-            state.operation_keyboard_context = Some(KeyContext::Grid);
+            state.operation_assignment_keyboard_context = Some(KeyContext::Grid);
             state.command_filter = "スタック".into();
             state.command_key_filter = "F24".into();
             let snapshot = state.command_keymap();
@@ -12222,7 +12222,7 @@ mod tests {
                 (KeyContext::Grid, "スタック", "F23"),
                 (KeyContext::FsVideo, "スタック", "F24"),
             ] {
-                state.operation_keyboard_context = Some(context);
+                state.operation_assignment_keyboard_context = Some(context);
                 state.command_filter = filter.into();
                 state.command_key_filter = key_filter.into();
                 assert!(super::cached_command_rows(&mut state, &snapshot, overview).is_empty());
@@ -12575,7 +12575,7 @@ mod tests {
             .unwrap()
             .rows
             .len();
-        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.get_by_label("割り当てのあるものだけ").click();
         harness.run();
         let state = &harness.state().0;
         assert_eq!(
@@ -12587,7 +12587,7 @@ mod tests {
             serde_json::to_value(&state.settings).unwrap(),
             original_settings
         );
-        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.get_by_label("割り当てのあるものだけ").click();
         harness.run();
         assert_eq!(
             harness.state().0.command_assignment_filter,
@@ -12618,20 +12618,28 @@ mod tests {
         state.command_key_filter = "F24".into();
         let mut harness = crate::test_ui::builder()
             .with_size(egui::vec2(1000.0, 600.0))
-            .build_ui_state(|ui, (state, fonts_ready, candidates)| {
-                if !*fonts_ready {
-                    crate::ui_fonts::configure_fonts(ui.ctx());
-                    *fonts_ready = true;
-                    ui.ctx().request_repaint();
-                    return;
-                }
-                if *candidates {
-                    let snapshot = state.command_keymap();
-                    super::command_editor_source_chord_section(ui, state, &snapshot.keymap, Chord::key(KeyName::F24));
-                } else {
-                    super::command_filter_controls(ui, state, Some("キーの割り当てがある操作だけを表示します。既定の割り当ても含みます。"));
-                }
-            }, (state, false, false));
+            .build_ui_state(
+                |ui, (state, fonts_ready, candidates)| {
+                    if !*fonts_ready {
+                        crate::ui_fonts::configure_fonts(ui.ctx());
+                        *fonts_ready = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    if *candidates {
+                        let snapshot = state.command_keymap();
+                        super::command_editor_source_chord_section(
+                            ui,
+                            state,
+                            &snapshot.keymap,
+                            Chord::key(KeyName::F24),
+                        );
+                    } else {
+                        super::super::operation_customize::by_operation::filters(ui, state);
+                    }
+                },
+                (state, false, false),
+            );
         harness.run();
         harness.get_by_label("クリア").click();
         harness.run();
@@ -12671,7 +12679,7 @@ mod tests {
             let keymap = state.command_keymap();
             let conflicted = super::conflicted_actions(&keymap.conflicts);
             for context in hover811_contexts() {
-                state.operation_keyboard_context = context;
+                state.operation_assignment_keyboard_context = context;
                 for (filter, key_filter) in
                     [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
                 {
@@ -12780,7 +12788,7 @@ mod tests {
             change(&mut state, &snapshot);
             state.command_key_filter = "Ctrl+".into();
             change(&mut state, &snapshot);
-            state.operation_keyboard_context = Some(KeyContext::Grid);
+            state.operation_assignment_keyboard_context = Some(KeyContext::Grid);
             change(&mut state, &snapshot);
             state
                 .settings
@@ -12817,7 +12825,9 @@ mod tests {
                 fresh.keymap.chord_labels(KeyAction::GridCopyFiles)
             );
             // Selection and keyboard modifiers do not affect either row table.
-            state.command_selected = Some(KeyAction::GridCopyFiles);
+            state.operation_view.selected = Some(super::OperationOverviewTarget::Key(
+                KeyAction::GridCopyFiles,
+            ));
             state.operation_keyboard_ctrl = true;
             state.operation_keyboard_shift = true;
             state.operation_keyboard_alt = true;
@@ -12983,7 +12993,7 @@ mod tests {
             })
             .collect();
         for context in hover811_contexts() {
-            state.operation_keyboard_context = context;
+            state.operation_assignment_keyboard_context = context;
             for (ctrl, shift, alt) in [
                 (false, false, false),
                 (true, false, false),
@@ -13016,7 +13026,7 @@ mod tests {
         state.operation_keyboard_ctrl = false;
         state.operation_keyboard_shift = false;
         state.operation_keyboard_alt = false;
-        state.operation_keyboard_context = None;
+        state.operation_assignment_keyboard_context = None;
         let chord = Chord::key(KeyName::F24);
         super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
         state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
@@ -13047,7 +13057,7 @@ mod tests {
                 0 => state.operation_keyboard_ctrl = true,
                 1 => state.operation_keyboard_shift = true,
                 2 => state.operation_keyboard_alt = true,
-                3 => state.operation_keyboard_context = Some(KeyContext::Grid),
+                3 => state.operation_assignment_keyboard_context = Some(KeyContext::Grid),
                 _ => unreachable!(),
             }
             let chord = Chord::new(
@@ -13114,7 +13124,8 @@ mod tests {
                 let builds = super::COMMAND_ROW_TOOLTIP_BUILDS.with(|n| n.get());
                 if accessible {
                     assert!(
-                        builds > 0 && builds < 40,
+                        builds > 0
+                            && builds <= (ctx.content_rect().height() / 28.0).ceil() as usize + 2,
                         "only the painted rows register descriptions: {builds}"
                     );
                     let update = output.platform_output.accesskit_update.as_ref().unwrap();
@@ -13515,7 +13526,7 @@ mod tests {
         let mut state = zoom_key_editor_state();
         state.command_filter = "コピー".into();
         state.command_key_filter = "Ctrl+".into();
-        state.operation_keyboard_context = Some(crate::keymap::KeyContext::Grid);
+        state.operation_assignment_keyboard_context = Some(crate::keymap::KeyContext::Grid);
         for &action in KeyAction::all() {
             state.settings.keymap.set_override_chords(action, vec![]);
         }
@@ -13875,7 +13886,7 @@ mod tests {
             0,
             0,
         );
-        state.operation_keyboard_context = None;
+        state.operation_view.filter_screen = Some(crate::keymap::OperationScreenId::Image);
 
         let action = KeyAction::GridOpenPreferences;
         open_operation_assignment_editor(
@@ -13884,7 +13895,10 @@ mod tests {
             OperationAssignmentTab::Keyboard,
         );
 
-        assert_eq!(state.operation_keyboard_context, None);
+        assert_eq!(
+            state.operation_view.filter_screen,
+            Some(crate::keymap::OperationScreenId::Image)
+        );
         assert_eq!(
             state.operation_assignment_keyboard_context,
             Some(action.context())
@@ -13894,7 +13908,10 @@ mod tests {
         apply_command_editor(&mut state, action);
         assert_eq!(state.command_edit_error, None);
         close_assignment_editors(&mut state);
-        assert_eq!(state.operation_keyboard_context, None);
+        assert_eq!(
+            state.operation_view.filter_screen,
+            Some(crate::keymap::OperationScreenId::Image)
+        );
         assert_eq!(state.operation_assignment_keyboard_context, None);
     }
 

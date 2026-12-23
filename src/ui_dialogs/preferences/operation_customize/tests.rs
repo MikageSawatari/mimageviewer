@@ -7,6 +7,231 @@ fn state() -> PreferencesState {
 }
 
 #[test]
+fn different_screen_values_have_independent_cross_buttons() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid, Screen::Image];
+    s.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::CopyFiles;
+    s.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::None;
+    s.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::CopyFiles;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    h.get_by_label("戻るボタン (一覧)");
+    h.get_by_label("ホイールクリック (画像)");
+    let remove = "ホイールクリックの割り当てを外す: 画像";
+    h.get_by_label(remove).scroll_to_me();
+    h.run();
+    h.get_by_label(remove).click();
+    h.run();
+    assert_eq!(
+        h.state().settings.ring_shortcuts.mouse_buttons_image.middle,
+        RingActionId::None
+    );
+    assert_eq!(
+        h.state().settings.ring_shortcuts.mouse_buttons_grid.back,
+        RingActionId::CopyFiles
+    );
+}
+
+#[test]
+fn held_operation_keeps_all_input_rows_with_reasons() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::FsZoomMode,
+    ));
+    s.operation_view.filter_screen = Some(Screen::Image);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    let reason = route::Unavailable::Hold.message();
+    assert_eq!(h.get_all_by_label(&reason).count(), 3);
+    assert!(h.query_by_label("ボタンを追加").is_none());
+    assert!(h.query_by_label("方向を追加").is_none());
+    assert!(h.query_by_label("形を追加").is_none());
+}
+
+#[test]
+fn tab_buttons_keep_each_view_destination_and_cancel_transient_inputs() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.filter_screen = Some(Screen::Grid);
+    s.operation_view.input_screen = Some(Screen::Video);
+    s.command_key_filter = "一覧の検索".into();
+    s.operation_view.key_input = "入力側のキー".into();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(|ui, s| tabs(ui, s), s);
+    h.run();
+    {
+        let s = h.state_mut();
+        s.command_capture_slot = Some(0);
+        by_input::record(s, RingActionId::CopyFiles, None);
+        s.operation_mouse_gesture_recorder
+            .as_mut()
+            .unwrap()
+            .recording = true;
+        propose(
+            s,
+            Input::Button(MouseButtonSlot::Back),
+            RingActionId::CopyFiles,
+            &[Screen::Grid],
+            false,
+        );
+    }
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let s = h.state();
+    assert_eq!(s.operation_view.filter_screen, Some(Screen::Grid));
+    assert_eq!(s.operation_view.input_screen, Some(Screen::Video));
+    assert_eq!(s.command_key_filter, "一覧の検索");
+    assert_eq!(s.operation_view.key_input, "入力側のキー");
+    assert!(s.command_capture_slot.is_none());
+    assert!(s.operation_mouse_gesture_recorder.is_none());
+    assert!(s.operation_view.pending.is_none());
+    h.get_by_label("操作から探す").click();
+    h.run();
+    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
+}
+
+#[test]
+fn grouped_row_is_a_full_width_selected_hit_target() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input_screen = Some(Screen::Image);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+    h.run();
+    h.get_by_label("一覧・画像・動画にまとめて設定").click();
+    h.run();
+    assert_eq!(h.state().operation_view.input_screen, None);
+    let ctx = egui::Context::default();
+    let mut rect = egui::Rect::NOTHING;
+    let color = ctx.style().visuals.selection.bg_fill;
+    let output = ctx.run_ui(Default::default(), |ui| {
+        rect = table_row(
+            ui,
+            "selected_group",
+            "まとめる行",
+            true,
+            false,
+            &[("まとめる行", 0.5), ("今の値", 0.5)],
+        )
+        .rect;
+    });
+    assert!(output.shapes.iter().any(|s|matches!(&s.shape,egui::epaint::Shape::Rect(r) if r.fill==color && r.rect.contains_rect(rect))),"selection covers the entire row");
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn reset_key_button_removes_default_equivalent_records() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let a = KeyAction::GridCopyFiles;
+    let defaults = Keymap::from_settings(&Default::default());
+    let chords = defaults.effective_chords(a);
+    let chord = chords[0];
+    s.settings.keymap.set_override_chords(a, chords);
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    s.operation_view.key_input = chord.display_name();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(
+            |ui, s| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 800.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| by_input::draw(ui, s, true),
+                );
+                footer(ui, s);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.run();
+    assert!(h.state().settings.keymap.override_chord_labels(a).is_none());
+}
+
+#[test]
+fn gesture_cross_deletes_legacy_row_but_keeps_inherited_none() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let p = vec![D::Left, D::Down];
+    s.settings.ring_shortcuts.mouse_gestures_grid.bindings =
+        vec![MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles)];
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    let label = format!(
+        "{}の割り当てを外す: 一覧",
+        crate::ring_shortcut::format_mouse_gesture_pattern(&p)
+    );
+    h.get_by_label(&label).scroll_to_me();
+    h.run();
+    h.get_by_label(&label).click();
+    h.run();
+    assert!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_grid
+            .bindings
+            .is_empty()
+    );
+    let mut settings = RingShortcutSettings::default();
+    model::remove(&mut settings, Screen::Erase, &Input::Gesture(p.clone()));
+    assert_eq!(
+        settings.screens[Screen::Erase.name()].gestures[0].action,
+        RingActionId::None
+    );
+}
+
+#[test]
+fn bulk_reset_requires_confirmation_and_cancel_does_not_edit() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.settings.gamepad_enabled = false;
+    let before = serde_json::to_value(&s.settings).unwrap();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, s| behavior::draw(ui, s), s);
+    h.run();
+    h.get_by_label("操作の設定をすべて既定に戻す").click();
+    h.run();
+    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+    h.get_by_label("やめる").click();
+    h.run();
+    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+    h.get_by_label("操作の設定をすべて既定に戻す").click();
+    h.run();
+    h.get_by_label("既定に戻す").click();
+    h.run();
+    assert!(h.state().settings.gamepad_enabled);
+}
+
+#[test]
 fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
     use egui_kittest::kittest::Queryable;
     let mut h = crate::test_ui::builder()
@@ -35,12 +260,7 @@ fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
     for (mode, names) in [
         (
             0,
-            &[
-                "画面で絞り込む",
-                "分類で絞り込む",
-                "キーの場所で絞り込む",
-                "入力の種類で絞り込む",
-            ][..],
+            &["画面で絞り込む", "分類で絞り込む", "入力の種類で絞り込む"][..],
         ),
         (1, &["分類で絞り込む", "キーを割り当てる場所"][..]),
         (2, &["分類で絞り込む"][..]),
@@ -428,7 +648,9 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
         RingActionId::Key(KeyAction::GridCopyFiles)
             .label_for_context(RingShortcutContext::ImageFullscreen)
     );
-    h.get_by_label(&add).scroll_to_me();
+    h.get_by_label("ボタンを追加").scroll_to_me();
+    h.run();
+    h.get_by_label("ボタンを追加").click();
     h.run();
     h.get_by_label(&add).click();
     h.run();

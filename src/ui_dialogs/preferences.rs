@@ -1672,7 +1672,6 @@ pub(crate) struct PreferencesState {
     pub command_filter: String,
     pub command_key_filter: String,
     pub command_assignment_filter: CommandAssignmentFilter,
-    pub command_selected: Option<crate::keymap::KeyAction>,
     pub command_edit_loaded_for: Option<crate::keymap::KeyAction>,
     pub command_chord_inputs: [String; 3],
     pub command_capture_slot: Option<usize>,
@@ -1684,7 +1683,6 @@ pub(crate) struct PreferencesState {
     pub operation_view: operation_customize::View,
     pub operation_assignment_editor: Option<OperationAssignmentEditor>,
     /// コマンド一覧 / キーボード図を絞り込む、利用者が選んだ場所。
-    pub operation_keyboard_context: Option<crate::keymap::KeyContext>,
     /// 開いている割り当て編集セッションだけが使う場所。Key target では action から導出する。
     pub operation_assignment_keyboard_context: Option<crate::keymap::KeyContext>,
     pub operation_keyboard_ctrl: bool,
@@ -2305,7 +2303,6 @@ impl PreferencesState {
             command_filter: String::new(),
             command_key_filter: String::new(),
             command_assignment_filter: CommandAssignmentFilter::All,
-            command_selected: None,
             command_keymap_cache: None,
             #[cfg(test)]
             command_overview_cache: None,
@@ -2322,7 +2319,6 @@ impl PreferencesState {
             assignment_screens: crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
             operation_view: Default::default(),
             operation_assignment_editor: None,
-            operation_keyboard_context: None,
             operation_assignment_keyboard_context: None,
             operation_keyboard_ctrl: false,
             operation_keyboard_shift: false,
@@ -4909,7 +4905,6 @@ impl App {
 
                 draw_operation_customize_tabs(ui, state);
                 ui.separator();
-                operation_customize::confirmation(ui, state);
 
                 let bottom_height = 42.0;
                 let available = ui.available_size();
@@ -4921,21 +4916,7 @@ impl App {
                     |ui| {
                         ui.set_max_size(panel_size);
                         ui.spacing_mut().scroll = pref_panel_scroll_style();
-                        egui::ScrollArea::vertical()
-                            .scroll_source(egui::scroll_area::ScrollSource {
-                                drag: egui::scroll_area::DragScroll::Always,
-                                ..Default::default()
-                            })
-                            .id_salt("operation_customize_panel")
-                            .scroll_bar_visibility(
-                                egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                            )
-                            .auto_shrink([false, false])
-                            .max_height(main_height)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                draw_operation_customize_page(ui, state, keyboard_capture_blocked);
-                            });
+                        draw_operation_customize_page(ui, state, keyboard_capture_blocked);
                     },
                 );
 
@@ -4950,8 +4931,20 @@ impl App {
                         cancel = true;
                     }
                     if state.command_capture_slot.is_some() {
-                        ui.small("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
+                        ui.add_sized(
+                            [140.0, 20.0],
+                            egui::Label::new(
+                                "キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。",
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(
+                            "キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。",
+                        );
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        operation_customize::footer(ui, state)
+                    });
                 });
             });
 

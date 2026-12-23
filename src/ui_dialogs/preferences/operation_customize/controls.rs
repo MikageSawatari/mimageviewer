@@ -164,47 +164,6 @@ pub(crate) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
     draw_video_normal_wheel_action_settings(ui, &mut state.settings);
 }
 
-pub(crate) fn command_filter_controls(
-    ui: &mut egui::Ui,
-    state: &mut PreferencesState,
-    assignment_filter_hover: Option<&str>,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("検索:");
-        ui.label("操作");
-        let search =
-            crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |edit| {
-                edit.desired_width(220.0).hint_text("操作名 / 説明 / 場所")
-            });
-        crate::ui_helpers::set_accessibility_label_with(&search, || "操作を検索");
-        ui.label("キー");
-        let key_search = ui.add(
-            egui::TextEdit::singleline(&mut state.command_key_filter)
-                .desired_width(140.0)
-                .hint_text("例: F11 / Numpad9"),
-        );
-        crate::ui_helpers::set_accessibility_label_with(&key_search, || "キーで絞り込む");
-        if ui.button("クリア").clicked() {
-            state.command_filter.clear();
-            state.command_key_filter.clear();
-        }
-        if let Some(hover) = assignment_filter_hover {
-            let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
-            if ui
-                .checkbox(&mut assigned, "割り当てのある操作だけ")
-                .on_hover_text(hover)
-                .changed()
-            {
-                state.command_assignment_filter = if assigned {
-                    CommandAssignmentFilter::Assigned
-                } else {
-                    CommandAssignmentFilter::All
-                };
-            }
-        }
-    });
-}
-
 /// A dialog owns these derived rows. Compare borrowed inputs before cloning a
 /// new snapshot so pointer movement does not copy settings or rebuild labels.
 #[cfg(test)]
@@ -237,7 +196,7 @@ impl CommandRowsInput {
             && self.raw_source == state.settings.keymap
             && self.ring == state.settings.ring_shortcuts
             && self.gamepad_enabled == state.settings.gamepad_enabled
-            && self.context == state.operation_keyboard_context
+            && self.context == state.operation_assignment_keyboard_context
             && self.filter == state.command_filter
             && self.key_filter == state.command_key_filter
             && self.assignment_filter == state.command_assignment_filter
@@ -249,7 +208,7 @@ impl CommandRowsInput {
             raw_source: state.settings.keymap.clone(),
             ring: state.settings.ring_shortcuts.clone(),
             gamepad_enabled: state.settings.gamepad_enabled,
-            context: state.operation_keyboard_context,
+            context: state.operation_assignment_keyboard_context,
             filter: state.command_filter.clone(),
             key_filter: state.command_key_filter.clone(),
             assignment_filter: state.command_assignment_filter,
@@ -484,11 +443,11 @@ pub(crate) fn command_overview_rows_with_overrides(
     {
         let ring_bindings = ring_bindings_for_key_action(action);
         let matches_key_context = operation_keyboard_context_filter_matches(
-            state.operation_keyboard_context,
+            state.operation_assignment_keyboard_context,
             action.context(),
         );
         let matches_ring_context = ring_bindings.iter().any(|(context, _)| {
-            ring_context_matches_key_context(*context, state.operation_keyboard_context)
+            ring_context_matches_key_context(*context, state.operation_assignment_keyboard_context)
         });
         if !matches_key_context && !matches_ring_context {
             continue;
@@ -556,7 +515,7 @@ pub(crate) fn command_overview_rows_with_overrides(
     }
 
     for &context in RingShortcutContext::all() {
-        if !ring_context_matches_key_context(context, state.operation_keyboard_context) {
+        if !ring_context_matches_key_context(context, state.operation_assignment_keyboard_context) {
             continue;
         }
         for action in RingActionId::available_for_context(context)
@@ -1223,7 +1182,7 @@ pub(crate) fn open_operation_assignment_editor(
     // Key target では対象 action から導出するため、編集を開いても一覧 filter は変えない。
     state.operation_assignment_keyboard_context = match &target {
         OperationAssignmentTarget::Key(action) => Some(action.context()),
-        OperationAssignmentTarget::Chord(_) => state.operation_keyboard_context,
+        OperationAssignmentTarget::Chord(_) => state.operation_assignment_keyboard_context,
         _ => None,
     };
     if let OperationAssignmentTarget::Chord(chord) = &target {
@@ -1564,7 +1523,7 @@ pub(crate) fn cached_keyboard_chord_tooltip(
         state.operation_keyboard_shift,
         state.operation_keyboard_alt,
     ];
-    let context = state.operation_keyboard_context;
+    let context = state.operation_assignment_keyboard_context;
     if state.keyboard_tooltip_cache.as_ref().is_none_or(|cache| {
         !Arc::ptr_eq(&cache.keymap, keymap)
             || cache.context != context
@@ -1814,7 +1773,7 @@ pub(crate) mod hover_measurement {
             .filter(|a| {
                 a.is_user_facing()
                     && operation_keyboard_context_filter_matches(
-                        state.operation_keyboard_context,
+                        state.operation_assignment_keyboard_context,
                         a.context(),
                     )
             })
@@ -1838,9 +1797,8 @@ pub(crate) fn assign_keyboard_picker_chord(
     keymap: &Keymap,
     chord: Chord,
 ) {
-    let matches = actions_for_chord(keymap, chord, state.operation_keyboard_context);
+    let matches = actions_for_chord(keymap, chord, state.operation_assignment_keyboard_context);
     state.command_editor_source_chord = Some(chord);
-    state.command_selected = None;
     state.command_edit_loaded_for = None;
     state.command_capture_slot = None;
     state.command_edit_error = None;
@@ -2103,7 +2061,7 @@ pub(crate) fn command_list_rows(
         .filter(|action| {
             action.is_user_facing()
                 && operation_keyboard_context_filter_matches(
-                    state.operation_keyboard_context,
+                    state.operation_assignment_keyboard_context,
                     action.context(),
                 )
                 && command_action_matches_filter(*action, state.command_filter.trim())
@@ -2505,7 +2463,16 @@ pub(crate) fn assignment_values_with_measured_width(
 }
 
 pub(crate) fn select_command_action(state: &mut PreferencesState, action: KeyAction) {
-    state.command_selected = Some(action);
+    if state.operation_tab == OperationCustomizeTab::Commands {
+        let target = OperationOverviewTarget::Key(action);
+        super::by_operation::select_targets(state, &target);
+        state.operation_view.selected = Some(target);
+    } else {
+        state.operation_assignment_editor = Some(OperationAssignmentEditor {
+            target: OperationAssignmentTarget::Key(action),
+            tab: OperationAssignmentTab::Keyboard,
+        });
+    }
     state.command_edit_loaded_for = None;
     state.command_capture_slot = None;
     state.command_edit_error = None;

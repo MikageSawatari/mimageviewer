@@ -282,3 +282,44 @@ pub fn reset_input(settings: &mut RingShortcutSettings, input: &Input, opened: &
         }
     }
 }
+
+/// Removing a legacy gesture deletes the binding; an inheriting screen needs
+/// an explicit None so its fallback does not start running instead.
+pub fn remove(settings: &mut RingShortcutSettings, screen: Screen, input: &Input) {
+    if let Input::Gesture(pattern) = input {
+        if !screen.is_added() {
+            let ctx = match route::legacy_context(screen) {
+                RingShortcutContext::Grid => RightDragContext::Grid,
+                RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
+                RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
+            };
+            settings
+                .mouse_gesture_profile_mut(ctx)
+                .bindings
+                .retain(|b| b.pattern != *pattern);
+            return;
+        }
+    }
+    write(settings, screen, input, Some(RingActionId::None));
+}
+
+pub fn reset_key(settings: &mut crate::keymap::KeymapSettings, chord: crate::keymap::Chord) {
+    let current = crate::keymap::Keymap::from_settings(settings);
+    let defaults = crate::keymap::Keymap::from_settings(&Default::default());
+    for &action in crate::keymap::KeyAction::all() {
+        let before = current.effective_chords(action);
+        let default = defaults.effective_chords(action);
+        if !before.contains(&chord) && !default.contains(&chord) {
+            continue;
+        }
+        let mut after: Vec<_> = before.iter().copied().filter(|c| *c != chord).collect();
+        if default.contains(&chord) {
+            after.push(chord);
+        }
+        if after.len() == default.len() && after.iter().all(|c| default.contains(c)) {
+            settings.remove_override(action);
+        } else if after != before {
+            settings.set_override_chords(action, after);
+        }
+    }
+}

@@ -298,7 +298,7 @@ pub(super) fn state(overrides: bool) -> PreferencesState {
     let mut state = super::tests::preferences_state_for_test(&settings);
     state.operation_tab = OperationCustomizeTab::Input;
     state.operation_view.input = operation_customize::model::Input::Keyboard;
-    assert!(state.operation_keyboard_context.is_none());
+    assert!(state.operation_assignment_keyboard_context.is_none());
     assert_eq!(state.selected, PreferencesPage::General);
     state
 }
@@ -470,7 +470,7 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     assert_eq!(state.operation_tab, OperationCustomizeTab::Input);
     assert!(state.operation_assignment_editor.is_none());
     assert!(state.command_capture_slot.is_none());
-    assert!(state.command_selected.is_none());
+    assert!(state.operation_view.selected.is_none());
     assert!(state.search_query.is_empty());
     if scene != Scene::Outside {
         assert!(
@@ -668,9 +668,9 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Commands);
-    assert!(state.operation_keyboard_context.is_none());
+    assert!(state.operation_assignment_keyboard_context.is_none());
     assert!(state.operation_assignment_editor.is_none());
-    assert!(state.command_selected.is_none());
+    assert!(state.operation_view.selected.is_none());
     assert!(state.command_edit_loaded_for.is_none());
     assert!(state.command_capture_slot.is_none());
     assert!(state.command_editor_source_chord.is_none());

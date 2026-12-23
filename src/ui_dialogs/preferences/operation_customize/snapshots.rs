@@ -127,7 +127,7 @@ impl OperationCustomizeSnapshot {
                         &Input::Button(MouseButtonSlot::Back),
                         Some(RingActionId::Key(KeyAction::CropExecute)),
                     );
-                    state.operation_view.screen = Some(Screen::Image);
+                    state.operation_view.input_screen = Some(Screen::Image);
                 }
                 if scene == "grouped" {
                     state.operation_view.input = Input::Button(MouseButtonSlot::Middle);
@@ -155,7 +155,7 @@ impl OperationCustomizeSnapshot {
                             MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles)
                         }));
                     state.operation_view.input = Input::Gesture(pattern);
-                    state.operation_view.screen = Some(Screen::Image);
+                    state.operation_view.input_screen = Some(Screen::Image);
                 }
                 if scene == "keys" {
                     for a in [
@@ -170,10 +170,11 @@ impl OperationCustomizeSnapshot {
                             .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
                     }
                     state.operation_view.input = Input::Keyboard;
-                    state.command_key_filter = Chord::key(KeyName::F13).display_name();
+                    state.operation_view.key_input = Chord::key(KeyName::F13).display_name();
                 }
             }
         }
+        state.operation_view.reveal_confirmation = state.operation_view.pending.is_some();
         Self { state }
     }
     pub fn draw(&mut self, ctx: &egui::Context) {
@@ -186,17 +187,19 @@ impl OperationCustomizeSnapshot {
             .show(ctx, |ui| {
                 tabs(ui, &mut self.state);
                 ui.separator();
-                confirmation(ui, &mut self.state);
                 let height = (ui.available_height() - 48.0).max(80.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("operation_snapshot_body")
-                    .max_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| draw(ui, &mut self.state, true));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| draw(ui, &mut self.state, true),
+                );
                 ui.separator();
                 ui.horizontal(|ui| {
                     let _ = ui.button("  OK  ");
                     let _ = ui.button("キャンセル");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        footer(ui, &mut self.state)
+                    });
                 });
             });
     }
