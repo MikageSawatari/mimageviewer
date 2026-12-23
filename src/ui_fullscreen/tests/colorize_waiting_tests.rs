@@ -616,3 +616,63 @@ fn continuous_colorize_unsized_thumb_without_old_full_keeps_existing_path() {
     app.final_composite_cache.clear();
     assert!(!app.continuous_waiting_material_replaces_proxy(0));
 }
+
+#[test]
+fn continuous_colorize_tone_change_never_draws_gray_and_replaces_every_page() {
+    for flow in [ReadingFlow::Horizontal, ReadingFlow::Vertical] {
+        for spread in [SpreadMode::Single, SpreadMode::Ltr] {
+            let ctx = egui::Context::default();
+            let (mut app, mut params, inferred, old) =
+                continuous_colorize_fixture(&ctx, flow, spread);
+            params.brightness = 25.0;
+            app.copy_params_to_global(params);
+            for idx in 0..3 {
+                install_source(&mut app, &ctx, idx);
+                assert!(app.continuous_waiting_colorize_material(idx).is_some());
+            }
+            let mut replaced = std::collections::BTreeSet::new();
+            for _ in 0..8 {
+                let (sources, text, _) = frame(&mut app, &ctx);
+                assert!(!text.iter().any(|s| s.contains("読込中")), "{text:?}");
+                for idx in 0..3 {
+                    let drawn = texture(&sources, idx);
+                    if app.current_final_composite_is_complete(idx) {
+                        assert_ne!(drawn, old[idx]);
+                        assert!(app.final_composite_cache.iter().any(|(key, entry)| {
+                            key.edit_key.idx == idx
+                                && !entry.colorize_input_only
+                                && matches!(
+                                    &entry.ai_colorize,
+                                    crate::app::sana_colorize::EntryAiColorize::Applied(actual)
+                                        if Arc::ptr_eq(actual, &inferred)
+                                )
+                        }));
+                        replaced.insert(idx);
+                    } else {
+                        // Either the previous colour, or a stand-in made from
+                        // the same inference. Never the uncolored page.
+                        assert!(!replaced.contains(&idx), "page {idx} went back");
+                        assert!(app.material_ai_colorize_applied(idx, drawn), "{flow:?}");
+                        assert!(Arc::ptr_eq(
+                            &app.passthrough_ai_colorize_result(idx).unwrap(),
+                            &inferred
+                        ));
+                    }
+                }
+                if replaced.len() == 3 {
+                    break;
+                }
+                let pending: std::collections::BTreeSet<_> = app
+                    .final_effect_pending
+                    .keys()
+                    .map(|key| key.edit_key.idx)
+                    .collect();
+                for idx in pending {
+                    crate::app::final_prepare::tests::wait_ready(&mut app, idx);
+                }
+                app.poll_final_effects(&ctx);
+            }
+            assert_eq!(replaced.len(), 3, "{flow:?} {spread:?}: {replaced:?}");
+        }
+    }
+}

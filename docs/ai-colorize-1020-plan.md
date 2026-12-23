@@ -1458,7 +1458,7 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 
 - **AI の条件**: `FinalCompositeEntry::ai_colorize_conditions` に、その結果を作ったモデル (`AiColorizeInputKind`) とタグを持たせる。混ぜ具合・合成方法は含めない
   (推論結果はそれらに依存しない)。カラー化が無効なら None。値は Applied を公開する 2 か所 (通常の worker の採用、編集準備の採用) で、照合済みの params から付ける。
-- **残す entry**: 最終段だけの変更では、complete で Applied かつ条件が**新しい** params と一致する entry だけを残す。ページ個別・標準 (共通・お気に入り) の変更、ドラッグ中・単発入力・
+- **残す entry**: 最終段だけの変更と色調の変更 (§1.1222、下の「色調の変更への拡張」) では、complete で Applied かつ条件が**新しい** params と一致する entry だけを残す。ページ個別・標準 (共通・お気に入り) の変更、ドラッグ中・単発入力・
   ドラッグ終了の保存のどれでも同じ。標準の変更はページごとに変更前後の実効値で分類し、分類は final composite / final AI の資源があるページだけ行う。
   `clear_final_stage_only_caches` と `clear_color_caches_for_standard_change` は、変更後の実効値が反映された後に共通の分類を行う。
   残す entry ごとに `colorize_input_only` を決め直し、今の通常版の key と一致するものは false、違うものは true とする。true の full 素材だけを通常の表示 fallback から除く。
@@ -1483,6 +1483,35 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
   pixels・コピー／書き出し・統計・AI 候補の既存の完全一致照会は変更しない。
 - **final AI の保持**: final AI の cache / failed / pending を残すかどうかは、最終段の分類と独立に `final_ai_configuration_matches` (アップスケール設定とカラー化のモデル入力) で決める。
   モデルを変えたら (Sana ⇄ V6、LUT ⇄ AI)、個別設定の解除でモデルと色調が同時に変わる場合も含めて、旧モデルの要求を取り消す。
+
+#### 色調の変更への拡張 (§1.1222、2026-12-23)
+
+報告: サブ PC2 の Claude が master bd7347080 で「明るさ」をドラッグし、値が変わるたびと放したときに白黒の絵が 1〜3 コマ出るのを観測。
+原因 (コードの読み): 残す条件が `differs_only_in_final_stage` で、色調の変更では着色済みの entry が全部消えていた。
+直し: 残す条件を「AI 着色の推論入力より後段の項目だけの変更」(`AdjustParams::differs_only_after_colorize_input`) に広げた。
+消す側の 3 か所 (`clear_caches_for_param_change`・`reflect_page_param_plan`・`clear_color_caches_for_standard_change`) が同じ判定を使う。
+代役・Reuse・印・退去の規則は変えていない。新しい保持の状態は足していない。
+
+| `AdjustParams` の項目 | 推論の入力 (§4.1 の edit result) | 着色の対象の判定 (白黒ページのみ) | 着色済み entry | final AI (拡大・ノイズ除去) |
+| --- | --- | --- | --- | --- |
+| 明るさ・コントラスト・ガンマ・彩度・色温度・黒点・白点・中間調・自動補正 | 変えない (入力は色調の前) | 変え得る (色調の後の画素で判定) | 残す | 捨てる (入力に色調を含む) |
+| 混ぜ具合・合成方法 (`V6` の色差 / RGB) | 変えない | 変えない | 残す | 残す |
+| 対象 (全画像 / 白黒のみ)・許容量 | 変えない | 変える | 残す | 残す |
+| スマートシャープ | 変えない | 変え得る | 残す | 残す |
+| Creative LUT・ポストフィルタ | 変えない | 変えない (判定より後段) | 残す | 残す |
+| 着色のモデル (Sana / V6)・入切・LUT 方式 | 変える、または使わない | - | 捨てる (`AiColorizeConditions` の不一致) | モデルを変えたら捨てる |
+| タグ | Sana は推論の鍵を変える。V6 は使わない (鍵の上では既定値に揃える) | 変えない | 捨てる (`AiColorizeConditions` はモデルを問わずタグを比べる) | 残す |
+| 拡大・漫画の拡大・ノイズ除去のモデル | 変えない | 変え得る | 捨てる (従来どおり) | 捨てる |
+
+- 対象の判定は残す・捨てるに使わない。残すのは推論結果で、判定は代役と新しい合成がそれぞれ今の値で行う (許容量の変更と同じ)。対象外になれば、どちらも着色しない。
+  代役は縮小画像で判定するので、許容量の境目のページでは本番と割れ得る。判定の規則は変えていない。
+- 判定の関数は知っている項目だけを揃えて残りを `AdjustParams` の比較に任せるので、将来項目が増えたときは「残さない」側になる。
+  その比較 (`PartialEq`) は手書きなので、項目を足すときにそこへ足すことが前提。
+- 色調で対象の判定をまたぐとき: 対象外になった完成品ができると、残していた着色済みの entry は退去する。その後で対象へ戻すと、本番の合成
+  (推論結果の LRU に当たる) ができるまで代役は白黒になる。許容量で対象をまたぐ場合と同じ。
+- ページ個別の保存 (`reflect_page_param_plan`) は、従来どおり final AI を消さない (key が変わるので使われない)。
+- AI 着色でないページ (OFF・LUT 方式・未着色) は条件が合わないので、従来どおり全部消える。
+- 残した範囲の外: 「全画像を揃える」の全消去、別ウィンドウへの個別設定の反映 (`viewer_context_registry.rs`、凍結の範囲)。
 
 #### 読み手の確認 (master 3f580cb00 時点)
 
@@ -1521,7 +1550,14 @@ v6.5 へ一度取り込んだが、本体 lib の全件で既存の 9 件が失�
 
 - 代役: 混ぜ具合の画素の追従、合成方法、モデル・編集世代・タグ・bg・texture・complete の拒否、スマートシャープ・ポストフィルタ・許容量、候補の選び方の決定性
 - パネル: `ai_colorize_panel_mix_drag_draws_colored_passthrough_every_frame` (ページ個別)、`ai_colorize_global_standard_drag_release_keeps_colored_proxy`・
-  `ai_colorize_favorite_standard_drag_release_keeps_colored_proxy`・`ai_colorize_global_standard_numeric_input_keeps_colored_proxy`・`ai_colorize_standard_tone_change_discards_old_final_material`
+  `ai_colorize_favorite_standard_drag_release_keeps_colored_proxy`・`ai_colorize_global_standard_numeric_input_keeps_colored_proxy`
+- 色調 (§1.1222): `ai_colorize_brightness_drag_release_keeps_colored_proxy_in_every_scope` (実パネルのドラッグと放したとき、ページ個別・共通・お気に入り)、
+  `ai_colorize_tone_changes_keep_colored_proxy_for_page_drag_and_save`・`ai_colorize_tone_changes_keep_colored_proxy_for_standard_save` (色調の 9 項目)、
+  `ai_colorize_tone_change_drops_upscaled_result_but_keeps_colored_proxy` (拡大の結果は捨てる)、`ai_colorize_tone_rebuild_reuses_inference_and_retires_old_full`、
+  `ai_colorize_tone_change_across_monochrome_target_follows_the_new_tone` (彩度で「白黒ページのみ」の対象をまたぐ)、
+  `ai_colorize_tone_change_keeps_dropping_uncolored_and_other_model_material` (AI 着色でないページ・モデル・タグ・OFF)、
+  `continuous_colorize_tone_change_never_draws_gray_and_replaces_every_page` (横・縦、単ページ・見開きの連結)、`differs_only_after_colorize_input_accepts_tone_but_not_ai`。
+  期待を変えたのは `ai_colorize_standard_tone_change_discards_old_final_material` だけで、上の標準の保存のテストに置き換えた
 - 連結読み: `ai_colorize_continuous_draw_candidate_uses_proxy_and_reuses_without_service_lru`、`ai_colorize_continuous_reload_preserves_old_color_until_applied`
 - Reuse: `ai_colorize_reuse_matches_cached_run_across_applicability_changes`、`ai_colorize_reuse_prefetch_uses_resident_admission_without_finish_tag`、
   `ai_colorize_reuse_next_pressure_reclaims_previous_and_readmits_applied`
