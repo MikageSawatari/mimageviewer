@@ -109,8 +109,9 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
     app.settings.fullscreen_navigator_visible = false;
     app.settings.still_seek_strip_visible = false;
     app.settings.touch_still_chrome_learned = true;
-    let FsCacheEntry::Static { tex, pixels, .. } = app.fs_cache.remove(&1).unwrap() else {
-        panic!()
+    let (tex, pixels) = match app.fs_cache.remove(&1).as_ref() {
+        Some(FsCacheEntry::Static { tex, pixels, .. }) => (tex.clone(), pixels.clone()),
+        _ => panic!("ready_app installs a static page"),
     };
     app.fs_cache.insert(
         1,
@@ -418,6 +419,8 @@ fn still_left_lock_narrow_overlay_keeps_navigator_input_out_of_the_panel() {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -20.0),
             modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
         },
     ];
     install_fs_navigator_input_tracking(&ctx);

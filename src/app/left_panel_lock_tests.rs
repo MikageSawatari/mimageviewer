@@ -25,7 +25,7 @@ fn install_bookmarks(app: &mut App) {
     let key = crate::book_bookmarks::container_key(&draft.container_path);
     app.current_book_bookmarks_key = Some(BookBookmarkProjectionKey {
         container_key: key.clone(),
-        visibility: *app.listing_file_type_visibility(),
+        visibility: app.listing_file_type_visibility().clone(),
         context_id: app.virtual_list_context_id(),
         items_generation: app.items_generation,
     });
