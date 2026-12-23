@@ -315,6 +315,7 @@ fn python_contract(sources: &Sources) -> Result<(), &'static str> {
     // import 数 / 直接の session 生成数。0 件の 2 本も run_compare の Model を使う。
     let inventory = [
         ("scripts/autotag-eval/run_tagger.py", 1, 1),
+        ("scripts/patch_realcugan_onnx.py", 1, 1),
         ("tools/detector_probe/detector_probe.py", 1, 1),
         ("tools/mangajanai_model/compare_upscale.py", 2, 1),
         ("tools/depth_spike/run_compare.py", 1, 2),
