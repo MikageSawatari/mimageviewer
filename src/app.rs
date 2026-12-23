@@ -61900,13 +61900,11 @@ impl App {
                 }) {
                     self.pending_reload = true;
                 }
-                let verb = match summary.kind {
-                    crate::books::BookTransferKind::Copy => "コピー",
-                    crate::books::BookTransferKind::Move => "移動",
-                };
-                self.show_feedback_toast(format!(
-                    "「{}」へ {} ページ{}しました",
-                    summary.target_book_name, summary.pages, verb
+                self.show_feedback_toast(crate::books::transfer_completion_message(
+                    &summary.target_book_name,
+                    summary.pages,
+                    summary.kind,
+                    summary.hidden_pages,
                 ));
             }
             #[cfg(test)]
@@ -62023,6 +62021,7 @@ impl App {
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
                 count,
+                hidden_pages,
                 edit_moves,
                 bookmark_migration_journal_id,
                 metadata,
@@ -62043,7 +62042,10 @@ impl App {
                 {
                     self.pending_reload = true;
                 }
-                self.show_feedback_toast(format!("ページ順を保存しました: {count} ページ"));
+                self.show_feedback_toast(crate::books::reorder_completion_message(
+                    count,
+                    hidden_pages,
+                ));
             }
             Err(err) => {
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {

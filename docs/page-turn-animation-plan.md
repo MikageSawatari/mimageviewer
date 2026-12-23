@@ -6368,7 +6368,7 @@ active な局所補正・隠蔽が未完成なら、exact な消しゴム段だ�
 
 **E6 切り抜きの暗転・枠を単頁の prepared paint の owner へ移す。** 閲覧用の暗転・枠を、通常 flat・curl の表裏・canonical で同じ owner が同じ投影
 (leaf 座標・分割・表裏変換、flat は可視 polygon で clip) に通して、黒 alpha の別 mesh として面の直後に描く。編集用ハンドル・入力処理は既存 overlay に残し、
-crop 編集時に暗転・枠を二重に描かない。表示条件 (SNS 分割・元画像表示・erase/local/conceal/補正/分析中の抑止、実際の二頁表示での抑止、片頁の見開きでは出す) は今と同じ。
+crop 編集時に暗転・枠を二重に描かない。表示条件 (SNS 分割・元画像表示・erase/local/conceal/補正/分析中の抑止、実際の二頁表示での抑止、片頁の見開きでは出す) は今と同じ (2026-12-23 追記: このうち「補正」= 左の画像補正パネルによる抑止は、§1.1213 で利用者の決定により外した)。
 binding は基準寸法付きの crop 値で、受付はメモリだけを読む pure accessor を使う (`export_crop_for_idx` の legacy 基準寸法の採用・永続化は通常表示に残す)。
 品質 publication の寸法変更を crop 変更と誤認しない。held page を clone する前に crop binding の一致を確かめ、古い crop を引き継がない。
 

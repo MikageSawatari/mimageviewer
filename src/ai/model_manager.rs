@@ -8,6 +8,10 @@ use std::sync::OnceLock;
 
 use super::ModelKind;
 
+#[cfg(test)]
+#[path = "embedded_model_pins.rs"]
+mod pins;
+
 #[cfg(not(feature = "portable"))]
 fn extraction_span(stage: miv_startup::Stage) -> miv_startup::Span {
     miv_startup::span(miv_startup::Lane::Core, stage).watched_optional(miv_startup::watch_handle(
@@ -296,6 +300,55 @@ impl ModelManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_1210_embedded_models_match_the_pins() {
+        use sha2::{Digest, Sha256};
+        let models: Vec<_> = embedded_models().collect();
+        assert_eq!(models.len(), pins::EMBEDDED_MODEL_PINS.len());
+        for model in &models {
+            assert_eq!(
+                pins::EMBEDDED_MODEL_PINS
+                    .iter()
+                    .filter(|pin| pin.filename == model.filename)
+                    .count(),
+                1,
+                "pin count for {}",
+                model.filename
+            );
+        }
+        for pin in pins::EMBEDDED_MODEL_PINS {
+            assert_eq!(
+                models
+                    .iter()
+                    .filter(|model| model.filename == pin.filename)
+                    .count(),
+                1,
+                "embedded model count for {}",
+                pin.filename
+            );
+            #[cfg(not(feature = "portable"))]
+            let bytes = models
+                .iter()
+                .find(|model| model.filename == pin.filename)
+                .unwrap()
+                .bytes;
+            #[cfg(feature = "portable")]
+            let bytes = std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("vendor/models")
+                    .join(pin.filename),
+            )
+            .unwrap();
+            assert_eq!(bytes.len() as u64, pin.bytes, "{} size", pin.filename);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                pin.sha256,
+                "{} SHA-256",
+                pin.filename
+            );
+        }
+    }
 
     #[test]
     fn embedded_asset_yunet_path_and_existing_model_paths() {

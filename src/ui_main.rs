@@ -13405,7 +13405,39 @@ impl App {
                 let busy = self.book_structural_op.is_some();
                 ensure_book_reorder_selection(state);
                 if let Some(err) = &state.error {
-                    ui.colored_label(egui::Color32::from_rgb(210, 80, 80), err);
+                    // Allocate the action first so a long reason wraps in the
+                    // remaining width instead of pushing the escape route out.
+                    ui.horizontal_top(|ui| {
+                        let button =
+                            ui.add_enabled(!busy, egui::Button::new("変更を破棄して閉じる"));
+                        if button.clicked() {
+                            close = true;
+                        }
+                        let reason = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(err)
+                                    .color(egui::Color32::from_rgb(210, 80, 80)),
+                            )
+                            .wrap(),
+                        );
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_discard_rect"),
+                                button.rect,
+                            );
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_error_rect"),
+                                reason.rect,
+                            );
+                            data.insert_temp(
+                                egui::Id::unique("book_reorder_error_row_rect"),
+                                ui.max_rect(),
+                            );
+                        });
+                        #[cfg(not(test))]
+                        let _ = reason;
+                    });
                 }
                 ui.horizontal(|ui| {
                     let selected_indices =
@@ -13961,6 +13993,10 @@ impl App {
                 }
             });
         self.book_reorder = Some(reorder_state);
+        if close {
+            self.book_reorder = None;
+            return;
+        }
         if !window_open
             && save_request.is_none()
             && !close
@@ -29776,6 +29812,99 @@ mod book_append_target_tests {
 #[cfg(test)]
 mod book_reorder_drag_tests {
     use super::*;
+
+    fn discard_test_frame(
+        app: &mut crate::app::App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) {
+        ctx.data_mut(|data| {
+            for key in [
+                "book_reorder_discard_rect",
+                "book_reorder_error_rect",
+                "book_reorder_error_row_rect",
+            ] {
+                data.remove::<egui::Rect>(egui::Id::unique(key));
+            }
+        });
+        ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(BOOK_REORDER_MIN_WINDOW_W + 32.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.draw_book_reorder(ctx),
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn reorder_discard_button_only_on_error_and_closes_without_saving() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&[], &[])));
+        app.book_reorder.as_mut().unwrap().dirty = true;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let button = || {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::unique("book_reorder_discard_rect"))
+            })
+        };
+        assert!(button().is_none());
+        app.book_reorder.as_mut().unwrap().error = Some("Fixture error".into());
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let position = button().unwrap().center();
+        for pressed in [true, false] {
+            discard_test_frame(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.book_reorder.is_none());
+        assert!(app.book_structural_op.is_none());
+        assert!(!app.book_op_pending.as_ref().is_some_and(|pending| {
+            matches!(pending.intent, crate::books::BookOpIntent::SourceMutation)
+        }));
+    }
+
+    #[test]
+    fn reorder_discard_and_wrapped_error_fit_minimum_width() {
+        let mut app = crate::app::setup_app_for_test();
+        app.book_reorder = Some(Box::new(reorder_state(&[], &[])));
+        app.book_reorder.as_mut().unwrap().error =
+            Some("Long fixture error reason with spaces. ".repeat(12));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            discard_test_frame(&mut app, &ctx, vec![]);
+        }
+        let rect =
+            |key| ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(key)).unwrap());
+        let button = rect("book_reorder_discard_rect");
+        let reason = rect("book_reorder_error_rect");
+        let row = rect("book_reorder_error_row_rect");
+        assert!(row.contains_rect(button));
+        assert!(row.contains_rect(reason));
+        assert!(button.right() <= BOOK_REORDER_MIN_WINDOW_W + 32.0);
+        assert!(reason.right() <= BOOK_REORDER_MIN_WINDOW_W + 32.0);
+        assert!(reason.height() > button.height());
+        assert!(button.right() <= reason.left());
+    }
 
     #[test]
     fn panel_slider_g_book_reorder_keeps_each_character_with_error_row_changes() {
