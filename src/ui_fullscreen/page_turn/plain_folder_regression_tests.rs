@@ -737,6 +737,7 @@ fn plain_folder_continuous_ten_thousand_layout_median() {
         "C:/計測用の画像フォルダ/長い日本語の作品名と作者名/横連結の測定寸法保持の検証/{idx:05}.jpg"
     )))).collect();
     app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+    app.visible_indices = (0..app.items.len()).collect();
     app.spread_mode = SpreadMode::Single;
     app.fullscreen_idx = Some(0);
     app.reading_flow = ReadingFlow::Horizontal;
@@ -770,6 +771,7 @@ fn plain_folder_continuous_ten_thousand_layout_median() {
             .insert(idx, crate::rotation_db::Rotation::None);
     }
     let (units, current) = app.continuous_reading_units_and_pos(0).unwrap();
+    assert_eq!(units.len(), 10_000);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1200.0));
     // Visit real layouts to fill the bounded memory through admission, then
     // return to the measured viewport. No artificial entries or new types.

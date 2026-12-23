@@ -389,6 +389,7 @@ fn synthetic_large_folder(ctx: &egui::Context) -> crate::app::AppTestEnvForTest 
         "C:/計測用の画像フォルダ/長い日本語の作品名と作者名/横連結の測定寸法保持の検証/{idx:05}.jpg"
     )))).collect();
     app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
+    app.visible_indices = (0..app.items.len()).collect();
     app.spread_mode = SpreadMode::Single;
     app.fullscreen_idx = Some(0);
     configure_continuous(&mut app, ReadingFlow::Horizontal, FullscreenFitMode::Height);
@@ -423,6 +424,7 @@ fn plain_folder_continuous_ten_thousand_offscreen_identity_work_is_bounded() {
     let ctx = egui::Context::default();
     let mut app = synthetic_large_folder(&ctx);
     let (units, _) = app.continuous_reading_units_and_pos(0).unwrap();
+    assert_eq!(units.len(), 10_000);
     CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(0));
     for unit in &units {
         assert!(app.retained_continuous_measurement_sources(unit).is_none());
