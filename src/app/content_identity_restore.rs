@@ -67,6 +67,18 @@ pub(crate) struct ContentIdentityRestorePending {
 }
 
 impl ContentRestorePrompt {
+    /// UI-only candidates: restoration is never submitted by stability tests.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_fixture(
+        ui_rows: Vec<crate::ui_dialogs::content_restore::ContentRestoreUiRow>,
+    ) -> Self {
+        Self {
+            candidates: Vec::new(),
+            ui_rows,
+            dont_ask_again: false,
+        }
+    }
+
     pub(crate) fn from_candidates(
         candidates: Vec<crate::content_identity::RestoreCandidate>,
     ) -> Option<Self> {

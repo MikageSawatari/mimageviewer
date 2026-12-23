@@ -154,6 +154,21 @@ pub(crate) struct MetadataTransferState {
 }
 
 impl MetadataTransferState {
+    /// Fixed, worker-free states for the App-frame dialog stability fixture.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_export(
+        root: PathBuf,
+        settings: &crate::settings::Settings,
+    ) -> Self {
+        Self::export(root, settings)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_result(&mut self) {
+        assert!(self.rx.is_none() && self.handle.is_none());
+        self.stage = Stage::Result(ResultState::Export(Err("固定のテスト結果".into())));
+    }
+
     fn has_active_worker_or_refresh(&self) -> bool {
         matches!(
             &self.stage,

@@ -1,0 +1,620 @@
+//! §1.1249: real App frames without a renderer or native window.
+#![cfg(windows)]
+use super::phase_c_support::AppTestEnv;
+use super::*;
+use egui::accesskit;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+mod cases_a;
+mod cases_b;
+mod inventory;
+mod known;
+mod probe;
+mod selftest;
+
+struct Case {
+    name: &'static str,
+    reason: Option<&'static str>,
+    area: fn() -> egui::Id,
+    marker: &'static str,
+    open: fn(&mut App, &egui::Context),
+    ready: fn(&App) -> bool,
+    choices: Vec<Choice>,
+    phases: Vec<Phase>,
+}
+struct Choice {
+    role: accesskit::Role,
+    text: &'static str,
+    occurrence: usize,
+    action: ChoiceAction,
+}
+enum ChoiceAction {
+    Click,
+    Skip(&'static str),
+    Combo(&'static [&'static str]),
+}
+impl Choice {
+    fn name(&self) -> String {
+        format!("{:?}:{}#{}", self.role, self.text, self.occurrence)
+    }
+    fn click(role: accesskit::Role, text: &'static str) -> Self {
+        Self {
+            role,
+            text,
+            occurrence: 0,
+            action: ChoiceAction::Click,
+        }
+    }
+    fn skip(role: accesskit::Role, text: &'static str, reason: &'static str) -> Self {
+        Self {
+            role,
+            text,
+            occurrence: 0,
+            action: ChoiceAction::Skip(reason),
+        }
+    }
+    fn combo(text: &'static str, items: &'static [&'static str]) -> Self {
+        Self {
+            role: accesskit::Role::ComboBox,
+            text,
+            occurrence: 0,
+            action: ChoiceAction::Combo(items),
+        }
+    }
+}
+struct Phase {
+    name: &'static str,
+    marker: &'static str,
+    apply: fn(&mut App, &egui::Context),
+    anchors: Vec<Anchor>,
+}
+enum Anchor {
+    Widget(&'static str),
+    Footer(&'static str),
+    None(&'static str),
+}
+fn cases() -> Vec<Case> {
+    cases_a::cases()
+        .into_iter()
+        .chain(cases_b::cases())
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Screen {
+    size: [f32; 2],
+    scale: f32,
+}
+impl Screen {
+    fn label(self) -> String {
+        format!("{}x{}@{}", self.size[0], self.size[1], self.scale)
+    }
+    fn input(self, events: Vec<egui::Event>) -> egui::RawInput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(self.size[0], self.size[1]),
+            )),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let root = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        root.native_pixels_per_point = Some(self.scale);
+        root.focused = Some(true);
+        raw
+    }
+}
+struct Harness {
+    env: AppTestEnv,
+    backend: eframe::HeadlessEpiIntegration,
+    ctx: egui::Context,
+    screen: Screen,
+    frame: u64,
+    operation: String,
+    snapshot: probe::Snapshot,
+    popup_widgets: Vec<probe::Widget>,
+    measured: HashSet<egui::Id>,
+    seen: HashSet<String>,
+    hidden: usize,
+    pressed: usize,
+    clicked_parts: HashSet<String>,
+    opening: Vec<Option<egui::Vec2>>,
+    last_click_state: Option<String>,
+}
+impl Harness {
+    fn new(screen: Screen) -> Self {
+        let mut env = super::typing::fixture();
+        env.settings.ui_theme = crate::settings::UiTheme::Light;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        ctx.enable_accesskit();
+        let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
+        Self {
+            env,
+            backend,
+            ctx,
+            screen,
+            frame: 0,
+            operation: "open".into(),
+            snapshot: probe::Snapshot {
+                rect: None,
+                widgets: Vec::new(),
+                hidden: 0,
+            },
+            popup_widgets: Vec::new(),
+            measured: HashSet::new(),
+            seen: HashSet::new(),
+            hidden: 0,
+            pressed: 0,
+            clicked_parts: HashSet::new(),
+            opening: Vec::new(),
+            last_click_state: None,
+        }
+    }
+    fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
+        self.frame += 1;
+        let output = self
+            .backend
+            .update(&mut self.env.app, self.screen.input(events));
+        self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        self.popup_widgets.clear();
+        let layers = self
+            .ctx
+            .viewport(|v| v.prev_pass.widgets.layer_ids().collect::<Vec<_>>());
+        for layer in layers
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Foreground)
+        {
+            self.popup_widgets
+                .extend(probe::Snapshot::capture_layer(&self.ctx, &output, layer).widgets);
+        }
+        output.drop_without_applying_deltas();
+        if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
+            self.issue(case, report, "input", "native_pixels_per_point not applied");
+        }
+        self.hidden = self.hidden.max(self.snapshot.hidden);
+        self.measured
+            .extend(self.snapshot.widgets.iter().map(|w| w.id));
+        self.seen
+            .extend(self.snapshot.widgets.iter().map(|w| w.name()));
+    }
+    fn issue(&self, case: &Case, report: &mut probe::Report, rule: &str, part: &str) {
+        report.issue(
+            case.name,
+            &self.screen.label(),
+            rule,
+            part,
+            self.frame,
+            &self.operation,
+        );
+    }
+    fn stable_tick(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        baseline: &probe::Snapshot,
+        rule: &str,
+        events: Vec<egui::Event>,
+    ) {
+        self.tick(case, events, report);
+        report.stable(
+            case.name,
+            &self.screen.label(),
+            rule,
+            baseline,
+            &self.snapshot,
+            self.frame,
+            &self.operation,
+        );
+    }
+    fn clicked_position(&self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
+        if let Some(now) = self.snapshot.find(old) {
+            report.compare(
+                case.name,
+                &self.screen.label(),
+                "3",
+                &old.name(),
+                old.rect,
+                now.rect,
+                true,
+                self.frame,
+                &self.operation,
+            );
+        } else {
+            self.issue(case, report, "3", &format!("missing {}", old.name()));
+        }
+    }
+    fn click(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        widget: &probe::Widget,
+        tracked: &probe::Widget,
+    ) -> bool {
+        let part = format!("{:?} / {}", tracked.id, widget.name());
+        if !self.clicked_parts.contains(&part) && self.clicked_parts.len() >= 60 {
+            self.issue(case, report, "3", "more than 60 components; split case");
+            return false;
+        }
+        let pos = widget.interact.center();
+        if !widget.enabled
+            || !widget.interact.is_positive()
+            || self.ctx.layer_id_at(pos) != Some(widget.layer)
+        {
+            self.issue(
+                case,
+                report,
+                "3",
+                &format!("not reachable {}", widget.name()),
+            );
+            return false;
+        }
+        self.operation = format!("click {}", widget.name());
+        self.tick(case, vec![egui::Event::PointerMoved(pos)], report);
+        self.clicked_position(case, report, tracked);
+        self.tick(case, vec![pointer(pos, true)], report);
+        self.clicked_position(case, report, tracked);
+        self.tick(case, vec![pointer(pos, false)], report);
+        self.clicked_position(case, report, tracked);
+        self.last_click_state = None;
+        for frame in 0..12 {
+            self.tick(case, Vec::new(), report);
+            if frame == 0 {
+                self.last_click_state = self.snapshot.find(tracked).map(|w| w.state.clone());
+            }
+            self.clicked_position(case, report, tracked);
+        }
+        self.pressed += 1;
+        self.clicked_parts.insert(part);
+        true
+    }
+}
+fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+impl Harness {
+    fn choices(&mut self, case: &Case, report: &mut probe::Report) {
+        let mut visited = HashSet::new();
+        loop {
+            let mut candidates = Vec::new();
+            for widget in &self.snapshot.widgets {
+                let choice = case.choices.iter().find(|c| widget.matches(c));
+                if widget.selection && choice.is_none() && visited.insert(widget.name()) {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        &format!("unclassified {}", widget.name()),
+                    );
+                }
+                if let Some(choice) = choice {
+                    if let ChoiceAction::Skip(reason) = &choice.action {
+                        if reason.trim().is_empty() {
+                            self.issue(case, report, "choices", "empty skip reason");
+                        }
+                        visited.insert(widget.name());
+                    } else if widget.enabled && !visited.contains(&widget.name()) {
+                        candidates.push((widget.clone(), choice));
+                    }
+                }
+            }
+            // Exercise another value before returning to initially selected radios.
+            candidates.sort_by_key(|(w, _)| w.selected);
+            let Some((widget, choice)) = candidates.into_iter().next() else {
+                break;
+            };
+            if widget.selected {
+                self.issue(
+                    case,
+                    report,
+                    "3",
+                    &format!("no alternative before selected {}", widget.name()),
+                );
+                visited.insert(widget.name());
+                continue;
+            }
+            visited.insert(widget.name());
+            match &choice.action {
+                ChoiceAction::Click => {
+                    if self.click(case, report, &widget, &widget)
+                        && self
+                            .last_click_state
+                            .as_ref()
+                            .is_none_or(|state| *state == widget.state)
+                    {
+                        self.issue(
+                            case,
+                            report,
+                            "3",
+                            &format!("selection did not change {}", widget.name()),
+                        );
+                    }
+                }
+                ChoiceAction::Combo(items) => {
+                    if items.len() > 8 {
+                        self.issue(case, report, "3", "more than eight combo samples");
+                    }
+                    let mut samples = items.iter().take(8).copied().collect::<Vec<_>>();
+                    if samples.len() > 1 && samples[0] == widget.value {
+                        samples.swap(0, 1);
+                    }
+                    for item in samples {
+                        let Some(body) = self.snapshot.find(&widget).cloned() else {
+                            break;
+                        };
+                        if body.value == item {
+                            self.issue(
+                                case,
+                                report,
+                                "3",
+                                &format!("combo sample already selected {item}"),
+                            );
+                            continue;
+                        }
+                        if !self.click(case, report, &body, &body) {
+                            break;
+                        }
+                        // combo_box.rs:331 derives exactly this popup Area from its button.
+                        let popup_id = body.id.with("popup");
+                        let option = self
+                            .popup_widgets
+                            .iter()
+                            .find(|w| {
+                                w.layer.id == popup_id && w.text == item && w.enabled && w.clickable
+                            })
+                            .cloned();
+                        if let Some(option) = option {
+                            self.click(case, report, &option, &body);
+                            if self
+                                .last_click_state
+                                .as_ref()
+                                .is_none_or(|state| *state == body.state)
+                            {
+                                self.issue(
+                                    case,
+                                    report,
+                                    "3",
+                                    &format!("combo value did not change {}", body.name()),
+                                );
+                            }
+                            if self.ctx.any_popup_open() {
+                                self.issue(case, report, "3", "combo popup did not close");
+                            }
+                        } else {
+                            self.issue(case, report, "3", &format!("missing combo item {item}"));
+                            break;
+                        }
+                    }
+                    if let Some(now) = self.snapshot.find(&widget) {
+                        visited.insert(now.name());
+                    }
+                }
+                ChoiceAction::Skip(_) => {}
+            }
+        }
+    }
+    fn phases(&mut self, case: &Case, report: &mut probe::Report) {
+        for phase in &case.phases {
+            let baseline = self.snapshot.clone();
+            self.operation = format!("phase {}", phase.name);
+            (phase.apply)(&mut self.env, &self.ctx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                self.tick(case, Vec::new(), report);
+                if self.snapshot.marker(phase.marker) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    self.issue(
+                        case,
+                        report,
+                        "4",
+                        &format!("phase marker missing {}", phase.marker),
+                    );
+                    break;
+                }
+            }
+            for _ in 0..=12 {
+                if let (Some(a), Some(b)) = (baseline.rect, self.snapshot.rect) {
+                    report.compare(
+                        case.name,
+                        &self.screen.label(),
+                        "4",
+                        "window",
+                        a,
+                        b,
+                        true,
+                        self.frame,
+                        &self.operation,
+                    );
+                } else {
+                    self.issue(case, report, "4", "missing window");
+                }
+                for anchor in &phase.anchors {
+                    let (text, footer) = match anchor {
+                        Anchor::Widget(text) => (*text, false),
+                        Anchor::Footer(text) => (*text, true),
+                        Anchor::None(reason) => {
+                            if reason.is_empty() {
+                                self.issue(case, report, "4", "empty anchor reason");
+                            }
+                            continue;
+                        }
+                    };
+                    let before = baseline.widgets.iter().find(|w| w.text == text);
+                    let after = self.snapshot.widgets.iter().find(|w| w.text == text);
+                    if let (Some(a), Some(b)) = (before, after) {
+                        let mut r = b.rect;
+                        if footer {
+                            r = r.translate(egui::vec2(a.rect.left() - b.rect.left(), 0.0));
+                        }
+                        report.compare(
+                            case.name,
+                            &self.screen.label(),
+                            "4",
+                            text,
+                            a.rect,
+                            r,
+                            true,
+                            self.frame,
+                            &self.operation,
+                        );
+                    } else {
+                        self.issue(case, report, "4", &format!("missing phase anchor {text}"));
+                    }
+                }
+                self.tick(case, Vec::new(), report);
+            }
+            // Other preferences pages are deliberately read-only in stage 1.
+            if case.name != "preferences" {
+                self.choices(case, report);
+            }
+        }
+    }
+    fn run(&mut self, case: &Case, report: &mut probe::Report) {
+        (case.open)(&mut self.env, &self.ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.tick(case, Vec::new(), report);
+            if (case.ready)(&self.env)
+                && self.snapshot.rect.is_some()
+                && self.snapshot.marker(case.marker)
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                self.issue(
+                    case,
+                    report,
+                    "ready",
+                    &format!("missing ready/area/marker {}", case.marker),
+                );
+                return;
+            }
+        }
+        if self.env.modal_dialog_block_reason() != case.reason {
+            self.issue(
+                case,
+                report,
+                "reason",
+                &format!(
+                    "expected {:?}, actual {:?}",
+                    case.reason,
+                    self.env.modal_dialog_block_reason()
+                ),
+            );
+        }
+        for _ in 0..4 {
+            self.opening.push(self.snapshot.rect.map(|r| r.size()));
+            self.tick(case, Vec::new(), report);
+        }
+        let baseline = self.snapshot.clone();
+        self.operation = "idle".into();
+        for _ in 0..60 {
+            self.stable_tick(case, report, &baseline, "1", Vec::new());
+        }
+        if let Some(rect) = baseline.rect {
+            let points = (0..7)
+                .flat_map(|x| {
+                    (0..5).map(move |y| {
+                        egui::pos2(
+                            rect.left() + rect.width() * (x as f32 + 0.5) / 7.0,
+                            rect.top() + rect.height() * (y as f32 + 0.5) / 5.0,
+                        )
+                    })
+                })
+                .chain(
+                    baseline
+                        .widgets
+                        .iter()
+                        .filter(|w| w.clickable && w.enabled)
+                        .map(|w| w.interact.center()),
+                )
+                .chain(std::iter::once(egui::pos2(1.0, 1.0)))
+                .collect::<Vec<_>>();
+            for point in points {
+                self.operation = format!("pointer {point:?}");
+                for _ in 0..2 {
+                    self.stable_tick(
+                        case,
+                        report,
+                        &baseline,
+                        "2",
+                        vec![egui::Event::PointerMoved(point)],
+                    );
+                }
+            }
+        }
+        self.choices(case, report);
+        self.phases(case, report);
+    }
+}
+
+fn run(name: &str) {
+    let case = cases()
+        .into_iter()
+        .find(|c| c.name == name)
+        .expect("registered case");
+    let mut report = probe::Report::default();
+    for screen in [
+        Screen {
+            size: [1600.0, 900.0],
+            scale: 1.0,
+        },
+        Screen {
+            size: [1093.0, 614.0],
+            scale: 1.5,
+        },
+    ] {
+        let mut harness = Harness::new(screen);
+        harness.run(&case, &mut report);
+        let unseen_choices = case
+            .choices
+            .iter()
+            .filter(|c| !harness.seen.contains(&c.name()))
+            .count();
+        eprintln!(
+            "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
+            case.name,
+            screen.label(),
+            harness.measured.len(),
+            harness.pressed,
+            unseen_choices,
+            harness.hidden,
+            harness.opening
+        );
+    }
+    known::finish(&report, &[case.name]);
+}
+macro_rules! case_tests {
+    ($($test:ident => $name:literal),* $(,)?) => { $(#[test] fn $test() { run($name); })* };
+}
+case_tests! {
+    dialog_stability_help_ask => "help_ask",
+    dialog_stability_content_restore_overflow => "content_restore_overflow",
+    dialog_stability_content_restore_choices => "content_restore_choices",
+    dialog_stability_preferences => "preferences",
+    dialog_stability_folder_targets => "folder_targets",
+    dialog_stability_thumb_quality => "thumb_quality",
+    dialog_stability_favorites_editor => "favorites_editor",
+    dialog_stability_smart_folder_editor => "smart_folder_editor",
+    dialog_stability_subfolder_expansion_dialog => "subfolder_expansion_dialog",
+    dialog_stability_file_organize => "file_organize",
+    dialog_stability_tag_editor => "tag_editor",
+    dialog_stability_metadata_transfer => "metadata_transfer",
+    dialog_stability_fav_add => "fav_add",
+    dialog_stability_first_setup => "first_setup",
+    dialog_stability_caption_delete => "caption_delete",
+    dialog_stability_video_upscale => "video_upscale",
+    dialog_stability_video_upscale_choices => "video_upscale_choices",
+}

@@ -146,7 +146,7 @@ trait Adapter {
     fn check_idle(&self, _app: &App) {}
 }
 
-fn fixture() -> AppTestEnv {
+pub(super) fn fixture() -> AppTestEnv {
     let mut env = setup_app();
     env.initialized = true;
     env.indexer_init = IndexerInit::Unavailable;

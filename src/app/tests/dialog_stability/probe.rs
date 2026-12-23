@@ -1,0 +1,335 @@
+//! Last-pass geometry and the common, baseline-relative rules.
+use super::*;
+use std::collections::HashMap;
+
+pub(super) const EPSILON: f32 = 0.5;
+
+#[derive(Clone, Debug)]
+pub(super) struct Widget {
+    pub id: egui::Id,
+    pub layer: egui::LayerId,
+    pub rect: egui::Rect,
+    pub interact: egui::Rect,
+    pub enabled: bool,
+    pub clickable: bool,
+    pub role: accesskit::Role,
+    pub text: String,
+    pub value: String,
+    pub occurrence: usize,
+    pub state: String,
+    pub selection: bool,
+    pub selected: bool,
+}
+
+impl Widget {
+    pub fn name(&self) -> String {
+        format!("{:?}:{}#{}", self.role, self.text, self.occurrence)
+    }
+    pub fn matches(&self, choice: &Choice) -> bool {
+        self.role == choice.role && self.text == choice.text && self.occurrence == choice.occurrence
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Snapshot {
+    pub rect: Option<egui::Rect>,
+    pub widgets: Vec<Widget>,
+    pub hidden: usize,
+}
+
+impl Snapshot {
+    pub fn capture(ctx: &egui::Context, output: &egui::FullOutput, area: egui::Id) -> Self {
+        let layer = ctx
+            .viewport(|v| v.prev_pass.widgets.layer_ids().find(|l| l.id == area))
+            .unwrap_or_else(|| egui::LayerId::new(egui::Order::Middle, area));
+        Self::capture_layer(ctx, output, layer)
+    }
+
+    pub fn capture_layer(
+        ctx: &egui::Context,
+        output: &egui::FullOutput,
+        layer: egui::LayerId,
+    ) -> Self {
+        let nodes: HashMap<_, _> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|update| update.nodes.iter().map(|(id, node)| (*id, node)).collect())
+            .unwrap_or_default();
+        let rects = ctx.viewport(|v| {
+            v.prev_pass
+                .widgets
+                .get_layer(layer)
+                .copied()
+                .collect::<Vec<_>>()
+        });
+        let mut widgets = Vec::new();
+        let mut hidden = 0;
+        let mut occurrences = HashMap::new();
+        let transform = ctx.layer_transform_to_global(layer);
+        let area_rect = ctx
+            .memory(|m| m.area_rect(layer.id))
+            .map(|r| transform.map_or(r, |t| t * r));
+        for raw in rects {
+            let raw = ctx
+                .layer_transform_to_global(layer)
+                .map_or(raw, |t| raw.transform(t));
+            // Modal's screen-sized backdrop shares the body's layer.
+            if area_rect.is_some_and(|r| !r.contains_rect(raw.rect))
+                && raw.rect == transform.map_or(ctx.content_rect(), |t| t * ctx.content_rect())
+            {
+                continue;
+            }
+            if !raw.visible || !raw.interact_rect.is_positive() {
+                hidden += 1;
+                continue;
+            }
+            let node = nodes.get(&raw.id.accesskit_id());
+            let role = node.map_or(accesskit::Role::GenericContainer, |n| n.role());
+            let text = node
+                .map(|n| {
+                    if let Some(label) = n.label() {
+                        return label.to_owned();
+                    }
+                    let mut labels = Vec::new();
+                    let mut stack = n.labelled_by().to_vec();
+                    let mut seen = Vec::new();
+                    while let Some(id) = stack.pop() {
+                        if seen.contains(&id) {
+                            continue;
+                        }
+                        seen.push(id);
+                        if let Some(target) = nodes.get(&id) {
+                            if let Some(label) = target.label() {
+                                labels.push(label);
+                            } else {
+                                stack.extend(target.labelled_by());
+                            }
+                        }
+                    }
+                    if labels.is_empty() {
+                        n.value().unwrap_or("").to_owned()
+                    } else {
+                        labels.reverse();
+                        labels.join(" ")
+                    }
+                })
+                .unwrap_or_default();
+            let state = node
+                .map(|n| {
+                    format!(
+                        "{:?}/{:?}/{:?}/{:?}",
+                        n.toggled(),
+                        n.is_selected(),
+                        n.is_expanded(),
+                        n.value()
+                    )
+                })
+                .unwrap_or_default();
+            let selection = node.is_some_and(|n| {
+                n.toggled().is_some() || n.is_selected().is_some() || n.is_expanded().is_some()
+            }) || matches!(
+                role,
+                accesskit::Role::CheckBox
+                    | accesskit::Role::RadioButton
+                    | accesskit::Role::ComboBox
+                    | accesskit::Role::DisclosureTriangle
+                    | accesskit::Role::Switch
+                    | accesskit::Role::Tab
+            );
+            let occurrence = occurrences.entry((role, text.clone())).or_insert(0);
+            widgets.push(Widget {
+                id: raw.id,
+                layer,
+                rect: raw.rect,
+                interact: raw.interact_rect,
+                enabled: raw.enabled,
+                clickable: raw.sense.senses_click(),
+                role,
+                text,
+                value: node.and_then(|n| n.value()).unwrap_or("").to_owned(),
+                occurrence: *occurrence,
+                state,
+                selection,
+                selected: matches!(
+                    role,
+                    accesskit::Role::RadioButton | accesskit::Role::Button | accesskit::Role::Tab
+                ) && node.is_some_and(|n| {
+                    n.is_selected() == Some(true) || n.toggled() == Some(accesskit::Toggled::True)
+                }),
+            });
+            *occurrence += 1;
+        }
+        Self {
+            rect: area_rect,
+            widgets,
+            hidden,
+        }
+    }
+
+    pub fn marker(&self, marker: &str) -> bool {
+        self.widgets.iter().any(|w| w.text.contains(marker))
+    }
+    pub fn find(&self, previous: &Widget) -> Option<&Widget> {
+        self.widgets
+            .iter()
+            .find(|w| w.id == previous.id)
+            .or_else(|| {
+                self.widgets.iter().find(|w| {
+                    w.role == previous.role
+                        && w.text == previous.text
+                        && w.occurrence == previous.occurrence
+                })
+            })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Finding {
+    pub case: String,
+    pub screen: String,
+    pub rule: String,
+    pub component: String,
+    pub delta: [f32; 4],
+    pub frame: u64,
+    pub operation: String,
+}
+
+#[derive(Default)]
+pub(super) struct Report {
+    pub findings: Vec<Finding>,
+}
+
+impl Report {
+    pub fn issue(
+        &mut self,
+        case: &str,
+        screen: &str,
+        rule: &str,
+        component: &str,
+        frame: u64,
+        operation: &str,
+    ) {
+        self.findings.push(Finding {
+            case: case.into(),
+            screen: screen.into(),
+            rule: rule.into(),
+            component: component.into(),
+            delta: [0.0; 4],
+            frame,
+            operation: operation.into(),
+        });
+    }
+
+    pub fn compare(
+        &mut self,
+        case: &str,
+        screen: &str,
+        rule: &str,
+        component: &str,
+        baseline: egui::Rect,
+        current: egui::Rect,
+        position_only: bool,
+        frame: u64,
+        operation: &str,
+    ) {
+        let delta = [
+            current.left() - baseline.left(),
+            current.top() - baseline.top(),
+            current.width() - baseline.width(),
+            current.height() - baseline.height(),
+        ];
+        if delta[..if position_only { 2 } else { 4 }]
+            .iter()
+            .any(|d| !d.is_finite() || d.abs() > EPSILON)
+        {
+            self.findings.push(Finding {
+                case: case.into(),
+                screen: screen.into(),
+                rule: rule.into(),
+                component: component.into(),
+                delta,
+                frame,
+                operation: operation.into(),
+            });
+        }
+    }
+
+    pub fn stable(
+        &mut self,
+        case: &str,
+        screen: &str,
+        rule: &str,
+        baseline: &Snapshot,
+        current: &Snapshot,
+        frame: u64,
+        operation: &str,
+    ) {
+        match (baseline.rect, current.rect) {
+            (Some(a), Some(b)) => {
+                self.compare(case, screen, rule, "window", a, b, false, frame, operation)
+            }
+            _ => self.issue(case, screen, rule, "missing window", frame, operation),
+        }
+        for widget in &baseline.widgets {
+            if let Some(now) = current.find(widget) {
+                self.compare(
+                    case,
+                    screen,
+                    rule,
+                    &widget.name(),
+                    widget.rect,
+                    now.rect,
+                    false,
+                    frame,
+                    operation,
+                );
+            } else {
+                self.issue(
+                    case,
+                    screen,
+                    rule,
+                    &format!("missing {}", widget.name()),
+                    frame,
+                    operation,
+                );
+            }
+        }
+        for widget in &current.widgets {
+            if baseline.find(widget).is_none() {
+                self.issue(
+                    case,
+                    screen,
+                    rule,
+                    &format!("added {}", widget.name()),
+                    frame,
+                    operation,
+                );
+            }
+        }
+    }
+
+    pub fn table(&self) -> String {
+        fn cell(text: &str) -> String {
+            text.replace('|', "\\|")
+                .replace('\r', "")
+                .replace('\n', "<br>")
+        }
+        let mut text = String::from(
+            "case | screen | rule | component | (dx, dy, dw, dh) | frame | previous operation\n--- | --- | --- | --- | --- | --- | ---\n",
+        );
+        for f in &self.findings {
+            text.push_str(&format!(
+                "{} | {} | {} | {} | {:?} | {} | {}\n",
+                cell(&f.case),
+                cell(&f.screen),
+                cell(&f.rule),
+                cell(&f.component),
+                f.delta,
+                f.frame,
+                cell(&f.operation)
+            ));
+        }
+        text
+    }
+}

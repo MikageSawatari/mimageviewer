@@ -1,0 +1,491 @@
+//! Audited, worker-free openings. Buttons without selection state are never activated.
+use super::*;
+use crate::ui_dialogs::preferences::{PreferencesPage, PreferencesState};
+use egui::accesskit::Role;
+
+fn window(title: &str) -> egui::Id {
+    // vendor/egui/src/containers/window.rs: Window::new hashes Atoms::text().
+    egui::Id::unique(egui::Atoms::new(title).text())
+}
+
+fn label(text: String) -> &'static str {
+    // Bounded fixture strings, never user data; Case retains static widget locators.
+    Box::leak(text.into_boxed_str())
+}
+
+fn case(
+    name: &'static str,
+    marker: &'static str,
+    area: fn() -> egui::Id,
+    open: fn(&mut App, &egui::Context),
+    choices: Vec<Choice>,
+) -> Case {
+    Case {
+        name,
+        reason: Some(name),
+        area,
+        marker,
+        open,
+        ready: |_| true,
+        choices,
+        phases: Vec::new(),
+    }
+}
+
+fn theme_skips(system: &'static str, light: &'static str, dark: &'static str) -> Vec<Choice> {
+    // first_setup.rs:103 / preferences/pages.rs:276: Light is fixed; System reads OS registry.
+    [system, light, dark]
+        .into_iter()
+        .map(|text| {
+            Choice::skip(
+                Role::RadioButton,
+                text,
+                "Light is fixed; never select the OS theme",
+            )
+        })
+        .collect()
+}
+
+fn ai_choices() -> Vec<Choice> {
+    // first_setup.rs:114 / preferences/pages.rs:86: local draft only; no confirmation clicked.
+    crate::settings::AiFeatureMode::all()
+        .iter()
+        .map(|&mode| {
+            Choice::click(
+                Role::RadioButton,
+                label(crate::hq_model_addon::mode_choice_label(
+                    mode,
+                    crate::hq_model_addon::Admission::Missing,
+                )),
+            )
+        })
+        .collect()
+}
+
+fn preferences_open(app: &mut App, _: &egui::Context) {
+    assert_eq!(
+        app.hq_setup.admission(),
+        crate::hq_model_addon::Admission::Missing
+    );
+    // preferences.rs:2603: commit-only constructor avoids display probes/font enumeration.
+    app.pref_state = Some(Box::new(PreferencesState::for_trt_ui_test(&app.settings)));
+    app.open_preferences_page(PreferencesPage::General);
+}
+
+fn preferences_choices() -> Vec<Choice> {
+    let mut choices = theme_skips(
+        "システムに合わせる (Windows のアプリ用色に追従)",
+        "ライト (サムネイル白基調)",
+        "ダーク (全体暗色)",
+    );
+    // preferences.rs:5485: custom category expansion selects another page; stage 2 audits those pages.
+    for category in [
+        "起動と連携",
+        "表示",
+        "パフォーマンス",
+        "ライブラリ",
+        "ファイル処理",
+        "動画・音声",
+        "拡張と診断",
+    ] {
+        for prefix in ["▶ ", "▼ "] {
+            choices.push(Choice::skip(
+                Role::Button,
+                label(format!("{prefix}{category}")),
+                "Category/page expansion is stage 2; Explorer integration must never render",
+            ));
+        }
+    }
+    // preferences.rs:5491: already-selected page has no state change; phases switch it directly.
+    choices.push(Choice::skip(
+        Role::Button,
+        "全体設定",
+        "Already selected; page changes use audited phases",
+    ));
+    // preferences.rs:4256,5530: Parallelism phase expands this category; pages are read-only phase coverage.
+    for text in [
+        "    並列読み込み",
+        "    先読み",
+        "    GPUメモリ",
+        "    AI バックエンド",
+        "    キャッシュ",
+    ] {
+        choices.push(Choice::skip(Role::Button, text,
+            "Page selectors are measured in the audited read-only phase; do not enter unaudited pages"));
+    }
+    // preferences/pages.rs:294: local draft radios; no Apply/OK is clicked.
+    for value in [
+        crate::settings::TextContrast::Standard,
+        crate::settings::TextContrast::Strong,
+    ] {
+        choices.push(Choice::click(Role::RadioButton, value.label()));
+    }
+    // preferences/pages.rs:144: icon choice modifies the draft only, next-start effect.
+    for color in crate::app_icon::AppIconColor::ALL {
+        choices.push(Choice::click(Role::Button, color.display_name()));
+    }
+    // preferences/pages.rs:54: notification duration is local draft only.
+    for value in [
+        crate::settings::NotificationDuration::Short,
+        crate::settings::NotificationDuration::Standard,
+        crate::settings::NotificationDuration::Long,
+    ] {
+        let mut choice = Choice::click(Role::RadioButton, value.label());
+        if value == crate::settings::NotificationDuration::Standard {
+            choice.occurrence = 1; // TextContrast's identically named 標準 precedes this radio.
+        }
+        choices.push(choice);
+    }
+    // preferences/pages.rs:45: local draft checkbox; no close/reopen or commit.
+    choices.push(Choice::click(
+        Role::CheckBox,
+        "環境設定を開き直したときに前回の位置を復元する",
+    ));
+    choices.extend(ai_choices());
+    // preferences/pages.rs:393: viewer preferences remain in the uncommitted draft.
+    for text in [
+        "フル機能ウィンドウ（編集機能あり）",
+        "複数ウィンドウ（編集機能なし）",
+        "開いたとき、ページ一覧を表示",
+        "開いたとき、ページを表示（1 ページ目・続きはライブラリ・履歴と復元から設定可能）",
+    ] {
+        choices.push(Choice::click(Role::RadioButton, text));
+    }
+    // preferences/pages.rs:443: draft only; never creates a native media window.
+    choices.push(Choice::click(
+        Role::CheckBox,
+        "動画・音声は別ウィンドウで再生",
+    ));
+    // preferences/pages.rs:draw_image_folder_book_setting: same setting in both viewer branches.
+    for occurrence in 0..2 {
+        let mut choice = Choice::click(
+            Role::CheckBox,
+            "画像のみのフォルダは、PDF/ZIP のように本として扱う",
+        );
+        choice.occurrence = occurrence;
+        choices.push(choice);
+    }
+    choices
+}
+
+fn favorites_open(app: &mut App, ctx: &egui::Context) {
+    // favorites_editor.rs:457..479: inert live receiver blocks refresh worker creation even after 5s.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.favorites_index_refresh_rx = Some(receiver);
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("dialog_stability_favorites_sender"),
+            sender,
+        )
+    });
+    app.favorites_index_count_cache = Some((std::time::Instant::now(), Default::default()));
+    app.favorites_index_size_cache = Some(Default::default());
+    app.settings.favorites.clear();
+    app.settings.minimize_to_tray_on_close = true;
+    app.show_favorites_editor = true;
+}
+
+fn smart_open(app: &mut App, _: &egui::Context) {
+    // smart_folder_editor.rs:300: copies settings into an editor draft, no folder scan.
+    let mut definition = crate::settings::SmartFolderDefinition::new("安定性テスト");
+    definition.rules.push(crate::settings::SmartFolderRule::new(
+        crate::data_dir::get().join("dialog-source"),
+        false,
+        Default::default(),
+    ));
+    app.settings.smart_folders = vec![definition];
+    app.open_smart_folder_manager(None);
+}
+
+fn organize_open(app: &mut App, _: &egui::Context) {
+    use crate::ui_dialogs::file_organize::{FileOrganizeRequest, FileOrganizeSelection};
+    // file_organize.rs:554: fixed selection avoids the product request/transfer admission paths.
+    app.file_organize_request = FileOrganizeRequest::Selecting(Box::new(FileOrganizeSelection {
+        sources: vec![crate::data_dir::get().join("dialog-source.png")],
+        destinations: vec![crate::settings::FileOrganizeDestination::from_path(
+            crate::data_dir::get().join("dialog-destination"),
+        )],
+        focus: None,
+    }));
+}
+
+fn metadata_open(app: &mut App, _: &egui::Context) {
+    // metadata_transfer.rs:dialog_stability_export: no workers, file dialogs, or metadata reads.
+    app.metadata_transfer = Some(Box::new(
+        crate::ui_dialogs::metadata_transfer::MetadataTransferState::dialog_stability_export(
+            crate::data_dir::get().join("dialog-source"),
+            &app.settings,
+        ),
+    ));
+}
+
+fn fav_add_open(app: &mut App, _: &egui::Context) {
+    // fav_add.rs:129: direct form state; commit_favorite_add is never called.
+    app.keymap = crate::keymap::Keymap::empty();
+    app.fav_add_target = Some(crate::data_dir::get().join("dialog-favorite"));
+    app.fav_add_name_input = "安定性テスト".into();
+    app.fav_add_dialog.open();
+}
+
+pub(super) fn cases() -> Vec<Case> {
+    let mut preferences = case(
+        "preferences",
+        "全体設定",
+        || window("環境設定"),
+        preferences_open,
+        preferences_choices(),
+    );
+    // preferences/pages.rs:7959: Parallelism rendering is draft-only, no probes; never ExplorerIntegration.
+    preferences.phases = vec![
+        Phase {
+            name: "read-only parallelism page",
+            marker: "PDF の同時処理数",
+            apply: |app, _| app.open_preferences_page(PreferencesPage::Parallelism),
+            anchors: vec![Anchor::Footer("キャンセル")],
+        },
+        Phase {
+            name: "return to first page",
+            marker: "文字のコントラスト",
+            apply: |app, _| app.open_preferences_page(PreferencesPage::General),
+            anchors: vec![Anchor::Footer("キャンセル")],
+        },
+    ];
+
+    let favorites = case(
+        "favorites_editor",
+        "お気に入り",
+        || window("お気に入り"),
+        favorites_open,
+        vec![
+            // favorites_editor.rs:681: enabling tray residency opens another dialog; do not toggle.
+            Choice::skip(
+                Role::CheckBox,
+                "アプリを閉じる代わりに、タスクトレイに常駐する (タスクトレイアイコンから終了できます)",
+                "Would open the tray-residency notice",
+            ),
+            // favorites_editor.rs:697: changes live indexer scheduling/tray settings, not an isolated draft.
+            Choice::skip(
+                Role::CheckBox,
+                "常駐中はインデックス更新を一時停止する (他アプリの I/O 負荷を抑えたいときに)",
+                "Would change live indexer scheduling",
+            ),
+            // favorites_editor.rs:715 / ui_helpers.rs:523: saves temporary settings only; next-start effect.
+            Choice::click(
+                Role::CheckBox,
+                crate::ui_helpers::OFFLINE_CHANGE_SCAN_SETTING_LABEL,
+            ),
+        ],
+    );
+
+    let smart = case(
+        "smart_folder_editor",
+        "保存した表示条件",
+        || window("スマートフォルダ"),
+        smart_open,
+        vec![
+            // smart_folder_editor.rs:723: the single fixture row is already selected.
+            Choice::skip(
+                Role::Button,
+                "安定性テスト",
+                "Already selected; selecting it cannot change state",
+            ),
+            // smart_folder_editor.rs:781: grouping is an editor draft, no open/close/commit button clicked.
+            Choice::combo("並び方", &["フォルダごとに並べる", "全体で並べる"]),
+            // smart_folder_editor.rs:824,844: local rule draft only; no live smart folder exists.
+            Choice::click(Role::CheckBox, "有効"),
+            Choice::click(Role::CheckBox, "サブフォルダを含む"),
+        ],
+    );
+
+    let mut subfolder_choices = vec![
+        // subfolder_expansion.rs:303: draft choices saved only to the temporary settings profile.
+        Choice::combo(
+            "走査する階層:",
+            &[
+                "起点のみ",
+                "1 階層",
+                "2 階層",
+                "3 階層",
+                "4 階層",
+                "5 階層",
+                "10 階層",
+                "無制限",
+            ],
+        ),
+        // subfolder_expansion.rs:104: clears only local kind selection; selected-last traversal presses a kind first.
+        Choice::click(Role::Button, "すべて"),
+        // subfolder_expansion.rs:129..177: presets/range modify only temporary-profile filter settings.
+        Choice::combo(
+            "サイズ:",
+            &[
+                "すべて",
+                "1MB未満",
+                "1〜10MB",
+                "10〜100MB",
+                "100MB以上",
+                "範囲指定",
+            ],
+        ),
+        // subfolder_expansion.rs:187..261: 8 representative values include both custom paths, ending in range.
+        // Range reads today's local calendar date (settings.rs:today_local); no OS setting or filesystem is changed.
+        Choice::combo(
+            "日付:",
+            &[
+                "すべて",
+                "今日",
+                "3日以内",
+                "7日以内",
+                "30日以内",
+                "1年以内",
+                "日数を指定",
+                "期間を指定",
+            ],
+        ),
+        // ui_main.rs:2444: optional bound toggles alter only the local filter; never trigger a scan.
+        Choice::click(Role::CheckBox, "下限"),
+        Choice::click(Role::CheckBox, "上限"),
+        // ui_main.rs:2485..2498: all three units are pure value choices, no conversion/worker submission.
+        Choice::combo("下限 サイズ単位", &["KB", "MB", "GB"]),
+        Choice::combo("上限 サイズ単位", &["KB", "MB", "GB"]),
+        // ui_main.rs:2377: date-bound toggles are local filter values; default reads local date only.
+        Choice::click(Role::CheckBox, "開始"),
+        Choice::click(Role::CheckBox, "終了"),
+    ];
+    // subfolder_expansion.rs:111: only local filter/settings updates; execute is never clicked.
+    for kind in crate::app::SUBFOLDER_EXPANSION_FILTER_KINDS {
+        subfolder_choices.push(Choice::click(Role::CheckBox, kind.label()));
+    }
+    let subfolder = case(
+        "subfolder_expansion_dialog",
+        "走査時の絞り込み",
+        || egui::Id::unique("subfolder_expansion_dialog"),
+        |app, _| app.show_subfolder_expansion_dialog = true,
+        subfolder_choices,
+    );
+
+    let organize = case(
+        "file_organize",
+        "ファイル整理先",
+        || egui::Id::unique("file_organize_modal"),
+        organize_open,
+        vec![
+            // file_organize.rs:223: disclosure only displays fixed source-path strings.
+            Choice::click(Role::DisclosureTriangle, "対象の一覧"),
+            // file_organize.rs:350: selected Move/Copy buttons immediately submit real Shell work.
+            Choice::skip(
+                Role::Button,
+                "移動",
+                "Immediately submits a Shell move operation",
+            ),
+            Choice::skip(
+                Role::Button,
+                "コピー",
+                "Immediately submits a Shell copy operation",
+            ),
+        ],
+    );
+    let tag = case(
+        "tag_editor",
+        "ピン留めタグの管理",
+        || window("ピン留めタグの管理"),
+        |app, _| {
+            // tag_editor.rs:26: copies settings to draft; never apply/commit.
+            app.settings.tags = vec![crate::settings::TagDef::new("安定性テスト".into())];
+            app.open_tag_editor();
+        },
+        vec![
+            // tag_editor.rs:119: one local draft checkbox, no tag database mutation.
+            Choice::click(Role::CheckBox, "ピン留め"),
+        ],
+    );
+    let mut metadata = case(
+        "metadata_transfer",
+        "メタ情報をエクスポート",
+        || egui::Id::unique("metadata_transfer_modal"),
+        metadata_open,
+        vec![
+            // metadata_transfer.rs:931: only temporary recursive preference save; no StartExport.
+            Choice::click(Role::CheckBox, "サブフォルダも含める（再帰）"),
+        ],
+    );
+    metadata.phases = vec![Phase {
+        name: "synthetic export result",
+        marker: "固定のテスト結果",
+        apply: |app, _| {
+            app.metadata_transfer
+                .as_mut()
+                .unwrap()
+                .dialog_stability_result()
+        },
+        anchors: vec![Anchor::None(
+            "Export options and terminal result have different action rows",
+        )],
+    }];
+    let fav_add = case(
+        "fav_add",
+        "次のフォルダをお気に入りに追加します:",
+        || window("お気に入りに追加"),
+        fav_add_open,
+        vec![
+            // fav_add.rs:221,225: only form booleans; Add (the indexing boundary) is never clicked.
+            Choice::click(
+                Role::CheckBox,
+                "コンテナ索引 (フォルダ・ZIP・PDF を名前検索)",
+            ),
+            Choice::click(
+                Role::CheckBox,
+                "アイテム索引 (画像・PDF・動画をファイル名 / タグ / EXIF 等で検索)",
+            ),
+            // fav_add.rs:230: only a form flag, if the product capability later exposes it.
+            Choice::click(
+                Role::CheckBox,
+                "別バージョン索引 (表示中の画像と同じ絵の別バージョンを検索)",
+            ),
+        ],
+    );
+    let mut setup_choices = theme_skips("システムと同じ", "ライト", "ダーク");
+    setup_choices.extend(ai_choices());
+    // first_setup.rs:144..181: settings/form values only, Start (apply/download boundary) never clicked.
+    for text in [
+        "フル機能ウィンドウ（編集機能あり）",
+        "複数ウィンドウ（編集機能なし）",
+        "本はページ一覧を表示して開く",
+        "本はページを表示して開く",
+    ] {
+        setup_choices.push(Choice::click(Role::RadioButton, text));
+    }
+    for occurrence in 0..2 {
+        let mut choice = Choice::click(
+            Role::CheckBox,
+            "画像のみのフォルダは、PDF/ZIP のように本として扱う",
+        );
+        choice.occurrence = occurrence;
+        setup_choices.push(choice);
+    }
+    let setup = case(
+        "first_setup",
+        "初回設定",
+        || egui::Id::unique("first_setup_modal"),
+        |app, _| {
+            // app.rs:23886 / ui_dialogs/hq_model_addon.rs:29: fixture starts Missing, matching ai_choices labels.
+            assert_eq!(
+                app.hq_setup.admission(),
+                crate::hq_model_addon::Admission::Missing
+            );
+            app.settings.ui_theme = crate::settings::UiTheme::Light;
+            app.settings.first_setup_completed = false;
+        },
+        setup_choices,
+    );
+    vec![
+        preferences,
+        favorites,
+        smart,
+        subfolder,
+        organize,
+        tag,
+        metadata,
+        fav_add,
+        setup,
+    ]
+}
