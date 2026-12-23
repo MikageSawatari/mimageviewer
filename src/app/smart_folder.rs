@@ -12589,6 +12589,10 @@ mod tests {
             assert_eq!(app.current_folder.as_deref(), Some(path.as_path()));
             app.finish_page_identity_preparation_for_test();
             assert!(app.pdf_current_password.as_deref() == Some("new-value"));
+            // Smart adoption hands the store change to the ordinary enumeration tail.
+            app.poll_pdf_enumerate();
+            assert!(app.pdf_enumerate_pending.is_none());
+            assert!(app.pdf_current_password.as_deref() == Some("new-value"));
             assert!(app.pdf_passwords.get(&path).is_none());
             assert!(app.pdf_password_dialog_path().is_none());
         }
