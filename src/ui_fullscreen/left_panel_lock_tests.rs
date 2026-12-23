@@ -105,6 +105,9 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
     let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
     #[cfg(windows)]
     {
+        // Opening the next page resolves the flag again from this setting. The flag alone
+        // would move the second page into egui's framed fallback window.
+        app.settings.video_in_window_mode = true;
         app.native_video_in_window_active = true;
     }
     app.fs_info_panel.left_locked = true;
@@ -151,8 +154,6 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
             .viewport_rect
             .left()
     };
-    // Without a native viewport egui hosts the viewer in a framed window, so compare with
-    // the unpinned position instead of the screen edge.
     app.fs_info_panel.left_locked = false;
     draw(&mut app, vec![]);
     let unpinned_left = left(&app);
@@ -182,6 +183,11 @@ fn still_left_lock_real_wheel_changes_scene_and_releases_the_band_next_frame() {
         "wheel source=Static, target=Animated, left_locked=true: the production handler must change the scene"
     );
     draw(&mut app, vec![]);
+    #[cfg(windows)]
+    assert!(
+        app.native_video_in_window_active,
+        "wheel target=Animated: the second page must stay in the same window"
+    );
     assert_eq!(
         left(&app),
         unpinned_left,
