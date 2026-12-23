@@ -5,15 +5,16 @@
 # 各サブシステムの個別 setup-*.sh を順に呼ぶラッパー。
 #
 # 使い方:
-#   bash scripts/bootstrap-vendor.sh           # 不足分のみ取得
+#   bash scripts/bootstrap-vendor.sh           # 不足分と固定モデルの不一致を復旧
 #   bash scripts/bootstrap-vendor.sh --force   # 既存ファイルも再取得 (デバッグ用)
 #
 # 前提:
 #   - gh (GitHub CLI) 認証済み
 #   - rustup target add i686-pc-windows-msvc 済み (susie 32bit ワーカー用)
 #   - LIBCLANG_PATH 環境変数登録済み (FFmpeg の bindgen 用、CLAUDE.md 参照)
-#   - %APPDATA%/mimageviewer/models/ にインストール済み環境の ONNX があること
-#     (= ONNX モデルだけは自動 DL 経路がないため、コピー元として使う)
+#   - ツリー外の models バックアップがあること (MIV_MODEL_BACKUP で指定可能)
+#     固定モデルは src/ai/embedded_model_pins.rs の SHA-256 と照合する。
+#   - python (固定値表の読み取り用)
 #
 # **vst3-host/mimageviewer-vst3-host.exe について**:
 #   このスクリプトは触らない。ビルド済み exe を別 worktree や前回のビルド結果から
@@ -105,16 +106,54 @@ MODELS_NEEDED=(
 )
 mkdir -p vendor/models
 missing_models=()
+# One pin table shared with build.rs and the Rust tests. Reject malformed tables.
+pin_rows=$(python - "src/ai/embedded_model_pins.rs" <<'PY' | tr -d '\r'
+import re
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+rows = re.findall(r'filename:\s*"([^"]+)",\s*bytes:\s*([\d_]+),\s*sha256:\s*"([0-9a-f]{64})"', text)
+if len(rows) != 4 or len({row[0] for row in rows}) != len(rows):
+    sys.exit("ERROR: invalid embedded_model_pins.rs")
+for name, size, sha in rows:
+    print(name, sha)
+PY
+)
+declare -A MODEL_PINS
+while read -r name sha; do
+    MODEL_PINS["$name"]="$sha"
+done <<< "$pin_rows"
+model_errors=0
 for m in "${MODELS_NEEDED[@]}"; do
     if [[ $FORCE -eq 0 && -f "vendor/models/$m" ]]; then
-        continue
+        if [[ -z "${MODEL_PINS[$m]:-}" ]] || \
+            echo "${MODEL_PINS[$m]}  vendor/models/$m" | sha256sum --check --status -; then
+            continue
+        fi
+        echo "  Pin mismatch, restoring: $m"
     fi
     src="$MODEL_BACKUP/$m"
     if [[ -f "$src" ]]; then
+        if [[ -n "${MODEL_PINS[$m]:-}" ]] && \
+            ! echo "${MODEL_PINS[$m]}  $src" | sha256sum --check --status -; then
+            echo "  ERROR: backup pin mismatch: $src" >&2
+            if [[ "$m" == "realcugan_4x_conservative.onnx" ]]; then
+                echo "  python scripts/patch_realcugan_onnx.py \"$MODEL_BACKUP/realcugan_4x_conservative.original-pad.onnx\" \"$src\"" >&2
+            fi
+            model_errors=1
+            continue
+        fi
         cp "$src" "vendor/models/"
         echo "  copied: $m"
     else
         missing_models+=("$m")
+        if [[ -n "${MODEL_PINS[$m]:-}" ]] && {
+            [[ ! -f "vendor/models/$m" ]] ||
+            ! echo "${MODEL_PINS[$m]}  vendor/models/$m" | sha256sum --check --status -;
+        }; then
+            echo "  ERROR: pinned model unavailable: $m (no matching vendor file or backup)" >&2
+            model_errors=1
+        fi
     fi
 done
 if [[ ${#missing_models[@]} -gt 0 ]]; then
@@ -127,8 +166,9 @@ fi
 
 # YuNet is fetched directly (not from the installed profile). Verify even reused files.
 YUNET_MODEL="vendor/models/face_detection_yunet_2026may.onnx"
-YUNET_SHA256="ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
-if [[ $FORCE -eq 1 || ! -f "$YUNET_MODEL" ]]; then
+YUNET_SHA256="${MODEL_PINS[face_detection_yunet_2026may.onnx]}"
+if [[ $FORCE -eq 1 || ! -f "$YUNET_MODEL" ]] || \
+    ! echo "$YUNET_SHA256  $YUNET_MODEL" | sha256sum --check --status -; then
     curl -fsSL "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2026may.onnx" -o "$YUNET_MODEL.tmp"
     echo "$YUNET_SHA256  $YUNET_MODEL.tmp" | sha256sum --check -
     mv "$YUNET_MODEL.tmp" "$YUNET_MODEL"
@@ -162,5 +202,9 @@ else
 fi
 
 echo "============================================================"
+if [[ $model_errors -ne 0 ]]; then
+    echo "ERROR: pinned model recovery failed; see docs/native-dependencies.md." >&2
+    exit 1
+fi
 echo "完了。残っている警告があれば対応した上で:"
 echo "  bash scripts/build-release.sh   (または PowerShell scripts/build-release.ps1)"
