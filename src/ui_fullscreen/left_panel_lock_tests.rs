@@ -1226,3 +1226,143 @@ pub(crate) fn real_still_unlock_after_navigation(opposite_edit: bool) {
 fn still_left_lock_touch_unlock_on_opposite_edit_page_consumes_outside_page_tap() {
     real_still_unlock_after_navigation(true);
 }
+
+#[test]
+fn left_panel_lock_page_wait_box_uses_content_rect_in_real_renderer() {
+    #[cfg(windows)]
+    let _input = crate::key_input::lock_test_input();
+    for (left, right) in [(true, false), (false, true), (false, false)] {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        crate::ui_fonts::configure_fonts(&ctx);
+        page_turn::install(&ctx);
+        install_fs_navigator_input_tracking(&ctx);
+        let mut app = page_turn_submission_tests::ready_app(&ctx, SpreadMode::Single);
+        #[cfg(windows)]
+        {
+            app.native_video_in_window_active = true;
+        }
+        app.fs_info_panel.left_locked = left;
+        app.fs_info_panel.locked = right;
+        app.adjustment_mode = Open::Closed;
+        app.settings.fullscreen_side_panel_mode = crate::settings::FsSidePanelMode::ClickToShow;
+        app.settings.fullscreen_navigator_visible = false;
+        app.settings.still_seek_strip_visible = false;
+        app.settings.touch_still_chrome_learned = true;
+        app.settings.fullscreen_processing_status_visible = true;
+        app.settings.fullscreen_progress_style = crate::settings::FullscreenProgressStyle::Standard;
+        app.settings.page_turn_animation_enabled = false;
+        // Keep the accepted target genuinely pending: no target texture or worker
+        // completion can retire the navigation sequence during the renderer pass.
+        app.fs_cache.remove(&0);
+        let (_load_tx, load_rx) = std::sync::mpsc::channel();
+        app.fs_pending.insert(
+            0,
+            crate::app::FsPendingValue::new(
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                load_rx,
+                1,
+                crate::app::FsLoadPurpose::for_page(true),
+            ),
+        );
+        app.fs_nav_locked_gen = Some(app.items_generation);
+        app.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
+            FsNavigationSequence {
+                previous: None,
+                chrome: FsNavigationChromeContinuation::None,
+                purpose: FsNavigationPurpose::Ordinary,
+                opened_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
+                target: FsNavigationSequenceTarget::Display(FsNavigationDisplayTarget {
+                    items_generation: app.items_generation,
+                    anchor_idx: 0,
+                    accept_rendition: false,
+                    phase: FsNavigationTargetPhase::Awaiting {
+                        demand: crate::app::FsNavigationDisplayDemand::navigation_only(0, vec![0]),
+                    },
+                }),
+            },
+        )));
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 840.0));
+        for _ in 0..3 {
+            app.frame_counter += 1;
+            let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(full),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| crate::test_ui::full_viewport_ui(ui, |ui| app.render_fullscreen_viewport(ui)),
+            ));
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(
+                app.fs_holdover_tex
+                    .as_deref()
+                    .and_then(FsHoldover::navigation_sequence)
+                    .is_some()
+            );
+            let content = app.fullscreen_media_rect(full, 0, false);
+            let mut shapes = Vec::new();
+            fn flatten<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+                if let egui::Shape::Vec(shapes) = shape {
+                    for shape in shapes {
+                        flatten(shape, out);
+                    }
+                } else {
+                    out.push(shape);
+                }
+            }
+            for shape in &output.shapes {
+                flatten(&shape.shape, &mut shapes);
+            }
+            let box_rect = shapes
+                .windows(2)
+                .find_map(|pair| match (pair[0], pair[1]) {
+                    (egui::Shape::Rect(background), egui::Shape::Text(text))
+                        if text.galley.text() == "読み込み中" =>
+                    {
+                        Some(background.rect)
+                    }
+                    _ => None,
+                })
+                .expect("page-wait box painted by render_fullscreen_viewport");
+            assert_eq!(
+                box_rect.center(),
+                content.center(),
+                "left={left}, right={right}"
+            );
+            if left || right {
+                assert_ne!(
+                    content.center().x,
+                    full.center().x,
+                    "the fixture must reserve the locked side"
+                );
+            }
+            assert!(content.contains_rect(box_rect));
+            for (visible, color) in [
+                (left, egui::Color32::from_rgba_unmultiplied(20, 20, 20, 230)),
+                (
+                    right,
+                    egui::Color32::from_rgba_unmultiplied(18, 18, 22, 230),
+                ),
+            ] {
+                if visible {
+                    let panel = shapes
+                        .iter()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Rect(r) if r.fill == color && r.rect.height() > 200.0 => {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("the locked panel must actually be painted");
+                    assert!(!panel.intersects(box_rect), "{panel:?} hides {box_rect:?}");
+                }
+            }
+            if !left && !right {
+                assert_eq!(content, full);
+                assert_eq!(box_rect.center(), full.center(), "legacy unpinned position");
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+}

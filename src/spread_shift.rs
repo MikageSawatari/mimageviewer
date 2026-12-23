@@ -12,7 +12,10 @@ pub(crate) use model::*;
 pub(crate) use service::{
     SpreadShiftMaintenanceLease, SpreadShiftProcessOwner, SpreadShiftService, maintenance_at,
 };
-pub(crate) use store::{initialize_database_at, migrate_page_paths_at, validate_database_schema};
+pub(crate) use store::{
+    initialize_database_at, migrate_file_page_paths_at, migrate_page_paths_at,
+    validate_database_schema,
+};
 
 pub(crate) fn validate_database_rows(connection: &rusqlite::Connection) -> Result<(), String> {
     store::load_rows(connection).map(|_| ())

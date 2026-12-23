@@ -507,8 +507,7 @@ fn restore_copy_mappings(
             &candidate.target_path,
         ));
     }
-    if source.kind == ContentKind::Convertible && candidate.target_kind == ContentKind::Convertible
-    {
+    if super::restore_copies_converted_cache(source.kind, candidate.target_kind) {
         let old_cache = crate::archive_cache::cache_zip_path_for_data_dir(data_dir, &source.path);
         let new_cache =
             crate::archive_cache::cache_zip_path_for_data_dir(data_dir, &candidate.target_path);
