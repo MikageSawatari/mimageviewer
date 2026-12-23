@@ -736,6 +736,15 @@ mod tests {
             .split("\n)")
             .next()
             .unwrap();
+        // Ignore PowerShell block comments as well as line comments. Only actual
+        // Source / hashtable entries in the two package lists satisfy the check.
+        let mut active_copies = String::new();
+        let mut rest = copies;
+        while let Some((active, comment)) = rest.split_once("<#") {
+            active_copies.push_str(active);
+            rest = comment.split_once("#>").unwrap().1;
+        }
+        active_copies.push_str(rest);
         for file in ["AI-MODELS-LICENSE.txt", "YUNET-LICENSE.txt"] {
             assert!(root.join(file).is_file(), "{file}");
             let source = format!("Source: \"..\\{file}\"");
@@ -749,7 +758,7 @@ mod tests {
             );
             let copy = format!("@{{ src = '{file}'; dst = '{file}' }}");
             assert!(
-                copies.lines().any(|line| line.trim() == copy),
+                active_copies.lines().any(|line| line.trim() == copy),
                 "portable $copies must carry {file}"
             );
         }

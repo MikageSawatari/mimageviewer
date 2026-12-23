@@ -226,7 +226,7 @@
 
 ### 1.1214 同梱の AI モデルの MIT ライセンスの全文が、本体の配布物に入っていない — §1.1210 のレビューで再確認 (v6.6、2026-12-23 利用者決定)
 
-- 状態: Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause)・Real-CUGAN (MIT、改変版)・MI-GAN (MIT) はブランチ `claude/ai-model-licenses-1214` で実装済み。`AI-MODELS-LICENSE.txt` の installer / portable 同梱と「バージョン情報」での全文表示に対応。MI-GAN のライセンス全文は収録済み。このブランチでは作者の ONNX 変換物から generator だけを抽出した `migan.onnx` に pin を更新し、作成の唯一の経路を `scripts/extract_migan_core.py` とする。統合時の vendor / 控えの配置は [native-dependencies.md](native-dependencies.md#mi-gan-の抽出版-11214) に従う。管理者の CPU 比較は合成入力 36 件で bit-identical。DirectML 比較は計測待ち。MI-GAN は TensorRT 設定でも本体プロセスの DirectML で動き、worker は拒否するため、エンジンの再作成・再取得は不要。前からの件 (`docs/model-bundle-slim-1051-plan.md` に記録済み) で、§1.1210 のレビューで Astra と agy の両方が挙げた。
+- 状態: Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause)・Real-CUGAN (MIT、改変版)・MI-GAN (MIT、改変版) はブランチ `claude/ai-model-licenses-1214` で実装済み。`AI-MODELS-LICENSE.txt` の installer / portable 同梱と「バージョン情報」での全文表示に対応。MI-GAN のライセンス全文は収録済み。このブランチでは作者の ONNX 変換物から generator だけを抽出した `migan.onnx` に pin を更新し、作成の唯一の経路を `scripts/extract_migan_core.py` とする。統合時の vendor / 控えの配置は [native-dependencies.md](native-dependencies.md#mi-gan-の抽出版-11214) に従う。管理者の CPU 比較は合成入力 36 件で bit-identical。DirectML 比較は計測待ち。MI-GAN は TensorRT 設定でも本体プロセスの DirectML で動き、worker は拒否するため、エンジンの再作成・再取得は不要。前からの件 (`docs/model-bundle-slim-1051-plan.md` に記録済み) で、§1.1210 のレビューで Astra と agy の両方が挙げた。
 - 対象: 同梱の Real-CUGAN など。配布物 (インストーラ・単体exe版・ポータブル版) とアプリ内の表示のどこに全文が要るかを、モデルごとの
   ライセンスと照らして決める。v6.6 に入れる。
 

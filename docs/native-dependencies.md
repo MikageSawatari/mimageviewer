@@ -161,19 +161,20 @@ mIV の `ui_erase.rs` / `edit_source.rs` は float の `input` [1,4,512,512] →
 
 1. 控えの `models/`（既定 `C:/home/mimageviewer_vendor_backup/models`、`MIV_MODEL_BACKUP` 指定時はそのフォルダ）で、
    旧版を `migan.original-lxfater.onnx`、取得した作者の変換物を `migan.upstream-andraniksargsyan.onnx` として保持し、上表と照合する。
-2. 下のコマンドで抽出版を作り、控えの `migan.onnx` に配置する。
+2. 下のコマンドで抽出版を作り、控えの `migan.onnx` に配置し、`--check-pads` で Pad 幅を確かめる。
 3. `bash scripts/bootstrap-vendor.sh` で vendor を戻す。`src/ai/embedded_model_pins.rs` の pin を読み、
    控えも違えばコピーせずエラーになる。bootstrap 自体の変更は不要。
 
 ```bash
 python scripts/extract_migan_core.py "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.upstream-andraniksargsyan.onnx" "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
+python scripts/patch_realcugan_onnx.py --check-pads "${MIV_MODEL_BACKUP:-C:/home/mimageviewer_vendor_backup/models}/migan.onnx"
 ```
 
 Git LFS の `models/migan.onnx` は引き続き旧版であり、`vendor/` へコピーしてはいけない。
 通常版の展開済みモデルはサイズが違うため既存の展開処理で置き換わる。portable は新しい同梱ファイルを使う。
 管理者の CPU 比較は合成入力 36 件で bit-identical。DirectML 比較は計測待ち。
 MI-GAN は TensorRT 設定でも本体プロセスの DirectML で実行し、worker は拒否するため、エンジンの再作成・再取得は不要。
-Real-CUGAN と MI-GAN の MIT 全文・著作権表記と変更内容はルートの `AI-MODELS-LICENSE.txt` に収録し、
+realesr-general-x4v3 (BSD-3-Clause)・Real-CUGAN (MIT)・MI-GAN (MIT) の全文・著作権表記と変更内容はルートの `AI-MODELS-LICENSE.txt` に収録し、
 配布物とアプリの「バージョン情報」から確認できる。
 
 ### 前提環境変数 / ツール

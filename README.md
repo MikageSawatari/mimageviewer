@@ -159,7 +159,7 @@ eframe / egui は Emil Ernerfeldt および contributors により
 `MIT OR Apache-2.0` で提供されています。ライセンス全文は
 [MIT](vendor/egui-wgpu/LICENSE-MIT) / [Apache-2.0](vendor/egui-wgpu/LICENSE-APACHE) を参照してください。
 
-同梱の Real-ESRGAN realesr-general-x4v3（BSD-3-Clause）、Real-CUGAN（MIT、改変版）、MI-GAN（MIT）のライセンス全文・著作権表記は [AI-MODELS-LICENSE.txt](AI-MODELS-LICENSE.txt) とアプリの「バージョン情報」で確認できます。
+同梱の Real-ESRGAN realesr-general-x4v3（BSD-3-Clause）、Real-CUGAN（MIT、改変版）、MI-GAN（MIT、改変版）のライセンス全文・著作権表記は [AI-MODELS-LICENSE.txt](AI-MODELS-LICENSE.txt) とアプリの「バージョン情報」で確認できます。
 
 RAR 展開には RARLAB UnRAR source code を利用します。UnRAR のライセンス全文は [UNRAR-LICENSE.txt](UNRAR-LICENSE.txt) を参照してください。
 
