@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "mimageviewer"
-version = "6.5.0"
+version = "6.6.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
