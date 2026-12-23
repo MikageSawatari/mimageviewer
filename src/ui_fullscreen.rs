@@ -112362,6 +112362,11 @@ pub(crate) mod page_turn_submission_tests {
         mode: SpreadMode,
     ) -> crate::app::AppTestEnvForTest {
         let mut app = crate::app::setup_app_for_test();
+        install_ready_pages(&mut app, ctx, mode);
+        app
+    }
+
+    pub(crate) fn install_ready_pages(app: &mut App, ctx: &egui::Context, mode: SpreadMode) {
         app.items = (0..4)
             .map(|idx| GridItem::Image(PathBuf::from(format!("c:/page-turn/{idx}.png"))))
             .collect();
@@ -112395,7 +112400,6 @@ pub(crate) mod page_turn_submission_tests {
             );
             app.record_page_dims_for_spread(idx, (80, 120));
         }
-        app
     }
 
     pub(crate) fn draw_current_without_sources(

@@ -41,7 +41,11 @@ fn snapshot(name: &str, size: egui::Vec2, scale: f32, left: bool, right: bool, b
             move |ui, app: &mut crate::app::AppTestEnvForTest| {
                 crate::test_ui::assert_logical_viewport(ui.ctx(), size, scale);
                 if app.items.is_empty() {
-                    *app = page_turn_submission_tests::ready_app(ui.ctx(), SpreadMode::Single);
+                    app.visible_indices = vec![0, 1, 2, 3];
+                    app.fullscreen_idx = Some(0);
+                    app.items_generation = 41;
+                    app.spread_mode = SpreadMode::Single;
+                    app.reading_flow = ReadingFlow::Paged;
                     #[cfg(windows)]
                     {
                         app.native_video_in_window_active = true;

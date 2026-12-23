@@ -60034,24 +60034,34 @@ impl App {
         valid_indices.dedup();
         // Only drawing a locked bookmark list creates this owner, even for an
         // empty list. Transient-only display keeps the released lifecycle.
-        if self.fs_info_panel.left_locked
-            && self.settings.fullscreen_left_panel_tab
-                == crate::settings::FullscreenLeftPanelTab::Bookmarks
+        if self.settings.fullscreen_left_panel_tab
+            == crate::settings::FullscreenLeftPanelTab::Bookmarks
             && let Some((container, _)) = self
                 .fullscreen_idx
                 .and_then(|idx| self.current_book_identity(idx))
         {
             let generation = self.items_generation;
-            let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
-                thumbnail_requests::BookmarkThumbnailRetention {
-                    generation,
-                    container,
-                    pages: HashSet::new(),
-                }
-            });
-            for &idx in &valid_indices {
-                if !owner.pages.contains(&idx) {
-                    owner.pages.insert(idx);
+            let retained = self
+                .requested
+                .bookmark_retention
+                .as_ref()
+                .is_some_and(|owner| {
+                    owner.generation == generation && owner.container == container
+                });
+            // Unlocking leaves this consumer alive until its transient panel closes.
+            // Only a raw lock may create an owner; a matching owner may grow.
+            if self.fs_info_panel.left_locked || retained {
+                let owner = self.requested.bookmark_retention.get_or_insert_with(|| {
+                    thumbnail_requests::BookmarkThumbnailRetention {
+                        generation,
+                        container,
+                        pages: HashSet::new(),
+                    }
+                });
+                for &idx in &valid_indices {
+                    if !owner.pages.contains(&idx) {
+                        owner.pages.insert(idx);
+                    }
                 }
             }
         }
