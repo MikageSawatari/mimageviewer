@@ -13925,25 +13925,131 @@ mod tests {
         ring_actions.remove("None");
         ring_actions.remove("Unknown");
         ring_actions.remove("Key");
-        for &action in KeyAction::all() {
-            for screen in OperationScreenId::all() {
-                for input in crate::assigned_route::AssignmentInput::all() {
-                    let _ = crate::assigned_route::assigned_route(
-                        &crate::ring_shortcut::RingActionId::Key(action),
-                        screen,
-                        input,
-                        &[],
-                    );
-                }
-            }
-        }
-
         assert_eq!(
             ring_actions, classified,
             "Every RingActionId must be classified as KeyAction-backed or intentionally fixed/ring-only"
         );
     }
 
+    #[test]
+    fn input_assignment_1212_destinations_match_key_admission() {
+        use OperationScreenId::*;
+        let exceptions = [
+            (
+                KeyAction::GlobalLocalSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalFavSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalMetadataSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalOpenFolder,
+                Image,
+                false,
+                "フォルダを開く本体は一覧が所有",
+            ),
+            (
+                KeyAction::UndoLastAction,
+                LocalAdjust,
+                true,
+                "補正レイヤーの履歴ハンドラ",
+            ),
+            (KeyAction::UndoLastAction, Video, true, "音楽の履歴のみ"),
+            (
+                KeyAction::VideoPlayPause,
+                Image,
+                true,
+                "アニメーションの再生停止",
+            ),
+            (KeyAction::FsExport, SnsSplit, true, "SNS 分割の通常出力"),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Video,
+                true,
+                "native のヘルプ専用入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Erase,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Conceal,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Crop,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                SnsSplit,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Text,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                LocalAdjust,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+        ];
+        let mut used = std::collections::HashSet::new();
+        for &action in KeyAction::all() {
+            if !action.is_user_facing() || action.trigger() != KeyTrigger::Press {
+                continue;
+            }
+            for screen in OPERATION_SCREENS {
+                let baseline = match screen.id {
+                    Video => native_video_shortcut_action(action),
+                    PageOverview => page_overview_action_allowed(action),
+                    _ => screen.scopes.contains(&action.context()),
+                };
+                let actual = crate::assigned_route::action_screens(action).contains(&screen.id);
+                if let Some((_, _, expected, reason)) = exceptions
+                    .iter()
+                    .find(|(a, s, _, _)| *a == action && *s == screen.id)
+                {
+                    assert_ne!(
+                        baseline, *expected,
+                        "obsolete exception: {action:?} {:?}: {reason}",
+                        screen.id
+                    );
+                    assert_eq!(actual, *expected, "{action:?} {:?}: {reason}", screen.id);
+                    assert!(used.insert((action, screen.id)));
+                } else {
+                    assert_eq!(
+                        actual, baseline,
+                        "missing exception: {action:?} {:?}",
+                        screen.id
+                    );
+                }
+            }
+        }
+        assert_eq!(used.len(), exceptions.len());
+    }
     #[test]
     fn all_actions_have_unique_names_and_parse_back() {
         let mut names = std::collections::BTreeSet::new();

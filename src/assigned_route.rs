@@ -40,12 +40,14 @@ pub enum Condition {
     Always,
     Animation,
     VideoOnly,
+    MusicOnly,
 }
 impl Condition {
     pub fn message(self) -> &'static str {
         match self {
             Self::Always => "",
             Self::Animation => "アニメーション画像のとき",
+            Self::MusicOnly => "音楽のとき (動画では使えません)",
             Self::VideoOnly => "動画のとき (音楽では使えません)",
         }
     }
@@ -61,6 +63,7 @@ pub enum Unavailable {
     Unconnected,
     Unknown,
     EditRing,
+    EditCommon,
 }
 impl Unavailable {
     pub fn message(self) -> String {
@@ -73,6 +76,7 @@ impl Unavailable {
             Self::KeyOnly => "キーだけで使えます".into(),
             Self::Unconnected => "キーだけで使えます".into(),
             Self::Unknown => "不明な操作です".into(),
+            Self::EditCommon => "編集画面で共通の欄では選べません。画面ごとの欄で選べます".into(),
             Self::EditRing => "編集画面ではリングを使えません".into(),
         }
     }
@@ -119,37 +123,15 @@ fn route_kind(s: Screen) -> RouteKind {
 }
 // Executable destinations, independently classified from the overlapping key scopes.
 // Overview uses its finite handler set; edit help and SNS export are explicit exceptions.
-fn action_screens(action: KeyAction) -> &'static [Screen] {
+/// Destinations of the key's own body, not aliases executable through legacy IDs.
+pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
     use KeyAction::*;
     match action {
-        VideoPlayPause => &[Screen::Image, Screen::Video],
         GlobalLocalSearch
         | GlobalFavSearch
         | GlobalMetadataSearch
+        | GlobalEverythingSearch
         | GlobalOpenFolder
-        | ClearVideoMediaMemory
-        | ClearBookResumePositions
-        | UndoLastAction
-        | ScriptSlot1
-        | ScriptSlot2
-        | ScriptSlot3
-        | ScriptSlot4
-        | ScriptSlot5
-        | ScriptSlot6
-        | ScriptSlot7
-        | ScriptSlot8
-        | ScriptSlot9
-        | ScriptSlot10
-        | ScriptSlot11
-        | ScriptSlot12
-        | ScriptSlot13
-        | ScriptSlot14
-        | ScriptSlot15
-        | ScriptSlot16
-        | ScriptSlot17
-        | ScriptSlot18
-        | ScriptSlot19
-        | ScriptSlot20
         | GridScriptSlot1
         | GridScriptSlot2
         | GridScriptSlot3
@@ -170,50 +152,17 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridScriptSlot18
         | GridScriptSlot19
         | GridScriptSlot20
-        | FsImageScriptSlot1
-        | FsImageScriptSlot2
-        | FsImageScriptSlot3
-        | FsImageScriptSlot4
-        | FsImageScriptSlot5
-        | FsImageScriptSlot6
-        | FsImageScriptSlot7
-        | FsImageScriptSlot8
-        | FsImageScriptSlot9
-        | FsImageScriptSlot10
-        | FsImageScriptSlot11
-        | FsImageScriptSlot12
-        | FsImageScriptSlot13
-        | FsImageScriptSlot14
-        | FsImageScriptSlot15
-        | FsImageScriptSlot16
-        | FsImageScriptSlot17
-        | FsImageScriptSlot18
-        | FsImageScriptSlot19
-        | FsImageScriptSlot20
-        | FsVideoScriptSlot1
-        | FsVideoScriptSlot2
-        | FsVideoScriptSlot3
-        | FsVideoScriptSlot4
-        | FsVideoScriptSlot5
-        | FsVideoScriptSlot6
-        | FsVideoScriptSlot7
-        | FsVideoScriptSlot8
-        | FsVideoScriptSlot9
-        | FsVideoScriptSlot10
-        | FsVideoScriptSlot11
-        | FsVideoScriptSlot12
-        | FsVideoScriptSlot13
-        | FsVideoScriptSlot14
-        | FsVideoScriptSlot15
-        | FsVideoScriptSlot16
-        | FsVideoScriptSlot17
-        | FsVideoScriptSlot18
-        | FsVideoScriptSlot19
-        | FsVideoScriptSlot20
+        | GridFavoritePrev
+        | GridFavoriteNext
+        | GridManageFavorites
         | GridBookPrev
         | GridBookNext
+        | GridOpenActiveBook
+        | GridManageBooks
         | GridCollectionPrev
         | GridCollectionNext
+        | GridOpenCollectionTarget
+        | GridManageCollections
         | GridOpenFavorite1
         | GridOpenFavorite2
         | GridOpenFavorite3
@@ -298,62 +247,6 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridOpenDriveX
         | GridOpenDriveY
         | GridOpenDriveZ
-        | GridOpenLocationDriveList
-        | GridOpenLocationReadingHistory
-        | GridOpenLocationRating1
-        | GridOpenLocationRating2
-        | GridOpenLocationRating3
-        | GridOpenLocationRating4
-        | GridOpenLocationRating5
-        | GridOpenLocationBooksRoot
-        | GridOpenLocationDesktop
-        | GridOpenLocationPictures
-        | GridOpenLocationDownloads
-        | GridTreeFolderPrev
-        | GridTreeFolderNext
-        | GridSiblingFolderPrev
-        | GridSiblingFolderNext
-        | GridPin
-        | GridAddToActiveBook
-        | GridAddToCollectionTarget
-        | RatingItem1
-        | RatingItem2
-        | RatingItem3
-        | RatingItem4
-        | RatingItem5
-        | RatingItemClear
-        | RatingItemStepUp
-        | RatingItemStepDown
-        | RatingContainer1
-        | RatingContainer2
-        | RatingContainer3
-        | RatingContainer4
-        | RatingContainer5
-        | RatingContainerClear
-        | RatingContainerStepUp
-        | RatingContainerStepDown
-        | RatingBookPreferred1
-        | RatingBookPreferred2
-        | RatingBookPreferred3
-        | RatingBookPreferred4
-        | RatingBookPreferred5
-        | RatingBookPreferredClear
-        | RatingBookPreferredStepUp
-        | RatingBookPreferredStepDown
-        | FsAddToActiveBook
-        | FsAddToCollectionTarget
-        | FsPin
-        | VideoPin
-        | VideoAddToActiveBook
-        | VideoAddToCollectionTarget => &[Screen::Grid, Screen::Image, Screen::Video],
-        GlobalEverythingSearch
-        | GridFavoritePrev
-        | GridFavoriteNext
-        | GridManageFavorites
-        | GridOpenActiveBook
-        | GridManageBooks
-        | GridOpenCollectionTarget
-        | GridManageCollections
         | GridOpenCurrentDriveRoot
         | GridSwitchDriveC
         | GridSwitchDriveD
@@ -379,6 +272,17 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridSwitchDriveX
         | GridSwitchDriveY
         | GridSwitchDriveZ
+        | GridOpenLocationDriveList
+        | GridOpenLocationReadingHistory
+        | GridOpenLocationRating1
+        | GridOpenLocationRating2
+        | GridOpenLocationRating3
+        | GridOpenLocationRating4
+        | GridOpenLocationRating5
+        | GridOpenLocationBooksRoot
+        | GridOpenLocationDesktop
+        | GridOpenLocationPictures
+        | GridOpenLocationDownloads
         | GridClearRecentFolders
         | GridClearSearchInputHistory
         | GridClearReadingHistory
@@ -418,11 +322,16 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridSelectAll
         | GridDeselect
         | GridCutFiles
+        | GridCopyFiles
+        | GridCopyPath
+        | GridCopyFileName
         | GridSearchNameEverything
         | GridSearchNameMetadata
         | GridSearchNameLocal
         | GridUseNamePart
         | GridHelpAskManual
+        | GridCopyImage
+        | GridCopyEditedImage
         | GridRefBoardPlaceImage
         | GridOrganizeFiles
         | GridToggleCheck
@@ -441,6 +350,10 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridMoveLast
         | GridPagePrev
         | GridPageNext
+        | GridTreeFolderPrev
+        | GridTreeFolderNext
+        | GridSiblingFolderPrev
+        | GridSiblingFolderNext
         | GridToggleMaximize
         | GridToggleFolderTreePane
         | GridToggleStackMode
@@ -450,7 +363,10 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridTagView
         | GridRotateCw
         | GridRotateCcw
+        | GridPin
         | GridComparePin
+        | GridAddToActiveBook
+        | GridAddToCollectionTarget
         | GridExportSelection
         | GridCombineSelection
         | GridFlipbook
@@ -502,15 +418,63 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | ViewCvdSimProtan
         | ViewCvdSimDeutan
         | ViewCvdSimTritan
-        | ViewCvdSimAchromat
-        | FsCtrlNavPrev
-        | FsCtrlNavNext
-        | FsSiblingPrev
-        | FsSiblingNext => &[
+        | ViewCvdSimAchromat => &[
             Screen::Grid,
             Screen::Image,
             Screen::Video,
             Screen::PageOverview,
+        ],
+        ClearVideoMediaMemory
+        | ClearBookResumePositions
+        | ScriptSlot1
+        | ScriptSlot2
+        | ScriptSlot3
+        | ScriptSlot4
+        | ScriptSlot5
+        | ScriptSlot6
+        | ScriptSlot7
+        | ScriptSlot8
+        | ScriptSlot9
+        | ScriptSlot10
+        | ScriptSlot11
+        | ScriptSlot12
+        | ScriptSlot13
+        | ScriptSlot14
+        | ScriptSlot15
+        | ScriptSlot16
+        | ScriptSlot17
+        | ScriptSlot18
+        | ScriptSlot19
+        | ScriptSlot20
+        | RatingItem1
+        | RatingItem2
+        | RatingItem3
+        | RatingItem4
+        | RatingItem5
+        | RatingItemClear
+        | RatingItemStepUp
+        | RatingItemStepDown
+        | RatingContainer1
+        | RatingContainer2
+        | RatingContainer3
+        | RatingContainer4
+        | RatingContainer5
+        | RatingContainerClear
+        | RatingContainerStepUp
+        | RatingContainerStepDown
+        | RatingBookPreferred1
+        | RatingBookPreferred2
+        | RatingBookPreferred3
+        | RatingBookPreferred4
+        | RatingBookPreferred5
+        | RatingBookPreferredClear
+        | RatingBookPreferredStepUp
+        | RatingBookPreferredStepDown => &[Screen::Grid, Screen::Image, Screen::Video],
+        UndoLastAction => &[
+            Screen::Grid,
+            Screen::Image,
+            Screen::Video,
+            Screen::LocalAdjust,
         ],
         HelpShowContextShortcuts => &[
             Screen::Grid,
@@ -524,32 +488,28 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
             Screen::Text,
             Screen::LocalAdjust,
         ],
-        GridCopyFiles | GridCopyPath | GridCopyFileName | GridCopyImage | GridCopyEditedImage
-        | FsCopyEditedImage | FsCopyFiles | FsCopyPath | FsCopyFileName | FsCopyImage => {
-            &[Screen::Grid, Screen::Image]
-        }
-        FsToggleMetadata
+        FsImageScriptSlot1
+        | FsImageScriptSlot2
+        | FsImageScriptSlot3
+        | FsImageScriptSlot4
+        | FsImageScriptSlot5
+        | FsImageScriptSlot6
+        | FsImageScriptSlot7
+        | FsImageScriptSlot8
+        | FsImageScriptSlot9
+        | FsImageScriptSlot10
+        | FsImageScriptSlot11
+        | FsImageScriptSlot12
+        | FsImageScriptSlot13
+        | FsImageScriptSlot14
+        | FsImageScriptSlot15
+        | FsImageScriptSlot16
+        | FsImageScriptSlot17
+        | FsImageScriptSlot18
+        | FsImageScriptSlot19
+        | FsImageScriptSlot20
         | FsClose
-        | FsBackToList
-        | FsDisplayMirrorToggle
-        | FsJumpFirst
-        | FsJumpLast
-        | FsListOrderPrev
-        | FsListOrderNext
-        | FsPanorama
-        | FsPanoramaProjection
-        | VideoCloseFullscreen => &[Screen::Image, Screen::Video],
-        FsPageOverviewToggle | FsToggleWindowMode => {
-            &[Screen::Image, Screen::Video, Screen::PageOverview]
-        }
-        FsPageOverviewConfirm
-        | FsPageOverviewPagePrev
-        | FsPageOverviewPageNext
-        | FsPageOverviewFirst
-        | FsPageOverviewLast
-        | FsPageOverviewColumnsLess
-        | FsPageOverviewColumnsMore => &[Screen::PageOverview],
-        FsSiblingPrevLast
+        | FsSiblingPrevLast
         | FsListOrderPrevLast
         | FsPagePrev
         | FsPageNext
@@ -573,7 +533,14 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsSeekStripToggle
         | FsSpaceCheck
         | FsCapture
+        | FsAddToActiveBook
+        | FsAddToCollectionTarget
+        | FsCopyEditedImage
         | FsRefBoardPlaceImage
+        | FsCopyFiles
+        | FsCopyPath
+        | FsCopyFileName
+        | FsCopyImage
         | FsCopyExif
         | FsCompareToggle
         | FsCompareCycle
@@ -602,6 +569,7 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsSnsSplitMode
         | FsBookBookmark
         | FsBgCycle
+        | FsPin
         | FsSpreadSingle
         | FsViewSpread
         | FsViewLandscapeSplit
@@ -709,8 +677,28 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsApplyConceal2
         | FsDeleteEraseMask
         | FsDeleteConcealMask => &[Screen::Image],
-        FsExport => &[Screen::Image, Screen::SnsSplit],
-        VideoExternalPlayer
+        FsVideoScriptSlot1
+        | FsVideoScriptSlot2
+        | FsVideoScriptSlot3
+        | FsVideoScriptSlot4
+        | FsVideoScriptSlot5
+        | FsVideoScriptSlot6
+        | FsVideoScriptSlot7
+        | FsVideoScriptSlot8
+        | FsVideoScriptSlot9
+        | FsVideoScriptSlot10
+        | FsVideoScriptSlot11
+        | FsVideoScriptSlot12
+        | FsVideoScriptSlot13
+        | FsVideoScriptSlot14
+        | FsVideoScriptSlot15
+        | FsVideoScriptSlot16
+        | FsVideoScriptSlot17
+        | FsVideoScriptSlot18
+        | FsVideoScriptSlot19
+        | FsVideoScriptSlot20
+        | VideoExternalPlayer
+        | VideoCloseFullscreen
         | VideoSeekStart
         | VideoSeekBackSmall
         | VideoSeekForwardSmall
@@ -739,6 +727,7 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoRotateCcw
         | VideoMarkerPrev
         | VideoMarkerNext
+        | VideoPin
         | VideoPerfOverlay
         | VideoTileMode
         | VideoSeekStripCycle
@@ -750,6 +739,8 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoAnime4kRemeasure
         | VideoBookmark
         | VideoCapture
+        | VideoAddToActiveBook
+        | VideoAddToCollectionTarget
         | VideoCompareToggle
         | VideoCompareCycle
         | VideoCompareWipe
@@ -766,6 +757,28 @@ fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoAdjustSlot10
         | VideoToggleAudioMode
         | VideoNextAudioTrack => &[Screen::Video],
+        FsToggleMetadata
+        | FsBackToList
+        | FsDisplayMirrorToggle
+        | FsJumpFirst
+        | FsJumpLast
+        | FsListOrderPrev
+        | FsListOrderNext
+        | FsPanorama
+        | FsPanoramaProjection
+        | VideoPlayPause => &[Screen::Image, Screen::Video],
+        FsPageOverviewToggle => &[Screen::Image, Screen::PageOverview],
+        FsPageOverviewConfirm
+        | FsPageOverviewPagePrev
+        | FsPageOverviewPageNext
+        | FsPageOverviewFirst
+        | FsPageOverviewLast
+        | FsPageOverviewColumnsLess
+        | FsPageOverviewColumnsMore => &[Screen::PageOverview],
+        FsToggleWindowMode | FsCtrlNavPrev | FsCtrlNavNext | FsSiblingPrev | FsSiblingNext => {
+            &[Screen::Image, Screen::Video, Screen::PageOverview]
+        }
+        FsExport => &[Screen::Image, Screen::SnsSplit],
         EraseConfirm | EraseConfirmPolygon | EraseRedo | EraseUndo | EraseDeleteShape
         | EraseToolSelect | EraseToolBrush | EraseToolBucket | EraseToolLasso
         | EraseToolPolygon | EraseToolVLine | EraseToolHLine | EraseToolLine | EraseToolRect
@@ -885,6 +898,14 @@ fn route_for(
         return deny(Unavailable::EditRing);
     }
     if let RingActionId::Key(key) = action {
+        if scope == AssignmentScope::ExistingOrInherited {
+            if screen.is_edit() {
+                return deny(Unavailable::Editing);
+            }
+            if screen == Screen::PageOverview {
+                return deny(Unavailable::PageOverview);
+            }
+        }
         if !matches!(key.trigger(), KeyTrigger::Press) {
             return deny(Unavailable::Hold);
         }
@@ -950,6 +971,7 @@ fn route_for(
         Err(Unavailable::PageOverview)
     } else if screen.is_edit()
         && (action.script_slot_key_action().is_some()
+            || action == &RingActionId::ImagePageOverview
             || matches!(
                 action,
                 RingActionId::QuitApplication
@@ -970,7 +992,10 @@ fn route_for(
             condition: if screen == Screen::Video
                 && matches!(
                     action,
-                    RingActionId::VideoCapture | RingActionId::PinRepresentativeThumb
+                    RingActionId::VideoCapture
+                        | RingActionId::PinRepresentativeThumb
+                        | RingActionId::VideoTileMode
+                        | RingActionId::AddToBook
                 ) {
                 Condition::VideoOnly
             } else {
@@ -1022,7 +1047,9 @@ fn route_for(
     }
 }
 fn key_condition(key: KeyAction, screen: Screen) -> Condition {
-    if screen == Screen::Image && matches!(key, KeyAction::VideoPlayPause) {
+    if screen == Screen::Video && key == KeyAction::UndoLastAction {
+        Condition::MusicOnly
+    } else if screen == Screen::Image && matches!(key, KeyAction::VideoPlayPause) {
         Condition::Animation
     } else if screen == Screen::Video
         && matches!(
@@ -1031,6 +1058,18 @@ fn key_condition(key: KeyAction, screen: Screen) -> Condition {
                 | KeyAction::VideoPin
                 | KeyAction::VideoFrameStepBack
                 | KeyAction::VideoFrameStepForward
+                | KeyAction::VideoTileMode
+                | KeyAction::VideoRotateCw
+                | KeyAction::VideoRotateCcw
+                | KeyAction::VideoSeekStripToggle
+                | KeyAction::VideoScaleFilterNext
+                | KeyAction::VideoAnime4kRemeasure
+                | KeyAction::VideoPerfOverlay
+                | KeyAction::VideoAddToActiveBook
+                | KeyAction::VideoSeekStripCycle
+                | KeyAction::VideoSeekStripNone
+                | KeyAction::VideoSeekStripThumbnails
+                | KeyAction::VideoSeekStripWaveform
         )
     {
         Condition::VideoOnly
@@ -1043,6 +1082,12 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         return action;
     };
     let old = match key {
+        KeyAction::GridMoveFirst => Some(RingActionId::GridMoveFirst),
+        KeyAction::GridMoveLast => Some(RingActionId::GridMoveLast),
+        KeyAction::GridHistoryBack => Some(RingActionId::GridHistoryBack),
+        KeyAction::GridHistoryForward => Some(RingActionId::GridHistoryForward),
+        KeyAction::FsJumpFirst => Some(RingActionId::ImageHome),
+        KeyAction::FsJumpLast => Some(RingActionId::ImageEnd),
         KeyAction::GridCopyFiles => Some(RingActionId::CopyFiles),
         KeyAction::FsCopyFiles => Some(RingActionId::CopyFiles),
         KeyAction::GridCopyPath => Some(RingActionId::ImageCopyPath),
@@ -1520,6 +1565,64 @@ pub fn resolve(
             .action_for_pattern(p),
     };
     ResolvedAssignment { action, source }
+}
+pub(crate) fn edit_common_action(action: RingActionId) -> Result<RingActionId, Unavailable> {
+    let action = canonical(action, Screen::Image, AssignmentInput::Gesture);
+    if matches!(action, RingActionId::Key(_)) {
+        return Err(Unavailable::EditCommon);
+    }
+    if action.is_valid_for_right_drag_context(RightDragContext::EditMode) {
+        Ok(action)
+    } else {
+        Err(Unavailable::WrongScreen(Screen::Erase))
+    }
+}
+pub(crate) fn canonicalize_assignments(settings: &mut RingShortcutSettings, opened: &[Screen]) {
+    settings
+        .screens
+        .retain(|name, _| Screen::from_name(name).is_some_and(|s| opened.contains(&s)));
+    for (name, data) in &mut settings.screens {
+        let screen = Screen::from_name(name).unwrap();
+        for a in [&mut data.back, &mut data.forward, &mut data.middle]
+            .into_iter()
+            .flatten()
+        {
+            *a = canonical(a.clone(), screen, AssignmentInput::MouseButton);
+        }
+        for b in &mut data.gestures {
+            b.action = canonical(b.action.clone(), screen, AssignmentInput::Gesture);
+        }
+        for a in data.ring.values_mut() {
+            *a = canonical(a.clone(), screen, AssignmentInput::Ring);
+        }
+    }
+    for &screen in opened {
+        if matches!(screen, Screen::Grid | Screen::Image | Screen::Video) {
+            let c = legacy_context(screen);
+            let p = settings.mouse_button_profile_mut(c);
+            for a in [&mut p.back, &mut p.forward, &mut p.middle] {
+                *a = canonical(a.clone(), screen, AssignmentInput::MouseButton);
+            }
+            for a in &mut settings.profile_mut(c).slots {
+                *a = canonical(a.clone(), screen, AssignmentInput::Ring);
+            }
+            let drag = match screen {
+                Screen::Grid => RightDragContext::Grid,
+                Screen::Video => RightDragContext::VideoFullscreen,
+                _ => RightDragContext::ImageFullscreen,
+            };
+            for b in &mut settings.mouse_gesture_profile_mut(drag).bindings {
+                b.action = canonical(b.action.clone(), screen, AssignmentInput::Gesture);
+            }
+        }
+    }
+    if opened.iter().any(|s| s.is_edit()) {
+        for b in &mut settings.mouse_gestures_edit.bindings {
+            if let Ok(a) = edit_common_action(b.action.clone()) {
+                b.action = a;
+            }
+        }
+    }
 }
 fn normalize(action: &mut RingActionId, screen: Screen, input: AssignmentInput, opened: &[Screen]) {
     *action = canonical(action.clone(), screen, input);

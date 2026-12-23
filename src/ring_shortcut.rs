@@ -3124,9 +3124,30 @@ impl Default for RingShortcutProfile {
     }
 }
 
+fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, crate::assigned_route::ScreenAssignments>, D::Error>
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| {
+            crate::keymap::OperationScreenId::from_name(name)?;
+            serde_json::from_value(value.clone())
+                .ok()
+                .map(|screen| (name.clone(), screen))
+        })
+        .collect())
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RingShortcutSettings {
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_assignment_screens",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
     pub screens: std::collections::BTreeMap<String, crate::assigned_route::ScreenAssignments>,
     // Compatibility only: old builds used this as a global right-drag ring toggle.
     // Missing per-context modes inherit this value; new UI writes right_drag_*.
@@ -3358,6 +3379,7 @@ impl RingShortcutSettings {
         self.sanitize_with_screens(crate::assigned_route::NEW_ASSIGNMENT_SCREENS);
     }
     pub fn sanitize_with_screens(&mut self, opened: &[crate::keymap::OperationScreenId]) {
+        crate::assigned_route::canonicalize_assignments(self, opened);
         let mut original = self.clone();
         self.gamepad_ring_enabled = true;
         Self::sanitize_right_drag_mode(&mut self.right_drag_grid);
