@@ -46821,17 +46821,6 @@ impl App {
         pdf_path: PathBuf,
         pages: crate::pdf_loader::PdfEnumerateResult,
         owner: OpenRequestOwner,
-
-        restore_intent: crate::app::StartupListIntent,
-    ) -> FolderOpenOutcome {
-        self.load_pdf_as_folder_prepared_with_password(pdf_path, pages, owner, None, restore_intent)
-    }
-
-    pub(in crate::app) fn load_pdf_as_folder_prepared_with_password(
-        &mut self,
-        pdf_path: PathBuf,
-        pages: crate::pdf_loader::PdfEnumerateResult,
-        owner: OpenRequestOwner,
         password: Option<PdfOpenPassword>,
         restore_intent: crate::app::StartupListIntent,
     ) -> FolderOpenOutcome {

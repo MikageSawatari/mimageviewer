@@ -5225,7 +5225,7 @@ impl App {
                             .map(super::OpenRequestOwner::CollectionGridPhysical);
                         if let Some(owner) = owner {
                             // The completed typed handle keeps direction and pages together.
-                            self.load_pdf_as_folder_prepared_with_password(
+                            self.load_pdf_as_folder_prepared(
                                 path,
                                 pages,
                                 owner,

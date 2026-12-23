@@ -27304,6 +27304,7 @@ mod phase_c_folder_nav_history_tests {
                 pdf,
                 pages,
                 super::OpenRequestOwner::Navigation,
+                None,
                 crate::app::StartupListIntent::ExplicitList
             ),
             FolderOpenOutcome::Loaded
