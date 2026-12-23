@@ -594,9 +594,32 @@ fn draw_dialog(
         .max_height((content.height() - 80.0).max(100.0))
         .collapsible(false).resizable(true).open(&mut open)
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match dialog {
+                    Dialog::Confirm(_) => {
+                        if ui.button("ダウンロード").clicked() { action = Action::Download; }
+                        if ui.button("今はしない").clicked() { action = Action::Close; }
+                    }
+                    Dialog::Running(_) => {
+                        if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
+                    }
+                    Dialog::RemoveConfirm => {
+                        if ui.button("削除する").clicked() { action = Action::Remove; }
+                        if ui.button("今はしない").clicked() { action = Action::Close; }
+                    }
+                    Dialog::Error(_) => {
+                        if ui.button("再試行").clicked() { action = Action::Retry; }
+                        if ui.button("閉じる").clicked() { action = Action::Close; }
+                    }
+                    _ => { if ui.button("閉じる").clicked() { action = Action::Close; } }
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             egui::ScrollArea::vertical().auto_shrink([false, true])
-                .max_height((ui.available_height() - footer).max(20.0))
+                .max_height(footer.body_height(ui))
                 .show(ui, |ui| {
                     let scroll = &mut ui.style_mut().spacing.scroll;
                     scroll.floating_allocated_width = scroll.bar_inner_margin + scroll.bar_width;
@@ -624,25 +647,7 @@ fn draw_dialog(
                         Dialog::RemoveConfirm => { ui.label("AI 説明文のモデルを削除しますか？"); ui.label("保存済みの説明文は消えません。必要になったら再ダウンロードできます。"); }
                     }
                 });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match dialog {
-                Dialog::Confirm(_) => {
-                    if ui.button("ダウンロード").clicked() { action = Action::Download; }
-                    if ui.button("今はしない").clicked() { action = Action::Close; }
-                }
-                Dialog::Running(_) => {
-                    if super::model_addon::draw_download_cancel(ui, operation) { action = Action::Cancel; }
-                }
-                Dialog::RemoveConfirm => {
-                    if ui.button("削除する").clicked() { action = Action::Remove; }
-                    if ui.button("今はしない").clicked() { action = Action::Close; }
-                }
-                Dialog::Error(_) => {
-                    if ui.button("再試行").clicked() { action = Action::Retry; }
-                    if ui.button("閉じる").clicked() { action = Action::Close; }
-                }
-                _ => { if ui.button("閉じる").clicked() { action = Action::Close; } }
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -1444,4 +1449,15 @@ mod help_reserved_completion_tests {
             assert!(commands.try_recv().is_err());
         });
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Dialog::Error("Long error message. ".repeat(200)),
+        false,
+        &InstallProgress::Idle,
+        AddonOperation::None,
+    );
 }

@@ -421,8 +421,47 @@ fn draw_dialog(
         .default_height((screen.height() - 2.0 * margin).min(380.0))
         .max_height((screen.height() - 2.0 * margin).max(120.0))
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
-            let body_height = (ui.available_height() - footer).max(20.0);
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match dialog {
+                    Dialog::Confirm => {
+                        if ui.button("ダウンロード").clicked() {
+                            action = Action::Download;
+                        }
+                        if ui.button("今はしない").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                    Dialog::RemoveConfirm => {
+                        if ui.button("削除する").clicked() {
+                            action = Action::Remove;
+                        }
+                        if ui.button("今はしない").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                    Dialog::Running => {
+                        if ui
+                            .add_enabled(
+                                operation == AddonOperation::Installing,
+                                egui::Button::new("キャンセル"),
+                            )
+                            .clicked()
+                        {
+                            action = Action::Cancel;
+                        }
+                    }
+                    _ => {
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+            let body_height = footer.body_height(ui);
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical()
@@ -479,41 +518,7 @@ fn draw_dialog(
                     ui.add_space(8.0);
                     ui.label(format!("保存先: {}", root.display()));
                 });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match dialog {
-                Dialog::Confirm => {
-                    if ui.button("ダウンロード").clicked() {
-                        action = Action::Download;
-                    }
-                    if ui.button("今はしない").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Dialog::RemoveConfirm => {
-                    if ui.button("削除する").clicked() {
-                        action = Action::Remove;
-                    }
-                    if ui.button("今はしない").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Dialog::Running => {
-                    if ui
-                        .add_enabled(
-                            operation == AddonOperation::Installing,
-                            egui::Button::new("キャンセル"),
-                        )
-                        .clicked()
-                    {
-                        action = Action::Cancel;
-                    }
-                }
-                _ => {
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -814,4 +819,16 @@ mod confirmation_input_tests {
             false,
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Dialog::Error("Long error message. ".repeat(200)),
+        &InstallProgress::Idle,
+        AddonOperation::None,
+        std::path::Path::new("model"),
+        "Complete",
+    );
 }

@@ -258,11 +258,47 @@ fn draw_dialog(ctx: &egui::Context, phase: &Phase, progress: &InstallProgress) -
         .default_height((screen.height() - 32.0).min(340.0))
         .max_height((screen.height() - 32.0).max(120.0))
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 12.0;
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = Action::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| match phase {
+                    Phase::Confirm => {
+                        if ui.button("ダウンロード").clicked() {
+                            action = Action::Download;
+                        }
+                        if ui.button("今はしない").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                    Phase::Running => {
+                        if ui.button("キャンセル").clicked() {
+                            action = Action::Cancel;
+                        }
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                    Phase::Done => {
+                        if ui.button("高画質にする").clicked() {
+                            action = Action::Enable;
+                        }
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                    _ => {
+                        if ui.button("閉じる").clicked() {
+                            action = Action::Close;
+                        }
+                    }
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             ui.style_mut().spacing.scroll =
                 super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - footer).max(20.0))
+                .max_height(footer.body_height(ui))
                 .auto_shrink([false, true])
                 .show(ui, |ui| match phase {
                     Phase::Confirm => {
@@ -293,38 +329,7 @@ fn draw_dialog(ctx: &egui::Context, phase: &Phase, progress: &InstallProgress) -
                         ui.label(message);
                     }
                 });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| match phase {
-                Phase::Confirm => {
-                    if ui.button("ダウンロード").clicked() {
-                        action = Action::Download;
-                    }
-                    if ui.button("今はしない").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Phase::Running => {
-                    if ui.button("キャンセル").clicked() {
-                        action = Action::Cancel;
-                    }
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                Phase::Done => {
-                    if ui.button("高画質にする").clicked() {
-                        action = Action::Enable;
-                    }
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-                _ => {
-                    if ui.button("閉じる").clicked() {
-                        action = Action::Close;
-                    }
-                }
-            });
+            action = footer.show(ui, draw_footer);
         });
     if !open {
         action = Action::Close;
@@ -801,4 +806,13 @@ mod confirmation_input_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &Phase::Error("Long error message. ".repeat(200)),
+        &InstallProgress::Idle,
+    );
 }

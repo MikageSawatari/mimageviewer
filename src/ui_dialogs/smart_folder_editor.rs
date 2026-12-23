@@ -649,78 +649,94 @@ impl App {
             .collapsible(false)
             .default_pos(dialog_pos)
             .default_size(egui::vec2(900.0, 650.0))
-            .min_size(egui::vec2(720.0, 460.0))
+            .min_size(
+                egui::vec2(720.0, 460.0)
+                    .min(ctx.content_rect().size() - egui::vec2(32.0, 64.0)),
+            )
             .show(ctx, |ui| {
                 // 一覧部分だけが可変高を所有する。ScrollArea に高さ上限を渡さないと、
                 // 内容高が Window の最小高になり、縦方向へ縮められなくなる。
-                let footer_height = 42.0;
-                let body_height = (ui.available_height() - footer_height).max(180.0);
+                let draw_footer = |ui: &mut egui::Ui| {
+                    let mut close_requested = false;
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("閉じる").clicked() {
+                            close_requested = true;
+                        }
+                        ui.label(
+                            egui::RichText::new("開く／更新時に実フォルダを再走査します").weak(),
+                        );
+                    });
+                    close_requested
+                };
+                let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+                let body_height = footer.body_height(ui);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(220.0, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                        ui.set_max_size(egui::vec2(220.0, body_height));
-                        ui.horizontal(|ui| {
-                            if ui.button("新規").clicked() {
-                                create_requested = true;
-                            }
-                            let can_move = selected_index.is_some();
-                            if ui
-                                .add_enabled(
-                                    can_move && selected_index != Some(0),
-                                    egui::Button::new("↑"),
-                                )
-                                .clicked()
-                            {
-                                let index = selected_index.unwrap();
-                                definition_swap = Some((index, index - 1));
-                            }
-                            if ui
-                                .add_enabled(
-                                    selected_index.is_some_and(|index| {
-                                        index + 1 < self.settings.smart_folders.len()
-                                    }),
-                                    egui::Button::new("↓"),
-                                )
-                                .clicked()
-                            {
-                                let index = selected_index.unwrap();
-                                definition_swap = Some((index, index + 1));
-                            }
-                            if ui
-                                .add_enabled(can_move, egui::Button::new("削除"))
-                                .clicked()
-                            {
-                                delete_requested = selected_id;
-                            }
-                        });
-                        ui.separator();
-                        let list_height = ui.available_height().max(0.0);
-                        egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
-                            .id_salt("smart_folder_definition_list")
-                            .auto_shrink([false, false])
-                            .max_height(list_height)
-                            .show(ui, |ui| {
-                                if self.settings.smart_folders.is_empty() {
-                                    ui.label(egui::RichText::new("(未登録)").weak());
+                            ui.set_max_size(egui::vec2(220.0, body_height));
+                            ui.horizontal(|ui| {
+                                if ui.button("新規").clicked() {
+                                    create_requested = true;
                                 }
-                                for definition in &self.settings.smart_folders {
-                                    if ui
-                                        .selectable_label(
-                                            selected_id == Some(definition.id),
-                                            &definition.name,
-                                        )
-                                        .on_hover_text(format!(
-                                            "{} 件の表示条件",
-                                            definition.rules.len()
-                                        ))
-                                        .clicked()
-                                    {
-                                        select_requested = Some(definition.id);
-                                    }
+                                let can_move = selected_index.is_some();
+                                if ui
+                                    .add_enabled(
+                                        can_move && selected_index != Some(0),
+                                        egui::Button::new("↑"),
+                                    )
+                                    .clicked()
+                                {
+                                    let index = selected_index.unwrap();
+                                    definition_swap = Some((index, index - 1));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        selected_index.is_some_and(|index| {
+                                            index + 1 < self.settings.smart_folders.len()
+                                        }),
+                                        egui::Button::new("↓"),
+                                    )
+                                    .clicked()
+                                {
+                                    let index = selected_index.unwrap();
+                                    definition_swap = Some((index, index + 1));
+                                }
+                                if ui
+                                    .add_enabled(can_move, egui::Button::new("削除"))
+                                    .clicked()
+                                {
+                                    delete_requested = selected_id;
                                 }
                             });
+                            ui.separator();
+                            let list_height = ui.available_height().max(0.0);
+                            egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
+                                .id_salt("smart_folder_definition_list")
+                                .auto_shrink([false, false])
+                                .max_height(list_height)
+                                .show(ui, |ui| {
+                                    if self.settings.smart_folders.is_empty() {
+                                        ui.label(egui::RichText::new("(未登録)").weak());
+                                    }
+                                    for definition in &self.settings.smart_folders {
+                                        if ui
+                                            .selectable_label(
+                                                selected_id == Some(definition.id),
+                                                &definition.name,
+                                            )
+                                            .on_hover_text(format!(
+                                                "{} 件の表示条件",
+                                                definition.rules.len()
+                                            ))
+                                            .clicked()
+                                        {
+                                            select_requested = Some(definition.id);
+                                        }
+                                    }
+                                });
                         },
                     );
 
@@ -730,148 +746,140 @@ impl App {
                         right_size,
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                        ui.set_max_size(right_size);
-                        if let Some(definition) = draft.as_mut() {
-                            ui.horizontal(|ui| {
-                                let field_label = ui.label("名前:");
-                                if crate::ime_focus::add_singleline(
-                                    ui,
-                                    &mut definition.name,
-                                    None,
-                                    |edit| edit,
-                                ).labelled_by(field_label.id)
-                                .lost_focus()
-                                {
-                                    normalize_definition_text = true;
+                            ui.set_max_size(right_size);
+                            if let Some(definition) = draft.as_mut() {
+                                ui.horizontal(|ui| {
+                                    let field_label = ui.label("名前:");
+                                    if crate::ime_focus::add_singleline(
+                                        ui,
+                                        &mut definition.name,
+                                        None,
+                                        |edit| edit,
+                                    ).labelled_by(field_label.id)
+                                    .lost_focus()
+                                    {
+                                        normalize_definition_text = true;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            !definition.rules.is_empty(),
+                                            egui::Button::new("開く"),
+                                        )
+                                        .on_hover_text(if definition.rules.is_empty() {
+                                            "現在の一覧から表示条件を追加してください"
+                                        } else {
+                                            "スマートフォルダを開きます"
+                                        })
+                                        .clicked()
+                                    {
+                                        open_definition = Some(definition.id);
+                                    }
+                                });
+                                if let Some(error) = self.smart_folder_editor_name_error.as_deref() {
+                                    ui.colored_label(ui.visuals().error_fg_color, error);
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !definition.rules.is_empty(),
-                                        egui::Button::new("開く"),
-                                    )
-                                    .on_hover_text(if definition.rules.is_empty() {
-                                        "現在の一覧から表示条件を追加してください"
-                                    } else {
-                                        "スマートフォルダを開きます"
-                                    })
-                                    .clicked()
-                                {
-                                    open_definition = Some(definition.id);
-                                }
-                            });
-                            if let Some(error) = self.smart_folder_editor_name_error.as_deref() {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
-                            ui.add_space(4.0);
-                            let field_label = ui.label(egui::RichText::new("並び方").strong());
-                            ui.horizontal_wrapped(|ui| {
-                                egui::ComboBox::from_id_salt("smart_folder_grouping")
-                                    .selected_text(definition.grouping.label())
-                                    .show_ui(ui, |ui| {
-                                        for &grouping in SubfolderExpansionOrder::all() {
-                                            ui.selectable_value(
-                                                &mut definition.grouping,
-                                                grouping,
-                                                grouping.label(),
-                                            );
-                                        }
-                                    }).response.labelled_by(field_label.id);
+                                ui.add_space(4.0);
+                                let field_label = ui.label(egui::RichText::new("並び方").strong());
+                                ui.horizontal_wrapped(|ui| {
+                                    egui::ComboBox::from_id_salt("smart_folder_grouping")
+                                        .selected_text(definition.grouping.label())
+                                        .show_ui(ui, |ui| {
+                                            for &grouping in SubfolderExpansionOrder::all() {
+                                                ui.selectable_value(
+                                                    &mut definition.grouping,
+                                                    grouping,
+                                                    grouping.label(),
+                                                );
+                                            }
+                                        }).response.labelled_by(field_label.id);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "表示形式とソート順は現在の一覧設定を使います",
+                                        )
+                                        .weak(),
+                                    );
+                                });
+
+                                ui.separator();
+                                ui.label(egui::RichText::new("保存した表示条件").strong());
                                 ui.label(
                                     egui::RichText::new(
-                                        "表示形式とソート順は現在の一覧設定を使います",
+                                        "条件はスマートフォルダメニューの「現在のアイテム表示条件を追加」から登録します。複数条件はORで結合されます。",
                                     )
                                     .weak(),
                                 );
-                            });
-
-                            ui.separator();
-                            ui.label(egui::RichText::new("保存した表示条件").strong());
-                            ui.label(
-                                egui::RichText::new(
-                                    "条件はスマートフォルダメニューの「現在のアイテム表示条件を追加」から登録します。複数条件はORで結合されます。",
-                                )
-                                .weak(),
-                            );
-                            let rule_list_height = ui.available_height().max(0.0);
-                            egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
-                                .id_salt("smart_folder_rule_list")
-                                .auto_shrink([false, false])
-                                .max_height(rule_list_height)
-                                .show(ui, |ui| {
-                                    if definition.rules.is_empty() {
-                                        ui.add_space(20.0);
-                                        ui.centered_and_justified(|ui| {
-                                            ui.label("まだ表示条件がありません");
-                                        });
-                                    }
-                                    let rule_count = definition.rules.len();
-                                    for (index, rule) in definition.rules.iter_mut().enumerate() {
-                                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.checkbox(&mut rule.enabled, "有効");
-                                                ui.label(
-                                                    egui::RichText::new(
-                                                        rule.source.to_string_lossy(),
+                                let rule_list_height = ui.available_height().max(0.0);
+                                egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
+                                    .id_salt("smart_folder_rule_list")
+                                    .auto_shrink([false, false])
+                                    .max_height(rule_list_height)
+                                    .show(ui, |ui| {
+                                        if definition.rules.is_empty() {
+                                            ui.add_space(20.0);
+                                            ui.centered_and_justified(|ui| {
+                                                ui.label("まだ表示条件がありません");
+                                            });
+                                        }
+                                        let rule_count = definition.rules.len();
+                                        for (index, rule) in definition.rules.iter_mut().enumerate() {
+                                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.checkbox(&mut rule.enabled, "有効");
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            rule.source.to_string_lossy(),
+                                                        )
+                                                        .strong(),
                                                     )
-                                                    .strong(),
-                                                )
-                                                .on_hover_text(rule.source.to_string_lossy());
-                                                if ui.small_button("↑").clicked() && index > 0 {
-                                                    rule_swap = Some((index, index - 1));
-                                                }
-                                                if ui.small_button("↓").clicked()
-                                                    && index + 1 < rule_count
-                                                {
-                                                    rule_swap = Some((index, index + 1));
-                                                }
-                                                if ui.small_button("削除").clicked() {
-                                                    rule_remove = Some(index);
-                                                }
+                                                    .on_hover_text(rule.source.to_string_lossy());
+                                                    if ui.small_button("↑").clicked() && index > 0 {
+                                                        rule_swap = Some((index, index - 1));
+                                                    }
+                                                    if ui.small_button("↓").clicked()
+                                                        && index + 1 < rule_count
+                                                    {
+                                                        rule_swap = Some((index, index + 1));
+                                                    }
+                                                    if ui.small_button("削除").clicked() {
+                                                        rule_remove = Some(index);
+                                                    }
+                                                });
+                                                ui.checkbox(
+                                                    &mut rule.include_descendants,
+                                                    "サブフォルダを含む",
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    let field_label = ui.label("名前に含む:");
+                                                    if crate::ime_focus::add_singleline(
+                                                        ui,
+                                                        &mut rule.filter.name_contains,
+                                                        None,
+                                                        |edit| edit.desired_width(240.0),
+                                                    ).labelled_by(field_label.id)
+                                                        .lost_focus()
+                                                    {
+                                                        normalize_definition_text = true;
+                                                    }
+                                                });
+                                                ui.label(
+                                                    egui::RichText::new(rule_summary(rule))
+                                                        .small()
+                                                        .weak(),
+                                                );
                                             });
-                                            ui.checkbox(
-                                                &mut rule.include_descendants,
-                                                "サブフォルダを含む",
-                                            );
-                                            ui.horizontal(|ui| {
-                                                let field_label = ui.label("名前に含む:");
-                                                if crate::ime_focus::add_singleline(
-                                                    ui,
-                                                    &mut rule.filter.name_contains,
-                                                    None,
-                                                    |edit| edit.desired_width(240.0),
-                                                ).labelled_by(field_label.id)
-                                                    .lost_focus()
-                                                {
-                                                    normalize_definition_text = true;
-                                                }
-                                            });
-                                            ui.label(
-                                                egui::RichText::new(rule_summary(rule))
-                                                    .small()
-                                                    .weak(),
-                                            );
-                                        });
-                                        ui.add_space(4.0);
-                                    }
+                                            ui.add_space(4.0);
+                                        }
+                                    });
+                            } else {
+                                ui.centered_and_justified(|ui| {
+                                    ui.label("左の一覧から選ぶか、「新規」を押してください");
                                 });
-                        } else {
-                            ui.centered_and_justified(|ui| {
-                                ui.label("左の一覧から選ぶか、「新規」を押してください");
-                            });
-                        }
+                            }
                         },
                     );
                 });
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("閉じる").clicked() {
-                        close_requested = true;
-                    }
-                    ui.label(
-                        egui::RichText::new("開く／更新時に実フォルダを再走査します").weak(),
-                    );
-                });
+                close_requested = footer.show(ui, draw_footer);
             });
 
         let mut dirty = false;

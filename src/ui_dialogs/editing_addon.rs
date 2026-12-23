@@ -336,14 +336,22 @@ fn draw_confirm_phase(
     decline: &mut bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
     let separator_height = 6.0;
-    let footer = ui
-        .spacing()
-        .interact_size
-        .y
-        .max(ui.text_style_height(&egui::TextStyle::Button))
-        + 2.0 * ui.spacing().item_spacing.y
-        + separator_height;
-    let body_height = (ui.available_height() - footer).max(20.0);
+    let draw_footer = |ui: &mut egui::Ui| {
+        let mut download = false;
+        let mut skip = false;
+        ui.add(egui::Separator::default().spacing(separator_height));
+        ui.horizontal(|ui| {
+            if ui.button("ダウンロード").clicked() {
+                download = true;
+            }
+            if ui.button("今はしない").clicked() {
+                skip = true;
+            }
+        });
+        (download, skip)
+    };
+    let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+    let body_height = footer.body_height(ui);
     ui.style_mut().spacing.scroll =
         super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
     let output = egui::ScrollArea::vertical()
@@ -367,15 +375,11 @@ fn draw_confirm_phase(
          ダウンロードは中断・再開でき、後で環境設定からも導入できます。",
             );
         });
-    ui.add(egui::Separator::default().spacing(separator_height));
-    ui.horizontal(|ui| {
-        if ui.button("ダウンロード").clicked() {
-            state.start();
-        }
-        if ui.button("今はしない").clicked() {
-            *decline = true;
-        }
-    });
+    let (download, skip) = footer.show(ui, draw_footer);
+    if download {
+        state.start();
+    }
+    *decline |= skip;
     output
 }
 
@@ -575,4 +579,11 @@ mod confirmation_input_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = editing_addon_window(ctx).show(ctx, |ui| {
+        draw_confirm_phase(ui, &mut EditingAddonInstallState::new(), &mut false);
+    });
 }

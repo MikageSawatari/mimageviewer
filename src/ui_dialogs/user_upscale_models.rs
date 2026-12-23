@@ -529,10 +529,25 @@ fn draw_dialog(
         .default_pos(screen.min).default_size(egui::vec2(520.0, 420.0).min(screen.size()))
         .max_size(screen.size()).constrain_to(screen)
         .show(ctx, |ui| {
-            let footer = ui.spacing().interact_size.y + 20.0;
+            let is_add = matches!(dialog, Dialog::Add(_));
+            let save_label = match dialog { Dialog::Add(_) => "登録", Dialog::Rename(..) => "保存", Dialog::Delete(_) => "削除する" };
+            let draw_footer = |ui: &mut egui::Ui| {
+                let mut action = DialogAction::None;
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let can_save = !busy && (review || !is_add);
+                    if ui.add_enabled(can_save, egui::Button::new(save_label)).clicked() { action = DialogAction::Save; }
+                    let cancel = ui.add_enabled(!saving, egui::Button::new("キャンセル"));
+                    #[cfg(test)]
+                    crate::ime_focus::typing_probe::target("user-upscale-cancel", &cancel);
+                    if cancel.clicked() { action = DialogAction::Cancel; }
+                });
+                action
+            };
+            let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
             ui.style_mut().spacing.scroll = super::non_overlapping_dialog_scroll_style(ui.style().spacing.scroll);
             egui::ScrollArea::vertical().auto_shrink([false, false])
-                .max_height((ui.available_height() - footer).max(20.0)).show(ui, |ui| {
+                .max_height(footer.body_height(ui)).show(ui, |ui| {
                 match &*dialog {
                     Dialog::Add(_) => {
                         ui.label(TRUST); ui.label(FORMAT);
@@ -557,15 +572,10 @@ fn draw_dialog(
                 if busy { ui.spinner(); ui.label(if saving { "保存中…" } else { "検査中… (取消後は処理の終了を待つ場合があります)" }); }
                 if let Some(error) = error { ui.colored_label(ui.visuals().error_fg_color, error); }
             });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                let can_save = !busy && (review || !matches!(dialog, Dialog::Add(_)));
-                if ui.add_enabled(can_save, egui::Button::new(match dialog { Dialog::Add(_) => "登録", Dialog::Rename(..) => "保存", Dialog::Delete(_) => "削除する" })).clicked() { action = DialogAction::Save; }
-                let cancel = ui.add_enabled(!saving, egui::Button::new("キャンセル"));
-                #[cfg(test)]
-                crate::ime_focus::typing_probe::target("user-upscale-cancel", &cancel);
-                if cancel.clicked() { action = DialogAction::Cancel; }
-            });
+            let footer_action = footer.show(ui, draw_footer);
+            if !matches!(footer_action, DialogAction::None) {
+                action = footer_action;
+            }
         });
     if !open && !saving {
         action = DialogAction::Cancel;
@@ -1194,4 +1204,16 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let _ = draw_dialog(
+        ctx,
+        &mut Dialog::Add(TextInputDialogState::Closed),
+        &crate::ai::user_upscale_registry::snapshot_for_test("Model"),
+        &mut String::new(),
+        &mut String::new(),
+        Some(&"Long error message. ".repeat(200)),
+    );
 }

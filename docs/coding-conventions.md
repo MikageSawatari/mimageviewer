@@ -85,6 +85,13 @@
   親を止める条件は 1 つの述語にまとめ、キー・中身・×・移動・リサイズ・描画後の結果に共用する。
   親より先に描く窓は、受けたキーの press をその pass で消費し、後ろの窓へ渡さない。
   一覧の下の操作行は固定の余白を引かず、現在の幅で実測して先に領域を確保する。
+  `ui_dialogs::measured_footer::MeasuredFooter` の `new` で同じ renderer を実測し、
+  `body_height` を本文の上限に渡し、`show` で操作行を一度だけ確保する。
+  renderer は描画と操作 intent の返却だけにし、保存・取得開始などは `show` の戻り値で行う。
+  実測は invisible + sizing_pass の別 ID の child で行い、入力・フォーカス・Tab 順へ参加させない。
+  生の Enter 等や test-script 登録も sizing pass では反応させない。
+  本文で変わる案内・検証結果は同じ pass の実測と描画で同じ snapshot を使う。
+  適用の受付は描画後の現役の状態で改めて検査する。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を

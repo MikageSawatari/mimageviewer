@@ -276,11 +276,16 @@ fn draw_manager(
                 match state {
                     ManagerState::Closed => {}
                     ManagerState::List => {
-                        let body_height = (ui.available_height()
-                            - ui.spacing().interact_size.y * 2.0
-                            - ui.spacing().item_spacing.y * 4.0
-                            - 6.0)
-                            .max(60.0);
+                        let draw_footer = |ui: &mut egui::Ui| {
+                            let create = ui
+                                .add_enabled(writable, egui::Button::new("ボードを作成…"))
+                                .clicked();
+                            ui.separator();
+                            let close = ui.button("閉じる").clicked();
+                            (create, close)
+                        };
+                        let footer = super::measured_footer::MeasuredFooter::new(ui, draw_footer);
+                        let body_height = footer.body_height(ui);
                         egui::ScrollArea::vertical()
                             .id_salt("ref_board_list")
                             .max_height(body_height)
@@ -332,15 +337,16 @@ fn draw_manager(
                                     });
                                 }
                             });
-                        if ui
-                            .add_enabled(writable, egui::Button::new("ボードを作成…"))
-                            .clicked()
-                        {
+                        let (create, close) = footer.show(ui, draw_footer);
+                        if create {
                             next = Some(ManagerState::Name {
                                 workspace: None,
                                 text: String::new(),
                                 focus: true,
                             });
+                        }
+                        if close || escape {
+                            next = Some(ManagerState::Closed);
                         }
                     }
                     ManagerState::Name {
@@ -406,9 +412,14 @@ fn draw_manager(
                     }
                 }
             }
-            ui.separator();
-            if ui.button("閉じる").clicked() || (escape && matches!(state, ManagerState::List)) {
-                next = Some(ManagerState::Closed);
+            if !matches!(state, ManagerState::List)
+                || snapshot.availability == Availability::Unloaded
+            {
+                ui.separator();
+                if ui.button("閉じる").clicked() || (escape && matches!(state, ManagerState::List))
+                {
+                    next = Some(ManagerState::Closed);
+                }
             }
         });
     if !open {
@@ -423,3 +434,12 @@ fn draw_manager(
 #[cfg(test)]
 #[path = "ref_board_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
+    let snapshot = RefBoardSnapshot {
+        availability: Availability::Available,
+        ..Default::default()
+    };
+    let _ = draw_manager(ctx, &mut ManagerState::List, &snapshot, false, false);
+}

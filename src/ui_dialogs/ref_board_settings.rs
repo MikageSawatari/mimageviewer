@@ -267,8 +267,29 @@ impl crate::app::App {
             )
             .show(ctx, |ui| {
                 let mut child_owns_keys = false;
-                let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2.0;
-                let height = (ui.available_height() - footer).max(40.0);
+                let draw_footer = |ui: &mut egui::Ui, child_owns_keys: bool| {
+                    let mut accept = false;
+                    let mut cancelled = false;
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let ok = ui.button("  OK  ");
+                        // An explicit OK may be clicked or activated with its own
+                        // keyboard focus. Never adopt an Enter belonging to a child,
+                        // including the popup's termination pass.
+                        accept = ok.clicked_by(egui::PointerButton::Primary)
+                            || (keyboard_allowed
+                                && !child_owns_keys
+                                && (ok.clicked_with_keyboard_or_accessibility()
+                                    || (!ui.is_sizing_pass()
+                                        && enter
+                                        && (!child_focused || ok.has_focus()))));
+                        cancelled = ui.button("キャンセル").clicked();
+                    });
+                    (accept, cancelled)
+                };
+                let footer =
+                    super::measured_footer::MeasuredFooter::new(ui, |ui| draw_footer(ui, false));
+                let height = footer.body_height(ui);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .max_height(height)
@@ -282,19 +303,7 @@ impl crate::app::App {
                             folder,
                         );
                     });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let ok = ui.button("  OK  ");
-                    // An explicit OK may be clicked or activated with its own
-                    // keyboard focus. Never adopt an Enter belonging to a child,
-                    // including the popup's termination pass.
-                    accept = ok.clicked_by(egui::PointerButton::Primary)
-                        || (keyboard_allowed
-                            && !child_owns_keys
-                            && (ok.clicked_with_keyboard_or_accessibility()
-                                || (enter && (!child_focused || ok.has_focus()))));
-                    cancelled = ui.button("キャンセル").clicked();
-                });
+                (accept, cancelled) = footer.show(ui, |ui| draw_footer(ui, child_owns_keys));
             });
         if !open || cancelled || (escape && !popup_open_before) {
             self.ref_board_settings = None;
