@@ -37,6 +37,17 @@ mod context_dialog_tests;
 #[path = "ui_main_folder_order_drag_tests.rs"]
 mod folder_order_drag_tests;
 
+#[cfg(test)]
+mod standard_sort_entry_tests {
+    #[test]
+    fn folder_standard_sort_1206_ui_sort_entry_retains_color_after_scan_adoption() {
+        crate::app::folder_manual_filter_tests::assert_standard_sort_entry_retains_color(|app| {
+            app.settings.sort_order = crate::settings::SortOrder::FileNameDesc;
+            app.apply_sort_control_change();
+        });
+    }
+}
+
 const PHYSICAL_PARENT_BUTTON_WIDTH: f32 = 28.0;
 const PHYSICAL_PARENT_ACTION_LABEL: &str = "実際の親フォルダへ移動";
 

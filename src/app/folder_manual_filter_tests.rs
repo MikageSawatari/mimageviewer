@@ -138,6 +138,46 @@ fn apply_filters(app: &mut App, color: bool, search: bool) {
     }
 }
 
+/// Exercise a real sort entry point through scan adoption and color publication.
+/// Keep the handler call in its owning module, where its private API is visible.
+pub(crate) fn assert_standard_sort_entry_retains_color(apply_sort: impl Fn(&mut App)) {
+    for search in [false, true] {
+        let (mut app, folder) = fixture(false);
+        apply_filters(&mut app, true, search);
+        let [a, b, c, d] = NAMES.map(|name| folder_key(&folder.join(name)));
+        assert_eq!(
+            visible_keys(&app),
+            if search {
+                vec![a.clone(), d.clone()]
+            } else {
+                vec![a.clone(), c.clone(), d.clone()]
+            }
+        );
+        let generation = app.items_generation;
+
+        apply_sort(&mut app);
+        finish_refresh(&mut app);
+
+        assert!(app.items_generation > generation);
+        assert_eq!(
+            app.settings.sort_order,
+            crate::settings::SortOrder::FileNameDesc
+        );
+        assert_eq!(keys(&app), vec![d.clone(), c.clone(), b, a.clone()]);
+        assert!(app.search_filter.is_none());
+        assert!(app.color_filter.enabled);
+        assert_eq!(app.color_filter.query_rgb, [255, 0, 0]);
+        assert_eq!(
+            app.color_filter.tolerance,
+            crate::color_search::MIN_TOLERANCE
+        );
+        let scope = app.color_current_scope_signature();
+        assert!(scope.is_some());
+        assert_eq!(app.color_filter.applied_scope_signature, scope);
+        assert_eq!(visible_keys(&app), vec![d, c, a]);
+    }
+}
+
 fn filtered_reorder_preserves_membership(color: bool, search: bool) {
     let (mut app, folder) = fixture(true);
     let [a, b, c, d] = NAMES.map(|name| folder_key(&folder.join(name)));

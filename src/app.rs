@@ -685,7 +685,7 @@ use book_preferred_rating::{ContainerRatingTarget, ContainerRatingToast};
 #[cfg(test)]
 mod book_preferred_rating_tests;
 #[cfg(test)]
-mod folder_manual_filter_tests;
+pub(crate) mod folder_manual_filter_tests;
 mod folder_manual_order;
 mod folder_order_drag;
 pub(crate) use folder_manual_order::FolderSortChoice;
@@ -19418,7 +19418,7 @@ pub struct App {
     pub(crate) color_filter: crate::color_search::ColorFilterState,
     /// `egui::Context` を持たない軽量 items 差し替え経路で、次フレームに色スキャンを
     /// 起動し、その可視集合の公開まで選択方針を運ぶ one-shot 要求。
-    pub(crate) color_filter_scope_refresh_pending: Option<VisibleSelectionPolicy>,
+    pub(crate) color_filter_scope_refresh_pending: Option<color_filter::ColorFilterScopeRefresh>,
 
     // ── スクロール体感ロギング (--log 時) ──────────────────────────
     /// 直近のフレームで計算した可視範囲 (raw idx)。
@@ -46115,7 +46115,9 @@ impl App {
             self.color_filter.applied_scope_signature = None;
             self.color_filter.confirmation = None;
             self.color_filter.confirmed_large_scan_scope = None;
-            self.color_filter_scope_refresh_pending = Some(VisibleSelectionPolicy::General);
+            self.color_filter_scope_refresh_pending = Some(
+                color_filter::ColorFilterScopeRefresh::Fresh(VisibleSelectionPolicy::General),
+            );
         }
         // ZIP 内の階層ごとに Shift+F のコンテナ★キーが変わるため、アドレスバー★の
         // メモ化値も階層切替ごとに捨てる。
