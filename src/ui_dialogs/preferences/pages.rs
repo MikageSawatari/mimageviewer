@@ -2878,7 +2878,7 @@ pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState
         crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
         "クリックでは送らず、ダブルクリックで閉じる",
     );
-    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画のクリックは 環境設定 → 動画 で変えられます。");
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・音楽・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画・音楽のクリックは 環境設定 → 動画 で変えられます。");
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
@@ -9962,9 +9962,9 @@ pub(super) fn draw_video_bar_visibility_settings(
 pub(super) fn draw_video_click_play_pause_setting(ui: &mut egui::Ui, settings: &mut Settings) {
     ui.checkbox(
         &mut settings.video_click_toggles_playback,
-        "動画の画面のクリックで再生 / 一時停止する",
+        "動画・音楽の画面のクリックで再生 / 一時停止する",
     );
-    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。");
+    ui.small("OFF にすると、画面のクリック・タップでは再生 / 一時停止しません。操作バーの再生ボタン、キー、リング、ゲームパッドはそのまま使えます。音楽の波形のクリックは、この設定に関係なく再生位置の移動です。");
 }
 
 pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
