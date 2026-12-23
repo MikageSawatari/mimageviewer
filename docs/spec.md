@@ -4001,10 +4001,14 @@ Ctrl+F / Ctrl+G の全文検索にも投影しない。旧Tantivy STORED tagsの
 | realcugan-x4-conservative | アップスケール「漫画 (トーン保持)」 | Real-CUGAN 改変版 (負の Pad を Slice へ置換、重みは同じ) | ~5.4MB | MIT |
 | 4x_NMKD-Siax_200k | アップスケール「写真 (質感保持)」 | ESRGAN 派生 | ~69MB | WTFPL (public domain) |
 | realesr-general-x4v3 | アップスケール「高速汎用」 | SRVGGNetCompact | ~4.7MB | BSD-3-Clause |
-| mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT |
+| mi-gan-512 | 消しゴムツール inpainting | MI-GAN | — | MIT (改変版) |
 | 1xDeJPG_realplksr_otf | JPEG ノイズ除去（高品質） | RealPLKSR | ~28MB | CC-BY-4.0 |
 
-すべてのモデルは exe に `include_bytes!` で埋め込まれ、初回起動時に `%APPDATA%/mimageviewer/models/` に展開される（サイズ一致ならスキップ）。
+同梱の高速汎用 (realesr-general-x4v3)・Real-CUGAN・MI-GAN は、通常版では exe に `include_bytes!` で埋め込み、データフォルダの `models/` に展開する（サイズ一致ならスキップ）。ポータブル版では埋め込み・展開を行わず、exe の隣の `models/` に同梱したファイルを直接読む。この同梱モデルの参照先は `--data-dir` で変わらない。
+
+高画質用モデルは §1.1051 から追加取得方式で、データフォルダの `addons/hq-models/` に保存する。検証済みの手元のモデルも利用できる（[設計](model-bundle-slim-1051-plan.md)）。データフォルダは `--data-dir` を優先し、既定は通常版が `%APPDATA%/mimageviewer/`、ポータブル版が exe の隣の `data/`。
+
+同梱の Real-ESRGAN realesr-general-x4v3・Real-CUGAN・MI-GAN のライセンス全文・著作権表記は `AI-MODELS-LICENSE.txt` を installer / portable に同梱し、アプリの「バージョン情報」にも埋め込む (§1.1214)。
 
 ### 10.2 JPEG ノイズ除去
 
