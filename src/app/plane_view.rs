@@ -363,7 +363,7 @@ impl App {
             if self.view_trim_mode {
                 return Err(Trim);
             }
-            if self.adjustment_mode.is_open() {
+            if self.still_adjustment_blocks_actions() {
                 return Err(Adjustment);
             }
             if self.analysis_mode {

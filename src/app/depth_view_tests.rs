@@ -3552,3 +3552,44 @@ fn detached_snapshot_activation_handoff_switches_a_b_and_keeps_rejected_destinat
         Some((a, ContextResidence::AtRest))
     );
 }
+
+#[cfg(windows)]
+mod left_panel_lock {
+    mod gpu_tests {
+        use super::super::*;
+
+        #[test]
+        fn depth_plane_left_lock_retained_open_survives_entry_multiple_frames_and_return() {
+            let ctx = egui::Context::default();
+            let mut app = setup_app_for_test();
+            install_pages(&mut app, &ctx);
+            app.settings.fullscreen_chrome_suppression.info = false;
+            app.fs_info_panel.left_locked = true;
+            for open in [
+                crate::ui_helpers::MetadataPanelOpenState::ByPointer,
+                crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle,
+            ] {
+                app.adjustment_mode = open;
+                assert_eq!(app.plane_view_entry_allowed(0), Ok(()));
+                let pose = crate::plane_view::PlaneViewPose {
+                    anchor: app.plane_view_anchor(0),
+                    strength: 0.5,
+                    lens_center: egui::Vec2::splat(0.5),
+                };
+                app.set_fs_exclusive_view(
+                    FsExclusiveView::PlaneView(crate::plane_view::PlaneViewState::new(pose)),
+                    "left_lock_plane_entry_test",
+                );
+                for _ in 0..3 {
+                    assert!(app.plane_view_may_continue(0));
+                    assert!(!app.still_adjustment_blocks_actions());
+                }
+                app.set_fs_exclusive_view(FsExclusiveView::None, "left_lock_plane_return_test");
+                assert!(app.still_left_panel_eligible(0, false, false));
+                assert_eq!(app.adjustment_mode, open);
+                assert!(app.fs_info_panel.left_locked);
+                assert!(!app.still_adjustment_blocks_actions());
+            }
+        }
+    }
+}

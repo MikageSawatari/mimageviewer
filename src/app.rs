@@ -865,6 +865,8 @@ pub(crate) mod ask_ai;
 mod context_state_tests;
 pub(crate) mod external_open;
 mod help_ask;
+#[cfg(all(test, windows))]
+mod left_panel_lock_tests;
 mod logic_service;
 pub(crate) mod main_drop;
 mod pinned_search;
@@ -13821,6 +13823,7 @@ pub(crate) struct FsNavigationStillChromeInputs {
     pub(crate) seek_eligible: bool,
     pub(crate) strip_has_content: bool,
     pub(crate) info_panel_eligible: bool,
+    pub(crate) left_panel_eligible: bool,
 }
 
 impl FsNavigationSequence {
@@ -59750,32 +59753,85 @@ impl App {
         true
     }
 
-    pub(crate) fn fullscreen_adjustment_panel_draw_reachable(
+    /// Scene eligibility is independent of the transient open state and the lock.
+    pub(crate) fn still_left_panel_eligible(
         &self,
         fs_idx: usize,
         is_video: bool,
         is_spread_double: bool,
     ) -> bool {
-        let base_active = self.adjustment_mode.is_open()
-            && !matches!(self.compare_view_mode, CompareViewMode::Wipe { .. })
-            && !self.fs_exclusive_view_active(fs_idx).is_some()
-            && !self.fs_zoom_mode_effective();
         let analysis_active = self.analysis_mode
             && !is_spread_double
-            && !self.fs_exclusive_view_active(fs_idx).is_some();
-        base_active
-            && !self.fs_music_view_active(fs_idx)
-            && !analysis_active
+            && self.fs_exclusive_view_active(fs_idx).is_none();
+        self.items.get(fs_idx).is_some_and(GridItem::has_page_data)
+            && self.page_overview.session().is_none()
             && !is_video
+            && !self.fs_music_view_active(fs_idx)
+            && !self.fs_entry_is_animated(fs_idx)
+            && !matches!(self.compare_view_mode, CompareViewMode::Wipe { .. })
+            && self.fs_exclusive_view_active(fs_idx).is_none()
+            && !self.fs_zoom_mode_effective()
+            && !analysis_active
+            && !self.is_overlay_edit_mode_active()
             && !self.local_adjust_mode
             && self.sns_split.is_none()
             && !self.export_crop_mode
             && !(self.view_trim_mode && self.reading_flow.is_paged())
     }
 
+    /// Non-geometric actions deliberately ignore the narrow-window fallback.
+    /// A stale open state in an ineligible scene is not an adjustment operation.
+    pub(crate) fn still_adjustment_blocks_actions(&self) -> bool {
+        self.adjustment_dragging || self.still_adjustment_is_transient()
+    }
+
+    pub(crate) fn still_adjustment_is_transient(&self) -> bool {
+        self.fullscreen_idx.is_some_and(|idx| {
+            let is_spread_double = matches!(
+                self.peek_visible_spread_output_pair(idx),
+                Some(crate::ui_fullscreen::SpreadPair::Double { .. })
+            );
+            crate::ui_helpers::resolve_left_panel_presentation(
+                self.still_left_panel_eligible(
+                    idx,
+                    matches!(self.items.get(idx), Some(GridItem::Video(_))),
+                    is_spread_double,
+                ),
+                self.fs_info_panel.left_locked,
+                self.viewer_chrome_surface().is_f11_fullscreen()
+                    && self.settings.fullscreen_chrome_suppression.info,
+                true,
+                self.adjustment_mode.is_open(),
+            ) == crate::ui_helpers::LeftPanelPresentation::Transient
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fullscreen_adjustment_panel_draw_reachable(
+        &self,
+        fs_idx: usize,
+        is_video: bool,
+        is_spread_double: bool,
+    ) -> bool {
+        self.still_left_panel_eligible(fs_idx, is_video, is_spread_double)
+            && (self.adjustment_mode.is_open()
+                || (self.fs_info_panel.left_locked
+                    && !(self.viewer_chrome_surface().is_f11_fullscreen()
+                        && self.settings.fullscreen_chrome_suppression.info)))
+    }
+
     fn current_bookmark_panel_thumbnail_pages(&mut self) -> Vec<usize> {
+        self.bookmark_panel_thumbnail_pages_for_rect(None)
+    }
+
+    fn bookmark_panel_thumbnail_pages_for_rect(
+        &mut self,
+        full_rect: Option<egui::Rect>,
+    ) -> Vec<usize> {
         // An inactive consumer owns no demand; resolving its spread can read cold rotations.
-        if !self.adjustment_mode.is_open()
+        if self.page_overview.session().is_some()
+            || (!self.adjustment_mode.is_open()
+                && (full_rect.is_none() || !self.fs_info_panel.left_locked))
             || self.settings.fullscreen_left_panel_tab
                 != crate::settings::FullscreenLeftPanelTab::Bookmarks
         {
@@ -59785,11 +59841,29 @@ impl App {
             return Vec::new();
         };
         let is_video = matches!(self.items.get(fs_idx), Some(GridItem::Video(_)));
-        let is_spread_double = matches!(
-            self.resolve_visible_spread_pair(fs_idx),
-            crate::ui_fullscreen::SpreadPair::Double { .. }
+        // Keep projection must never build a cold spread topology or read rotations.
+        let is_spread_double = self.analysis_mode
+            && matches!(
+                self.peek_visible_spread_output_pair(fs_idx),
+                Some(crate::ui_fullscreen::SpreadPair::Double { .. })
+            );
+        let visible = full_rect.map_or_else(
+            // Mutation boundaries without geometry preserve existing transient demand only.
+            || {
+                self.adjustment_mode.is_open()
+                    && self.still_left_panel_eligible(fs_idx, is_video, is_spread_double)
+            },
+            |rect| {
+                self.still_left_panel_presentation_for_rect(
+                    rect,
+                    fs_idx,
+                    is_video,
+                    is_spread_double,
+                    0.0,
+                ) != crate::ui_helpers::LeftPanelPresentation::Hidden
+            },
         );
-        if !self.fullscreen_adjustment_panel_draw_reachable(fs_idx, is_video, is_spread_double) {
+        if !visible {
             return Vec::new();
         }
         // Image-folder eligibility scans every materialized item. Repeating that scan in the
@@ -59830,6 +59904,53 @@ impl App {
                     .is_some_and(|identity| bookmarked_pages.contains(&identity))
             })
             .collect()
+    }
+
+    fn bookmark_panel_keep_pages_for_context(&mut self, ctx: &egui::Context) -> Vec<usize> {
+        let viewport = match self.viewer_chrome_surface() {
+            crate::ui_helpers::ViewerChromeSurface::MainEmbedded => egui::ViewportId::ROOT,
+            crate::ui_helpers::ViewerChromeSurface::Fullscreen => self.fullscreen_viewport_id(),
+            #[cfg(windows)]
+            crate::ui_helpers::ViewerChromeSurface::Detached { window_id, .. } => {
+                Self::detached_image_window_viewport_id(window_id)
+            }
+            #[cfg(not(windows))]
+            crate::ui_helpers::ViewerChromeSurface::Detached { .. } => return Vec::new(),
+        };
+        let full_rect = ctx.input(|input| {
+            input
+                .raw
+                .viewports
+                .get(&viewport)
+                .and_then(|info| info.inner_rect)
+        });
+        self.bookmark_panel_thumbnail_pages_for_rect(full_rect)
+    }
+
+    /// A detached still viewer does not receive the main grid's per-frame projection.
+    /// Reconcile its exact foreground owners only when their membership changed.
+    pub(crate) fn reconcile_still_bookmark_thumbnail_keep_for_frame(
+        &mut self,
+        ctx: &egui::Context,
+    ) {
+        if self.projected_context_owns_grid_thumbnail_band()
+            || self.sidecar_restore_active()
+            || self.delete_pending.is_some()
+        {
+            return;
+        }
+        let bookmark_pages = self.bookmark_panel_keep_pages_for_context(ctx);
+        let projection = thumbnail_keep_projection(
+            self.items.len(),
+            std::iter::empty(),
+            self.current_navigation_thumbnail_pages(),
+            self.details_hover_thumb_idx,
+            bookmark_pages,
+            self.still_seek_thumbnail_pages.iter().copied(),
+        );
+        if projection.pages != self.keep_set {
+            self.install_thumbnail_keep_projection(projection, true);
+        }
     }
 
     pub(crate) fn ensure_bookmark_panel_thumbnails(&mut self, indices: &[usize]) {
@@ -63445,8 +63566,17 @@ impl App {
     }
 
     fn reconcile_details_thumbnail_keep_owners(&mut self) {
+        self.reconcile_details_thumbnail_keep_owners_with_context(None);
+    }
+
+    fn reconcile_details_thumbnail_keep_owners_with_context(
+        &mut self,
+        ctx: Option<&egui::Context>,
+    ) {
         let navigation_pages = self.current_navigation_thumbnail_pages();
-        let bookmark_pages = self.current_bookmark_panel_thumbnail_pages();
+        let bookmark_pages = ctx
+            .map(|ctx| self.bookmark_panel_keep_pages_for_context(ctx))
+            .unwrap_or_else(|| self.current_bookmark_panel_thumbnail_pages());
         let projection = thumbnail_keep_projection(
             self.items.len(),
             std::iter::empty(),
@@ -63860,7 +63990,8 @@ impl App {
             grid_pages,
             self.current_navigation_thumbnail_pages(),
             details.then_some(self.details_hover_thumb_idx).flatten(),
-            self.current_bookmark_panel_thumbnail_pages(),
+            ctx.map(|ctx| self.bookmark_panel_keep_pages_for_context(ctx))
+                .unwrap_or_else(|| self.current_bookmark_panel_thumbnail_pages()),
             self.still_seek_thumbnail_pages.iter().copied(),
         );
         self.install_thumbnail_keep_projection(projection, true);
@@ -63999,7 +64130,7 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
         if self.settings.grid_view_mode == crate::settings::GridViewMode::Details {
-            self.reconcile_details_thumbnail_keep_owners();
+            self.reconcile_details_thumbnail_keep_owners_with_context(Some(ctx));
         }
     }
 
@@ -64169,7 +64300,7 @@ impl App {
             return;
         }
         let navigation_pages = self.current_navigation_thumbnail_pages();
-        let bookmark_pages = self.current_bookmark_panel_thumbnail_pages();
+        let bookmark_pages = self.bookmark_panel_keep_pages_for_context(ctx);
         if self.settings.grid_view_mode == crate::settings::GridViewMode::Details
             && self.settings.facet_filter.has_rollup_edit_filter()
         {
@@ -89369,7 +89500,7 @@ impl App {
                 Some(GridItem::Video(_) | GridItem::Audio(_))
             )
             || self.analysis_mode
-            || self.adjustment_mode.is_open()
+            || self.still_adjustment_blocks_actions()
             || !self.page_edit_tool_entry_allowed(entry_tool)
         {
             return;
@@ -103183,12 +103314,14 @@ impl App {
 
     /// モード依存の左右パネルと hover latch を閉じる。
     pub(crate) fn reset_fs_side_panel_runtime_for_mode_change(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         self.persist_pending_view_trim_state();
         self.close_fs_side_panel_runtime();
     }
 
     /// 明示 open の左右パネルを現在ファイルの境界で閉じる。
     pub(crate) fn reset_fs_side_panel_runtime_for_file_change(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         // 表示トリムの保存責務はパネルが現在見えているかではなく、編集対象ファイルが
         // 変わるこの境界が持つ。Hover パネル外で mouse-up した場合や、同フレームに
         // ナビゲーションした場合も旧ページの dirty 値を確定してから idx を切り替える。
@@ -103251,6 +103384,7 @@ impl App {
     }
 
     pub(crate) fn close_fullscreen_adjustment_panel(&mut self) {
+        self.finish_adjustment_drag_context_boundary();
         if self.adjustment_mode.is_open() {
             self.persist_pending_view_trim_state();
         }
@@ -103266,9 +103400,17 @@ impl App {
     /// A canvas tap outside the open panel group closes every touch-owned side
     /// panel together and is consumed by the caller. Pointer-owned panels are
     /// deliberately untouched, including when only one side is touch-owned.
+    #[cfg(test)]
     pub(crate) fn close_touch_owned_side_panels(&mut self) -> bool {
-        let close_left =
-            self.adjustment_mode == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
+        self.close_touch_owned_side_panels_with_left_transient(self.still_adjustment_is_transient())
+    }
+
+    pub(crate) fn close_touch_owned_side_panels_with_left_transient(
+        &mut self,
+        left_transient: bool,
+    ) -> bool {
+        let close_left = left_transient
+            && self.adjustment_mode == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
         let close_right =
             self.fs_info_panel.open == crate::ui_helpers::MetadataPanelOpenState::ByTouchHandle;
         if close_left {
@@ -103291,7 +103433,15 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn close_click_side_panels(&mut self) -> bool {
+        self.close_click_side_panels_with_left_transient(self.still_adjustment_is_transient())
+    }
+
+    pub(crate) fn close_click_side_panels_with_left_transient(
+        &mut self,
+        left_transient: bool,
+    ) -> bool {
         if self.settings.fullscreen_side_panel_mode.normalized()
             != crate::settings::FsSidePanelMode::ClickToShow
         {
@@ -103302,11 +103452,11 @@ impl App {
             .fullscreen_idx
             .is_some_and(|idx| self.fs_music_view_active(idx))
             && self.music_left_panel_open.is_open();
-        let closed = self.adjustment_mode.is_open() || close_music_left || close_right;
-        if self.adjustment_mode.is_open() {
-            self.persist_pending_view_trim_state();
+        let close_left = left_transient && self.adjustment_mode.is_open();
+        let closed = close_left || close_music_left || close_right;
+        if close_left {
+            self.close_fullscreen_adjustment_panel();
         }
-        self.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::Closed;
         self.music_left_panel_open = crate::ui_helpers::MetadataPanelOpenState::Closed;
         self.fs_info_panel.open = crate::ui_helpers::MetadataPanelOpenState::Closed;
         closed

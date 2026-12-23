@@ -387,7 +387,7 @@ pub fn draw_fullscreen_chrome_suppression_setting(
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut targets.top, "上部バー");
         ui.checkbox(&mut targets.bottom, "下部バーとストリップ");
-        ui.checkbox(&mut targets.info, "右情報パネル");
+        ui.checkbox(&mut targets.info, "左右のパネル");
         ui.checkbox(&mut targets.navigator, "ナビゲータ");
     });
     ui.label(egui::RichText::new("固定設定は保持します。バーやパネルは通常の端操作で呼び出せます。ナビゲータは保持キーで表示します。").weak());
@@ -495,6 +495,7 @@ mod chrome_suppression_tests {
             locked: true,
             open: MetadataPanelOpenState::ByPointer,
             hover_active: false,
+            left_locked: false,
         };
         panel.on_display_target_changed();
         assert_eq!(panel.open, MetadataPanelOpenState::ByPointer);
@@ -1008,8 +1009,191 @@ pub(crate) struct FullscreenInfoPanelState {
     pub(crate) open: MetadataPanelOpenState,
     /// 鍵ボタンによる固定。ON では画像へ重ねず、右に領域を確保する。
     pub(crate) locked: bool,
+    /// 左の欄の固定。窓ごとに所有し、表示対象の変更では解除しない。
+    pub(crate) left_locked: bool,
     /// 右端ホバーで開いた状態の latch。カーソルがパネル内にいる間だけ維持する。
     pub(crate) hover_active: bool,
+}
+
+/// Resolved for the current surface; raw open/lock values are never rewritten.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LeftPanelPresentation {
+    #[default]
+    Hidden,
+    Transient,
+    Locked,
+}
+
+pub(crate) fn resolve_left_panel_presentation(
+    eligible: bool,
+    locked: bool,
+    suppressed: bool,
+    width_allowed: bool,
+    transient_visible: bool,
+) -> LeftPanelPresentation {
+    if !eligible {
+        LeftPanelPresentation::Hidden
+    } else if locked && !suppressed && width_allowed {
+        LeftPanelPresentation::Locked
+    } else if transient_visible {
+        LeftPanelPresentation::Transient
+    } else {
+        LeftPanelPresentation::Hidden
+    }
+}
+
+/// The right reservation is resolved first from the original viewport width.
+/// A narrow viewport suspends only the left reservation, retaining the raw lock.
+pub(crate) fn left_panel_reserved_width(
+    full_width: f32,
+    left_width: f32,
+    right_reserved: f32,
+) -> f32 {
+    if full_width - right_reserved - left_width >= 300.0 {
+        left_width
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SidePanelReserve {
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+}
+
+impl SidePanelReserve {
+    pub(crate) fn media_rect(self, full: egui::Rect) -> egui::Rect {
+        egui::Rect::from_min_max(
+            egui::pos2(full.left() + self.left, full.top()),
+            egui::pos2(
+                (full.right() - self.right).max(full.left() + self.left),
+                full.bottom(),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod left_panel_lock_tests {
+    use super::*;
+
+    #[test]
+    fn left_panel_lock_presentation_prioritizes_eligibility_and_effective_lock() {
+        for eligible in [false, true] {
+            for locked in [false, true] {
+                for suppressed in [false, true] {
+                    for width_allowed in [false, true] {
+                        for open in [false, true] {
+                            let actual = resolve_left_panel_presentation(
+                                eligible,
+                                locked,
+                                suppressed,
+                                width_allowed,
+                                open,
+                            );
+                            let expected =
+                                match (eligible, locked && !suppressed && width_allowed, open) {
+                                    (false, _, _) => LeftPanelPresentation::Hidden,
+                                    (true, true, _) => LeftPanelPresentation::Locked,
+                                    (true, false, true) => LeftPanelPresentation::Transient,
+                                    _ => LeftPanelPresentation::Hidden,
+                                };
+                            assert_eq!(actual, expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn left_panel_lock_width_boundary_preserves_right_for_every_surface_width() {
+        for (left, right) in [(292.0, 380.0), (292.0, 430.0), (320.0, 430.0)] {
+            for remaining in [299.0, 299.5, 300.0, 300.5, 301.0] {
+                let width = left + right + remaining;
+                let expected = if remaining >= 300.0 { left } else { 0.0 };
+                assert_eq!(left_panel_reserved_width(width, left, right), expected);
+                assert_eq!(
+                    left_panel_reserved_width(left + remaining, left, 0.0),
+                    expected
+                );
+            }
+        }
+        assert_eq!(left_panel_reserved_width(640.0, 292.0, 320.0), 0.0);
+        assert_eq!(left_panel_reserved_width(640.0, 292.0, 0.0), 292.0);
+    }
+
+    #[test]
+    fn left_panel_lock_reservation_keeps_translated_origin_and_right_only_geometry() {
+        let full = egui::Rect::from_min_size(egui::pos2(17.25, 31.5), egui::vec2(1100.5, 800.0));
+        let both = SidePanelReserve {
+            left: 292.0,
+            right: 380.0,
+        }
+        .media_rect(full);
+        assert_eq!(both.left(), full.left() + 292.0);
+        assert_eq!(both.right(), full.right() - 380.0);
+        assert_eq!(both.top(), full.top());
+        assert_eq!(both.bottom(), full.bottom());
+        let right = SidePanelReserve {
+            left: 0.0,
+            right: 380.0,
+        }
+        .media_rect(full);
+        assert_eq!(right.min, full.min);
+        assert_eq!(right.right(), full.right() - 380.0);
+    }
+
+    #[test]
+    fn left_panel_lock_survives_target_change_and_is_cleared_only_on_fullscreen_exit() {
+        let mut first = FullscreenInfoPanelState {
+            left_locked: true,
+            ..Default::default()
+        };
+        let second = FullscreenInfoPanelState::default();
+        first.on_display_target_changed();
+        assert!(first.left_locked);
+        assert!(!second.left_locked);
+        first.on_fullscreen_exit();
+        assert_eq!(first, FullscreenInfoPanelState::default());
+        assert_eq!(second, FullscreenInfoPanelState::default());
+    }
+
+    #[test]
+    fn left_panel_lock_f11_suppression_keeps_raw_lock_and_transient_reachability() {
+        let raw = FullscreenInfoPanelState {
+            left_locked: true,
+            ..Default::default()
+        };
+        for surface in [
+            ViewerChromeSurface::MainEmbedded,
+            ViewerChromeSurface::Fullscreen,
+            ViewerChromeSurface::Detached {
+                window_id: 9,
+                borderless_applied: false,
+            },
+            ViewerChromeSurface::Detached {
+                window_id: 9,
+                borderless_applied: true,
+            },
+        ] {
+            for info in [false, true] {
+                let suppressed = surface.is_f11_fullscreen() && info;
+                let actual =
+                    resolve_left_panel_presentation(true, raw.left_locked, suppressed, true, true);
+                assert_eq!(
+                    actual,
+                    if suppressed {
+                        LeftPanelPresentation::Transient
+                    } else {
+                        LeftPanelPresentation::Locked
+                    }
+                );
+                assert!(raw.left_locked);
+            }
+        }
+    }
 }
 
 impl FullscreenInfoPanelState {

@@ -462,14 +462,11 @@ impl App {
             seek_eligible: seek_allowed,
             strip_has_content: seek_allowed && strip_has_content,
             info_panel_eligible: self.still_info_panel_eligible_for_idx(next, false),
+            left_panel_eligible: self.still_left_panel_eligible(next, false, false),
         };
         let seek = self.still_seek_geometry_for_navigation_chrome(view.full_rect, chrome);
-        let right = self.locked_info_panel_reserved_width_for_eligibility(
-            view.full_rect,
-            seek.total_height,
-            chrome.info_panel_eligible,
-        );
-        let media = seek.media_rect(view.full_rect, right);
+        let panels = self.still_side_panel_layout(view.full_rect, next, false, false, seek);
+        let media = seek.media_rect_with_side_panels(view.full_rect, panels.reserve);
         let mode = self.effective_fullscreen_fit_mode();
         let limits = self.fullscreen_fit_scale_limits(view.pixels_per_point);
         let mut resources = Vec::with_capacity(occurrences.len());

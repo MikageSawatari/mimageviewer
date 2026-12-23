@@ -2280,3 +2280,114 @@ fn book_structure_requested_waits_for_mounted_and_parked_generated_edits_to_save
         }
     }
 }
+
+#[test]
+fn locked_adjustment_drag_finishes_before_file_change_or_continuous_reanchor() {
+    for continuous in [false, true] {
+        let (mut app, _) = pages(&["left-lock-a", "left-lock-b"]);
+        app.local_adjust_mode = false;
+        app.fs_info_panel.left_locked = true;
+        app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+        let before = app.effective_params(0).clone();
+        let sibling_before = app.effective_params(1).clone();
+        let mut latest = before.clone();
+        latest.brightness = 37.;
+        app.apply_adjustment_panel_edit_frame(
+            0,
+            AdjustScopeSelection::Page,
+            before,
+            latest.clone(),
+            true,
+            true,
+            false,
+        );
+        assert!(app.adjustment_drag_session.is_some());
+        if continuous {
+            app.reading_flow = crate::settings::ReadingFlow::Vertical;
+            app.reanchor_continuous_reading_viewer(
+                &egui::Context::default(),
+                &[0., 100.],
+                1,
+                1,
+                crate::page_split::PageSlice::Full,
+                HistoryTrigger::UserChosen,
+            );
+        } else {
+            app.reset_fs_side_panel_runtime_for_file_change();
+            app.fullscreen_idx = Some(1);
+        }
+        assert!(app.adjustment_drag_session.is_none());
+        assert!(!app.adjustment_dragging);
+        assert!(app.fs_info_panel.left_locked);
+        assert_eq!(*app.effective_params(0), latest);
+        assert_eq!(*app.effective_params(1), sibling_before);
+        let UndoEntry::Adjustment { changes, .. } = app.meta_undo.peek_undo().unwrap() else {
+            panic!("file boundary must finish the previous page's adjustment");
+        };
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].after, Some(latest.clone()));
+        // A new page's later edit cannot resume A's finished owner.
+        let mut second = sibling_before.clone();
+        second.brightness = -18.;
+        app.apply_adjustment_panel_edit_frame(
+            1,
+            AdjustScopeSelection::Page,
+            sibling_before,
+            second.clone(),
+            true,
+            true,
+            false,
+        );
+        app.finish_adjustment_drag_context_boundary();
+        assert_eq!(*app.effective_params(0), latest);
+        assert_eq!(*app.effective_params(1), second);
+    }
+}
+
+#[test]
+fn admitted_image_to_video_open_finishes_locked_adjustment_on_the_original_page() {
+    let (mut app, paths) = pages(&["left-lock-image", "left-lock-video"]);
+    app.local_adjust_mode = false;
+    app.viewer_presentation = ViewerPresentation::MainWindow;
+    app.settings.detached_viewer_enabled = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    app.items[1] = GridItem::Video(paths[1].with_extension("mp4"));
+    app.fs_info_panel.left_locked = true;
+    let target = app.page_adjustment_target_for_idx(0).unwrap();
+    let before = app.effective_params(0).clone();
+    let video_before = app.effective_params(1).clone();
+    let mut latest = before.clone();
+    latest.brightness = 29.;
+    app.apply_adjustment_panel_edit_frame(
+        0,
+        AdjustScopeSelection::Page,
+        before,
+        latest.clone(),
+        true,
+        true,
+        false,
+    );
+    assert!(app.adjustment_drag_session.is_some());
+    app.open_fullscreen_with_materialization(
+        1,
+        HistoryTrigger::UserChosen,
+        FsOpenMaterialization::DeferredPageTurn,
+    );
+    assert_eq!(
+        app.fullscreen_idx,
+        Some(1),
+        "the real viewer open must accept the video target"
+    );
+    assert!(app.adjustment_drag_session.is_none());
+    assert!(!app.adjustment_dragging);
+    assert!(app.fs_info_panel.left_locked);
+    assert_eq!(
+        app.adjustment_db
+            .as_ref()
+            .unwrap()
+            .get_page_params(&target.page_key),
+        Some(latest.clone())
+    );
+    assert_eq!(*app.effective_params(0), latest);
+    assert_eq!(*app.effective_params(1), video_before);
+}

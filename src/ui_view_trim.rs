@@ -1425,6 +1425,14 @@ impl App {
         let mut page_values_changed = false;
         let append_undo_pending = self.book_append_undo_in_progress();
 
+        let spread_owners = match spread_pair {
+            SpreadPair::Single => None,
+            SpreadPair::Double { left, right } => Some((
+                self.still_panel_control_owner(left),
+                self.still_panel_control_owner(right),
+            )),
+        };
+        let control_owner = (self.still_panel_control_owner(fs_idx), spread_owners);
         egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: egui::scroll_area::DragScroll::Always,
@@ -1508,7 +1516,7 @@ impl App {
                 };
                 ui.add_space(6.0);
 
-                match apply_mode {
+                ui.push_id(control_owner, |ui| match apply_mode {
                     ViewTrimApplyMode::None | ViewTrimApplyMode::Auto => {}
                     ViewTrimApplyMode::Book => {
                         book.enabled = true;
@@ -1605,7 +1613,7 @@ impl App {
                             }
                         }
                     }
-                }
+                });
 
                 if matches!(
                     apply_mode,
