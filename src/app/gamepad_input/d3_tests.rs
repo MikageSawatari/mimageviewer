@@ -1,5 +1,6 @@
 use super::*;
 use crate::assigned_route::{AssignmentInput, canonical};
+use crate::fs_animation::FsCacheEntry;
 use crate::keymap::{KeyContext, KeyTrigger, Keymap, OperationScreenId as Screen};
 
 const ROWS: &[(KeyAction, RingActionId)] = &[
@@ -64,7 +65,7 @@ fn native_picker_app() -> crate::app::AppTestEnvForTest {
     }
     app.settings
         .smart_folders
-        .push(crate::settings::SmartFolderDefinition::new("smart".into()));
+        .push(crate::settings::SmartFolderDefinition::new("smart"));
     app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
         tab: GamepadFavoritePickerTab::Favorites,
         favorites: GamepadListCursor::new(1),
@@ -505,7 +506,7 @@ fn d3_picker_tabs_confirm_and_arrow_assignment_precedence() {
         ));
     app.settings
         .smart_folders
-        .push(crate::settings::SmartFolderDefinition::new("smart".into()));
+        .push(crate::settings::SmartFolderDefinition::new("smart"));
     app.keymap = Keymap::from_ini_str("[Grid]\nGridQuitApplication = Right\n");
     crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
         app.handle_gamepad_start(ctx);

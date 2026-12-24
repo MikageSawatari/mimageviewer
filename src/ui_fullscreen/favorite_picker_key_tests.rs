@@ -35,7 +35,7 @@ fn d3_native_backdrop_picker_claims_keys_before_forwarding_and_fixed_escape() {
             ));
         app.settings
             .smart_folders
-            .push(crate::settings::SmartFolderDefinition::new("smart".into()));
+            .push(crate::settings::SmartFolderDefinition::new("smart"));
         crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
             app.execute_ring_command_key_action(ctx, KeyAction::FsOpenFavoritePicker);
         })

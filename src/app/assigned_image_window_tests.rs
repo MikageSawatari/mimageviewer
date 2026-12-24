@@ -425,17 +425,12 @@ crate::test_parts::in_parts!(assigned_parked_pointer_target_owner_parts => assig
 fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) {
     use crate::assigned_route::AssignmentOrigin;
     use crate::keymap::OperationScreenId as Screen;
-    let cases = (0..10)
+    // Pausing a window ends its editor (see the next test), so only these four can wait.
+    let cases = (0..4)
         .flat_map(|kind| {
             (0..2).flat_map(move |ring| {
                 (0..3).flat_map(move |block| {
-                    let variants = if kind == 0 || kind == 2 {
-                        3
-                    } else if matches!(kind, 4 | 8 | 9) {
-                        2
-                    } else {
-                        1
-                    };
+                    let variants = if kind == 0 || kind == 2 { 3 } else { 1 };
                     (0..variants).map(move |variant| (kind, ring, block, variant))
                 })
             })
@@ -457,21 +452,6 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
                 };
                 owner.rebuild_page_identities_for_test();
             }
-            match kind {
-                4 => owner.erase_mode = true,
-                5 => owner.conceal_mode = true,
-                6 => owner.export_crop_mode = true,
-                7 => {
-                    owner.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
-                        crate::sns_split::SnsTarget::X,
-                        2,
-                        [8, 8],
-                    ))
-                }
-                8 => owner.text_mode = true,
-                9 => owner.local_adjust_mode = true,
-                _ => {}
-            }
         });
         app.push_window_context_for_test(&ctx, 852, |owner| {
             configure(owner, root.join("sibling.png"))
@@ -482,12 +462,6 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
         let screen = match kind {
             1 | 2 => Screen::Video,
             3 => Screen::PageOverview,
-            4 => Screen::Erase,
-            5 => Screen::Conceal,
-            6 => Screen::Crop,
-            7 => Screen::SnsSplit,
-            8 => Screen::Text,
-            9 => Screen::LocalAdjust,
             _ => Screen::Image,
         };
         let origin = if screen.is_added() {
@@ -495,19 +469,14 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
         } else {
             AssignmentOrigin::Legacy(screen)
         };
-        let context = if kind >= 4 {
-            RightDragContext::EditMode
-        } else if kind == 1 || kind == 2 {
+        let context = if kind == 1 || kind == 2 {
             RightDragContext::VideoFullscreen
         } else {
             RightDragContext::ImageFullscreen
         };
-        let key = match (kind, variant) {
-            (4, 1) => KeyAction::EraseUndo,
-            (8, 1) => KeyAction::TextUndo,
-            (9, 1) => KeyAction::LaToolBucket,
-            (_, 1) => KeyAction::ViewCvdSimToggle,
-            (_, 2) => KeyAction::UndoLastAction,
+        let key = match variant {
+            1 => KeyAction::ViewCvdSimToggle,
+            2 => KeyAction::UndoLastAction,
             _ => KeyAction::HelpShowContextShortcuts,
         };
         let command = if ring == 1 {
@@ -538,6 +507,8 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
                 ));
             })
             .unwrap();
+            // It is waiting again; a session left behind would hand the window to itself.
+            app.active_detached_session = None;
             app.transition_detached_window_state(851, DetachedWindowState::Parked, "p2-owner");
         }
         assert!(app.queue_recognized_detached_right_drag_command(851, command, "p2-owner"));
@@ -582,25 +553,18 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
             assert!(ctx.text_edit_focused());
             repaints.lock().unwrap().clear();
             app.with_active_viewer_context(|owner| {
-                assert_eq!(
+                assert!(
                     owner.execute_pending_right_drag_command_in_mounted_context(ctx),
-                    !(ring == 1 && screen.is_edit())
+                    "kind={kind} ring={ring} block={block} variant={variant}"
                 );
-                // Editing rings remain unavailable, independently of their input owner.
-                let allowed = block == 0 && !(ring == 1 && screen.is_edit());
+                let allowed = block == 0;
                 assert_eq!(
                     owner.show_context_shortcuts_help,
                     allowed && variant == 0,
                     "kind={kind} ring={ring} block={block}"
                 );
-                if variant == 1 && kind < 4 {
+                if variant == 1 {
                     assert_eq!(owner.cvd_sim.enabled, allowed);
-                }
-                if kind == 9 && variant == 1 && allowed {
-                    assert_eq!(
-                        owner.local_adjust_mask_tool,
-                        crate::app::LocalAdjustMaskTool::Bucket
-                    );
                 }
                 if allowed {
                     assert!(repaints.lock().unwrap().contains(&target));
@@ -617,5 +581,33 @@ fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) 
             .unwrap();
         })
         .drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn assigned_pausing_a_detached_window_ends_every_editor() {
+    use crate::keymap::OperationScreenId as Screen;
+    for screen in Screen::all().filter(|screen| screen.is_edit()) {
+        let mut app = crate::app::setup_app_for_test();
+        let path = app.tmp.path().join("page.png");
+        configure(&mut app, path);
+        match screen {
+            Screen::Erase => app.erase_mode = true,
+            Screen::Conceal => app.conceal_mode = true,
+            Screen::Crop => app.export_crop_mode = true,
+            Screen::SnsSplit => {
+                app.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
+                    crate::sns_split::SnsTarget::X,
+                    2,
+                    [8, 8],
+                ))
+            }
+            Screen::Text => app.text_mode = true,
+            _ => app.local_adjust_mode = true,
+        }
+        assert_eq!(app.assigned_edit_screen(), Some(screen));
+        app.reset_detached_pause_foreground_modes(0);
+        assert_eq!(app.assigned_edit_screen(), None, "{screen:?}");
+        assert!(!app.local_adjust_mode);
     }
 }

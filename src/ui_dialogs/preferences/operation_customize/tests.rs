@@ -4839,6 +4839,7 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
 
 #[test]
 fn a_filter_which_hides_the_chosen_operation_closes_its_editor() {
+    use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
     macro_rules! view {
         () => {{

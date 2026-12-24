@@ -913,6 +913,16 @@ fn assigned_runtime_legacy_checks_are_unchanged() {
         let action = RingActionId::from_str(&id).unwrap();
         for screen in [Screen::Grid, Screen::Image, Screen::Video, Screen::Erase] {
             for input in AssignmentInput::all() {
+                // No released version opens a ring while editing, so no input hands over
+                // this pair.
+                if screen.is_edit() && input == AssignmentInput::Ring {
+                    assert!(
+                        crate::ring_shortcut::RightDragContext::EditMode
+                            .ring_context()
+                            .is_none()
+                    );
+                    continue;
+                }
                 let context = crate::assigned_route::legacy_context(screen);
                 let expected = match input {
                     AssignmentInput::Ring => action.is_valid_for_context(context),
@@ -940,7 +950,8 @@ fn assigned_runtime_legacy_checks_are_unchanged() {
                 };
                 assert_eq!(
                     crate::assigned_route::runtime_action_allowed(&action, screen, input),
-                    expected
+                    expected,
+                    "{id} {screen:?} {input:?}"
                 );
             }
         }

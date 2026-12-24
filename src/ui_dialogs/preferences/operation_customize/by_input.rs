@@ -1424,7 +1424,10 @@ mod stage10_geometry_tests {
                         "whole group must move down"
                     );
                 } else {
-                    assert!((button.center().y - operation.center().y).abs() < 1.0);
+                    assert!(
+                        (button.center().y - operation.center().y).abs() < 1.0,
+                        "{size:?} x{scale}: {button:?} {operation:?}"
+                    );
                 }
             }
             let warning = find("先の行が使われるため働きません");
