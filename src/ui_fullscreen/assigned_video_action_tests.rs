@@ -236,7 +236,7 @@ let result=if assigned {match app.run_assigned_action(ctx,press(action, music),R
 if mode=="normal" && matches!(action, KeyAction::FsJumpFirst | KeyAction::FsJumpLast) {
     assert!(result.jump_to.is_some(), "{action:?}: music={music} assigned={assigned}: normal jump has no target");
 }
-let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0),result.jump_to,result.ctrl_nav,result.book_nav,result.mouse_nav,result.page_transition);
+let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0),result.jump_to,result.ctrl_nav,result.book_nav,result.mouse_nav,ends_on(&app,&result));
 }).drop_without_applying_deltas();
                             state
                         });
@@ -632,6 +632,15 @@ fn public_fixture(
     );
     app
 }
+/// The key handler returns before reporting a rebase when it leaves audio mode.
+/// Compare the page the pass ends on; the assigned entry's own report is checked separately.
+fn ends_on(app: &App, result: &FsKeyAction) -> Option<usize> {
+    match result.page_transition {
+        FsKeyPageTransition::Unchanged => app.fullscreen_idx,
+        FsKeyPageTransition::Rebased { idx } => Some(idx),
+        FsKeyPageTransition::Closed => None,
+    }
+}
 fn public_state(app: &mut App, result: &FsKeyAction) -> String {
     let player = app.fs_video_player(1).map(|p| {
         (
@@ -642,6 +651,7 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
         )
     });
     let rating = app.get_rating(1);
+    let ends_on = ends_on(app, result);
     format!(
         "{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}",
         app.fullscreen_idx,
@@ -659,8 +669,34 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
         app.video_perf_overlay_visible,
         app.settings.fullscreen_side_panel_mode,
         result.mouse_nav,
-        result.page_transition
+        ends_on
     )
+}
+#[test]
+fn assigned_video_audio_mode_toggle_reports_rebase_in_both_directions() {
+    let _serial = crate::key_input::lock_test_input();
+    for surface in [0, 1] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoToggleAudioMode, surface);
+        let before = app.video_audio_mode;
+        ctx.run_pass(public_raw(vec![]), |ctx| {
+            let outcome = app.run_assigned_action(
+                ctx,
+                press(KeyAction::VideoToggleAudioMode, surface == 1),
+                RingScriptPhase::DrawOwned,
+            );
+            let AssignedOutcome::Fullscreen { action, .. } = outcome else {
+                panic!("surface={surface}: audio mode toggle was rejected");
+            };
+            assert_eq!(
+                action.page_transition,
+                FsKeyPageTransition::Rebased { idx: 1 },
+                "surface={surface}"
+            );
+        })
+        .drop_without_applying_deltas();
+        assert_ne!(app.video_audio_mode, before, "surface={surface}");
+    }
 }
 #[test]
 fn assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects()
