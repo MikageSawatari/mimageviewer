@@ -25683,6 +25683,7 @@ mod chrome_suppression_interaction_tests {
         let map = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoRotateCw = Right\n");
         map.install_global_native_video_shortcuts();
         let mut target = CpuOverlayBatchTarget::new(false);
+        target.state.video_metadata = Some(native_hud_multitrack_fixture_metadata());
         target.state.open_shortcut_help_from_assignment();
         // Commit the actual dialog through the production CPU render/batch path.
         run_native_event_batch(&mut target, &[]).unwrap();

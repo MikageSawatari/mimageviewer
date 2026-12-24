@@ -43,7 +43,7 @@ const FS_IMAGE_FIXED_SHORTCUT_ROWS: &[FixedShortcutRow] = &[
     },
     FixedShortcutRow {
         keys: "← / → / Shift+↑ / Shift+↓",
-        description: "受け取れる割り当てがないとき、前または次の項目へ移動する",
+        description: "前または次の項目へ移動する",
     },
     FixedShortcutRow {
         keys: "Ctrl+Alt+Shift+D",
@@ -452,9 +452,9 @@ fn fs_image_input_fixed_rows(
             description: if surface
                 && up_down.normalized() == crate::settings::FullscreenUpDownKeyAction::InPageScroll
             {
-                "受け取れる割り当てがないとき、ページ内を上下にスクロールする。端で止まり、ページは送らない"
+                "ページ内を上下にスクロールする。端で止まり、ページは送らない"
             } else {
-                "受け取れる割り当てがないとき、前または次の項目へ移動する（連結読みでは連結方向にスクロール）"
+                "前または次の項目へ移動する（連結読みでは連結方向にスクロール）"
             },
         },
     );
@@ -810,9 +810,7 @@ mod tests {
                 for wheel in [Wheel::PageTurn, Wheel::InPageScroll] {
                     let rows = super::fs_image_input_fixed_rows(surface, keys, wheel);
                     assert_eq!(
-                        rows[3]
-                            .description
-                            .starts_with("受け取れる割り当てがないとき、ページ内"),
+                        rows[3].description.starts_with("ページ内"),
                         surface && keys == Keys::InPageScroll
                     );
                     assert_eq!(
@@ -1022,6 +1020,51 @@ mod tests {
 #[cfg(all(test, windows))]
 mod arrow_owner_1212_default_help_tests {
     use super::*;
+    #[test]
+    fn arrow_owner_1212_default_help_uses_pre_d1_arrow_text() {
+        assert_eq!(
+            (
+                FS_IMAGE_FIXED_SHORTCUT_ROWS[2].keys,
+                FS_IMAGE_FIXED_SHORTCUT_ROWS[2].description
+            ),
+            ("← / → / Shift+↑ / Shift+↓", "前または次の項目へ移動する")
+        );
+        assert_eq!(
+            (
+                FS_VIDEO_FIXED_SHORTCUT_ROWS[2].keys,
+                FS_VIDEO_FIXED_SHORTCUT_ROWS[2].description
+            ),
+            (
+                "← / →",
+                "5秒戻る / 進む。タイルモード中はタイルカーソルを移動する"
+            )
+        );
+        assert_eq!(
+            (
+                FS_PAGE_OVERVIEW_FIXED_SHORTCUT_ROWS[2].keys,
+                FS_PAGE_OVERVIEW_FIXED_SHORTCUT_ROWS[2].description
+            ),
+            ("← / → / ↑ / ↓", "描画されたセルの方向にカーソルを移動する")
+        );
+        let rows = fs_image_input_fixed_rows(
+            true,
+            crate::settings::FullscreenUpDownKeyAction::InPageScroll,
+            crate::settings::FullscreenWheelAction::PageTurn,
+        );
+        assert_eq!(
+            rows[3].description,
+            "ページ内を上下にスクロールする。端で止まり、ページは送らない"
+        );
+        let rows = fs_image_input_fixed_rows(
+            false,
+            crate::settings::FullscreenUpDownKeyAction::PageTurn,
+            crate::settings::FullscreenWheelAction::PageTurn,
+        );
+        assert_eq!(
+            rows[3].description,
+            "前または次の項目へ移動する（連結読みでは連結方向にスクロール）"
+        );
+    }
     fn assert_default_heading(
         app: &App,
         ctx: &egui::Context,
