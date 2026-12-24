@@ -672,31 +672,29 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
         ends_on
     )
 }
+/// Entering audio mode needs a live native presenter, which this egui fixture removes.
 #[test]
-fn assigned_video_audio_mode_toggle_reports_rebase_in_both_directions() {
+fn assigned_video_audio_mode_exit_reports_rebase() {
     let _serial = crate::key_input::lock_test_input();
-    for surface in [0, 1] {
-        let ctx = egui::Context::default();
-        let mut app = public_fixture(&ctx, KeyAction::VideoToggleAudioMode, surface);
-        let before = app.video_audio_mode;
-        ctx.run_pass(public_raw(vec![]), |ctx| {
-            let outcome = app.run_assigned_action(
-                ctx,
-                press(KeyAction::VideoToggleAudioMode, surface == 1),
-                RingScriptPhase::DrawOwned,
-            );
-            let AssignedOutcome::Fullscreen { action, .. } = outcome else {
-                panic!("surface={surface}: audio mode toggle was rejected");
-            };
-            assert_eq!(
-                action.page_transition,
-                FsKeyPageTransition::Rebased { idx: 1 },
-                "surface={surface}"
-            );
-        })
-        .drop_without_applying_deltas();
-        assert_ne!(app.video_audio_mode, before, "surface={surface}");
-    }
+    let ctx = egui::Context::default();
+    let mut app = public_fixture(&ctx, KeyAction::VideoToggleAudioMode, 1);
+    assert_eq!(app.video_audio_mode, Some(1));
+    ctx.run_pass(public_raw(vec![]), |ctx| {
+        let outcome = app.run_assigned_action(
+            ctx,
+            press(KeyAction::VideoToggleAudioMode, true),
+            RingScriptPhase::DrawOwned,
+        );
+        let AssignedOutcome::Fullscreen { action, .. } = outcome else {
+            panic!("leaving audio mode was rejected");
+        };
+        assert_eq!(
+            action.page_transition,
+            FsKeyPageTransition::Rebased { idx: 1 }
+        );
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(app.video_audio_mode, None);
 }
 #[test]
 fn assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects()
