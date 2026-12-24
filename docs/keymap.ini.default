@@ -301,6 +301,13 @@
 # GridOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
 # GridJumpToFolder = none ; フォルダに移動
 # GridJumpToBookFolder = none ; この本のフォルダに移動
+# GridMinimizeWindow = none ; ウィンドウ最小化
+# GridCloseMainWindow = none ; メインウィンドウを閉じる
+# GridQuitApplication = none ; アプリを終了する
+# GridToggleSnapshotLock = none ; ★固定
+# GridScrollTop = none ; 一覧の先頭へスクロール
+# GridScrollBottom = none ; 一覧の末尾へスクロール
+# GridOpenFavoritePicker = none ; お気に入り巡回
 # GridCopyEditBundle = none ; 編集内容をコピー
 # GridPasteEditBundle = none ; 編集内容を貼り付け
 # GridRefBoardPlaceImage = none ; 付箋にする
@@ -411,6 +418,9 @@
 # FsToggleMetadata.1 = I ; 左右パネルの表示モードを切り替える
 # FsToggleMetadata.2 = Tab ; 左右パネルの表示モードを切り替える
 # FsOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
+# FsMinimizeWindow = none ; ウィンドウ最小化
+# FsQuitApplication = none ; アプリを終了する
+# FsOpenFavoritePicker = none ; お気に入り巡回
 # FsPageOverviewToggle = O ; ページ一覧の表示切替
 # FsBackToList = Backspace ; フルスクリーンを閉じて一覧へ戻る
 # FsToggleWindowMode = F11 ; ウィンドウ表示と全画面表示を切り替える
@@ -527,6 +537,7 @@
 # FsRotateCcw = L ; 現在の画像を左に90度回転する
 # FsImageAnalysis = Shift+Z ; 画像分析モードを開く
 # FsZoomMode = Z ; 全画面ズームモード (押している間ズーム範囲を指定)
+# FsZoomModeToggle = none ; 全画面ズームモード
 # FsScrubZoomHold = Ctrl+Space ; 押しながら左右ドラッグで拡大・縮小する
 # FsDepthParallax = D ; 3D 写真の表示を切り替える
 # FsFisheyeIn = none ; 魚眼で寄る

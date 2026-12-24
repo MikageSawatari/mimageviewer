@@ -39008,6 +39008,27 @@ impl App {
         embedded: bool,
         close_results: &mut crate::app::ViewerCloseResults,
     ) -> PageTurnFrameEntry {
+        let picker_idx = self.fullscreen_idx;
+        if let Some(nav) = self.handle_d3_favorite_picker_keys(ctx) {
+            if let Some(idx) = picker_idx {
+                close_results.merge(self.finish_fullscreen_key_action(
+                    ctx,
+                    idx,
+                    FsKeyAction {
+                        mouse_nav: nav,
+                        ..Default::default()
+                    },
+                ));
+            }
+            return if self.fullscreen_idx.is_none() {
+                PageTurnFrameEntry::ExitViewer
+            } else {
+                PageTurnFrameEntry::Continue {
+                    close_response: None,
+                    committed: false,
+                }
+            };
+        }
         self.apply_fullscreen_popup_close_request(ctx);
         self.observe_live_paged_for_final_prepare();
         if !self.page_turn_barrier_active() {
@@ -39804,6 +39825,12 @@ impl App {
         navigation_operation: &mut Option<ViewerOperationId>,
         opened: &[crate::keymap::OperationScreenId],
     ) -> FsKeyAction {
+        if let Some(nav) = self.handle_d3_favorite_picker_keys(ctx) {
+            return FsKeyAction {
+                mouse_nav: nav,
+                ..Default::default()
+            };
+        }
         let route = self.resolve_fs_key_prefix_route(ctx, fs_idx);
         let initial_page_key = self
             .page_path_key(fs_idx)
@@ -40279,6 +40306,27 @@ impl App {
             } else {
                 crate::app::assigned_action::AssignedSurface::Image
             };
+            for key in [
+                KeyAction::FsMinimizeWindow,
+                KeyAction::FsQuitApplication,
+                KeyAction::FsOpenFavoritePicker,
+                KeyAction::FsZoomModeToggle,
+            ] {
+                if crate::assigned_route::action_screens(key).contains(&if surface
+                    == crate::app::assigned_action::AssignedSurface::Image
+                {
+                    crate::keymap::OperationScreenId::Image
+                } else {
+                    crate::keymap::OperationScreenId::Video
+                }) && self.image_action_context_allowed(ctx, fs_idx, key, surface, false)
+                    && (surface == crate::app::assigned_action::AssignedSurface::Image
+                        || self.assigned_egui_video_owner_allowed(ctx, fs_idx, key, false))
+                    && self.keymap.consume_action_no_repeat(ctx, key)
+                {
+                    action.mouse_nav = self.execute_d3_key_action(ctx, key);
+                    return action;
+                }
+            }
             for key in [
                 KeyAction::FsOpenFolderInExplorer,
                 KeyAction::FsCopyEditBundle,

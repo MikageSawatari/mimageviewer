@@ -325,6 +325,10 @@ impl App {
                     | ToggleDetachedViewerMode
                     | HelpShowContextShortcuts
                     | FsOpenFolderInExplorer
+                    | FsMinimizeWindow
+                    | FsQuitApplication
+                    | FsOpenFavoritePicker
+                    | FsZoomModeToggle
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
             )

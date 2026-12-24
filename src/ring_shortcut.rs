@@ -2628,6 +2628,37 @@ pub fn ring_bindings_for_key_action(
     action: crate::keymap::KeyAction,
 ) -> Vec<(RingShortcutContext, RingActionId)> {
     let mut out = Vec::new();
+    if matches!(
+        action,
+        crate::keymap::KeyAction::GridMinimizeWindow
+            | crate::keymap::KeyAction::FsMinimizeWindow
+            | crate::keymap::KeyAction::GridCloseMainWindow
+            | crate::keymap::KeyAction::GridQuitApplication
+            | crate::keymap::KeyAction::FsQuitApplication
+            | crate::keymap::KeyAction::GridToggleSnapshotLock
+            | crate::keymap::KeyAction::GridScrollTop
+            | crate::keymap::KeyAction::GridScrollBottom
+            | crate::keymap::KeyAction::GridOpenFavoritePicker
+            | crate::keymap::KeyAction::FsOpenFavoritePicker
+            | crate::keymap::KeyAction::FsZoomModeToggle
+    ) {
+        for &context in RingShortcutContext::all() {
+            let screen = match context {
+                RingShortcutContext::Grid => crate::keymap::OperationScreenId::Grid,
+                RingShortcutContext::ImageFullscreen => crate::keymap::OperationScreenId::Image,
+                RingShortcutContext::VideoFullscreen => crate::keymap::OperationScreenId::Video,
+            };
+            if crate::assigned_route::action_screens(action).contains(&screen) {
+                let canonical = crate::assigned_route::canonical(
+                    RingActionId::Key(action),
+                    screen,
+                    crate::assigned_route::AssignmentInput::Ring,
+                );
+                push_ring_binding_if_available(&mut out, context, canonical);
+            }
+        }
+        return out;
+    }
     if action == crate::keymap::KeyAction::FsOpenFolderInExplorer {
         push_ring_binding_if_available(
             &mut out,

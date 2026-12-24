@@ -16,6 +16,12 @@ impl App {
         let mut accepted = true;
         let resolved_action = Some(action);
         let outcome = match action {
+            KeyAction::FsMinimizeWindow
+            | KeyAction::FsQuitApplication
+            | KeyAction::FsOpenFavoritePicker => {
+                let _ = self.execute_d3_key_action(ctx, action);
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::FsOpenFolderInExplorer => {
                 accepted = self.execute_d2_key_action(ctx, action).is_ok();
                 NativeVideoKeyOutcome::Action(action)

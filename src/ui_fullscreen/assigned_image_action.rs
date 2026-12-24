@@ -41,6 +41,10 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
             | FsCopyEditBundle
             | FsPasteEditBundle
             | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
+            | FsZoomModeToggle
             | FsSiblingPrevLast
             | FsListOrderPrevLast
             | FsDisplayMirrorToggle
@@ -508,6 +512,10 @@ impl App {
                 | FsCopyEditBundle
                 | FsPasteEditBundle
                 | FsOpenFolderInExplorer
+                | FsMinimizeWindow
+                | FsQuitApplication
+                | FsOpenFavoritePicker
+                | FsZoomModeToggle
                 | FsCapture
                 | FsAddToActiveBook
                 | FsAddToCollectionTarget
@@ -625,6 +633,16 @@ impl App {
         }
         if let Some(slot) = DEFAULTS.iter().position(|a| *a == key) {
             self.apply_image_default_slot_key(fs_idx, slot);
+            return ImageActionResult::Executed;
+        }
+        if matches!(
+            key,
+            KeyAction::FsMinimizeWindow
+                | KeyAction::FsQuitApplication
+                | KeyAction::FsOpenFavoritePicker
+                | KeyAction::FsZoomModeToggle
+        ) {
+            action.mouse_nav = self.execute_d3_key_action(ctx, key);
             return ImageActionResult::Executed;
         }
         if matches!(

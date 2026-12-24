@@ -10584,3 +10584,10 @@ detached の症状パッチではない。overlay の中に、見本のために
 追加テストは `src/video/native_presenter/left_panel_lock_tests.rs` の `scrub_keeps_panels_1253_*`。
 画像は同ファイルの `gpu_tests::scrub_keeps_panels_1253_snapshot_both_locked_preview_over_left` (既存 GPU group の対象)、
 PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固定で左欄に重なる見本を本番 painter で描く。
+
+### D3 キー入力の接続 (§1.1212、検証待ち)
+
+依頼された最小化は既存 apply_ring_minimize_window の HWND / viewport 解決をそのまま使用し、detached 述語・配置・窓の生成を変更しない。
+選択画面のキーは既存の描画面と viewport が一致する窓でだけ受け、既存入力面の通知を使う。
+ページ送りの前に消費し、移動と閉じる結果を既存 finisher へ返す接続であり、遅延・再試行・窓の推定や新しい状態は追加しない。
+実装担当による構造上の照合のみで、独立レビュー・ClaudeCode の検収・実機確認は未実施。native 選択キーは依頼の停止条件に従い未接続。

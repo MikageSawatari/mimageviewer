@@ -2432,3 +2432,33 @@ FXの復帰案内は既に丸括弧の文中なので、角括弧キーの場合
 固定マウス操作の説明は変更しない。本の見開きの固定キー案内もtokenを使うが、固定値2〜5なので表示は変わらない。
 
 §1.1069: 新しいキー操作は追加しない。両方向の本移動の設定ヒントと移動不能の補足は、FsCtrlNavPrev の実効割り当てから作り、未割り当てならキー部分を省く。
+
+
+## リングの一発操作をキーに割り当てる (§1.1212 D3)
+
+既定キーはすべて無し。Press として押したときに一度だけ働き、長押しの連打では再実行しない。
+
+| 範囲 | ini 名 | 操作 |
+| --- | --- | --- |
+| Grid | `GridMinimizeWindow` | ウィンドウ最小化 |
+| FsCommon | `FsMinimizeWindow` | ウィンドウ最小化 |
+| Grid | `GridCloseMainWindow` | メインウィンドウを閉じる |
+| Grid | `GridQuitApplication` | アプリを終了する |
+| FsCommon | `FsQuitApplication` | アプリを終了する |
+| Grid | `GridToggleSnapshotLock` | ★固定 |
+| Grid | `GridScrollTop` | 一覧の先頭へスクロール |
+| Grid | `GridScrollBottom` | 一覧の末尾へスクロール |
+| Grid | `GridOpenFavoritePicker` | お気に入り巡回 (お気に入りを選ぶ画面を開く) |
+| FsCommon | `FsOpenFavoritePicker` | お気に入り巡回 (お気に入りを選ぶ画面を開く) |
+| FsImage | `FsZoomModeToggle` | 全画面ズームモード |
+
+一覧・画像・動画 (egui/native)・音楽・音声モードの該当する画面で使う。ページ一覧・編集画面には追加しない。
+キーとリングは既存の同じ実行関数を呼ぶ。閉じる／終了はトレイ常駐と保存を含む既存の要求経路を使う。
+★固定の可否と理由は snapshot_button_disabled_reason の一箇所で判定する。
+マウス・ジェスチャ・リングの保存は minimize_window 等の既存 ID のまま。FsZoomModeToggle は一回の切り替えで、保持する FsZoomMode とは別。
+
+お気に入りの選択画面が開いている間だけ、修飾なしの上下で選択、左右でタブ切替、Enter で移動、Esc で閉じる。
+この4種類はパッド用の選択画面を閉じる最低限の固定キーで、割り当てを変えると閉じられなくなるため変更の対象にしない。
+選択画面を表示している窓だけが受け取り、割り当てや固定矢印より先に消費する。繰り返しも後方へ残さず、Enter/Esc とタブ切替の反復では働かない。
+開く押下の残りは消費し、同じ Enter で決定しない。IME 変換中は受け取らない。マウス選択は追加しない。
+native 動画の選択キーは未接続。presenter の Esc の先取りと、他のリング選択との識別を解決する必要があり、D3 の範囲では presenter の新しい経路・状態は追加しない。

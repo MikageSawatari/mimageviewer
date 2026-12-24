@@ -120,7 +120,7 @@ global chord snapshot 方式 (`install_global_native_video_shortcuts` /
 | `ImageCopyToClipboard` | ring/マウス/パッドから画像をコピー | KeyAction化（§1.477） | ✅ `GridCopyImage` / `FsCopyImage`。メニューと同じ元画像コピーを実行する |
 | `ImageCopyPath` / `ImageCopyFileName` | ring/マウス/パッドからパス / ファイル名をコピー | KeyAction化（§1.477） | ✅ `GridCopyPath` / `FsCopyPath`、`GridCopyFileName` / `FsCopyFileName`。旧保存IDを維持する |
 | `ImageOpenFolder` | ring/マウス/パッドと `FsOpenFolderInExplorer` から共通のExplorer起動へ送る | KeyAction 化 or ring 専用明記 | ✅ `FsOpenFolderInExplorer`、既定なし。既存 `image_open_folder` 保存IDを維持 |
-| `GridToggleSnapshotLock` | ring/マウス/パッドから ★固定を切替。対応するキー操作なし | キー操作があれば KeyAction、無ければ ring 専用明記 | ⚪ ring 専用。フォルダバー UI とリング用の一発操作として扱う |
+| `GridToggleSnapshotLock` | `GridToggleSnapshotLock` | KeyAction 化 | 既定なし。既存 ID・リング本体を共有 (D3) |
 
 ## ✅ 対応済み (参考)
 
@@ -152,7 +152,7 @@ RingActionId や新しい固定キー操作を増やすものではない。
 一発実行の RingActionId は追加しない。逆方向の棚卸しへの除外登録は不要。
 
 `FsZoomIn` / `FsZoomOut` は画像の押下操作として `Key(..)` からも選べる。
-`CycleFavorite` / `GridToggleSnapshotLock` はKeyActionがなくring側に残る。
+`CycleFavorite` / `GridToggleSnapshotLock` は D3 で KeyAction に対応した。
 `ImageOpenFolder` は `FsOpenFolderInExplorer` と対応し、従来の保存IDを維持する。
 `ImageZoomMode` は一発切り替えで、押し続ける `FsZoomMode` と同じ操作として扱わない。
 
@@ -166,3 +166,17 @@ RingActionId や新しい固定キー操作を増やすものではない。
 (既存の `enum_variant_names_from_source` と同じ作法)。
 「ring にあってキー側で扱う想定なのに `KeyAction` が無い」を検出し、⚪/固定は allowlist で除外する。
 これでジェスチャ/パッド側だけ足してキー側を忘れる再発を機械的に防げる。
+
+D3 は既存リング8種類に KeyAction を11個追加。名前は設計書 §19 のまま、既定キーなし。お気に入り巡回は選択画面を開く。画像の一発ズームは `FsZoomModeToggle`。保持する `FsZoomMode` は独立したまま。
+
+
+| D3 の既存 ID | キーの対応 (既定なし) |
+| --- | --- |
+| `minimize_window` | `GridMinimizeWindow` / `FsMinimizeWindow` |
+| `close_main_window` | `GridCloseMainWindow` |
+| `quit_application` | `GridQuitApplication` / `FsQuitApplication` |
+| `grid_toggle_snapshot_lock` | `GridToggleSnapshotLock` |
+| `grid_scroll_top` | `GridScrollTop` |
+| `grid_scroll_bottom` | `GridScrollBottom` |
+| `image_zoom_mode` | `FsZoomModeToggle` |
+| `cycle_favorite` | `GridOpenFavoritePicker` / `FsOpenFavoritePicker` |

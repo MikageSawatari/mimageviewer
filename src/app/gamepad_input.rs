@@ -1,3 +1,8 @@
+const D3_FAVORITE_PICKER_HELP: &str =
+    "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる  Enter:移動  Esc:閉じる";
+
+#[cfg(all(test, windows))]
+mod d3_tests;
 mod physical;
 
 #[cfg(test)]
@@ -4850,7 +4855,7 @@ impl App {
             full_rect,
             egui::Id::unique("gamepad_favorite_picker_overlay"),
             GamepadListPickerHeading::FavoriteTabs(tab),
-            "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる",
+            D3_FAVORITE_PICKER_HELP,
             len,
             picker.active_cursor().clone(),
             Some("登録されていません"),
@@ -6696,6 +6701,120 @@ impl App {
         ctx.request_repaint();
     }
 
+    // The picker owns these keys only in the viewport which paints it. Consume
+    // the complete batch before dispatch, including repeat and release events.
+    pub(crate) fn handle_d3_favorite_picker_keys(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<Option<AddressBarNav>> {
+        if self.gamepad_favorite_picker.is_none() || self.ime_input_active(ctx) {
+            return None;
+        }
+        let viewer = self.dispatched_input_surface() == crate::app::ActionSurface::Viewer;
+        let target = if viewer
+            && !matches!(
+                self.viewer_chrome_surface(),
+                crate::ui_helpers::ViewerChromeSurface::MainEmbedded
+            ) {
+            self.fullscreen_viewport_id()
+        } else {
+            egui::ViewportId::ROOT
+        };
+        if ctx.viewport_id() != target
+            || crate::keyboard_input::keyboard_input_permits(ctx)
+                .current_level
+                .is_none()
+        {
+            return None;
+        }
+        #[cfg(windows)]
+        if viewer && self.is_native_video_script_surface() {
+            return None;
+        }
+        let events = Self::take_d3_picker_keys(ctx);
+        if events.is_empty() {
+            return None;
+        }
+        let mut nav = None;
+        for (key, repeat) in events {
+            if self.gamepad_favorite_picker.is_none() {
+                break;
+            }
+            let button = match key {
+                egui::Key::ArrowUp => PadButton::DPadUp,
+                egui::Key::ArrowDown => PadButton::DPadDown,
+                egui::Key::ArrowLeft => PadButton::DPadLeft,
+                egui::Key::ArrowRight => PadButton::DPadRight,
+                egui::Key::Enter => PadButton::South,
+                egui::Key::Escape => PadButton::East,
+                _ => unreachable!(),
+            };
+            nav = self
+                .dispatch_gamepad_favorite_picker_button(
+                    ctx,
+                    PadAction {
+                        operation_id: PadOperationId {
+                            batch: 0,
+                            ordinal: 0,
+                        },
+                        button,
+                        kind: if repeat {
+                            PadActionKind::Repeat
+                        } else {
+                            PadActionKind::Press
+                        },
+                    },
+                )
+                .or(nav);
+        }
+        Some(nav)
+    }
+
+    fn take_d3_picker_keys(ctx: &egui::Context) -> Vec<(egui::Key, bool)> {
+        let mut keys = Vec::new();
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed,
+                    repeat,
+                    ..
+                } = event
+                {
+                    if modifiers.is_none()
+                        && matches!(
+                            key,
+                            egui::Key::ArrowUp
+                                | egui::Key::ArrowDown
+                                | egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
+                                | egui::Key::Enter
+                                | egui::Key::Escape
+                        )
+                    {
+                        if *pressed {
+                            keys.push((*key, *repeat));
+                        }
+                        return false;
+                    }
+                }
+                true
+            })
+        });
+        for key in [
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::Enter,
+            egui::Key::Escape,
+        ] {
+            crate::keyboard_input::claim_local_key(ctx, key, true);
+        }
+        keys
+    }
+
     fn dispatch_gamepad_favorite_picker_button(
         &mut self,
         ctx: &egui::Context,
@@ -8046,7 +8165,7 @@ impl App {
             title: title.to_string(),
             rows,
             selected_row,
-            footer: "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる".to_string(),
+            footer: D3_FAVORITE_PICKER_HELP.to_string(),
             drill: None,
         }
     }
@@ -10058,14 +10177,20 @@ impl App {
                 None
             }
             RingActionId::MinimizeWindow => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:MinimizeWindow".into());
                 self.apply_ring_minimize_window(ctx, context);
                 None
             }
             RingActionId::CloseMainWindow if context == RingShortcutContext::Grid => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:CloseMainWindow".into());
                 self.request_main_window_close(ctx);
                 None
             }
             RingActionId::QuitApplication => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:QuitApplication".into());
                 self.request_application_quit(ctx);
                 None
             }
@@ -10078,7 +10203,11 @@ impl App {
                 close_results.merge(self.apply_ring_close_fullscreen(ctx, context));
                 None
             }
-            RingActionId::CycleFavorite => self.handle_gamepad_start(ctx),
+            RingActionId::CycleFavorite => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:CycleFavorite".into());
+                self.handle_gamepad_start(ctx)
+            }
             RingActionId::AddToBook => {
                 self.apply_ring_add_to_book(ctx, context);
                 None
@@ -10124,6 +10253,10 @@ impl App {
                 None
             }
             RingActionId::GridToggleSnapshotLock if context == RingShortcutContext::Grid => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record(
+                    "d3:GridToggleSnapshotLock".into(),
+                );
                 if let Some(reason) = self.snapshot_button_disabled_reason() {
                     self.show_feedback_warning(reason.to_string());
                 } else {
@@ -10153,10 +10286,14 @@ impl App {
                     source,
                 ),
             RingActionId::GridScrollTop if context == RingShortcutContext::Grid => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:GridScrollTop".into());
                 self.request_grid_scroll(ctx, GridScrollIntent::Top, source);
                 None
             }
             RingActionId::GridScrollBottom if context == RingShortcutContext::Grid => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:GridScrollBottom".into());
                 self.request_grid_scroll(ctx, GridScrollIntent::Bottom, source);
                 None
             }
@@ -10360,6 +10497,8 @@ impl App {
                 None
             }
             RingActionId::ImageZoomMode if context == RingShortcutContext::ImageFullscreen => {
+                #[cfg(test)]
+                crate::ui_fullscreen::root_key_effect_probe::record("d3:ImageZoomMode".into());
                 if let Some(fs_idx) = self.fullscreen_idx {
                     self.toggle_fs_zoom_mode_action(ctx, fs_idx);
                 }
@@ -10759,8 +10898,55 @@ impl App {
         request_ring_overlay_repaint(ctx);
     }
 
+    pub(crate) fn execute_d3_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        key: KeyAction,
+    ) -> Option<AddressBarNav> {
+        use crate::keymap::{KeyContext, OperationScreenId};
+        let context = if key.context() == KeyContext::Grid {
+            RingShortcutContext::Grid
+        } else if key == KeyAction::FsZoomModeToggle {
+            RingShortcutContext::ImageFullscreen
+        } else if self.fullscreen_idx.is_some_and(|idx| {
+            matches!(
+                self.items.get(idx),
+                Some(GridItem::Video(_) | GridItem::Audio(_))
+            )
+        }) {
+            RingShortcutContext::VideoFullscreen
+        } else {
+            RingShortcutContext::ImageFullscreen
+        };
+        let screen = match context {
+            RingShortcutContext::Grid => OperationScreenId::Grid,
+            RingShortcutContext::ImageFullscreen => OperationScreenId::Image,
+            RingShortcutContext::VideoFullscreen => OperationScreenId::Video,
+        };
+        if matches!(
+            key,
+            KeyAction::GridOpenFavoritePicker | KeyAction::FsOpenFavoritePicker
+        ) {
+            self.note_input_surface(if key == KeyAction::GridOpenFavoritePicker {
+                crate::app::ActionSurface::MainWindow
+            } else {
+                crate::app::ActionSurface::Viewer
+            });
+        }
+        let action = crate::assigned_route::canonical(
+            RingActionId::Key(key),
+            screen,
+            crate::assigned_route::AssignmentInput::Ring,
+        );
+        if matches!(action, RingActionId::Key(_)) {
+            return None;
+        }
+        self.apply_ring_action(ctx, context, action, "d3-key")
+            .navigation
+    }
+
     fn apply_ring_minimize_window(&mut self, ctx: &egui::Context, context: RingShortcutContext) {
-        #[cfg(windows)]
+        #[cfg(all(windows, not(test)))]
         if let Some(hwnd) = self.ring_minimize_target_hwnd(context) {
             crate::logger::log(format!(
                 "[input-nav] minimize_window context={context:?} hwnd=0x{hwnd:x}"
@@ -11431,6 +11617,8 @@ impl App {
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
         self.gamepad_favorite_picker = Some(picker);
+        // Discard the opening press and the rest of its batch; never confirm it.
+        Self::take_d3_picker_keys(ctx);
         ctx.request_repaint();
         self.sync_native_video_favorite_picker_overlay(ctx);
         None
@@ -13283,7 +13471,7 @@ mod manual_nav_wrap_input_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
+        D3_FAVORITE_PICKER_HELP, GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
 
@@ -13824,14 +14012,14 @@ mod tests {
                                         GamepadListPickerHeading::FavoriteTabs(
                                             GamepadFavoritePickerTab::Favorites,
                                         ),
-                                        "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる",
+                                        D3_FAVORITE_PICKER_HELP,
                                         Some("登録されていません"),
                                     ),
                                     1 => (
                                         GamepadListPickerHeading::FavoriteTabs(
                                             GamepadFavoritePickerTab::SmartFolders,
                                         ),
-                                        "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる",
+                                        D3_FAVORITE_PICKER_HELP,
                                         Some("登録されていません"),
                                     ),
                                     2 => (

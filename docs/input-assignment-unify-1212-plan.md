@@ -1067,6 +1067,22 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 対象外: 一覧にはキーがあり、画像・動画ではリング等からだけ使える場所の移動 (お気に入り 1〜20・ドライブ・本・コレクションなど)。
   画面ごとに `KeyAction` を足すと 100 前後の行が増えるため、この単位には入れない。
 
+### 実装の記録 — D3 (コンパイル・試験待ち)
+
+- 決定済み11名を追加。既定なし、Press、no-repeat。Grid / FsCommon / FsImage は §19 の表どおり。
+- 保存は canonical で既存8 ID のまま。キーの本体は execute_d3_key_action → apply_ring_action の既存分岐で一度だけ実行。
+  ★固定は既存 snapshot_button_disabled_reason の一箇所をそのまま共用。閉じる・終了の要求経路も共用。
+- 一覧・画像・egui動画・native動画・音楽・音声モードへ接続。ページ一覧・編集は既存受付と action_screens で除外。既存リングの受付・既定・保存は維持。
+- 選択画面の固定キーは egui の所有窓だけで先に受け、既存 PadAction consumer を使う。開いたバッチ・反復・後方への漏れを消費し、IME 中は受けない。
+  egui/Win32 edge の消費は既存 claim_local_key を併用。ページ送りの事前処理より前に受け、返す移動と閉じる結果は既存の finisher へ合流する。
+- native 動画の選択キーだけは未接続 (依頼の停止条件)。presenter はお気に入りと他の選択を同じ NativeOverlayRingPicker で表示し、
+  Esc を shortcut help・シーク表示・情報パネルで先取りする。お気に入り選択を識別してこの先取りより前にキーを配送する経路または状態が必要。
+  ここでは presenter の経路・状態を足していない。ヘルプ文は両描画で同じ定数にした。マウス選択の追加なし。
+- 公開 Press は695→706。canonical 後の Key 本体は一覧155 / 画像186 / 動画84のまま。AI一覧・検索、分類検査、既定ini、各網羅表の注記を更新。
+- スクリプトの ALLOWED_OPERATIONS は変更せず、追加11件が含まれない試験を追加。CHANGELOG.md は変更しない。
+- 追加試験・変更ファイル・限界の一覧は [D3 実装引き継ぎ](input-assignment-1212-d3-implementation.md)。
+- 指示により cargo fmt を1回実行 (終了コード0)。git diff --check は問題なし。コンパイル・ビルド・試験・製品起動・他モデルのレビュー・git の変更操作は未実施。
+
 ## 20. 公開の準備で撮る画像
 
 - `htdocs/mimageviewer/manual/images/tut-settings-basics-2.webp` (使う所: `tut-settings-basics.html` の「操作カスタマイズでキー割り当てを変える」)。

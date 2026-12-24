@@ -76,6 +76,10 @@ impl App {
                 | FsToggleWindowMode
                 | FsToggleMetadata
                 | FsOpenFolderInExplorer
+                | FsMinimizeWindow
+                | FsQuitApplication
+                | FsOpenFavoritePicker
+                | FsZoomModeToggle
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
                 | VideoAbRepeat
@@ -247,6 +251,15 @@ impl App {
         surface: VideoKeyActionSurface,
         out: &mut FsKeyAction,
     ) -> ImageActionResult {
+        if matches!(
+            key,
+            KeyAction::FsMinimizeWindow
+                | KeyAction::FsQuitApplication
+                | KeyAction::FsOpenFavoritePicker
+        ) {
+            out.mouse_nav = self.execute_d3_key_action(ctx, key);
+            return ImageActionResult::Executed;
+        }
         if key == KeyAction::FsOpenFolderInExplorer {
             return self.execute_d2_key_action(ctx, key).is_ok().into();
         }

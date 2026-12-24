@@ -1769,6 +1769,13 @@ pub enum KeyAction {
     GridOpenFolderInExplorer,
     GridJumpToFolder,
     GridJumpToBookFolder,
+    GridMinimizeWindow,
+    GridCloseMainWindow,
+    GridQuitApplication,
+    GridToggleSnapshotLock,
+    GridScrollTop,
+    GridScrollBottom,
+    GridOpenFavoritePicker,
     GridCopyEditBundle,
     GridPasteEditBundle,
     GridRefBoardPlaceImage,
@@ -1852,6 +1859,10 @@ pub enum KeyAction {
     GridDeleteConcealMask,
     FsToggleMetadata,
     FsOpenFolderInExplorer,
+    FsMinimizeWindow,
+    FsQuitApplication,
+    FsOpenFavoritePicker,
+    FsZoomModeToggle,
     FsPageOverviewToggle,
     FsPageOverviewConfirm,
     FsPageOverviewPagePrev,
@@ -2518,6 +2529,13 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridOpenFolderInExplorer,
     KeyAction::GridJumpToFolder,
     KeyAction::GridJumpToBookFolder,
+    KeyAction::GridMinimizeWindow,
+    KeyAction::GridCloseMainWindow,
+    KeyAction::GridQuitApplication,
+    KeyAction::GridToggleSnapshotLock,
+    KeyAction::GridScrollTop,
+    KeyAction::GridScrollBottom,
+    KeyAction::GridOpenFavoritePicker,
     KeyAction::GridCopyEditBundle,
     KeyAction::GridPasteEditBundle,
     KeyAction::GridRefBoardPlaceImage,
@@ -2601,6 +2619,10 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridDeleteConcealMask,
     KeyAction::FsToggleMetadata,
     KeyAction::FsOpenFolderInExplorer,
+    KeyAction::FsMinimizeWindow,
+    KeyAction::FsQuitApplication,
+    KeyAction::FsOpenFavoritePicker,
+    KeyAction::FsZoomModeToggle,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsPageOverviewConfirm,
     KeyAction::FsPageOverviewPagePrev,
@@ -4523,6 +4545,13 @@ impl KeyAction {
             | GridSearchNameLocal
             | GridJumpToFolder
             | GridJumpToBookFolder
+            | GridMinimizeWindow
+            | GridCloseMainWindow
+            | GridQuitApplication
+            | GridToggleSnapshotLock
+            | GridScrollTop
+            | GridScrollBottom
+            | GridOpenFavoritePicker
             | GridParentFolder
             | GridPhysicalParentFolder
             | GridHistoryBack
@@ -4952,6 +4981,10 @@ impl KeyAction {
             | VideoAbRepeatSetStart => "タグと評価",
             GridOpenFolderInExplorer
             | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
+            | FsZoomModeToggle
             | GridCutFiles
             | GridCopyFiles
             | GridCopyPath
@@ -5208,6 +5241,9 @@ impl KeyAction {
 
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
+            Self::GridOpenFavoritePicker | Self::FsOpenFavoritePicker => {
+                "お気に入りを選ぶ画面を開く"
+            }
             Self::GridOpenFolderInExplorer | Self::FsOpenFolderInExplorer => "フォルダを開く",
             Self::GridCopyFileName | Self::FsCopyFileName => "ページ名をコピー",
             Self::GridCopyPath | Self::FsCopyPath => "代表画像のパスをコピー",
@@ -5673,6 +5709,13 @@ impl KeyAction {
             GridOpenFolderInExplorer => "GridOpenFolderInExplorer",
             GridJumpToFolder => "GridJumpToFolder",
             GridJumpToBookFolder => "GridJumpToBookFolder",
+            GridMinimizeWindow => "GridMinimizeWindow",
+            GridCloseMainWindow => "GridCloseMainWindow",
+            GridQuitApplication => "GridQuitApplication",
+            GridToggleSnapshotLock => "GridToggleSnapshotLock",
+            GridScrollTop => "GridScrollTop",
+            GridScrollBottom => "GridScrollBottom",
+            GridOpenFavoritePicker => "GridOpenFavoritePicker",
             GridCopyEditBundle => "GridCopyEditBundle",
             GridPasteEditBundle => "GridPasteEditBundle",
 
@@ -5758,6 +5801,10 @@ impl KeyAction {
             FsToggleMetadata => "FsToggleMetadata",
 
             FsOpenFolderInExplorer => "FsOpenFolderInExplorer",
+            FsMinimizeWindow => "FsMinimizeWindow",
+            FsQuitApplication => "FsQuitApplication",
+            FsOpenFavoritePicker => "FsOpenFavoritePicker",
+            FsZoomModeToggle => "FsZoomModeToggle",
 
             FsPageOverviewToggle => "FsPageOverviewToggle",
             FsPageOverviewConfirm => "FsPageOverviewConfirm",
@@ -6584,6 +6631,13 @@ impl KeyAction {
             GridOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
             GridJumpToFolder => "フォルダに移動",
             GridJumpToBookFolder => "この本のフォルダに移動",
+            GridMinimizeWindow => "ウィンドウ最小化",
+            GridCloseMainWindow => "メインウィンドウを閉じる",
+            GridQuitApplication => "アプリを終了する",
+            GridToggleSnapshotLock => "★固定",
+            GridScrollTop => "一覧の先頭へスクロール",
+            GridScrollBottom => "一覧の末尾へスクロール",
+            GridOpenFavoritePicker => "お気に入り巡回",
             GridCopyEditBundle => "編集内容をコピー",
             GridPasteEditBundle => "編集内容を貼り付け",
             GridRefBoardPlaceImage => "付箋にする",
@@ -6673,6 +6727,10 @@ impl KeyAction {
             GridDeleteConcealMask => "選択中またはチェック済み画像の隠蔽マスクを削除する",
             FsToggleMetadata => "左右パネルの表示モードを切り替える",
             FsOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
+            FsMinimizeWindow => "ウィンドウ最小化",
+            FsQuitApplication => "アプリを終了する",
+            FsOpenFavoritePicker => "お気に入り巡回",
+            FsZoomModeToggle => "全画面ズームモード",
             FsPageOverviewToggle => "ページ一覧の表示切替",
             FsPageOverviewConfirm => "ページ一覧で選択したページへ移動する",
             FsPageOverviewPagePrev => "ページ一覧を前の画面へ送る",
@@ -7291,6 +7349,13 @@ impl KeyAction {
             | GridOpenFolderInExplorer
             | GridJumpToFolder
             | GridJumpToBookFolder
+            | GridMinimizeWindow
+            | GridCloseMainWindow
+            | GridQuitApplication
+            | GridToggleSnapshotLock
+            | GridScrollTop
+            | GridScrollBottom
+            | GridOpenFavoritePicker
             | GridCopyEditBundle
             | GridPasteEditBundle
             | GridRefBoardPlaceImage
@@ -7374,6 +7439,9 @@ impl KeyAction {
             | GridDeleteConcealMask => KeyContext::Grid,
             FsToggleMetadata
             | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
             | FsToggleWindowMode
             | FsDisplayMirrorToggle
             | FsBackToList
@@ -7464,6 +7532,7 @@ impl KeyAction {
             | FsRotateCcw
             | FsImageAnalysis
             | FsZoomMode
+            | FsZoomModeToggle
             | FsDepthParallax
             | FsFisheyeIn
             | FsFisheyeOut
@@ -7990,6 +8059,13 @@ impl KeyAction {
             | GridOpenFolderInExplorer
             | GridJumpToFolder
             | GridJumpToBookFolder
+            | GridMinimizeWindow
+            | GridCloseMainWindow
+            | GridQuitApplication
+            | GridToggleSnapshotLock
+            | GridScrollTop
+            | GridScrollBottom
+            | GridOpenFavoritePicker
             | GridCopyEditBundle
             | GridPasteEditBundle
             | GridRefBoardPlaceImage
@@ -8073,6 +8149,10 @@ impl KeyAction {
             | GridDeleteConcealMask
             | FsToggleMetadata
             | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
+            | FsZoomModeToggle
             | FsPageOverviewToggle
             | FsPageOverviewConfirm
             | FsPageOverviewPagePrev
@@ -8711,6 +8791,13 @@ impl KeyAction {
             GridOpenFolderInExplorer => ChordList::EMPTY,
             GridJumpToFolder => ChordList::EMPTY,
             GridJumpToBookFolder => ChordList::EMPTY,
+            GridMinimizeWindow => ChordList::EMPTY,
+            GridCloseMainWindow => ChordList::EMPTY,
+            GridQuitApplication => ChordList::EMPTY,
+            GridToggleSnapshotLock => ChordList::EMPTY,
+            GridScrollTop => ChordList::EMPTY,
+            GridScrollBottom => ChordList::EMPTY,
+            GridOpenFavoritePicker => ChordList::EMPTY,
             GridCopyEditBundle => ChordList::EMPTY,
             GridPasteEditBundle => ChordList::EMPTY,
 
@@ -8784,6 +8871,10 @@ impl KeyAction {
             GridDeleteEraseMask => ChordList::two(Chord::shift(F7), Chord::shift(F8)),
             GridDeleteConcealMask => ChordList::two(Chord::shift(F9), Chord::shift(F10)),
             FsOpenFolderInExplorer => ChordList::EMPTY,
+            FsMinimizeWindow => ChordList::EMPTY,
+            FsQuitApplication => ChordList::EMPTY,
+            FsOpenFavoritePicker => ChordList::EMPTY,
+            FsZoomModeToggle => ChordList::EMPTY,
             FsToggleMetadata => ChordList::two(Chord::key(I), Chord::key(Tab)),
             FsPageOverviewToggle => ChordList::one(Chord::key(O)),
             FsPageOverviewConfirm => ChordList::one(Chord::key(Enter)),
@@ -9684,7 +9775,13 @@ pub(crate) fn action_active_on_screen(action: KeyAction, screen: &str) -> bool {
     let Some(screen) = OPERATION_SCREENS.iter().find(|entry| entry.name == screen) else {
         return false;
     };
-    if action == KeyAction::FsOpenFolderInExplorer {
+    if matches!(
+        action,
+        KeyAction::FsOpenFolderInExplorer
+            | KeyAction::FsMinimizeWindow
+            | KeyAction::FsQuitApplication
+            | KeyAction::FsOpenFavoritePicker
+    ) {
         return matches!(screen.name, "image_fullscreen" | "video_fullscreen");
     }
     if matches!(
@@ -14854,6 +14951,13 @@ mod tests {
             "OpenLocationDownloads".to_string(),
         ]);
         key_handled.extend([
+            "CycleFavorite".to_string(),
+            "CloseMainWindow".to_string(),
+            "QuitApplication".to_string(),
+            "GridScrollTop".to_string(),
+            "GridScrollBottom".to_string(),
+            "GridToggleSnapshotLock".to_string(),
+            "ImageOpenFolder".to_string(),
             "CollectionPrev".to_string(),
             "CollectionNext".to_string(),
             "BookPrev".to_string(),
@@ -14867,14 +14971,6 @@ mod tests {
         add_numbered_names(&mut key_handled, "GridColumnCount", 1..=20);
 
         let fixed_or_ring_only = std::collections::BTreeSet::from([
-            // Favorite picker / snapshot lock / Explorer open-folder are input-layer features.
-            "CycleFavorite".to_string(),
-            "CloseMainWindow".to_string(),
-            "QuitApplication".to_string(),
-            "GridScrollTop".to_string(),
-            "GridScrollBottom".to_string(),
-            "GridToggleSnapshotLock".to_string(),
-            "ImageOpenFolder".to_string(),
             // These are intentionally fixed because they depend on OS/browser routes
             // or reserved navigation semantics rather than ordinary keymap dispatch.
             "GridHistoryBack".to_string(),

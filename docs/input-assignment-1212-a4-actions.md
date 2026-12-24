@@ -192,3 +192,5 @@ Additional review regressions (written, not executed):
 - `assigned_video_window_mode_is_no_repeat_on_both_egui_surfaces`
 
 - `assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_surface`
+
+D3 の追加11キーは全て既存 ID に canonical 化するため、この表の Key(..) 本体の集合・件数は変わらない。一覧7・画像4・動画3の対応は設計書 §19 と keymap-spec.md に記録。公開 Press 操作の総数は706。

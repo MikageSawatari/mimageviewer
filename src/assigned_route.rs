@@ -408,6 +408,13 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridOpenFolderInExplorer
         | GridJumpToFolder
         | GridJumpToBookFolder
+        | GridMinimizeWindow
+        | GridCloseMainWindow
+        | GridQuitApplication
+        | GridToggleSnapshotLock
+        | GridScrollTop
+        | GridScrollBottom
+        | GridOpenFavoritePicker
         | GridCopyEditBundle
         | GridPasteEditBundle
         | GridRefBoardPlaceImage
@@ -615,6 +622,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsAddToCollectionTarget
         | FsCopyEditedImage
         | FsCopyEditBundle
+        | FsZoomModeToggle
         | FsPasteEditBundle
         | FsRefBoardPlaceImage
         | FsCopyFiles
@@ -839,6 +847,9 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoNextAudioTrack => &[Screen::Video],
         FsToggleMetadata
         | FsOpenFolderInExplorer
+        | FsMinimizeWindow
+        | FsQuitApplication
+        | FsOpenFavoritePicker
         | FsBackToList
         | FsDisplayMirrorToggle
         | FsJumpFirst
@@ -1185,6 +1196,18 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         return action;
     };
     let old = match key {
+        KeyAction::GridMinimizeWindow => Some(RingActionId::MinimizeWindow),
+        KeyAction::FsMinimizeWindow => Some(RingActionId::MinimizeWindow),
+        KeyAction::GridCloseMainWindow => Some(RingActionId::CloseMainWindow),
+        KeyAction::GridQuitApplication => Some(RingActionId::QuitApplication),
+        KeyAction::FsQuitApplication => Some(RingActionId::QuitApplication),
+        KeyAction::GridToggleSnapshotLock => Some(RingActionId::GridToggleSnapshotLock),
+        KeyAction::GridScrollTop => Some(RingActionId::GridScrollTop),
+        KeyAction::GridScrollBottom => Some(RingActionId::GridScrollBottom),
+        KeyAction::GridOpenFavoritePicker => Some(RingActionId::CycleFavorite),
+        KeyAction::FsOpenFavoritePicker => Some(RingActionId::CycleFavorite),
+        KeyAction::FsZoomModeToggle => Some(RingActionId::ImageZoomMode),
+
         KeyAction::GridMoveFirst => Some(RingActionId::GridMoveFirst),
         KeyAction::GridMoveLast => Some(RingActionId::GridMoveLast),
         KeyAction::GridHistoryBack => Some(RingActionId::GridHistoryBack),

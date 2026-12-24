@@ -66179,6 +66179,21 @@ impl App {
             && !self.viewer_session_blocks_main_window()
             && !self.viewer_mutation_modal_active()
         {
+            for action in [
+                KeyAction::GridMinimizeWindow,
+                KeyAction::GridCloseMainWindow,
+                KeyAction::GridQuitApplication,
+                KeyAction::GridToggleSnapshotLock,
+                KeyAction::GridScrollTop,
+                KeyAction::GridScrollBottom,
+                KeyAction::GridOpenFavoritePicker,
+            ] {
+                if self.grid_action_owner_allowed(ctx, action)
+                    && self.keymap.consume_action_no_repeat(ctx, action)
+                {
+                    return self.execute_d3_key_action(ctx, action);
+                }
+            }
             for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {
                 if self.grid_action_owner_allowed(ctx, action)
                     && self.keymap.consume_action_no_repeat(ctx, action)

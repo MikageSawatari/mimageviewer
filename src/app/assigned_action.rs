@@ -181,6 +181,7 @@ enum GridBody {
     HelpAsk,
     RefBoard,
     ContextCommand,
+    RingCommand,
     Page(bool),
     Pane,
     Stack,
@@ -227,6 +228,14 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
         return Some(Existing);
     }
     Some(match action {
+        GridMinimizeWindow => RingCommand,
+        GridCloseMainWindow => RingCommand,
+        GridQuitApplication => RingCommand,
+        GridToggleSnapshotLock => RingCommand,
+        GridScrollTop => RingCommand,
+        GridScrollBottom => RingCommand,
+        GridOpenFavoritePicker => RingCommand,
+
         GridOpenFolderInExplorer
         | GridJumpToFolder
         | GridJumpToBookFolder
@@ -322,6 +331,7 @@ fn grid_admission(action: KeyAction) -> GridAdmission {
                         | AlwaysOnTop
                         | DetachedMode
                         | RefBoard
+                        | RingCommand
                         | ContextCommand
                         | Cvd
                         | ClearPosition
@@ -548,6 +558,9 @@ impl App {
         }
         let mut nav = None;
         match body {
+            RingCommand => {
+                nav = self.execute_d3_key_action(ctx, action);
+            }
             ContextCommand => {
                 return Some(match self.execute_d2_key_action(ctx, action) {
                     Ok(nav) => ScriptRunResult::Grid {

@@ -13906,6 +13906,15 @@ impl App {
                 return Some(KeyAction::VideoToggleAudioMode);
             }
         }
+        for action in [
+            KeyAction::FsMinimizeWindow,
+            KeyAction::FsQuitApplication,
+            KeyAction::FsOpenFavoritePicker,
+        ] {
+            if !key.repeat && self.keymap.matches_vk_action(action, key) {
+                return Some(action);
+            }
+        }
         if !key.repeat
             && self
                 .keymap
@@ -14208,6 +14217,20 @@ impl App {
             return NativeVideoKeyOutcome::FixedAction(
                 NativeVideoFixedKeyAction::CloseDetachedSession,
             );
+        }
+        if let Some(
+            action @ (KeyAction::FsMinimizeWindow
+            | KeyAction::FsQuitApplication
+            | KeyAction::FsOpenFavoritePicker),
+        ) = resolved_action
+        {
+            if key.repeat {
+                return NativeVideoKeyOutcome::Blocked(
+                    NativeVideoKeyBlockReason::AssignedArrowRepeat,
+                );
+            }
+            let _ = self.execute_d3_key_action(ctx, action);
+            return NativeVideoKeyOutcome::Action(action);
         }
         if resolved_action == Some(KeyAction::FsOpenFolderInExplorer) {
             let _ = self.execute_d2_key_action(ctx, KeyAction::FsOpenFolderInExplorer);

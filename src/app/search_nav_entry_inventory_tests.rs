@@ -52,6 +52,7 @@ enum MenuEntry {
 fn key_entry(action: KeyAction) -> Entry {
     use KeyAction::*;
     match action {
+        GridMinimizeWindow | FsMinimizeWindow | GridCloseMainWindow | GridQuitApplication | FsQuitApplication | GridToggleSnapshotLock | GridScrollTop | GridScrollBottom | FsZoomModeToggle | GridOpenFavoritePicker | FsOpenFavoritePicker => Entry::NoLocationChange,
         GridJumpToFolder|GridJumpToBookFolder=>Entry::ResultNavigation,
         GridOpenFolderInExplorer|FsOpenFolderInExplorer=>Entry::External,
         GridCopyEditBundle|GridPasteEditBundle|FsCopyEditBundle|FsPasteEditBundle=>Entry::NoLocationChange,

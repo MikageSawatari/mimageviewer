@@ -1212,3 +1212,33 @@ fn d2_menu_search_names_and_saved_explorer_inputs_use_existing_operations() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn d3_operations_catalog_lists_unbound_actions_and_picker_search() {
+    let bundle = OperationCustomizeBundle::defaults();
+    for name in [
+        "GridMinimizeWindow",
+        "FsMinimizeWindow",
+        "GridCloseMainWindow",
+        "GridQuitApplication",
+        "FsQuitApplication",
+        "GridToggleSnapshotLock",
+        "GridScrollTop",
+        "GridScrollBottom",
+        "GridOpenFavoritePicker",
+        "FsOpenFavoritePicker",
+        "FsZoomModeToggle",
+    ] {
+        let rows = key_rows(get_operations(&bundle, &query(json!({"actions":[name]}))).unwrap());
+        assert_eq!(rows.len(), 1, "{name}");
+        assert!(
+            rows[0].keys.is_empty() && rows[0].default.is_empty(),
+            "{name}"
+        );
+    }
+    let rows =
+        key_rows(get_operations(&bundle, &query(json!({"query":"お気に入りを選ぶ"}))).unwrap());
+    for name in ["GridOpenFavoritePicker", "FsOpenFavoritePicker"] {
+        assert!(rows.iter().any(|row| row.action == name));
+    }
+}
