@@ -797,9 +797,9 @@ fn draw_footer(
         {
             ui.colored_label(ui.visuals().error_fg_color, message);
         } else if let Some(message) = error {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("書き出せませんでした: {message}"),
+            crate::anim_export_ui::draw_footer_error(
+                ui,
+                &format!("書き出せませんでした: {message}"),
             );
         }
     }

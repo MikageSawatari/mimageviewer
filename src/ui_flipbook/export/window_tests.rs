@@ -38,8 +38,13 @@ fn flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusa
                 });
                 h.run_steps(60);
                 let end = body(&h);
-                if initial.content.y > initial.inner.height() + tolerance {
-                    assert!(end.offset.y > 0.0);
+                let max_offset = initial.content.y - initial.inner.height();
+                assert!(
+                    scale == 1.0 || max_offset > tolerance,
+                    "the small window must scroll: {initial:?}"
+                );
+                // A previous selection can already leave the body at its end.
+                if max_offset > initial.offset.y + tolerance {
                     end.assert_scrolled_to_end(initial, h.ctx.pixels_per_point());
                 }
                 h.get_by_label(selected).click();

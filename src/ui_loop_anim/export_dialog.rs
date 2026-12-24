@@ -591,7 +591,7 @@ impl Dialog {
     ) -> Option<Action> {
         let error = self.validation_error(book_refusal);
         if let Some(message) = error.as_deref().or(self.error.as_deref()) {
-            ui.colored_label(ui.visuals().error_fg_color, message);
+            anim_export_ui::draw_footer_error(ui, message);
         }
         ui.separator();
         let mut action = None;

@@ -214,6 +214,34 @@ pub(crate) fn window_default_pos(screen: egui::Rect, bounds: egui::Rect) -> egui
     )
 }
 
+/// Failure text above the fixed buttons. A long operating-system reason scrolls
+/// in place so that it cannot push the buttons out of a small window.
+pub(crate) fn draw_footer_error(ui: &mut egui::Ui, message: &str) {
+    let text = egui::RichText::new(message).color(ui.visuals().error_fg_color);
+    let cap = ui.ctx().content_rect().height() * 0.3;
+    let width = ui.available_width();
+    let natural = egui::WidgetText::from(text.clone()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width,
+        egui::TextStyle::Body,
+    );
+    if natural.size().y <= cap {
+        ui.label(text);
+    } else if ui.is_visible() {
+        egui::ScrollArea::vertical()
+            .id_salt("anim_export_footer_error")
+            .max_height(cap)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| ui.label(text));
+    } else {
+        // Footer measurement overlaps the body, so it must not own a scroll
+        // area there: that would take the body's wheel input.
+        ui.allocate_space(egui::vec2(width, cap));
+    }
+}
+
 /// Keep the destination choices together, above their conditional details.
 #[cfg(test)]
 pub(crate) fn draw_naming(
