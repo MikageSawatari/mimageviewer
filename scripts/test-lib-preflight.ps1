@@ -21,7 +21,9 @@ function Fixture-Text([string] $Path, [string] $Text) {
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'test-lib-full.ps1') -Destination $scripts
 $listPath = Join-Path $fixture '.config/nextest-release-only.txt'
 [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $listPath))
-$validList = [IO.File]::ReadAllText((Join-Path $repo '.config/nextest-release-only.txt'))
+$productionList = [IO.File]::ReadAllText((Join-Path $repo '.config/nextest-release-only.txt'))
+# Keep the exact-name legacy probes independent of the production module list.
+$validList = ($productionList -split '\r?\n' | Where-Object { -not $_.Trim().EndsWith('::*', [StringComparison]::Ordinal) }) -join "`n"
 Fixture-Text $listPath $validList
 $names = @($validList -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
 $onlyExpression = ($names | ForEach-Object { "test(=$_)" }) -join ' | '
@@ -56,7 +58,9 @@ function cargo {
         $global:LASTEXITCODE = [int] $script:mockSettings.CheckExit
     } elseif ($command[0] -eq 'nextest' -and $command[1] -eq 'list') {
         $index = 0
-        foreach ($line in [IO.File]::ReadAllLines((Join-Path $script:mockRoot '.config/nextest-release-only.txt'))) {
+        $listNames = @($script:mockSettings.ListNames)
+        if ($listNames.Count -eq 0) { $listNames = [IO.File]::ReadAllLines((Join-Path $script:mockRoot '.config/nextest-release-only.txt')) }
+        foreach ($line in $listNames) {
             $name = $line.Trim()
             if ($name -and -not $name.StartsWith('#') -and $script:mockSettings.MissingNames -notcontains $name) {
                 # Include plain, ANSI, trailing metadata and both together.
@@ -92,9 +96,10 @@ function Invoke-MivNextest {
 '@
 Fixture-Text (Join-Path $scripts 'test-tools-common.ps1') $common
 function Run-Wrapper {
-    param([hashtable] $Settings = @{}, [string[]] $Arguments = @(), [switch] $ChildScope)
+    param([hashtable] $Settings = @{}, [string[]] $Arguments = @(), [switch] $ChildScope,
+        [string] $ListExpression = $onlyExpression)
     $values = @{ CheckExit = 0; NextestExit = 0; SourceFailure = $false; LedgerFailure = $false; CheckThrows = $false
-        MissingNames = @(); SkippedNames = @(); ListExit = 0; ListThrows = $false }
+        MissingNames = @(); SkippedNames = @(); ListNames = @(); ListExit = 0; ListThrows = $false }
     foreach ($key in $Settings.Keys) { $values[$key] = $Settings[$key] }
     Fixture-Text (Join-Path $fixture 'settings.json') ($values | ConvertTo-Json)
     Fixture-Text $log ''
@@ -114,8 +119,8 @@ function Run-Wrapper {
     foreach ($call in (Read-ArgumentCalls)) {
         $command = @($call.Arguments)
         if ($command[0] -eq 'nextest') {
-            $expected = if ($command[1] -eq 'list') { $onlyExpression }
-                elseif ($Arguments -contains '-ExcludeReleaseOnly') { $excludeExpression } else { 'all()' }
+            $expected = if ($command[1] -eq 'list') { $ListExpression }
+                elseif ($Arguments -contains '-ExcludeReleaseOnly') { "all() - ($ListExpression)" } else { 'all()' }
             Assert-FilterArgument $command $expected
         }
     }
@@ -287,6 +292,95 @@ try {
     Assert-That $splitRejected 'argument boundary assertion accepted a split expression'
     Write-Host '[test-lib-preflight] ANSI/verbose list names; color/profile; argument boundaries; standalone start and legacy default output/receipt PASS'
     Write-Host '[test-lib-preflight] exclusion fallback shares selection/profile/features PASS'
+
+    $expectedModules = @('cases_preferences', 'cases_stage2_early', 'cases_stage2_extra',
+        'cases_stage2_late', 'cases_stage2_late_animation', 'cases_stage2_late_export',
+        'cases_stage2_late_more', 'cases_stage2_late_remaining', 'cases_stage2_late_viewer') |
+        ForEach-Object { 'app::tests::dialog_stability::' + $_ + '::*' }
+    $productionModules = @($productionList -split '\r?\n' | ForEach-Object { $_.Trim() } |
+        Where-Object { $_.EndsWith('::*', [StringComparison]::Ordinal) })
+    Assert-That ($productionModules.Count -eq $expectedModules.Count) 'production module selector count changed'
+    foreach ($module in $expectedModules) {
+        Assert-That ($productionModules -ccontains $module) "production module selector missing: $module"
+    }
+    Assert-That (-not ($productionModules -match '::cases_[ab]::\*$')) 'Stage 1 was excluded'
+
+    # The list mock deliberately includes unrelated names: only an anchored ::
+    # boundary can select scope descendants without selecting scope_extra.
+    $moduleList = "fixture::scope::*`nfixture::named"
+    $moduleExpression = 'test(/^fixture::scope::/) | test(=fixture::named)'
+    $moduleNames = @('fixture::scope::first', 'fixture::scope::nested::second',
+        'fixture::named', 'fixture::scope_extra::unrelated', 'other::fixture::scope::unrelated')
+    Fixture-Text $listPath $moduleList
+    $moduleArguments = @('-ExcludeReleaseOnly', '-Features', 'module-selection')
+    $moduleSettings = @{ ListNames = $moduleNames }
+    $probe = Run-Wrapper -Arguments $moduleArguments -Settings $moduleSettings -ListExpression $moduleExpression
+    $calls = @(Read-Calls)
+    Assert-That ($probe.ExitCode -eq 0 -and $calls.Count -eq 4 -and $probe.StdOut.Contains('MISS')) "module selection failed: $($probe.StdOut) $($probe.StdErr)"
+    Assert-That ($probe.StdOut.Contains('excluding 3 release-only tests from 2 entries') -and $probe.StdOut.Contains('modules: fixture::scope::*=2')) 'module entry/test counts missing from PASS output'
+    $moduleCommand = @('nextest-run-v2-with-non-test-check', 'check', '-p', 'mimageviewer', '--lib', '--bins',
+        '--features', 'module-selection', 'then-nextest', '-p', 'mimageviewer', '--lib', '-E', "all() - ($moduleExpression)",
+        '--features', 'module-selection', 'test', 'default', 'ignore-default-filter', 'run-ignored=default',
+        'retries=0', 'fail-fast=false', 'exclude-release-only', 'exclude-release-only-modules-v1')
+    $moduleKey = Get-MivTextHash (($moduleCommand -join "`n") + "`nmock-source`nmock-environment`nmock-runtime")
+    $moduleReceiptPath = Join-Path $store ($moduleKey + '.json')
+    Assert-That ([IO.File]::Exists($moduleReceiptPath)) 'module selection command identity marker missing'
+    $moduleReceipt = ConvertFrom-Json ([IO.File]::ReadAllText($moduleReceiptPath))
+    Assert-That ($moduleReceipt.excluded_release_only -eq 3 -and $moduleReceipt.release_only_entry_count -eq 2 -and
+        $moduleReceipt.release_only_module_counts.'fixture::scope::*' -eq 2) 'module receipt has wrong entry/test/module counts'
+    $hit = Run-Wrapper -Arguments $moduleArguments -Settings @{ ListExit = 37 } -ListExpression $moduleExpression
+    Assert-That ($hit.ExitCode -eq 0 -and @(Read-Calls).Count -eq 0 -and $hit.StdOut.Contains('HIT:') -and
+        $hit.StdOut.Contains('excluding 3 release-only tests from 2 entries') -and $hit.StdOut.Contains('fixture::scope::*=2')) 'module HIT lost receipt counts or called Cargo'
+    # A receipt without usable module counts must validate the actual list again.
+    $moduleReceipt.release_only_module_counts = $null
+    Fixture-Text $moduleReceiptPath ($moduleReceipt | ConvertTo-Json -Depth 8)
+    $probe = Run-Wrapper -Arguments $moduleArguments -Settings $moduleSettings -ListExpression $moduleExpression
+    Assert-That ($probe.ExitCode -eq 0 -and @(Read-Calls).Count -eq 4 -and $probe.StdOut.Contains('MISS')) 'incomplete module receipt was reused'
+    Write-Host '[test-lib-preflight] anchored module/nested names, counts, receipt identity and verified HIT PASS'
+
+    foreach ($settings in @(
+        @{ ListNames = @('fixture::scope_extra::first', 'other::fixture::scope::first', 'Fixture::scope::first', 'fixture::named') },
+        @{ ListNames = $moduleNames; SkippedNames = @('fixture::scope::first', 'fixture::scope::nested::second') })) {
+        $probe = Run-Wrapper -Arguments ($moduleArguments + '-Force') -Settings $settings -ListExpression $moduleExpression
+        Assert-That ($probe.ExitCode -eq 7 -and @(Read-Calls).Count -eq 2 -and
+            $probe.StdOut.Contains('Unmatched release-only module: fixture::scope::*')) 'zero/skipped-only module matched a similar module or started tests'
+    }
+    # Duplicate output rows are one actual test, not an inflated exclusion count.
+    $probe = Run-Wrapper -Arguments ($moduleArguments + '-Force') -Settings @{ ListNames = $moduleNames + $moduleNames } -ListExpression $moduleExpression
+    Assert-That ($probe.ExitCode -eq 0 -and $probe.StdOut.Contains('excluding 3 release-only tests from 2 entries')) 'duplicate list rows inflated module counts'
+    Write-Host '[test-lib-preflight] zero-match, similar module and skipped-only module exit 7; actual test dedup PASS'
+
+    $invalidLists = @('fixture::scope*', 'fixture::*::name', 'fixture::scope::**',
+        'fixture::scope::*x', '*', '::*', 'fixture::scope::', 'fixture::scope::* # inline comment',
+        "fixture::scope::*`nfixture::scope::*", "fixture::scope::*`nfixture::scope::first",
+        "fixture::scope::first`nfixture::scope::*", "fixture::scope::*`nfixture::scope::nested::*",
+        "fixture::scope::nested::*`nfixture::scope::*")
+    foreach ($badList in $invalidLists) {
+        Fixture-Text $listPath $badList
+        $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly')
+        Assert-That ($probe.ExitCode -eq 7 -and @(Read-Calls).Count -eq 0) "invalid/duplicate/overlapping selector reached Cargo: $badList"
+    }
+    Write-Host '[test-lib-preflight] invalid wildcard, duplicate module, name/module and nested-module overlap exit 7 PASS'
+
+    Fixture-Text $listPath "fixture::scope::*`nfixture::scope_extra::*"
+    $adjacentExpression = 'test(/^fixture::scope::/) | test(/^fixture::scope_extra::/)'
+    $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Force') -Settings @{
+        ListNames = @('fixture::scope::first', 'fixture::scope_extra::second') } -ListExpression $adjacentExpression
+    Assert-That ($probe.ExitCode -eq 0 -and $probe.StdOut.Contains('fixture::scope::*=1, fixture::scope_extra::*=1')) 'adjacent module prefixes were treated as overlapping'
+    Fixture-Text $listPath 'fixture::*'
+    $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Force') -Settings @{
+        ListNames = @('fixture::first') } -ListExpression 'test(/^fixture::/)'
+    Assert-That ($probe.ExitCode -eq 0 -and $probe.StdOut.Contains('excluding 1 release-only tests from 1 entries')) 'root module selector rejected'
+    Fixture-Text $listPath $moduleList
+    $probe = Run-Wrapper -Arguments @('-ExcludeReleaseOnly', '-Force', '-Features', 'module-fallback',
+        '-CargoProfile', 'dev', '-NextestProfile', 'custom') -Settings @{
+        ListNames = $moduleNames; LedgerFailure = $true } -ListExpression $moduleExpression
+    $calls = @(Read-Calls)
+    Assert-That ($probe.ExitCode -eq 0 -and $calls.Count -eq 4 -and $calls[1].Contains('--cargo-profile dev --profile custom') -and
+        $calls[3].Contains('--cargo-profile dev --profile custom') -and $probe.StdOut.Contains('without a ledger; excluding 3 release-only tests from 2 entries') -and
+        $probe.StdOut.Contains('fixture::scope::*=2')) 'module no-ledger fallback lost counts/selection/profiles'
+    Fixture-Text $listPath $validList
+    Write-Host '[test-lib-preflight] adjacent/root modules and module no-ledger fallback PASS'
     Write-Host "[test-lib-preflight] PASS; fixture/logs: $fixture"
 } catch {
     Write-Host "[test-lib-preflight] FAIL: $_"

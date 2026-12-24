@@ -7,13 +7,20 @@ fn export(app: &mut App, ctx: &egui::Context) {
     use crate::export_dialog::*;
     super::cases_stage2_late_viewer::viewer(app, ctx);
     let directory = crate::data_dir::get();
-    let path = directory.join("dialog-page.png");
+    let path = directory.join("dialog-export.jpg");
+    // ui_fullscreen.rs:66761: metadata requires matching input/output formats.
+    // Use a genuine disposable JPEG source as well as the JPEG source identity.
+    image::RgbImage::from_pixel(32, 32, image::Rgb([255, 255, 255]))
+        .save(&path)
+        .unwrap();
+    app.items[0] = GridItem::Image(path.clone());
+    app.settings.conceal_presets = crate::conceal::default_conceal_presets();
     let item = app.batch_export_item_for_idx(0).unwrap().unwrap();
     app.export_dialog = Some(Box::new(ExportDialogState {
         source: ExportSource::File { path },
         source_label: "検証対象".into(),
-        original_format: crate::save_with_metadata::SrcFormat::Png,
-        output_format: ExportFormat::Png,
+        original_format: crate::save_with_metadata::SrcFormat::Jpeg,
+        output_format: ExportFormat::Jpeg95,
         scale: ExportScale::Full,
         basename: "検証結果".into(),
         output_dir_text: directory.display().to_string(),
@@ -52,9 +59,11 @@ pub(super) fn cases() -> Vec<Case> {
             || window("エクスポート"),
             export,
             vec![
-                // ui_fullscreen.rs:66736: changes only the draft output encoder; no export starts.
-                Choice::combo("形式", &["JPEG 95", "PNG", "WebP"]),
-                // ui_fullscreen.rs:66778: draft metadata flag; no metadata file is read or written until Start.
+                // ui_fullscreen.rs:66761/66777: start matched, expose the conversion
+                // note with PNG/WebP, then finish on JPEG for the metadata checkbox.
+                Choice::combo("形式", &["PNG", "WebP", "JPEG 95"]),
+                // ui_fullscreen.rs:66761-66770: same-format JPEG enables this draft flag;
+                // no metadata file is read or written until Save.
                 Choice::click(Role::CheckBox, "AI プロンプト / EXIF を保持"),
                 // ui_fullscreen.rs:116773: fixed raster dimensions make each pure scale choice deterministic.
                 Choice::click(Role::RadioButton, "そのまま (32×32)"),
@@ -66,6 +75,28 @@ pub(super) fn cases() -> Vec<Case> {
                 Choice::click(Role::RadioButton, "長辺指定 (32×32)"),
                 // ui_fullscreen.rs:66822: changes only the output-variant draft; export never starts.
                 Choice::click(Role::CheckBox, "現在の設定 (_0)"),
+                // ui_fullscreen.rs:66820/66833-66836: empty slots, no conceal mask;
+                // add_enabled_ui(false) disables all four preset checkboxes.
+                Choice::skip(
+                    Role::CheckBox,
+                    "プリセット1: 空",
+                    "ui_fullscreen.rs:66820-66836: empty preset and no conceal mask, disabled by add_enabled_ui",
+                ),
+                Choice::skip(
+                    Role::CheckBox,
+                    "プリセット2: 空",
+                    "ui_fullscreen.rs:66820-66836: empty preset and no conceal mask, disabled by add_enabled_ui",
+                ),
+                Choice::skip(
+                    Role::CheckBox,
+                    "プリセット3: 空",
+                    "ui_fullscreen.rs:66820-66836: empty preset and no conceal mask, disabled by add_enabled_ui",
+                ),
+                Choice::skip(
+                    Role::CheckBox,
+                    "プリセット4: 空",
+                    "ui_fullscreen.rs:66820-66836: empty preset and no conceal mask, disabled by add_enabled_ui",
+                ),
             ],
         ),
     ]

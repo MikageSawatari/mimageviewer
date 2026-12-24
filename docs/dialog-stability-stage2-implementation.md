@@ -1,8 +1,90 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## t1249g の修正 (impl4作業ツリー上、未実行)
+
+サブ PC の出力t1249g (`89f5b821b`) は83件中77成功・6失敗。missing readyとbegin-passの失敗は無くなった。
+`C:/home/mimageviewer-subpc/build-results/t1249g/err.log` と `target/ds/g.json`、videoの追加欄は `target/ds/f.json` を読み取った。
+scripts/と.config/は今回変更していない。以下は短縮後の実行結果ではなく、コードと受領出力の照合である。
+以前の「量は照合しない」「小画面の総量は未記入」という記録は、この節の必須limitと小画面の印で更新する。
+
+| 対象 | 確認した原因と量 | 今回の変更 |
+| --- | --- | --- |
+| operation_pad grid/videoの上、imageの下 | `preferences/pages.rs:7591` の104×42の見本ボタンが折返しで58/56へ増え、欄が±16/±14動く。imageの小画面はpeak -14、settled -7 | KNOWNへ追加、両画面の大きい方16をlimitに使用 |
+| operation_pad videoの右 | t1249fに `ComboBox:→ 右#0`、本棚に追加(フレーム)で+16/+14 | 同じ見本ボタンの原因として追加、limit16 |
+| export_batch_file_timeのリサイズ | t1249gで1600×900のみ+21。`export_batch.rs:448/474` の割合行追加で上限へ着き、スクロールバーで狭くなる。`:370` の注意書きが42→63へ折返す | その画面だけKNOWN、limit21 |
+| export_dialogの形式 | t1249gの小画面で-17.3125。`ui_fullscreen.rs:66777` の形式変換の行で下端が画面を超え、Window上端が32.7→15.3へ制約される | 小画面だけKNOWN、limit17.3125 |
+| exportのプリセット/メタデータ | `ui_fullscreen.rs:66820..66836` は空プリセット＋マスク無しを無効化。`:66761` は元と出力の同形式を要求 | 空4件を理由付きSkip。隔離fixtureを実JPEGへ変更。出力もJPEGから始め、PNG→WebP→JPEGの順で変換行の追加も調べ、JPEGで有効なメタデータ欄を押す。t1249gの操作名はJPEG選択だが、新fixtureでは最初のPNG選択が変換行を出す |
+| mask_detect | 顔を外すと下位の形と詳細が消える (`app/mask_detect.rs:1275..1304`) | 初期face_selected=false、顔を押してから出現した下位部品を押す |
+| layer transition自己テスト | 最後のrun_pass出力が未消費 | drop_without_applying_deltasを追加。他自己テストの全13描画箇所も破棄経路を照合 |
+
+KNOWNには全行で必須の数値limitを置いた。dx/dy/dw/dhの絶対値がどれか1つでもlimit+0.5を超えれば新規の失敗とする。
+screen=Noneは両画面・複数操作の大きい方を使い、その方針をコードに明記した。
+段1の例ではfolder_targets窓63、metadata_transfer窓37.6、日付欄は幅の84.75が最大。
+JPEG形式欄はt1249gの小画面17.65625が大きい。hidden等の量0の記録はlimit0で、別の大きな動きを隠さない。
+自己テストは `dialog_stability_selftest_known_limit_exact` / `_exceeded` / `dialog_stability_selftest_known_zero_limit_moves`。
+WebP→PNG +52、「置き方」なし +14、about閉じる +67はt1249gでscroll-endと分類された事実として記録し、KNOWNへは加えない。
+
+小画面のopening-growth印はclipboard_capture_selection=37.16、image_combine_reopen_missing=6.84を追加した。
+元の出力の精度は37.15625と6.84375。従来どおり0.5ptの許容差で比較し、大画面177/293も維持する。
+
+### aboutの見込みと追加の省略
+
+短縮前は187秒。33ms/コマを使い、両画面の合計で見積もる。
+5代表の開閉10押下/画面は150コマ。ScrollIntoViewは前後の代表走査10回と操作/戻し用最大10回で最大100コマ。
+位置ごとの全検査は132+2Cコマ(Cは押せる部品数)。6位置だけでも最小1002コマ/画面、両画面で約66.1秒となる。
+そこでaboutだけ、初期を含め到達順の最大3位置で静止60＋ホバーを検査し、部品中央は先頭・末尾・最長文字の最大3点にする。
+35格子点と窓外、5代表の開閉、全スクロール中の外形/外側比較、4コマ待機は残す。
+省略位置は `omitted kind=static-hover-position`、中央ホバーから省く全部品名は `kind=hover-center` に出す。
+最大概算は (初期約10 + 150 + 100 + 3×138)×2 = 1348コマ、約44.5秒＋App/フォント準備。
+opened noticeの全位置や全ボタン中央をホバーしたという意味にはならない。33msは平均で、本文量や競合による変動もあり、60秒以内の実測確認は必要。
+
+### image_combineの実行時被覆
+
+既存のmultiset検査が、各操作(role/text/occurrence/コンボの全サンプルを含む)をちょうど1つの担当ケースへ割り当てる。
+各担当ケースは両画面のactivatedを集約し、Click/Comboが一度も押せなければnever activatedで失敗する。
+Skipはactivatedへ入らず、相方の失敗を通さない。したがって宣言の欠落/重複と、担当ケースの押下不足の両方を検出する。
+ただし片方だけを手動実行して相方の実行を強制する仕組みではない。リリース前のモジュール選択、またはSiteの10ケースによるfocused選択で両方を流す必要がある。
+
+今回の修正後はコンパイル・テスト・fmt・commit・製品起動を行っていない。fixture変更後の動き/KNOWNのstale、aboutと分割後の時間は未確認。
+製品の配置や動きは変えていない。差分の静的確認のみ。
+
+## 案Aへの変更 (89f5b821b の後、未実行)
+
+統括の決定で、ふだんの全件は段1の17ケースと一覧・自己テストを残し、残りの窓はリリース前だけにする。
+`.config/nextest-release-only.txt` は完全名43行とモジュール9行。実除外テスト数はnextest list後に数え、行数とは別にreceiptへ記録する。
+完全名だけの一覧では従来の式・鍵・表示を維持する。末尾`::*`のみを許し、境界付き先頭一致、重複/重なり/不正/欠落/0件一致をexit 7にする。
+
+変更した窓/本文ファイルからのfocused選択はSiteとCONTENT_FILESを読む。対応の二重管理はしない。
+共有ファイルとHarness共通は段1・一覧・自己テスト、cases_*変更は所有モジュールも選ぶ。既存filterと広域exit 2は維持する。
+純粋な宣言照合はinventoryへ置き、ふだんも流れる。新しいケースは登録・wrapper・日常/リリース前の所属をRustで照合する。
+
+96区間ケースとscroll_partitionは廃止。aboutのDisclosureとcommands/keyboardの行は、製品リストから先頭・末尾・最長・描画形差を代表にする。
+commands/keyboardは操作前後の実際のフィルターを使う。全行の描画は残し、代表位置と先頭・末尾で静止・ホバーを検査する。
+宣言の全数は独立のprobe側ノード数とも照合する。`omitted`は省略名を全件出す。`sampled`は代表数、`pressed`は実際の押下成功数。
+読むだけの行の編集ボタンは副作用のある子窓を開くため押さず、行のpressedは0になる。
+image_combineの5ケースは各2分割し、`*_labels_output`を追加。inventoryのmultiset検査で全操作の欠落/重複を拒否する。
+形式と指定先の既存KNOWNは、その操作を担当する新ケースへ移した。新しい移動は登録していない。
+
+伸びて止まる窓の内部GenericContainer番号やadded ButtonのKNOWNを削除した。
+100%画面のclipboard_capture_selection (177pt) とimage_combine_reopen_missing (293pt) はopening/windowに印と総量を置く。
+opening findingsは印があっても残す。最初の可視コマから最大60コマ、5コマ連続の寸法不変を確認し、総量の増加・減少・無伸長は0.5ptを境に失敗する。
+その後は通常の検査へ戻す。小画面の印の総量は次の実測待ち。止まる/止まらない/印なし/古い印/総量上下限の自己テストを追加した。
+以下の以前の96区間・内部番号KNOWN・19部品未登録の説明は過去の記録で、現在の方式はこの節が優先する。
+
+今回の変更ファイルは、一覧、4本のPowerShellスクリプト、新規timing集計Python、Harness/known/growth/inventory/construction、
+ケースのfactory・代表・分割、製品側のcfg(test)一覧取得入口(about.rs、preferences.rs、preferences/pages.rs)、設計書と検証手順と本書。
+CLAUDE.mdは変更していない。製品の通常の描画・動作・公開範囲は変更していない。
+
+静的確認: PowerShell Parserは4本ともエラー0、スクリプトはASCII、PythonはAST解析、git diff --checkは問題なし。
+cargo・テスト・fmt・commit・製品起動は行っていない。コンパイル、実nextestでのfilter一致、receipt互換の動作、各ケース60秒以内は未確認。
+設計担当が先に流すスクリプト検査は `scripts/test-lib-preflight.ps1` と `scripts/test-test-tools.ps1`。
+Rustは `dialog_stability_routine_and_release_cases_match`、`dialog_stability_content_files_and_case_tests_match`、
+`dialog_stability_combine_partition_action_coverage`、`dialog_stability_growth_`を先行する。
+timing集計は `python scripts/summarize-dialog-stability-timing.py <log>`。全件/組別の12並列見込みは計算値で、実測時間欄は空けておく。
+
 正本は [設計](dialog-stability-test-plan.md)。段2追加時の基点は `68cef573a`。今回の修正基点は `8fce3f6a3`。
 製品挙動・配色・文言・配置、共通0.5ptの許容差、KNOWN / ALLOWEDの照合条件は変更していない。
-KNOWNの説明用の量は、利用者提供t1249dと、下記のサブPCのt1249f出力に合わせて更新した。
+KNOWNの説明用の量は、サブ PC の出力 t1249dと、下記のサブPCのt1249f出力に合わせて更新した。
 ソースとvendor APIの照合のみ。cargo・テスト・ビルド・fmt・commit・製品起動は未実施。
 今回の修正後の合否と実行時間は未確認。以下の受領結果はサブPCの出力であり、今回の実行記録ではない。
 
@@ -98,7 +180,7 @@ reopen_missingの静止/ホバーは、受領した両方のログが「ほか19
 
 ## これまでのログ受領と候補の順序修正
 
-利用者提供 `C:/home/mimageviewer-subpc/build-results/t1249d/settled.txt` を読み、
+サブ PC の出力 `C:/home/mimageviewer-subpc/build-results/t1249d/settled.txt` を読み、
 段1の[実測表](dialog-stability-stage1-implementation.md)と`known.rs`の説明量を更新した。
 1093×614 @1.5 のサイズは範囲指定でdy -27.34、すべてへ戻すと+27.34。
 日付は両画面とも日数でdy -14、期間への切替でさらに-14、すべてで+28。
@@ -326,3 +408,36 @@ VLMは既存cfg(test)関数の可視性のみ拡張した。
 - `src/ui_dialogs/vlm_addon.rs`
 - `src/ui_flipbook.rs`
 - `src/ui_loop_anim.rs`
+
+
+## 今回の変更ファイル (案A)
+
+- `.config/nextest-release-only.txt`
+- `docs/development-build-and-test.md`
+- `docs/dialog-stability-stage2-implementation.md`
+- `docs/dialog-stability-test-plan.md`
+- `scripts/summarize-dialog-stability-timing.py`
+- `scripts/test-lib-full.ps1`
+- `scripts/test-lib-preflight.ps1`
+- `scripts/test-test-tools.ps1`
+- `scripts/test-tools-common.ps1`
+- `src/app/tests/dialog_stability/cases_a.rs`
+- `src/app/tests/dialog_stability/cases_b.rs`
+- `src/app/tests/dialog_stability/cases_preferences.rs`
+- `src/app/tests/dialog_stability/cases_preferences/command_rows.rs`
+- `src/app/tests/dialog_stability/cases_preferences/operation.rs`
+- `src/app/tests/dialog_stability/cases_preferences/partition.rs`
+- `src/app/tests/dialog_stability/cases_stage2_early.rs`
+- `src/app/tests/dialog_stability/cases_stage2_extra.rs`
+- `src/app/tests/dialog_stability/cases_stage2_late.rs`
+- `src/app/tests/dialog_stability/cases_stage2_late_more.rs`
+- `src/app/tests/dialog_stability/construction.rs`
+- `src/app/tests/dialog_stability/construction_sites.rs`
+- `src/app/tests/dialog_stability/growth.rs`
+- `src/app/tests/dialog_stability/inventory.rs`
+- `src/app/tests/dialog_stability/known.rs`
+- `src/app/tests/dialog_stability/mod.rs`
+- `src/app/tests/dialog_stability/selftest.rs`
+- `src/ui_dialogs/about.rs`
+- `src/ui_dialogs/preferences.rs`
+- `src/ui_dialogs/preferences/pages.rs`

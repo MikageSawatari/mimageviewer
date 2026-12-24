@@ -963,3 +963,74 @@ mod tests {
         }
     }
 }
+
+// Source-backed inventory: the product currently has individual draw calls,
+// not a shared license registry. Keep release code and draw order untouched.
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_license_inventory() -> (Vec<String>, Vec<String>) {
+        let source = include_str!("about.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        let mut all = Vec::new();
+        for (offset, _) in source.match_indices("draw_license_text(") {
+            if source[..offset].ends_with("fn ") {
+                continue;
+            }
+            let args = &source[offset + "draw_license_text(".len()..];
+            let title = args
+                .split_once(',')
+                .expect("license ui argument")
+                .1
+                .trim_start();
+            let name = if let Some(title) = title.strip_prefix('"') {
+                title
+                    .split_once('"')
+                    .expect("literal license title")
+                    .0
+                    .to_owned()
+            } else {
+                assert!(
+                    title.starts_with("&format!(")
+                        && title
+                            .split_once("),")
+                            .unwrap()
+                            .0
+                            .contains("HARMNET_NOTICE.0"),
+                    "unhandled license title expression: {title}"
+                );
+                format!("{} — MIT License 全文", HARMNET_NOTICE.0)
+            };
+            assert!(!all.contains(&name), "duplicate license call {name}");
+            all.push(name);
+        }
+        // show_about_dialog_window draws DirectML before the three credit helpers.
+        let first = all
+            .iter()
+            .position(|name| name == "DirectML ライセンス 全文")
+            .unwrap();
+        let first = all.remove(first);
+        all.insert(0, first);
+        all.extend(
+            EFFETUNE_NOTICES
+                .iter()
+                .map(|(title, _, _)| title.to_string()),
+        );
+        let mut selected = vec![all.first().unwrap().clone(), all.last().unwrap().clone()];
+        selected.push(
+            all.iter()
+                .max_by_key(|name| name.chars().count())
+                .unwrap()
+                .clone(),
+        );
+        // Common helper: long embedded notice and its nested scrolling; separate
+        // EFFETUNE loop: tuple IDs instead of helper string IDs (about.rs:83/462).
+        selected.push("PDFium と内部部品のライセンス・著作権表記 全文".to_owned());
+        selected.push(EFFETUNE_NOTICES[0].0.to_owned());
+        selected.sort();
+        selected.dedup();
+        assert!(selected.iter().all(|name| all.contains(name)));
+        (all, selected)
+    }
+}

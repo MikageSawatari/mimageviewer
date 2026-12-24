@@ -18,7 +18,7 @@ fn case(
         choices: vec![],
         phases: vec![],
         before_frame: None,
-        scroll_partition: None,
+        representative: None,
     }
 }
 fn hold<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &str, value: T) {

@@ -166,6 +166,50 @@ fn combine_choices(kind: u8, band: bool) -> Vec<Choice> {
     choices
 }
 
+// Keep dependent controls together: placement/design reveal label controls,
+// format reveals lossless; layout/line sizing reveal alignment/canvas controls.
+fn combine_partition_choices(kind: u8, band: bool, labels_output: bool) -> Vec<Choice> {
+    combine_choices(kind, band).into_iter().map(|mut choice| {
+        let belongs = matches!(choice.text, "置き方" | "番号" | "デザイン" | "黒の縁取り" | "ラベルの位置" | "帯を背景と同じ色にする" | "帯のそろえ位置" | "出力の大きさ" | "形式" | "可逆圧縮" | "先頭の画像のフォルダ" | "指定のフォルダ");
+        if belongs != labels_output && !matches!(choice.action, ChoiceAction::Skip(_)) {
+            choice.action = ChoiceAction::Skip("Same draft control is exercised by the sibling layout / labels_output case; see combine partition coverage test");
+        }
+        choice
+    }).collect()
+}
+const COMBINE_PARTITIONS: &[(&str, &str, u8, bool)] = &[
+    (
+        "image_combine_row",
+        "image_combine_row_labels_output",
+        0,
+        false,
+    ),
+    (
+        "image_combine_grid",
+        "image_combine_grid_labels_output",
+        1,
+        false,
+    ),
+    (
+        "image_combine_justified",
+        "image_combine_justified_labels_output",
+        2,
+        false,
+    ),
+    (
+        "image_combine_band",
+        "image_combine_band_labels_output",
+        0,
+        true,
+    ),
+    (
+        "image_combine_alignment",
+        "image_combine_alignment_labels_output",
+        3,
+        false,
+    ),
+];
+
 fn batch_open(app: &mut App, watermark: u8) {
     let mut state =
         crate::ui_dialogs::export_batch::ExportBatchDialogState::dialog_stability_empty();
@@ -367,13 +411,7 @@ pub(super) fn cases() -> Vec<Case> {
         batch("export_batch_watermark_text", false, 2),
         batch("export_batch_watermark_image", false, 3),
     ];
-    for (name, kind, band) in [
-        ("image_combine_row", 0, false),
-        ("image_combine_grid", 1, false),
-        ("image_combine_justified", 2, false),
-        ("image_combine_band", 0, true),
-        ("image_combine_alignment", 3, false),
-    ] {
+    for &(layout_name, labels_name, kind, band) in COMBINE_PARTITIONS {
         let open: fn(&mut App, &egui::Context) = match (kind, band) {
             (1, _) => |app, _| combine(app, 1, false),
             (2, _) => |app, _| combine(app, 2, false),
@@ -381,15 +419,17 @@ pub(super) fn cases() -> Vec<Case> {
             (_, true) => |app, _| combine(app, 0, true),
             _ => |app, _| combine(app, 0, false),
         };
-        let mut c = case(
-            name,
-            "配置",
-            || egui::Id::unique("image_combine_dialog"),
-            open,
-            combine_choices(kind, band),
-        );
-        c.reason = Some("image_combine");
-        out.push(c);
+        for (name, labels_output) in [(layout_name, false), (labels_name, true)] {
+            let mut c = case(
+                name,
+                "配置",
+                || egui::Id::unique("image_combine_dialog"),
+                open,
+                combine_partition_choices(kind, band, labels_output),
+            );
+            c.reason = Some("image_combine");
+            out.push(c);
+        }
     }
     for (name, missing, marker, area) in [
         (
@@ -453,10 +493,15 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
         "image_combine",
         &[
             "image_combine_row",
+            "image_combine_row_labels_output",
             "image_combine_grid",
+            "image_combine_grid_labels_output",
             "image_combine_justified",
+            "image_combine_justified_labels_output",
             "image_combine_band",
+            "image_combine_band_labels_output",
             "image_combine_alignment",
+            "image_combine_alignment_labels_output",
             "image_combine_reopen_loading",
             "image_combine_reopen_missing",
         ],
@@ -510,4 +555,68 @@ fn dialog_stability_image_combine_reopen_loading() {
 #[test]
 fn dialog_stability_image_combine_reopen_missing() {
     super::run("image_combine_reopen_missing");
+}
+
+#[test]
+fn dialog_stability_image_combine_row_labels_output() {
+    super::run("image_combine_row_labels_output");
+}
+
+#[test]
+fn dialog_stability_image_combine_grid_labels_output() {
+    super::run("image_combine_grid_labels_output");
+}
+
+#[test]
+fn dialog_stability_image_combine_justified_labels_output() {
+    super::run("image_combine_justified_labels_output");
+}
+
+#[test]
+fn dialog_stability_image_combine_band_labels_output() {
+    super::run("image_combine_band_labels_output");
+}
+
+#[test]
+fn dialog_stability_image_combine_alignment_labels_output() {
+    super::run("image_combine_alignment_labels_output");
+}
+
+pub(super) fn assert_combine_partitions_preserve_every_action() {
+    fn actions(choices: &[Choice]) -> Vec<String> {
+        let mut out = Vec::new();
+        for c in choices {
+            let action = match &c.action {
+                ChoiceAction::Skip(_) | ChoiceAction::NotShown(_) => continue,
+                ChoiceAction::Click => "click".to_owned(),
+                ChoiceAction::ClickWitness(witness) => format!("click witness {witness}"),
+                ChoiceAction::Combo(items) => format!("combo {items:?}"),
+            };
+            out.push(format!("{:?}:{}#{}:{action}", c.role, c.text, c.occurrence));
+        }
+        out.sort();
+        out
+    }
+    let registered = cases();
+    for &(layout, labels, kind, band) in COMBINE_PARTITIONS {
+        let expected = actions(&combine_choices(kind, band));
+        let layout_case = registered.iter().find(|case| case.name == layout).unwrap();
+        let labels_case = registered.iter().find(|case| case.name == labels).unwrap();
+        let mut actual = actions(&layout_case.choices);
+        let labels_actions = actions(&labels_case.choices);
+        assert!(
+            !actual.is_empty() && !labels_actions.is_empty(),
+            "both partitions must own actions"
+        );
+        actual.extend(labels_actions);
+        actual.sort();
+        assert_eq!(
+            expected, actual,
+            "partition lost or duplicated action: {layout}/{labels}"
+        );
+        for name in [layout, labels] {
+            assert_eq!(registered.iter().filter(|c| c.name == name).count(), 1);
+            assert!(COVERAGE.iter().any(|(_, names)| names.contains(&name)));
+        }
+    }
 }

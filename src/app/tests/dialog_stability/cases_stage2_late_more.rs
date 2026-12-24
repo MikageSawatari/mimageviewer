@@ -4,34 +4,40 @@ use super::*;
 use egui::accesskit::Role;
 use std::sync::{Arc, atomic::AtomicBool};
 
+fn about_inventory() -> Representative {
+    let (all, selected) = App::dialog_stability_license_inventory();
+    Representative {
+        max_positions: Some(3),
+        max_hover_centers: Some(3),
+        kind: "bundled license disclosures",
+        source: "about.rs::draw_license_text calls / EFFETUNE_NOTICES (editing-pack absent fixture)",
+        all,
+        selected,
+        reason: "First, last, longest title, PDFium long nested notice, and separate EFFETUNE loop; remaining titles stay drawn and are listed as omitted",
+    }
+}
+fn about_representative(_: &mut App) -> Representative {
+    about_inventory()
+}
 fn about_choices() -> Vec<Choice> {
-    [
-        "AI 説明文・文字起こしのライセンス・著作権表記 全文",
-        "LibRaw ライセンス・著作権表記 全文",
-        "zlib License 全文",
-        "libjpeg-turbo ライセンス・著作権表記 全文",
-        "libavif ライセンス・著作権表記 全文",
-        "dav1d ライセンス・著作権表記 全文",
-        "libyuv ライセンス・著作権表記 全文",
-        "DirectML ライセンス 全文",
-        "DirectML サードパーティの著作権表記 全文",
-        "PDFium と内部部品のライセンス・著作権表記 全文",
-        "Everything IPC 定義 (MIT) 全文",
-        "EffeTune Note Spectrogram (HarmNet L) — MIT License 全文",
-        "YuNet face detector — MIT License 全文",
-        "egui MIT License 全文",
-        "egui Apache License 2.0 全文",
-        "Rust DEFLATE (MIT) licenses / copyright notices",
-        "mIV Sound THIRD-PARTY-NOTICES 全文",
-        "mIV Sound WebView THIRD-PARTY-NOTICES 全文",
-        "mIV Sound DSP NOTICE 全文",
-    ]
-    .into_iter()
-    .map(|title| {
-        // about.rs:83/463: disclosure expands embedded license text; no hyperlink or external action is invoked.
-        Choice::click(Role::DisclosureTriangle, title)
-    })
-    .collect()
+    let inventory = about_inventory();
+    inventory
+        .all
+        .into_iter()
+        .map(|title| {
+            let title: &'static str = Box::leak(title.into_boxed_str());
+            if inventory.selected.iter().any(|selected| selected == title) {
+                // about.rs:83/462: expands embedded text only, without opening a link.
+                Choice::click(Role::DisclosureTriangle, title)
+            } else {
+                Choice::skip(
+                    Role::DisclosureTriangle,
+                    title,
+                    "Representative bundled-license disclosures are declared on this case",
+                )
+            }
+        })
+        .collect()
 }
 
 pub(super) fn cases() -> Vec<Case> {
@@ -153,6 +159,10 @@ pub(super) fn cases() -> Vec<Case> {
         // preferences.rs::show_preferences_dialog owns this child; the parent owns the overlay reason.
         c.reason = Some("preferences");
     }
+    out.iter_mut()
+        .find(|case| case.name == "about")
+        .unwrap()
+        .representative = Some(about_representative);
     out.extend(super::cases_stage2_late_viewer::cases());
     out
 }

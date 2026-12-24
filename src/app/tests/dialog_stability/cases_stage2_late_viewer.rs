@@ -253,13 +253,16 @@ pub(super) fn cases() -> Vec<Case> {
             || egui::Id::unique("mask_detect_settings"),
             |app, ctx| {
                 viewer(app, ctx);
+                // mask_detect.rs:1275/1277/1303: the first checkbox click enables
+                // face detection and reveals the shape controls and details disclosure.
+                app.settings.mask_detect.face_selected = false;
                 app.mask_detect.catalog =
                     crate::app::mask_detect::DetectorCatalogState::Ready(Ok(vec![]));
                 app.mask_detect.context.dialog =
                     Some(crate::app::mask_detect::MaskDetectTool::Erase);
             },
             vec![
-                // mask_detect.rs:1245: toggles only settings; Detect/reload/folder buttons never execute.
+                // mask_detect.rs:1275: enables the lower controls without starting inference.
                 Choice::click(Role::CheckBox, "顔 (内蔵)"),
                 // mask_detect.rs:1252: shape selection changes only settings, not inference.
                 Choice::click(Role::Button, "楕円"),

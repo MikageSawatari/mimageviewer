@@ -7,6 +7,12 @@ fn cached_regex(slot: &'static OnceLock<regex::Regex>, pattern: &str) -> &'stati
     slot.get_or_init(|| regex::Regex::new(pattern).unwrap())
 }
 
+struct ContentFile {
+    file: &'static str,
+    cases: &'static [&'static str],
+    reason: &'static str,
+}
+
 struct Site {
     file: &'static str,
     function: &'static str,
@@ -284,3 +290,30 @@ fn dialog_stability_construction_sites_match_source() {
 }
 
 include!("construction_sites.rs");
+
+#[test]
+fn dialog_stability_content_files_and_case_tests_match() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let available: BTreeSet<_> = super::cases().into_iter().map(|case| case.name).collect();
+    for content in CONTENT_FILES {
+        assert!(
+            root.join(content.file).is_file(),
+            "missing content file: {}",
+            content.file
+        );
+        assert!(!content.reason.is_empty());
+        for name in content.cases {
+            assert!(available.contains(name), "unknown content case: {name}");
+        }
+    }
+    let declarations = super::inventory::case_test_declarations();
+    for name in available {
+        assert_eq!(
+            declarations
+                .get(&format!("dialog_stability_{name}"))
+                .map(Vec::len),
+            Some(1),
+            "case must have exactly one test: {name}"
+        );
+    }
+}

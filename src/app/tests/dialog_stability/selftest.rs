@@ -660,11 +660,57 @@ fn exception(component: &'static str) -> super::known::Exception {
         screen: None,
         rule: "1",
         component,
+        limit: 180.0,
         amount: "grows every frame",
         operation: "redraw",
         backlog: "§1.1249",
         reason: "Deliberate selftest fault",
+        opening_growth: None,
     }
+}
+
+#[test]
+fn dialog_stability_selftest_known_limit_exact() {
+    let mut known = exception("window");
+    known.limit = 14.0;
+    let report = Report {
+        findings: vec![finding("window", 1, [14.5, -14.5, 14.5, -14.5])],
+    };
+    assert!(
+        super::known::classify(&report, &[CASE], &[known], &[])
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn dialog_stability_selftest_known_limit_exceeded() {
+    let mut known = exception("window");
+    known.limit = 14.0;
+    let report = Report {
+        findings: vec![finding("window", 1, [0.0, -14.5001, 0.0, 0.0])],
+    };
+    assert_eq!(
+        super::known::classify(&report, &[CASE], &[known], &[])
+            .findings
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn dialog_stability_selftest_known_zero_limit_moves() {
+    let mut known = exception("hidden");
+    known.limit = 0.0;
+    let report = Report {
+        findings: vec![finding("hidden", 1, [0.0, 0.0, 1.0, 0.0])],
+    };
+    assert_eq!(
+        super::known::classify(&report, &[CASE], &[known], &[])
+            .findings
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -686,7 +732,7 @@ fn dialog_stability_selftest_exception_ignores_amount_and_operation() {
             .findings
             .is_empty()
     );
-    let mut different = finding("window", 1, [900.0; 4]);
+    let mut different = finding("window", 1, [14.0; 4]);
     different.operation = "another operation".into();
     assert!(super::known::matches(&known[0], &different));
     different.component = "window child".into();

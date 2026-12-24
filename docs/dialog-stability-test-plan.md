@@ -39,6 +39,41 @@ AI 連携の本体など) がある。破棄の確認のように、子の窓が
 
 ## 3. 作り
 
+### 実行の組と時間の決定 (案A)
+
+t1249g後の追加: KNOWNは全行に必須の数値limitを持ち、dx/dy/dw/dhの絶対値の最大が実測上限+0.5ptを超えれば失敗する。
+両画面をまとめる行は大きい方を使い、hidden等の量0の記録はlimit0。scroll-endはKNOWNと分ける。
+aboutの時間見込みが60秒を超えるため、静止・ホバーは初期を含め到達順3位置、追加の部品中央ホバーは先頭・末尾・最長文字の3点へ限定する。
+省略した位置と全部品名はomittedに出す。35格子点・窓外・代表5個の開閉・送り中の外側比較は維持する。
+
+ふだんの全件 (`test-lib-full.ps1 -ExcludeReleaseOnly`) は段1の17ケース、理由と作成場所の一覧、自己テストを流す。
+`cases_preferences` と `cases_stage2_*` の窓はリリース前だけにする。リリース前は両方の画面を残す。
+リリース前の実測時間は、設計担当が実測後に記入する。
+
+手元のfocused検査では、変更した窓の製品ファイルを `construction_sites.rs` のSiteへ照合し、対応ケースを既存filterへ追加する。
+`ui_dialogs/<名前>/...` は親の `<名前>.rs` のケースも選び、その他の本文ファイルは同じ一覧のCONTENT_FILESへ登録する。
+共有のmod・modal_backdrop・measured_footerは段1を選ぶ。広域変更のexit 2は変えない。
+dialog_stability自体の変更は段1・一覧・自己テストを選び、cases_*の変更はそのモジュールも選ぶ。
+ふだんの全件だけでは、リリース前の窓にしかない配置・状態・操作の回帰を見落とす。focusedとリリース前の実行で補う。
+
+新しい窓を足すときは、Case・ちょうど1つのwrapper・理由一覧・作成場所/本文ファイルを登録する。
+段1の17以外はリリース前のモジュール配下に置く。純粋な宣言/ソース照合はinventoryへ置き、除外しない。
+Rustの一覧検査が組の未分類、存在しないケース、wrapperの欠落/重複を拒否する。
+
+aboutの同形ライセンスDisclosureと、commands/keyboardの繰り返す行は代表を調べる。
+代表は製品一覧から先頭・末尾・最長の文字・形の違いを選ぶ。読むだけの行の編集ボタンは押さず、代表位置を静止・ホバー検査する。
+全行の描画は残し、宣言の製品一覧と代表・省略名を `omitted` へ全件出す。省略した行固有の配置/ホバーの回帰は見落とす。
+96区間方式は廃止する。画像結合5ケースは各2ケースへ分け、押下対象の合計は分割前と同一であることを検査する。
+
+開いた後もしばらく伸びる2ケースは、KNOWNのopening/windowに画面別の印と総量を置く。
+印がある場合もopening findingsは毎回残す。最初の可視コマから最大60コマ、5コマ連続で寸法が変わらなくなるまで調べ、
+`opening-growth` に最初/最後/総量/コマ数を出す。総量が宣言から0.5pt超増減した場合と無伸長は失敗、止まらない場合も失敗。
+その後は通常の静止・ホバー・押下を例外なしで流す。印のない窓にはこの待機を使わない。
+1600x900の総量はサブ PC の出力t1249fに基づく177と293。小画面の印と総量は次の実測待ち。
+
+`scripts/summarize-dialog-stability-timing.py` がtiming行を種類別・遅い順・60秒超・組別に集計する。
+12並列の見込みは合計/12と最長ケースの大きい方で、実測時間やrunnerの競合を証明する値ではない。
+
 共通にするのは**測る・比べる・報告する**ところだけ。押す操作は、窓ごとに安全を確かめた短い操作の列で書く。
 
 ### 3.1 置き場所と土台
@@ -317,12 +352,12 @@ OSによる配置である。アニメーションを0にしているため、�
 
 入れるのは v6.6 の公開後 (統括の指示、2026-12-24)。
 
-**テスト以外のビルドに何も残らないこと**: 製品側で変えたのは次の 40 ファイル。`src/app/tests.rs` はそれ自体が `#[cfg(test)]` の中にあり、
-残る 39 ファイルは、基点 9df31f43d と d901183a6 の両方から `cfg(test)` の項目を外して字句ごとに比べ、同一だった。最後の版でもう一度比べ、独立レビューの確認項目にも入れる。
+**テスト以外のビルドに何も残らないこと**: 製品側で変えたのは次の 42 ファイル。`src/app/tests.rs` はそれ自体が `#[cfg(test)]` の中にあり、
+残る 41 ファイルは、基点 9df31f43d と d901183a6 の両方から `cfg(test)` の項目を外して字句ごとに比べ、同一だった。最後の版でもう一度比べ、独立レビューの確認項目にも入れる。
 
 - `src/app/`: `book_composition_editor`・`content_identity_restore`・`folder_manual_order`・`folder_targets`・`image_folder_zip_operation`・`mask_detect`・`saved_group_actions`・`sidecar_restore`・`smart_folder`・`tests`
 - `src/`: `auto_tag_job`・`clipboard_capture/fetch`・`edit_bundle_bulk`・`external_tool`・`remote_ipc/ui`・`settings_restore`・`ui_flipbook`・`ui_loop_anim`
-- `src/ui_dialogs/`: `agent_integration`・`asr_addon`・`caption_job`・`clipboard_capture`・`collections`・`cover_crop`・`depth_addon`・`epub_batch_convert`・`epub_convert`・`export_batch`・`image_combine`・`image_combine/reopen`・`mangajanai_addon`・`metadata_transfer`・`preferences`・`sana_colorize_addon`・`settings_restore`・`tagger_addon`・`transcript_job`・`trt_install`・`user_upscale_models`・`vlm_addon`
+- `src/ui_dialogs/`: `about`・`agent_integration`・`asr_addon`・`caption_job`・`clipboard_capture`・`collections`・`cover_crop`・`depth_addon`・`epub_batch_convert`・`epub_convert`・`export_batch`・`image_combine`・`image_combine/reopen`・`mangajanai_addon`・`metadata_transfer`・`preferences`・`preferences/pages`・`sana_colorize_addon`・`settings_restore`・`tagger_addon`・`transcript_job`・`trt_install`・`user_upscale_models`・`vlm_addon`
 
 **同じ頃に入る枝との重なり** (2026-12-24 の各先端。枝は動いているので、入れる直前に調べ直す):
 

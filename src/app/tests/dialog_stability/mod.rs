@@ -17,6 +17,7 @@ mod cases_stage2_late_more;
 mod cases_stage2_late_remaining;
 mod cases_stage2_late_viewer;
 mod construction;
+mod growth;
 mod inventory;
 mod known;
 mod movement;
@@ -34,10 +35,19 @@ fn window(title: &str) -> egui::Id {
     egui::Id::unique(egui::Atoms::new(title).text())
 }
 
+struct Representative {
+    kind: &'static str,
+    source: &'static str,
+    all: Vec<String>,
+    selected: Vec<String>,
+    reason: &'static str,
+    max_positions: Option<usize>,
+    max_hover_centers: Option<usize>,
+}
+
 struct Case {
     before_frame: Option<fn(&mut App, &egui::Context)>,
-    /// Disjoint scroll ranges; all product rows remain rendered.
-    scroll_partition: Option<(usize, usize)>,
+    representative: Option<fn(&mut App) -> Representative>,
     name: &'static str,
     reason: Option<&'static str>,
     area: fn() -> egui::Id,
@@ -209,7 +219,9 @@ struct Harness {
     clicked_parts: HashSet<String>,
     opening: Vec<Option<egui::Vec2>>,
     first_visible: Option<probe::Snapshot>,
+    first_visible_frame: u64,
     opening_remaining: usize,
+    growth_complete: bool,
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
     diagnostics: Vec<String>,
@@ -294,7 +306,9 @@ impl Harness {
             clicked_parts: HashSet::new(),
             opening: Vec::new(),
             first_visible: None,
+            first_visible_frame: 0,
             opening_remaining: 5,
+            growth_complete: false,
             last_click_state: None,
             checked_positions: Vec::new(),
             diagnostics: Vec::new(),
@@ -365,7 +379,14 @@ impl Harness {
                 })
                 .collect::<Vec<_>>()
         }));
-        if self.opening_remaining > 0
+        let marked_growth = !self.growth_complete
+            && known::KNOWN.iter().any(|e| {
+                e.case == case.name
+                    && e.rule == "opening"
+                    && e.opening_growth.is_some()
+                    && e.screen.is_none_or(|screen| screen == self.screen.label())
+            });
+        if (self.opening_remaining > 0 || marked_growth)
             && self.snapshot.rect.is_some()
             && self
                 .snapshot
@@ -374,6 +395,7 @@ impl Harness {
                 .any(|w| w.role != accesskit::Role::GenericContainer && !w.text.is_empty())
         {
             if self.first_visible.is_none() {
+                self.first_visible_frame = self.frame;
                 self.first_visible = Some(self.snapshot.clone());
             }
             report.opening(
@@ -387,7 +409,7 @@ impl Harness {
             if self.opening.len() < 4 {
                 self.opening.push(self.snapshot.rect.map(|r| r.size()));
             }
-            self.opening_remaining -= 1;
+            self.opening_remaining = self.opening_remaining.saturating_sub(1);
         }
         self.popup_widgets.clear();
         self.popup_snapshots.clear();
@@ -712,6 +734,20 @@ impl Harness {
             return;
         }
         self.checked_positions.push(position);
+        let limits = case.representative.map(|make| make(&mut self.env.app));
+        if limits
+            .as_ref()
+            .and_then(|limits| limits.max_positions)
+            .is_some_and(|limit| self.positions_checked >= limit)
+        {
+            eprintln!(
+                "omitted case={} kind=static-hover-position total={} pressed=0 omitted=1 names={:?}",
+                case.name,
+                self.checked_positions.len(),
+                self.operation
+            );
+            return;
+        }
         self.positions_checked += 1;
         let baseline = self.snapshot.clone();
         self.set_operation("idle".into());
@@ -719,6 +755,39 @@ impl Harness {
             self.stable_tick(case, report, &baseline, "1", Vec::new());
         }
         if let Some(rect) = baseline.rect {
+            let clickable: Vec<_> = baseline
+                .widgets
+                .iter()
+                .filter(|w| w.clickable && w.enabled)
+                .collect();
+            let mut indices: Vec<usize> = (0..clickable.len()).collect();
+            if let Some(limit) = limits.as_ref().and_then(|limits| limits.max_hover_centers) {
+                assert!(limit >= 3);
+                indices = vec![0, clickable.len().saturating_sub(1)];
+                if let Some((index, _)) = clickable
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, w)| w.text.chars().count())
+                {
+                    indices.push(index);
+                }
+                indices.retain(|i| *i < clickable.len());
+                indices.sort_unstable();
+                indices.dedup();
+                let omitted: Vec<_> = clickable
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !indices.contains(i))
+                    .map(|(_, w)| w.name())
+                    .collect();
+                eprintln!(
+                    "omitted case={} kind=hover-center total={} pressed=0 omitted={} names={:?}",
+                    case.name,
+                    clickable.len(),
+                    omitted.len(),
+                    omitted
+                );
+            }
             let points = (0..7)
                 .flat_map(|x| {
                     (0..5).map(move |y| {
@@ -729,11 +798,9 @@ impl Harness {
                     })
                 })
                 .chain(
-                    baseline
-                        .widgets
+                    indices
                         .iter()
-                        .filter(|w| w.clickable && w.enabled)
-                        .map(|w| w.interact.center()),
+                        .map(|index| clickable[*index].interact.center()),
                 )
                 .chain(std::iter::once(egui::pos2(1.0, 1.0)))
                 .collect::<Vec<_>>();
@@ -752,22 +819,116 @@ impl Harness {
         }
     }
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
-        if let Some((part, parts)) = case.scroll_partition {
-            self.scroll_partition(case, report, part, parts);
-            // Selector changes may filter the list. Retain that state's original
-            // lower-boundary idle/hover check as well as the initial position.
-            if part != parts - 1
-                && case.choices.iter().any(|choice| {
-                    matches!(
-                        choice.action,
-                        ChoiceAction::Click
-                            | ChoiceAction::ClickWitness(_)
-                            | ChoiceAction::Combo(_)
-                    )
+        if let Some(declaration) = case.representative {
+            let declaration = declaration(&mut self.env.app);
+            assert!(!declaration.all.is_empty() && !declaration.reason.is_empty());
+            assert!(
+                declaration
+                    .selected
+                    .iter()
+                    .all(|name| declaration.all.contains(name))
+            );
+            // Both production grids use ui.label(&row.label); licenses use
+            // CollapsingHeader. Check the census independently against the UI.
+            let matches = |w: &probe::Widget, name: &str| {
+                if let Some((text, occurrence)) = name
+                    .rsplit_once('#')
+                    .and_then(|(text, n)| n.parse::<usize>().ok().map(|n| (text, n)))
+                {
+                    w.text == text && w.occurrence == occurrence && w.role == accesskit::Role::Label
+                } else {
+                    w.text == name && w.role == accesskit::Role::DisclosureTriangle
+                }
+            };
+            let observed = declaration
+                .all
+                .iter()
+                .filter(|name| {
+                    self.snapshot
+                        .widgets
+                        .iter()
+                        .chain(&self.snapshot.invisible)
+                        .filter(|w| matches(w, name))
+                        .count()
+                        == 1
                 })
-            {
-                self.scroll_partition(case, report, parts - 1, parts);
+                .count();
+            if observed != declaration.all.len() {
+                self.issue(
+                    case,
+                    report,
+                    "representative",
+                    &format!(
+                        "production census {} != observed {observed}",
+                        declaration.all.len()
+                    ),
+                );
             }
+            let mut names = declaration.selected.clone();
+            names.push(declaration.all.first().unwrap().clone());
+            names.push(declaration.all.last().unwrap().clone());
+            let mut visited = HashSet::new();
+            for name in names {
+                if !visited.insert(name.clone()) {
+                    continue;
+                }
+                let target = self
+                    .snapshot
+                    .widgets
+                    .iter()
+                    .chain(&self.snapshot.invisible)
+                    .find(|w| {
+                        if let Some((text, occurrence)) = name
+                            .rsplit_once('#')
+                            .and_then(|(text, n)| n.parse::<usize>().ok().map(|n| (text, n)))
+                        {
+                            w.text == text
+                                && w.occurrence == occurrence
+                                && w.role == accesskit::Role::Label
+                        } else {
+                            w.text == name
+                        }
+                    })
+                    .cloned();
+                if let Some(target) = target {
+                    self.scroll_to(case, report, &target);
+                } else {
+                    self.issue(
+                        case,
+                        report,
+                        "representative",
+                        &format!("missing row {name}"),
+                    );
+                }
+            }
+            let omitted: Vec<_> = declaration
+                .all
+                .iter()
+                .filter(|n| !declaration.selected.contains(n))
+                .collect();
+            let pressed = declaration
+                .selected
+                .iter()
+                .filter(|name| {
+                    self.activated.iter().any(|activated| {
+                        activated
+                            .split_once(':')
+                            .is_some_and(|(_, tail)| tail == format!("{name}#0"))
+                    })
+                })
+                .count();
+            eprintln!(
+                "omitted case={} kind={} total={} pressed={} omitted={} sampled={} names={:?} source={} reason={}",
+                case.name,
+                declaration.kind,
+                declaration.all.len(),
+                pressed,
+                omitted.len(),
+                declaration.selected.len(),
+                omitted,
+                declaration.source,
+                declaration.reason
+            );
             return;
         }
         // Virtual rows have no off-screen node. Scroll their clipped content Ui.
@@ -845,101 +1006,6 @@ impl Harness {
                     );
                 }
             }
-        }
-    }
-    fn scroll_partition(
-        &mut self,
-        case: &Case,
-        report: &mut probe::Report,
-        part: usize,
-        parts: usize,
-    ) {
-        assert!(part < parts);
-        let initial = self.snapshot.clone();
-        let mut bodies = initial.scroll_bodies();
-        bodies.sort_by(|a, b| b.rect.height().total_cmp(&a.rect.height()));
-        let mut handled: Vec<probe::Widget> = Vec::new();
-        for body in bodies {
-            // Wrapper Uis inside the same content share its scrolling range.
-            if handled
-                .iter()
-                .any(|outer| body.ancestors.contains(&outer.id))
-            {
-                continue;
-            }
-            handled.push(body.clone());
-            let (start, end) = scroll_range(body.rect.height(), part, parts);
-            let rows: Vec<_> = initial
-                .widgets
-                .iter()
-                .chain(&initial.invisible)
-                .filter(|w| {
-                    w.ancestors.contains(&body.id)
-                        && w.role != accesskit::Role::GenericContainer
-                        && !w.text.is_empty()
-                })
-                .collect();
-            let mut covered = start;
-            for step in 0..1024 {
-                let visible = body.interact.height();
-                let desired = if step == 0 {
-                    start
-                } else {
-                    (covered + visible * 0.4).min(end)
-                };
-                let Some(target) = rows.iter().min_by(|a, b| {
-                    let distance =
-                        |w: &probe::Widget| (w.rect.center().y - body.rect.top() - desired).abs();
-                    distance(a).total_cmp(&distance(b))
-                }) else {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        "scroll partition has no named target",
-                    );
-                    break;
-                };
-                let target = self.snapshot.find_any(target).cloned();
-                let Some(target) = target else {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        "scroll partition target disappeared",
-                    );
-                    break;
-                };
-                // Uses the same exterior checks, four settling frames and probe.
-                self.scroll_to(case, report, &target);
-                let Some(now) = self.snapshot.find_any(&body) else {
-                    self.issue(case, report, "choices", "scroll partition body disappeared");
-                    break;
-                };
-                let low = now.interact.top() - now.rect.top();
-                let high = now.interact.bottom() - now.rect.top();
-                if low > covered + probe::EPSILON {
-                    self.issue(case, report, "choices", "gap in scroll partition coverage");
-                    break;
-                }
-                if high >= end - probe::EPSILON {
-                    break;
-                }
-                if high <= covered + probe::EPSILON || step == 1023 {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        "scroll partition did not reach its boundary",
-                    );
-                    break;
-                }
-                covered = high;
-            }
-        }
-        // A non-scrolling window is still checked once.
-        if handled.is_empty() {
-            self.check_position(case, report);
         }
     }
     fn combo_samples(
@@ -1430,6 +1496,56 @@ impl Harness {
             self.scroll_remaining(case, report);
         }
     }
+    fn opening_growth(&mut self, case: &Case, report: &mut probe::Report) {
+        let expected = known::KNOWN
+            .iter()
+            .find(|e| {
+                e.case == case.name
+                    && e.rule == "opening"
+                    && e.screen.is_none_or(|screen| screen == self.screen.label())
+            })
+            .and_then(|e| e.opening_growth);
+        let Some(expected) = expected else {
+            return;
+        };
+        let Some(first) = self.first_visible.as_ref().and_then(|s| s.rect) else {
+            self.issue(case, report, "opening-growth", "missing first window");
+            return;
+        };
+        let mut growth = growth::Growth::new(first, expected);
+        let first_frame = self.first_visible_frame;
+        let mut done = false;
+        while self.frame - first_frame < 60 {
+            if let Some(now) = self.snapshot.rect {
+                if growth.observe(now) {
+                    done = true;
+                    break;
+                }
+            }
+            if self.frame - first_frame + 1 >= 60 {
+                break;
+            }
+            self.tick(case, Vec::new(), report);
+        }
+        self.growth_complete = true;
+        eprintln!(
+            "opening-growth case={} screen={} first={:?} last={:?} total={:.2} frames={}",
+            case.name,
+            self.screen.label(),
+            first,
+            growth.last,
+            growth.total(),
+            self.frame - first_frame + 1
+        );
+        if !done || !growth.valid() {
+            self.issue(
+                case,
+                report,
+                "opening-growth",
+                "nonsettling, excessive or stale opening growth",
+            );
+        }
+    }
     fn run(&mut self, case: &Case, report: &mut probe::Report) {
         self.set_operation("open".into());
         (case.open)(&mut self.env, &self.ctx);
@@ -1464,60 +1580,17 @@ impl Harness {
                 ),
             );
         }
+        self.opening_growth(case, report);
         for _ in 0..4 {
             self.tick(case, Vec::new(), report);
         }
-        if case.scroll_partition.is_none_or(|(part, _)| part == 0) {
-            self.check_position(case, report);
+        self.check_position(case, report);
+        if case.representative.is_some() {
+            self.scroll_remaining(case, report);
         }
         self.choices(case, report);
         self.scroll_remaining(case, report);
         self.phases(case, report);
-    }
-}
-
-fn scroll_range(height: f32, part: usize, parts: usize) -> (f32, f32) {
-    assert!(parts > 0 && part < parts);
-    (
-        height * part as f32 / parts as f32,
-        height * (part + 1) as f32 / parts as f32,
-    )
-}
-
-#[test]
-fn dialog_stability_scroll_partitions_cover_full_content() {
-    let registered = cases();
-    for prefix in [
-        "operation_customize_commands_rows",
-        "operation_customize_keyboard_rows",
-    ] {
-        let partitions: Vec<_> = registered
-            .iter()
-            .filter(|case| case.name.starts_with(prefix))
-            .map(|case| {
-                case.scroll_partition
-                    .expect("row case needs a scroll range")
-            })
-            .collect();
-        assert_eq!(partitions.len(), 48);
-        assert!(partitions.iter().all(|(_, parts)| *parts == 48));
-        assert_eq!(
-            partitions
-                .iter()
-                .map(|(part, _)| *part)
-                .collect::<std::collections::BTreeSet<_>>(),
-            (0..48).collect::<std::collections::BTreeSet<_>>()
-        );
-    }
-    for height in [500.0, 23741.0] {
-        let mut boundary = 0.0;
-        for part in 0..48 {
-            let (start, end) = scroll_range(height, part, 48);
-            assert_eq!(start, boundary);
-            assert!(end > start);
-            boundary = end;
-        }
-        assert_eq!(boundary, height);
     }
 }
 

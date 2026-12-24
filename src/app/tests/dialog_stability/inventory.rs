@@ -9,6 +9,96 @@ enum Coverage {
 use Coverage::{Cases, NotWindow, Unavailable};
 
 #[test]
+fn dialog_stability_combine_partition_action_coverage() {
+    super::cases_stage2_extra::assert_combine_partitions_preserve_every_action();
+}
+
+pub(super) fn case_test_declarations() -> std::collections::BTreeMap<String, Vec<String>> {
+    fn scan(
+        path: &std::path::Path,
+        base: &std::path::Path,
+        found: &mut std::collections::BTreeMap<String, Vec<String>>,
+    ) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, base, found);
+                continue;
+            }
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let code = super::super::typing::source_code_only_for_inventory(&source);
+            let relative = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let suffix = relative.strip_suffix(".rs").unwrap();
+            let module = if suffix == "mod" {
+                String::new()
+            } else {
+                format!("::{}", suffix.replace('/', "::"))
+            };
+            let pattern = regex::Regex::new(
+                r"\bfn\s+(dialog_stability_\w+)\s*\(|(?m)^\s*(dialog_stability_\w+)\s*=>",
+            )
+            .unwrap();
+            for capture in pattern.captures_iter(&code) {
+                let name = capture.get(1).or_else(|| capture.get(2)).unwrap().as_str();
+                found
+                    .entry(name.into())
+                    .or_default()
+                    .push(format!("app::tests::dialog_stability{module}::{name}"));
+            }
+        }
+    }
+    let base =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/app/tests/dialog_stability");
+    let mut found = std::collections::BTreeMap::new();
+    scan(&base, &base, &mut found);
+    found
+}
+
+#[test]
+fn dialog_stability_routine_and_release_cases_match() {
+    let source = include_str!("mod.rs");
+    let stage1: BTreeSet<_> = regex::Regex::new(r#"dialog_stability_\w+\s*=>\s*"(\w+)""#)
+        .unwrap()
+        .captures_iter(source)
+        .map(|c| c[1].to_owned())
+        .collect();
+    assert_eq!(stage1.len(), 17);
+    let entries: Vec<_> = include_str!("../../../../.config/nextest-release-only.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let declarations = case_test_declarations();
+    for case in super::cases() {
+        let name = format!("dialog_stability_{}", case.name);
+        let tests = declarations.get(&name).expect("case has no test");
+        assert_eq!(tests.len(), 1, "duplicate case test: {name}");
+        let matches = entries
+            .iter()
+            .filter(|entry| {
+                entry.strip_suffix("::*").map_or_else(
+                    || **entry == tests[0],
+                    |module| tests[0].starts_with(&format!("{module}::")),
+                )
+            })
+            .count();
+        assert_eq!(
+            matches,
+            usize::from(!stage1.contains(case.name)),
+            "incorrect release membership: {}",
+            case.name
+        );
+    }
+}
+
+#[test]
 fn dialog_stability_preferences_pages_match_source() {
     let source = include_str!("../../../ui_dialogs/preferences.rs");
     let declaration = source

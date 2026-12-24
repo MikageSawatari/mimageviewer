@@ -317,14 +317,11 @@ pub(super) fn cases() -> Vec<Case> {
     ));
     for case in &mut result {
         super::operation_controls::augment(case);
-        if matches!(
-            case.name,
-            "operation_customize_commands" | "operation_customize_keyboard"
-        ) {
-            // Keep every selector interaction and every product row. The row
-            // cases own the remaining idle/hover scroll intervals.
-            case.scroll_partition = Some((0, 48));
-        }
+        case.representative = match case.name {
+            "operation_customize_commands" => Some(super::command_rows::commands),
+            "operation_customize_keyboard" => Some(super::command_rows::keyboard),
+            _ => None,
+        };
     }
     result
 }

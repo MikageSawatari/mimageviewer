@@ -17,7 +17,7 @@ fn case(
 ) -> Case {
     Case {
         before_frame: None,
-        scroll_partition: None,
+        representative: None,
         name,
         reason: Some(name),
         area,

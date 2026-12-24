@@ -15607,3 +15607,13 @@ fn draw_operation_customize_footer(ui: &mut egui::Ui, state: &PreferencesState) 
 #[cfg(test)]
 #[path = "preferences/footer_state_tests.rs"]
 mod footer_state_tests;
+
+#[cfg(test)]
+impl PreferencesState {
+    pub(crate) fn dialog_stability_command_inventory(
+        &mut self,
+        overview: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        pages::dialog_stability_command_inventory(self, overview)
+    }
+}

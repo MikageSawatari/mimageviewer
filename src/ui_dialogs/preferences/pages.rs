@@ -18607,3 +18607,68 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
         );
     }
 }
+
+// The dialog's exact row builder, with no drawing or draft changes.
+#[cfg(test)]
+pub(super) fn dialog_stability_command_inventory(
+    state: &mut PreferencesState,
+    overview: bool,
+) -> (Vec<String>, Vec<String>) {
+    let keymap = state.command_keymap();
+    let rows = cached_command_rows(state, &keymap, overview);
+    let mut counts = std::collections::HashMap::new();
+    let all: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let occurrence = counts.entry(row.label.clone()).or_insert(0_usize);
+            let name = format!("{}#{}", row.label, occurrence);
+            *occurrence += 1;
+            name
+        })
+        .collect();
+    let mut indices = vec![0];
+    if !rows.is_empty() {
+        indices.push(rows.len() - 1);
+    }
+    if let Some((i, _)) = rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, r)| r.label.chars().count())
+    {
+        indices.push(i);
+    }
+    if let Some((i, _)) = rows.iter().enumerate().max_by_key(|(_, r)| {
+        r.assignments
+            .iter()
+            .flat_map(|(_, v)| v)
+            .map(|s| s.chars().count())
+            .sum::<usize>()
+    }) {
+        indices.push(i);
+    }
+    // Actual branches in page_command_overview / command_list: target, context,
+    // empty/single/multiple assignments, and default/custom/conflict status.
+    let mut shapes = std::collections::HashSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        let shape = (
+            matches!(&row.target, OperationOverviewTarget::Ring { .. }),
+            row.context.clone(),
+            row.assignments
+                .iter()
+                .map(|(_, v)| v.len().min(2))
+                .collect::<Vec<_>>(),
+            row.status.clone(),
+            row.conflicted,
+        );
+        if shapes.insert(shape) {
+            indices.push(i);
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    let selected = indices
+        .into_iter()
+        .filter_map(|i| all.get(i).cloned())
+        .collect();
+    (all, selected)
+}

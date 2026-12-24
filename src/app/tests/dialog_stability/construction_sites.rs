@@ -68,7 +68,7 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_dialogs/folder_order_reset.rs", function: "draw_reset_confirmation", count: 1, cases: &["folder_order_reset"], reason: "" },
     Site { file: "src/ui_dialogs/help_ask.rs", function: "draw_window", count: 1, cases: &["help_ask"], reason: "" },
     Site { file: "src/ui_dialogs/hq_model_addon.rs", function: "draw_dialog", count: 1, cases: &["preferences_hq_confirm"], reason: "" },
-    Site { file: "src/ui_dialogs/image_combine.rs", function: "draw_window_with_enter", count: 1, cases: &["image_combine_row", "image_combine_grid", "image_combine_justified", "image_combine_band", "image_combine_alignment"], reason: "" },
+    Site { file: "src/ui_dialogs/image_combine.rs", function: "draw_window_with_enter", count: 1, cases: &["image_combine_row", "image_combine_grid", "image_combine_justified", "image_combine_band", "image_combine_alignment", "image_combine_row_labels_output", "image_combine_grid_labels_output", "image_combine_justified_labels_output", "image_combine_band_labels_output", "image_combine_alignment_labels_output"], reason: "" },
     Site { file: "src/ui_dialogs/image_combine/reopen.rs", function: "advance_image_combine_reopen", count: 2, cases: &["image_combine_reopen_loading", "image_combine_reopen_missing"], reason: "" },
     Site { file: "src/ui_dialogs/mangajanai_addon.rs", function: "draw_dialog_for_kind", count: 1, cases: &["mangajanai_model_setup"], reason: "" },
     Site { file: "src/ui_dialogs/metadata_cleanup.rs", function: "show_metadata_cleanup_dialog", count: 1, cases: &["metadata_cleanup"], reason: "" },
@@ -148,4 +148,11 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_text.rs", function: "draw_text_add_stamp_dialog", count: 1, cases: &["text_add_stamp"], reason: "" },
     Site { file: "src/ui_text.rs", function: "draw_text_add_window_dialog", count: 1, cases: &["text_add_window"], reason: "" },
     Site { file: "src/ui_text.rs", function: "draw_text_font_dialog", count: 1, cases: &["text_font"], reason: "" },
+];
+
+// Content renderers without their own Window/Modal construction site.
+const CONTENT_FILES: &[ContentFile] = &[
+    ContentFile { file: "src/anim_export_ui.rs", cases: &["flipbook_export", "flipbook_export_gif"], reason: "draw_naming is called by ui_flipbook/export/destination_ui.rs::draw. The loop animation caller requires GPU-owned Editing, as recorded in SITES." },
+    ContentFile { file: "src/ui_flipbook/export/destination_ui.rs", cases: &["flipbook_export", "flipbook_export_gif"], reason: "ui_flipbook/export.rs::draw_view calls draw for destination and naming controls." },
+    ContentFile { file: "src/ui_loop_anim/exporting.rs", cases: &[], reason: "handle_loop_anim_export_dialog dispatches export_dialog::Dialog::draw and paint_frozen_canvas draws its preview; both require GPU-owned Editing, as recorded for export_dialog.rs in SITES." },
 ];

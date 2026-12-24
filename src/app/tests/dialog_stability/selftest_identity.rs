@@ -290,6 +290,8 @@ fn dialog_stability_selftest_window_layer_transition() {
                 },
             );
             let snapshot = Snapshot::capture(&ctx, &output, area);
+            // Headless fixture has no renderer to apply texture uploads/frees.
+            output.drop_without_applying_deltas();
             if snapshot.marker("Layer body") {
                 let observed = snapshot.rect.unwrap();
                 let actual = actual.unwrap();
