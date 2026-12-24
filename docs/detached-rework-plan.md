@@ -10605,4 +10605,4 @@ MainWindow / Viewer(context) の所有者を保持し、favorite_picker_valid �
 終了確認は操作先contextがmountされた batch 配送の sidecar 早期return後に1回。パッドが設定で無効でも通し、別アプリ前面では閉じない。close_favorite_picker が旧所有者のnative表示を消す。開き直し前も同じ終了経路。
 registry の2か所、reset_detached_pause_foreground_modes と park_detached_context_as_live_media からの終了呼び出し、専用 end 関数を全撤去。content reset は無条件初期化に戻す。pending fork 中の projected_viewer_context_id 問い合わせは追加しない。
 SessionEnded はパッド有効時の本当の切断で全消去、設定で無効の毎フレーム通知ではパッド専用選択だけ消去。sidecarの既存全終了は維持する。
-待機・fork・retire は選択あり/なしで製品経路を通す試験を記述。追加差分のコンパイル・試験・実機・独立レビューは未実施。時間窓・retry・追加repaintによる対症処置はない。
+待機・fork・retire は選択あり/なしで製品経路を通す試験を記述。独立レビューは「ACCEPT 不可」(P2 2 件)、2 件とも v6.6.0 と同じ動きのため見送り (詳細は input-assignment-unify-1212-plan.md の D3、残る絵は §1.1284)。コンパイル・試験・実機は未実施。時間窓・retry・追加repaintによる対症処置はない。
