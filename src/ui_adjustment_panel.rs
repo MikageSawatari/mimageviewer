@@ -178,8 +178,8 @@ mod adjustment_slot_width_tests {
                 crate::ui_fonts::configure_fonts(&ctx);
                 ctx.set_pixels_per_point(scale);
                 for _ in 0..3 {
-                    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                        egui::CentralPanel::default().show(ctx, |ui| {
+                    ctx.run_ui(egui::RawInput::default(), |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
                             let rect = egui::Rect::from_min_size(
                                 egui::pos2(10.0, 10.0), egui::vec2(content_width, 300.0),
                             );
@@ -214,7 +214,8 @@ mod adjustment_slot_width_tests {
                                 assert_eq!(body.spacing().item_spacing, original_spacing);
                             }
                         });
-                    });
+                    })
+                    .drop_without_applying_deltas();
                 }
             }
         }
@@ -242,8 +243,8 @@ mod adjustment_slot_width_tests {
                     }
                     let content_width = (panel_width - padding).max(120.0);
                     for _ in 0..3 {
-                        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                            egui::CentralPanel::default().show(ctx, |ui| {
+                        ctx.run_ui(egui::RawInput::default(), |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
                                 let rect = egui::Rect::from_min_size(
                                     egui::pos2(10.0, 10.0),
                                     egui::vec2(content_width, 300.0),
@@ -270,7 +271,8 @@ mod adjustment_slot_width_tests {
                                     assert!(name_width < 60.0 || content_width > 120.0);
                                 }
                             });
-                        });
+                        })
+                        .drop_without_applying_deltas();
                     }
                 }
             }
