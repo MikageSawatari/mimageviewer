@@ -47693,17 +47693,21 @@ impl App {
                     None => {
                         // A failed or pending container open is not proof that the folder
                         // has no images. Only an exhausted plain listing is terminal here.
-                        let has_container = self.visible_indices.iter().any(|&idx| {
-                            matches!(
-                                self.items.get(idx),
-                                Some(
-                                    GridItem::ZipFile(_)
-                                        | GridItem::PdfFile(_)
-                                        | GridItem::ConvertibleArchive { .. }
-                                        | GridItem::ZipDir { .. }
+                        // The rows are only scanned when the landing can show the notice.
+                        let has_container = deferred.resume_slideshow
+                            && self.settings.slideshow_order
+                                == crate::settings::SlideshowOrder::Random
+                            && self.visible_indices.iter().any(|&idx| {
+                                matches!(
+                                    self.items.get(idx),
+                                    Some(
+                                        GridItem::ZipFile(_)
+                                            | GridItem::PdfFile(_)
+                                            | GridItem::ConvertibleArchive { .. }
+                                            | GridItem::ZipDir { .. }
+                                    )
                                 )
-                            )
-                        });
+                            });
                         match self.find_fullscreen_nav_target_filtered(
                             include_video,
                             ArchiveBookEntry::Activation,

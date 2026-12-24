@@ -955,19 +955,28 @@ fn slideshow_deferred_empty_folder_notice_uses_completed_landing_and_survives_cl
 }
 
 #[test]
-fn slideshow_deferred_waiting_projection_emits_no_empty_folder_notice() {
-    use super::book_composition_runtime::{ProjectionOrigin, ViewerBookComposition};
+fn slideshow_deferred_container_open_emits_no_empty_folder_notice() {
+    // The folder shows only an archive that needs converting. Its open is handed to the
+    // conversion owner (or refused there); either way the folder is not "without images".
     let ctx = egui::Context::default();
     let mut app = ready_pages(&ctx, 1);
-    let folder = app.tmp.path().join("waiting-projection");
-    let (_sender, receiver) = std::sync::mpsc::channel();
-    app.book_composition = ViewerBookComposition::Preparing {
-        scope: crate::book_scope::BookScopeKey::folder(&folder).unwrap(),
-        receiver,
-        origin: Box::new(ProjectionOrigin::Fresh),
-    };
-    app.visible_indices.clear();
+    let folder = app.tmp.path().join("container-only");
+    std::fs::create_dir_all(&folder).unwrap();
+    let archive = folder.join("book.7z");
+    std::fs::write(&archive, b"not an archive").unwrap();
+    app.items = vec![GridItem::ConvertibleArchive {
+        path: archive,
+        format: crate::archive_converter::ArchiveFormat::SevenZ,
+    }];
+    app.thumbnails = vec![ThumbnailState::Pending];
+    app.current_folder = Some(folder.clone());
+    app.visible_indices = vec![0];
+    app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+    app.bump_items_generation();
+    app.settings.detached_viewer_open_images_in_window = false;
     app.settings.slideshow_order = SlideshowOrder::Random;
+    app.capture_fs_nav_holdover(0);
+    app.fullscreen_idx = None;
     app.feedback_toasts_for_test.clear();
     app.complete_deferred_book_composition_open(DeferredFsReopen {
         viewer_adoption: ViewerOpenAdoption::ContextContinuation,
@@ -978,8 +987,10 @@ fn slideshow_deferred_waiting_projection_emits_no_empty_folder_notice() {
         from_explicit_open: false,
         preserve_after_password_prompt: false,
     });
-    assert!(app.book_composition.is_pending());
-    assert!(app.book_deferred_open_wait_active());
+    // Everything else the notice asks for holds, so only the container keeps it quiet.
+    assert_eq!(app.current_folder.as_ref(), Some(&folder));
+    assert!(app.slideshow_random_eligible());
+    assert_eq!(app.fullscreen_idx, None);
     assert_eq!(
         app.feedback_toasts_for_test
             .iter()
