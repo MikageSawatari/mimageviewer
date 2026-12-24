@@ -485,6 +485,41 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn installer_shortcut_ids_match_default_pink() {
+        let installer = include_str!("../installer/mimageviewer.iss");
+        let target = RelaunchTarget {
+            path: PathBuf::from("C:/mIV/mimageviewer.exe"),
+            via_launcher: true,
+        };
+        assert_eq!(target.app_id(AppIconColor::default()), INSTALLED_APP_ID);
+        let icons = installer
+            .lines()
+            .skip_while(|line| line.trim() != "[Icons]")
+            .skip(1)
+            .take_while(|line| !line.trim().starts_with('['))
+            .collect::<Vec<_>>();
+        for name in [r"{group}\{#MyAppName}", r"{autodesktop}\{#MyAppName}"] {
+            let prefix = format!("Name: \"{name}\";");
+            let lines = icons
+                .iter()
+                .filter(|line| line.starts_with(&prefix))
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 1, "{name}");
+            let ids = lines[0]
+                .split(';')
+                .filter_map(|field| field.trim().strip_prefix("AppUserModelID:").map(str::trim))
+                .collect::<Vec<_>>();
+            assert_eq!(ids, [format!("\"{INSTALLED_APP_ID}\"")]);
+        }
+        let uninstall = icons
+            .iter()
+            .filter(|line| line.contains("{uninstallexe}"))
+            .collect::<Vec<_>>();
+        assert_eq!(uninstall.len(), 1);
+        assert!(!uninstall[0].contains("AppUserModelID:"));
+    }
+
     use super::*;
     use std::sync::Mutex;
 

@@ -1827,7 +1827,10 @@ fn candidate_from_reading_history_entry(
         | ReadingHistoryKind::Zip
         | ReadingHistoryKind::Pdf
         | ReadingHistoryKind::Archive => {
-            let current = entry.last_page.map(|page| page.max(0) as u64 + 1);
+            let current = entry
+                .last_page
+                .filter(|page| *page > 0)
+                .and_then(|page| u64::try_from(page).ok());
             let total = entry.page_count.map(|count| count.max(0) as u64);
             let kind = match entry.kind {
                 ReadingHistoryKind::Folder => RemoteEntryKind::Folder,
@@ -2643,6 +2646,49 @@ mod tests {
         );
         assert_eq!(spread.image_count, 66_934);
         assert_eq!(spread.groups.len(), 33_467);
+    }
+
+    #[test]
+    fn reading_history_book_progress_keeps_one_based_pages_and_omits_invalid_positions() {
+        use crate::reading_history_db::{ReadingHistoryEntry, ReadingHistoryKind};
+
+        for kind in [
+            ReadingHistoryKind::Folder,
+            ReadingHistoryKind::Zip,
+            ReadingHistoryKind::Pdf,
+            ReadingHistoryKind::Archive,
+        ] {
+            for (last_page, page_count, expected_current, expected_detail) in [
+                (Some(3), Some(5), Some(3), Some("3 / 5 ページ")),
+                (Some(5), Some(5), Some(5), Some("5 / 5 ページ")),
+                (None, Some(5), None, None),
+                (Some(0), Some(5), None, None),
+                (Some(-1), Some(5), None, None),
+                (Some(3), None, Some(3), Some("3 ページ")),
+            ] {
+                let entry = ReadingHistoryEntry::new(
+                    PathBuf::from("C:/books/progress"),
+                    kind,
+                    None,
+                    "progress".to_owned(),
+                    last_page,
+                    page_count,
+                );
+                let candidate = candidate_from_reading_history_entry(entry);
+                assert_eq!(
+                    candidate.progress_current, expected_current,
+                    "{kind:?}: last_page={last_page:?}, page_count={page_count:?}"
+                );
+                assert_eq!(
+                    candidate.progress_total,
+                    page_count.map(|count| count as u64)
+                );
+                assert_eq!(candidate.detail.as_deref(), expected_detail);
+                let remote = remote_entry_from_candidate(candidate);
+                assert_eq!(remote.progress_current, expected_current);
+                assert_eq!(remote.detail.as_deref(), expected_detail);
+            }
+        }
     }
 
     #[test]

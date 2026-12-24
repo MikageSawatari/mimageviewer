@@ -14636,6 +14636,9 @@ impl App {
         let ordinary = self
             .resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active, &mut wait)
             .filter(|resource| self.display_texture_matches_page(resource.source_texture(), idx));
+        if let Some(resource) = &ordinary {
+            self.observe_displayed_final_composite(idx, resource.source_texture().id());
+        }
         let payload =
             self.fullscreen_paint_payload_for_page(idx, ordinary, original_preview_active);
         let material = if original_preview_active {
@@ -49770,6 +49773,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn open_fullscreen_from_fs_navigation_with_contract(
         &mut self,
         ctx: &egui::Context,
@@ -50113,6 +50117,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn open_fullscreen_from_slideshow_navigation(
         &mut self,
         ctx: &egui::Context,
@@ -63689,7 +63694,9 @@ impl App {
             && display_pages
                 .iter()
                 .any(|&idx| self.ai_colorize_display_pending(idx));
-        let ai_colorize_indicator = ai_prefetch_plan
+        let colorize_prefetch_plan =
+            ai_prefetch_plan.map(|plan| self.filter_colorize_prefetch_plan(plan));
+        let ai_colorize_indicator = colorize_prefetch_plan
             .as_ref()
             .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
         let any_busy = any_busy || ai_colorize_pending || ai_colorize_indicator.is_some();
@@ -76565,6 +76572,7 @@ mod tests {
                 job_id: 77,
                 cancel: Arc::new(AtomicBool::new(false)),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 allow_retained_orphan: false,
                 cancel_on_drop: false,
@@ -76858,6 +76866,7 @@ mod tests {
                         job_id: 77,
                         cancel: Arc::new(AtomicBool::new(false)),
                         retained_key: None,
+                        retained_source_stamp: crate::app::RetainedSourceStamp(None),
                         retained_epoch: 0,
                         allow_retained_orphan: false,
                         cancel_on_drop: false,
@@ -111148,6 +111157,7 @@ mod specified_scale_consumer_tests {
                 job_id: 77,
                 cancel: Arc::new(AtomicBool::new(false)),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 allow_retained_orphan: false,
                 cancel_on_drop: false,
@@ -111161,6 +111171,7 @@ mod specified_scale_consumer_tests {
             job_id: 77,
             key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [40, 60],
             image: egui::ColorImage::filled([160, 240], egui::Color32::WHITE),
@@ -116093,6 +116104,7 @@ pub(crate) mod page_turn_submission_tests {
 
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
+    include!("ui_fullscreen/music_overflow_1278_tests.rs");
     #[test]
     fn music_click_1211_note_color_menu_dismiss_does_not_toggle_or_seek() {
         let _input = crate::key_input::lock_test_input();

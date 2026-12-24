@@ -2266,7 +2266,9 @@ blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 R
    pop 時に推論せず `Cancelled` を返す。`evict_final_pipeline_cache` が keep_set 外の
    pending に cancel フラグを立てれば、GPU 推論が始まる前に捨てられる。
 
-先読み窓は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色の producer と 2 つの状態行で共有する。
+先読み窓の基礎は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色と状態行で共有する。
+着色の producer と状態行は `colorize_prefetch_plan` を使い、連結読みだけ既存の source keep-set (`fs_vertical_cache_keep_set`) に候補を絞る (§1.1226 (2))。
+これにより実際に開始しない 3 ページ先の丸を残さない。連結読みの保持範囲や VRAM admission、ページ表示の前後枚数、拡大・ノイズ除去の窓は変えない。
 段 H では演出 OFF の見開きもリリース済みの演出 ON と同じ単位計算にそろえた。通常の中央見開きでは既定の前 3 / 後 2 が
 相方込み 5 候補から 7 候補になるが、以下の同時 1 ジョブの gate は変えない。演出 OFF の単ページは従来のページ計算のまま。
 live の元画像・final AI・final composite は同じ AI 窓を加えた source keep-set で退去し、retained の件数 / MiB の上限とは別に扱う。
@@ -2285,7 +2287,13 @@ live の元画像・final AI・final composite は同じ AI 窓を加えた sour
   keep-set eviction で live 表示対象から外れても、保持 LRU が有効なら最大 1 件だけ
   `retained_final_ai_orphans` に `FinalAiKey + job_id` で移して cancel せず完走させる。
   これは「完了前キャンセルで retained LRU に入らない」問題を避けるための例外で、live
-  `final_ai_cache` には戻さず stable item key 付きの `retained_final_ai_cache` だけへ保存する。
+  `final_ai_cache` には戻さず job の stable item key で保持する（PDF は `retained_pdf_page_cache`）。
+  job は開始時の `RetainedSourceStamp` を entry に渡す。キーには含めず、参照時に両方が既知で
+  異なる場合だけ無視する。片方が不明なら従来どおり使う。現在の既知 stamp の entry は、
+  同じページの異なる既知 stamp の遅い job で置き換えない。追加 I/O は行わず、一覧情報から
+  ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを使う。None・固定 (0, 0) と
+  ブックマーク一覧の作成日時は不明。検索 ZIP 絞り込みとブックマーク一覧だけで閲覧すると、
+  従来どおり古い絵が出る場合がある。更新時刻は秒単位で、一覧を読み直すまでは古い値を使う。
   外部変更や AI 設定変更で retained epoch が進んだ古い結果は store 時に捨てる。
 - **結果回収**: 全ジョブ共有の単一 mpsc (`final_ai_rx`)。`poll_final_ai` が毎フレーム
   drain し、**pending に残っている key** または **retained orphan として追跡中の key** の

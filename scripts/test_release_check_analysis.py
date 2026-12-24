@@ -16,7 +16,7 @@ from pathlib import Path
 from analyze_perf import analyze_idle_health
 from release_check_analysis import (
     REQUIRED_CASES, analyze_case_evidence, analyze_idle_case, analyze_perf_smoke,
-    convert_clock_window, finish, load_events_strict, main, release_record, report,
+    chord_errors, convert_clock_window, finish, load_events_strict, main, release_record, report,
     summarize_suite,
 )
 
@@ -440,6 +440,22 @@ class PerfTests(unittest.TestCase):
         result = perf(self.startup_overlay_gap(.500001))
         self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
+
+    def test_startup_first_frame_accepts_one_rounded_ms_after_frame_begin(self):
+        # Sub-PC perf-cached 2026-12-24: frame.begin .806 / startup.first_frame .807.
+        for first_frame, expected in ((.806, "known-startup-first-frame"), (.807, "known-startup-first-frame"),
+                                      (.808, "unexplained")):
+            with self.subTest(first_frame=first_frame):
+                events = self.startup_overlay_gap(.17)
+                for event in events:
+                    if event.get("cat") in ("frame", "ui", "startup"):
+                        for field in ("t", "prev_update_start_t", "prev_update_end_t"):
+                            if event.get(field) is not None:
+                                event[field] = round(event[field] - 4.194, 7)
+                next(e for e in events if e.get("kind") == "first_frame")["t"] = first_frame
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL" if expected == "unexplained" else "PASS_WITH_WARNINGS")
+                self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
 
     def startup_precision_gap(self):
         events = self.startup_overlay_gap(.112)
@@ -933,6 +949,161 @@ class PerfTests(unittest.TestCase):
         evidence = operations()
         next(o for o in evidence["cache"]["opens"] if o["folder_path"] == "folder3")["items_gen"] += 1
         self.assertEqual(perf(perf_events(), evidence)["verdict"], "SKIPPED")
+
+
+class TimingBoundaryTests(unittest.TestCase):
+    """Exercise timestamp boundaries through release verdicts and input correlation."""
+
+    @staticmethod
+    def shift_frames(events, offset):
+        for event in events:
+            if event.get("cat") in ("frame", "ui", "startup"):
+                for field in ("t", "prev_update_start_t", "prev_update_end_t"):
+                    if field in event:
+                        event[field] = round(event[field] + offset, 7)
+
+    def startup(self, start=.999, end=1.001):
+        events = PerfTests().startup_overlay_gap(.170)
+        self.shift_frames(events, start - 5)
+        frame2 = next(e for e in events if e.get("cat") == "frame" and e.get("n") == 2)
+        frame2.update(prev_update_start_t=start, prev_update_end_t=end,
+                      prev_update_ms=round((end - start) * 1000, 7))
+        init = next(e for e in events if e.get("kind") == "indexer_manager_new")
+        init.update(t=round(start + .007, 7), ms=7)
+        return events, init
+
+    def assert_startup(self, events, accepted):
+        result = perf(events)
+        self.assertEqual(result["verdict"], "PASS_WITH_WARNINGS" if accepted else "FAIL", (result["failures"], result["environment_errors"], result["metrics"]["gap_categories"]))
+        self.assertEqual(result["metrics"]["gap_categories"],
+                         {"known-startup-first-frame" if accepted else "unexplained": 1})
+
+    def test_legacy_completion_strict_one_ms_excess(self):
+        # Review reproducer: exactly 1ms must FAIL; 2ms proves pending.
+        for completion, accepted in ((1.002, False), (1.003, True)):
+            with self.subTest(completion=completion):
+                events, init = self.startup()
+                self.assertNotIn("end_t", init)
+                init.update(t=completion, ms=round((completion - .999) * 1000, 7))
+                self.assert_startup(events, accepted)
+
+    def test_first_frame_both_one_ms_bounds(self):
+        for side, start, boundary, outside in (("lower", 1.002, 1.001, 1.000),
+                                               ("upper", 1.001, 1.002, 1.003)):
+            for timestamp, accepted in ((boundary, True), (outside, False)):
+                with self.subTest(side=side, timestamp=timestamp):
+                    events, _ = self.startup(start, round(start + .002, 7))
+                    next(e for e in events if e.get("kind") == "first_frame")["t"] = timestamp
+                    self.assert_startup(events, accepted)
+
+    def test_precise_completion_half_ms_rounding_upper_bound(self):
+        for end, accepted in ((.8135, True), (.8145, False)):
+            with self.subTest(end=end):
+                events, init = self.startup(.806, .807)
+                init.update(t=.813, end_t=end, ms=round((end - .806) * 1000, 7))
+                self.assert_startup(events, accepted)
+
+    def test_startup_tail_both_one_ms_bounds(self):
+        for side, start, end, boundary, outside in (
+                ("lower", 1.002, 1.004, 1.001, 1.000),
+                ("upper", .999, 1.001, 1.002, 1.003)):
+            for timestamp, accepted in ((boundary, True), (outside, False)):
+                with self.subTest(side=side, timestamp=timestamp):
+                    events, _ = self.startup(start, end)
+                    next(e for e in events if e.get("kind") == "tail_repaint" and e.get("n") == 1)["t"] = timestamp
+                    self.assert_startup(events, accepted)
+
+    def test_reconstructed_init_start_both_bounds(self):
+        for side, start, end, completion, duration in (
+                ("lower", 1.002, 1.004, 1.009, 8),
+                ("upper", .999, 1.001, 1.008, 7)):
+            for extra_ms, accepted in ((0, True), (1, False)):
+                with self.subTest(side=side, extra_ms=extra_ms):
+                    events, init = self.startup(start, end)
+                    init.update(t=completion, ms=duration + (extra_ms if side == "lower" else -extra_ms))
+                    self.assert_startup(events, accepted)
+
+    def test_key_and_text_both_one_ms_bounds(self):
+        for kind in ("Down", "G", "text"):
+            for side, start, end, boundary, outside in (
+                    ("lower", 1.002, 1.010, 1.001, 1.000),
+                    ("upper", .990, 1.001, 1.002, 1.003)):
+                for timestamp, accepted in ((boundary, True), (outside, False)):
+                    with self.subTest(kind=kind, side=side, timestamp=timestamp):
+                        events, evidence = perf_events(), operations()
+                        window = evidence["navigation"][0] if kind == "Down" else evidence["search"]
+                        window.update(start_t=start, end_t=end)
+                        key = "Down" if kind == "Down" else "G"
+                        next(e for e in events if e.get("key") == key and e.get("kind") == "key_materialized")["t"] = (start + end) / 2
+                        if kind != "Down":
+                            next(e for e in events if e.get("kind") == "text")["t"] = (start + end) / 2
+                        target = next(e for e in events if e.get("kind") == "text") if kind == "text" else next(
+                            e for e in events if e.get("key") == key and e.get("kind") == "key_materialized")
+                        target["t"] = timestamp
+                        errors = chord_errors(events, evidence)
+                        self.assertEqual(not errors, accepted, errors)
+
+    def test_scan_update_and_startup_both_one_ms_bounds(self):
+        for owner in ("update", "startup"):
+            for side in ("lower", "upper"):
+                for extra_ms, accepted in ((0, True), (1, False)):
+                    with self.subTest(owner=owner, side=side, extra_ms=extra_ms):
+                        start, end = (1.002, 1.202) if side == "lower" else (.801, 1.001)
+                        scan_start = 1.001 - extra_ms / 1000 if side == "lower" else .801
+                        scan_end = 1.201 if side == "lower" else 1.002 + extra_ms / 1000
+                        if owner == "startup":
+                            startup_start, startup_end = start, end
+                            start, end = (.999, 1.203) if side == "lower" else (.799, 1.003)
+                        else:
+                            startup_start, startup_end = .5, 2
+                        events = perf_events({0: .6}, {0: "none"})
+                        self.shift_frames(events, start - 6)
+                        slow_update(events, 0, round((end - start) * 1000, 7), startup_and_setup_ms=200)
+                        # Exact endpoints isolate the interval comparison from duration reconstruction.
+                        next(e for e in events if e.get("cat") == "frame" and e.get("n") == 2)["prev_update_end_t"] = end
+                        events.extend([
+                            {"cat": "nav", "kind": "load_folder_begin", "t": startup_start, "seq": 7},
+                            {"cat": "nav", "kind": "load_folder_end", "t": startup_end, "seq": 7},
+                            {"cat": "nav", "kind": "lf_scan", "t": scan_end, "start_t": scan_start,
+                             "end_t": scan_end, "ms": round((scan_end - scan_start) * 1000, 7), "seq": 7}])
+                        # The scan remains the majority of the enclosing update.
+                        result = perf(events)
+                        self.assertEqual(result["verdict"], "PASS_WITH_WARNINGS" if accepted else "FAIL", (result["failures"], result["environment_errors"], result["metrics"]["gap_categories"]))
+                        self.assertEqual(result["metrics"]["update_categories"],
+                                         {"known-startup-scan" if accepted else "unexplained": 1})
+
+    def test_known_scan_outside_update_100ms_bound(self):
+        for gap, accepted in ((.301, True), (.302, False)):
+            with self.subTest(gap=gap):
+                events = perf_events({0: gap})
+                slow_update(events, 0, 201, startup_and_setup_ms=201)
+                events.extend([
+                    {"cat": "nav", "kind": "load_folder_begin", "t": 6, "seq": 7},
+                    {"cat": "nav", "kind": "lf_scan", "t": 6.201, "start_t": 6, "end_t": 6.201, "ms": 201, "seq": 7},
+                    {"cat": "nav", "kind": "load_folder_end", "t": 6.201, "seq": 7}])
+                result = perf(events)
+                self.assertEqual(result["verdict"], "PASS_WITH_WARNINGS" if accepted else "FAIL", (result["failures"], result["environment_errors"], result["metrics"]["gap_categories"]))
+                self.assertEqual(result["evidence"]["gaps"][0]["categories"],
+                                 ["known-startup-scan"] if accepted else ["known-startup-scan", "unexplained"])
+
+    def test_early_wake_strict_20ms_boundary_with_proven_wait(self):
+        for delay, expected in ((131, "normal-idle-upgrade-wake"), (132, "normal-proven-wait")):
+            with self.subTest(delay=delay):
+                events, start, end = PerfTests().early_wait_gap(.112, delay)
+                events.append(wait_event(start, end))
+                result = perf(events)
+                self.assertEqual(result["verdict"], "PASS")
+                self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
+
+    def test_scheduled_wake_both_20ms_bounds(self):
+        for gap, delay, direction in ((.113, 92, -1), (.112, 131, 1)):
+            for extra_ms, accepted in ((0, True), (1, False)):
+                with self.subTest(gap=gap, extra_ms=extra_ms):
+                    events, _, _ = PerfTests().early_wait_gap(gap, delay + direction * extra_ms)
+                    result = perf(events)
+                    self.assertEqual(result["verdict"], "PASS" if accepted else "FAIL", (result["failures"], result["environment_errors"], result["metrics"]["gap_categories"]))
+                    self.assertEqual(result["metrics"]["gap_categories"],
+                                     {"normal-idle-upgrade-wake" if accepted else "unexplained": 1})
 
 
 class ClockTests(unittest.TestCase):

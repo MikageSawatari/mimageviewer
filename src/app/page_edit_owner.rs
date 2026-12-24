@@ -693,6 +693,11 @@ impl App {
                         self.invalidate_thumb_adjust_for_page_key(&session.owner.target.page_key);
                     }
                     self.publish_finished_adjustment_page_edit(&session.owner, &after);
+                    if session.owner.context == self.projected_viewer_context_id()
+                        && session.owner.items_generation == self.items_generation
+                    {
+                        self.finish_adjustment_composites(session.owner.slots.iter().copied());
+                    }
                     if session.before == after {
                         continue;
                     }
@@ -710,6 +715,7 @@ impl App {
                     );
                 }
                 PageEditCommit::Standard(session) => {
+                    self.finish_standard_adjustment_composites();
                     if session.before == session.draft {
                         continue;
                     }

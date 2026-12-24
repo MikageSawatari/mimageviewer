@@ -1436,7 +1436,9 @@ ArchiveLevel key (logical source と raw prefix) で resume を記録し、root 
 page data の場合だけ 1-origin position / count を持つ。本棚直下の本は画像と動画だけなら画像を読んだ位置を記録し、
 位置・総数・メーター・しおりの表示番号は表示順の画像と動画を合わせて数える。通常フォルダの条件は維持する。
 ネスト ZIP では本自体の履歴だけを progress
-無しで残す。履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
+無しで残す。閲覧履歴一覧の `progress_current` と表示用の `detail` は、保存済みの
+1-origin `last_page` を加算せず使い、`None`・0 以下ではページ位置を表示しない。
+履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
 LegacyPath (`path_key::normalize`)、内部本は ArchiveLevel key を使い、
 `last_reading_history_touch` の同一本30秒間引きも共有する。record_resume=false では resume 行とメーターを変えない。
 App の `reading_history_db` / `reading_history_writer` / `book_resume_db` / `book_resume_writer` 以外の

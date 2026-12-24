@@ -10,7 +10,7 @@ pub(crate) struct SlideshowShuffle {
     pub last: Option<Key>,
     derived: Option<ShuffleDerived>,
     round_cache: std::cell::RefCell<Option<(u64, Vec<usize>, ShuffleRound, Vec<usize>)>>,
-    pub collection: Option<collection_navigation::CollectionShuffleCache>,
+    pub(in crate::app) collection: Option<collection_navigation::CollectionShuffleCache>,
 }
 #[derive(Clone, Debug)]
 struct ShuffleDerived {
