@@ -248,6 +248,7 @@ pub(crate) fn draw_naming(
             if name.is_empty() {
                 *name = choices.initial_name();
             }
+            let label = ui.label("書き出し先の本");
             egui::ComboBox::from_id_salt(ids.directory.with("book"))
                 .selected_text(if name.is_empty() {
                     "本を選んでください"
@@ -258,7 +259,9 @@ pub(crate) fn draw_naming(
                     for candidate in choices.names.iter().flatten() {
                         ui.selectable_value(name, candidate.clone(), candidate);
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
             if let Err(reason) = choices.names.as_ref() {
                 ui.small(*reason);
             } else if choices.names.as_ref().is_ok_and(Vec::is_empty) {
@@ -411,7 +414,7 @@ mod book_destination_tests {
         );
         // A closed ComboBox exposes its selection as the value, not the label.
         assert_eq!(
-            h.get_by_role(egui::accesskit::Role::ComboBox)
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
                 .value()
                 .as_deref(),
             Some("追加先の本")
