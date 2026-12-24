@@ -216,7 +216,11 @@ fn ai_colorize_exact_material_observers_hash_once_with_many_stale_entries() {
     }
     reset_hash_calls();
     assert!(app.current_final_composite_material(0).is_some());
-    assert_eq!(hash_calls(), 1);
+    // test_script_support::test_script_resource_content_proof の final_composite_texture_is_complete が追加の 1 回を計算する。
+    assert_eq!(
+        hash_calls(),
+        if cfg!(feature = "test-script") { 2 } else { 1 }
+    );
     reset_hash_calls();
     assert!(app.final_composite_texture_is_complete(0, &texture));
     assert_eq!(hash_calls(), 1);
