@@ -19,6 +19,7 @@ pub(super) struct ContinuousBoundaryOwner {
     context: crate::app::ViewerContextId,
     generation: u64,
     flow: ReadingFlow,
+    sequence_revision: u64,
     nav: Arc<Vec<usize>>,
 }
 
@@ -70,8 +71,7 @@ impl App {
     /// Freeze only the layout's owner, not its page-side inputs.
     pub(super) fn capture_continuous_boundary_owner(&self) -> Option<ContinuousBoundaryOwner> {
         if !self.settings.operation_script_enabled
-            || self.viewer_navigation_caches.source
-                != Some((self.items_generation, self.reading_flow))
+            || self.viewer_navigation_caches.source != Some(self.viewer_navigation_source())
         {
             return None;
         }
@@ -79,6 +79,7 @@ impl App {
             context: self.edit_request_owner_context(),
             generation: self.items_generation,
             flow: self.reading_flow,
+            sequence_revision: self.slideshow_sequence_revision,
             nav: Arc::clone(self.viewer_navigation_caches.still_image_indices.as_ref()?),
         })
     }
@@ -87,7 +88,8 @@ impl App {
         owner.context == self.edit_request_owner_context()
             && owner.generation == self.items_generation
             && owner.flow == self.reading_flow
-            && self.viewer_navigation_caches.source == Some((owner.generation, owner.flow))
+            && owner.sequence_revision == self.slideshow_sequence_revision
+            && self.viewer_navigation_caches.source == Some(self.viewer_navigation_source())
             && self
                 .viewer_navigation_caches
                 .still_image_indices
@@ -165,7 +167,7 @@ impl App {
     fn operation_script_delta_boundary(&self, idx: usize, direction: i32) -> bool {
         crate::ui_helpers::adjacent_page_navigation_idx_wrapping(
             &self.items,
-            self.current_reader_order(),
+            self.viewer_navigation_order(idx),
             idx,
             direction,
             false,
@@ -176,7 +178,7 @@ impl App {
 
     fn operation_script_manual_boundary(&self, idx: usize, direction: i32) -> Option<bool> {
         self.items.get(idx)?;
-        if self.spread_mode.is_spread() {
+        if self.viewer_unit_mode().is_spread() {
             self.peek_spread_display_composition_for_anchor(idx)?;
             return match Self::spread_page_nav_from_position(
                 &self.spread_display_units_cache.units,
@@ -233,7 +235,7 @@ impl App {
         self.peek_spread_display_composition_for_anchor(idx)
             .map(|composition| {
                 composition
-                    .pages_in_screen_order(self.spread_mode)
+                    .pages_in_screen_order(self.viewer_unit_mode())
                     .iter()
                     .map(|page| page.idx)
                     .collect()

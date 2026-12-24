@@ -6340,6 +6340,9 @@ pub struct Settings {
     /// スライドショーの切り替え間隔（秒）
     #[serde(default = "default_slideshow_interval")]
     pub slideshow_interval_secs: f32,
+    /// スライドショーで画像を表示する順番。本の中は常に一覧順。
+    #[serde(default)]
+    pub slideshow_order: SlideshowOrder,
     /// 連結読み中スライドショーのスクロール間隔（秒）。
     #[serde(default = "default_slideshow_continuous_wait_secs")]
     pub slideshow_continuous_wait_secs: f32,
@@ -7896,6 +7899,23 @@ impl VideoAutoplayMode {
     }
 }
 
+/// スライドショーで画像を表示する順番。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SlideshowOrder {
+    #[default]
+    List,
+    Random,
+}
+
+impl SlideshowOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::List => "一覧順",
+            Self::Random => "ランダム",
+        }
+    }
+}
+
 /// スライドショーがフォルダ末尾に到達したときの動作。
 ///
 /// `LoopFolder` (既定) はフォルダ内で先頭の静止画系へ折り返す (旧来挙動)。
@@ -9375,6 +9395,7 @@ impl Default for Settings {
             file_type_visibility: crate::file_type_visibility::FileTypeVisibility::default(),
             image_ext_priority: default_image_ext_priority(),
             slideshow_interval_secs: default_slideshow_interval(),
+            slideshow_order: SlideshowOrder::default(),
             flipbook_fps: default_flipbook_fps(),
             flipbook_mode: crate::flipbook::model::FlipbookMode::default(),
             flipbook_order: crate::flipbook::model::FlipbookOrder::default(),
@@ -24181,6 +24202,35 @@ mod tests {
                 loaded.folder_tree_sort_order,
                 FolderTreeSortOrder::NumericDesc
             );
+        }
+
+        #[test]
+        fn slideshow_order_defaults_legacy_and_settings_kv_roundtrip() {
+            assert_eq!(Settings::default().slideshow_order, SlideshowOrder::List);
+            let missing: Settings = serde_json::from_str("{}").unwrap();
+            assert_eq!(missing.slideshow_order, SlideshowOrder::List);
+            for order in [SlideshowOrder::List, SlideshowOrder::Random] {
+                let settings = Settings {
+                    slideshow_order: order,
+                    ..Settings::default()
+                };
+                let restored: Settings =
+                    serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+                assert_eq!(restored.slideshow_order, order);
+            }
+            let env = setup_backup_env();
+            let _initial = Settings::load();
+            let mut settings = Settings::default();
+            settings.slideshow_order = SlideshowOrder::Random;
+            settings.save();
+            reset_backup_state_for_test();
+            assert_eq!(Settings::load().slideshow_order, SlideshowOrder::Random);
+            let conn = rusqlite::Connection::open(data_db_path(&env)).unwrap();
+            conn.execute("DELETE FROM settings_kv WHERE key='slideshow_order'", [])
+                .unwrap();
+            drop(conn);
+            reset_backup_state_for_test();
+            assert_eq!(Settings::load().slideshow_order, SlideshowOrder::List);
         }
 
         #[test]

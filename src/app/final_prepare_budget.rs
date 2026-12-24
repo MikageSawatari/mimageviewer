@@ -548,7 +548,7 @@ impl App {
     pub(super) fn defer_legacy_final_prefetch_registration(&self) -> bool {
         self.settings.page_turn_animation_enabled
             && self.reading_flow.is_paged()
-            && !self.spread_mode.is_split()
+            && !self.viewer_unit_mode().is_split()
     }
 
     /// Allocation policy follows the non-display request, not the D3 CPU-owner
@@ -767,7 +767,7 @@ impl App {
     pub(crate) fn observe_live_paged_for_final_prepare(&mut self) {
         if self.fullscreen_idx.is_some()
             && self.reading_flow.is_paged()
-            && !self.spread_mode.is_split()
+            && !self.viewer_unit_mode().is_split()
         {
             self.speculative_gpu_frame
                 .observe(self.page_turn_destination());
@@ -827,7 +827,7 @@ impl App {
                     app.page_turn_destination() == *route
                         && app.fullscreen_idx.is_some()
                         && app.reading_flow.is_paged()
-                        && !app.spread_mode.is_split()
+                        && !app.viewer_unit_mode().is_split()
                         && app.page_turn_presentation_pending()
                 })
                 .unwrap_or(false);
@@ -844,7 +844,7 @@ impl App {
                 if app.page_turn_destination() != *route
                     || app.fullscreen_idx.is_none()
                     || !app.reading_flow.is_paged()
-                    || app.spread_mode.is_split()
+                    || app.viewer_unit_mode().is_split()
                 {
                     return;
                 }

@@ -471,6 +471,7 @@ pub mod post_operation_selection;
 // (`clashing_extern_declarations` 対策)。
 mod agent_ipc;
 mod agent_registration;
+pub mod assigned_route;
 mod browser_integration;
 mod browser_view_policy;
 pub(crate) mod page_edit_write_epoch;
@@ -3225,3 +3226,5 @@ pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixtu
 pub mod dev_tool_paths;
 
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
+
+pub(crate) mod slideshow_shuffle;

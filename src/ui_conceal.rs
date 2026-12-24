@@ -16,6 +16,7 @@
 //!
 //! Phase 3 以降で合成 (Mosaic / Fill / Blur) と DB 永続化を追加する。
 
+use crate::ui_erase::EditActionBodyOutcome;
 use eframe::egui;
 use std::sync::Arc;
 
@@ -659,6 +660,139 @@ impl App {
 
     // ── キー入力 ────────────────────────────────────────────────────
 
+    /// Execute a resolved Press action. Input ownership and key consumption stay in the handler.
+    pub(crate) fn apply_conceal_key_action(
+        &mut self,
+        _ctx: &egui::Context,
+        _fs_idx: usize,
+        action: KeyAction,
+    ) -> EditActionBodyOutcome {
+        match action {
+            KeyAction::ConcealConfirmPolygon => {
+                if self.conceal_tool == ConcealTool::Polygon
+                    && let Some(pts) = crate::manual_mask_tools::take_completed_polygon(
+                        &mut self.conceal_lasso_points,
+                    )
+                {
+                    self.push_conceal_undo();
+                    self.paint_polygon_conceal(&pts, self.conceal_paint_mode);
+                    self.show_feedback_toast("[多角形を確定]".to_string());
+                    return EditActionBodyOutcome::EndKeys;
+                }
+            }
+            KeyAction::ConcealExit => {
+                self.reset_conceal_mode();
+                return EditActionBodyOutcome::EndKeys;
+            }
+            KeyAction::ConcealPixelGrid => {
+                self.fs_pixel_grid_enabled = !self.fs_pixel_grid_enabled;
+                self.show_feedback_toast(if self.fs_pixel_grid_enabled {
+                    "[ピクセルグリッド ON]".to_string()
+                } else {
+                    "[ピクセルグリッド OFF]".to_string()
+                });
+            }
+            KeyAction::ConcealRedo => {
+                if self.redo_conceal() {
+                    self.show_feedback_toast("[やり直す]".to_string());
+                } else {
+                    self.show_feedback_warning("[履歴なし]".to_string());
+                }
+            }
+            KeyAction::ConcealUndo => {
+                if self.conceal_tool == ConcealTool::Polygon
+                    && !self.conceal_lasso_points.is_empty()
+                {
+                    if !self.admit_book_append_followup_mutation() {
+                        return EditActionBodyOutcome::EndKeys;
+                    }
+                    self.conceal_lasso_points.pop();
+                    self.show_feedback_toast("[頂点を戻す]".to_string());
+                    return EditActionBodyOutcome::EndKeys;
+                }
+                if self.undo_conceal() {
+                    self.show_feedback_toast("[元に戻す]".to_string());
+                } else {
+                    self.show_feedback_warning("[履歴なし]".to_string());
+                }
+            }
+            KeyAction::ConcealDeleteShape => {
+                if let Some(idx) = self.conceal_selected_shape
+                    && idx < self.conceal_shapes.len()
+                {
+                    if !self.admit_book_append_followup_mutation() {
+                        return EditActionBodyOutcome::EndKeys;
+                    }
+                    self.push_conceal_undo();
+                    self.conceal_shapes.remove(idx);
+                    self.conceal_selected_shape = None;
+                    self.conceal_drag = None;
+                    self.conceal_mask_texture = None;
+                    // shape 構成が変わったので合成 cache を失効させる (Codex P2 R3 #1)。
+                    if let Some(fs_idx) = self.fullscreen_idx {
+                        self.clear_conceal_caches(fs_idx);
+                    }
+                    self.show_feedback_toast("[ベクタ削除]".to_string());
+                }
+            }
+            KeyAction::ConcealToolSelect
+            | KeyAction::ConcealToolBrush
+            | KeyAction::ConcealToolBucket
+            | KeyAction::ConcealToolLasso
+            | KeyAction::ConcealToolPolygon
+            | KeyAction::ConcealToolLine
+            | KeyAction::ConcealToolVLine
+            | KeyAction::ConcealToolHLine
+            | KeyAction::ConcealToolRect
+            | KeyAction::ConcealToolEllipse => {
+                let tool = match action {
+                    KeyAction::ConcealToolSelect => ConcealTool::Select,
+                    KeyAction::ConcealToolBrush => ConcealTool::Brush,
+                    KeyAction::ConcealToolBucket => ConcealTool::Bucket,
+                    KeyAction::ConcealToolLasso => ConcealTool::Lasso,
+                    KeyAction::ConcealToolPolygon => ConcealTool::Polygon,
+                    KeyAction::ConcealToolLine => ConcealTool::Line,
+                    KeyAction::ConcealToolVLine => ConcealTool::VertLine,
+                    KeyAction::ConcealToolHLine => ConcealTool::HorizLine,
+                    KeyAction::ConcealToolRect => ConcealTool::Rect,
+                    _ => ConcealTool::Ellipse,
+                };
+                if self.switch_conceal_tool(tool) {
+                    let toast = self.conceal_tool_toast(Self::conceal_tool_base_label(tool), tool);
+                    self.show_feedback_toast(toast);
+                }
+            }
+            KeyAction::ConcealPaintMode => {
+                self.conceal_paint_mode = true;
+                self.show_feedback_toast("[描画モード]".to_string());
+            }
+            KeyAction::ConcealEraseMode => {
+                self.conceal_paint_mode = false;
+                self.show_feedback_toast("[消去モード]".to_string());
+            }
+            KeyAction::ConcealTypeCycle => {
+                let next = self.settings.conceal_type.next();
+                self.settings.conceal_type = next;
+                self.bump_conceal_generation();
+                self.show_feedback_toast(format!("[処理: {}]", next.label()));
+            }
+            KeyAction::ConcealPreset1 => {
+                self.apply_conceal_preset(0);
+            }
+            KeyAction::ConcealPreset2 => {
+                self.apply_conceal_preset(1);
+            }
+            KeyAction::ConcealPreset3 => {
+                self.apply_conceal_preset(2);
+            }
+            KeyAction::ConcealPreset4 => {
+                self.apply_conceal_preset(3);
+            }
+            _ => return EditActionBodyOutcome::NotForScreen,
+        }
+        EditActionBodyOutcome::Continue
+    }
+
     /// 隠蔽加工モード中のキー入力を処理する。
     pub(crate) fn handle_conceal_keys(
         &mut self,
@@ -717,32 +851,26 @@ impl App {
             .keymap
             .consume_action(ctx, KeyAction::ConcealConfirmPolygon);
         if confirm_polygon
-            && self.conceal_tool == ConcealTool::Polygon
-            && let Some(pts) =
-                crate::manual_mask_tools::take_completed_polygon(&mut self.conceal_lasso_points)
+            && self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealConfirmPolygon)
+                == EditActionBodyOutcome::EndKeys
         {
-            self.push_conceal_undo();
-            self.paint_polygon_conceal(&pts, self.conceal_paint_mode);
-            self.show_feedback_toast("[多角形を確定]".to_string());
             return action;
         }
 
         // Ctrl+M: モード終了 (再押下で抜ける、ui_fullscreen から委譲済み判定用)
         let ctrl_m = self.keymap.consume_action(ctx, KeyAction::ConcealExit);
         if ctrl_m {
-            self.reset_conceal_mode();
-            return action;
+            if self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealExit)
+                == EditActionBodyOutcome::EndKeys
+            {
+                return action;
+            }
         }
 
         // G: 通常フルスクリーンと同じピクセル境界グリッドの表示切替。
         let key_g = self.keymap.consume_action(ctx, KeyAction::ConcealPixelGrid);
         if key_g {
-            self.fs_pixel_grid_enabled = !self.fs_pixel_grid_enabled;
-            self.show_feedback_toast(if self.fs_pixel_grid_enabled {
-                "[ピクセルグリッド ON]".to_string()
-            } else {
-                "[ピクセルグリッド OFF]".to_string()
-            });
+            self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealPixelGrid);
         }
 
         // Redo は Ctrl+Shift+Z → Ctrl+Y → Ctrl+Z (Undo) の順に consume する。
@@ -756,11 +884,7 @@ impl App {
             )
         });
         if redo {
-            if self.redo_conceal() {
-                self.show_feedback_toast("[やり直す]".to_string());
-            } else {
-                self.show_feedback_warning("[履歴なし]".to_string());
-            }
+            self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealRedo);
         }
 
         // Ctrl+Z: Undo
@@ -772,18 +896,10 @@ impl App {
             )
         });
         if ctrl_z {
-            if self.conceal_tool == ConcealTool::Polygon && !self.conceal_lasso_points.is_empty() {
-                if !self.admit_book_append_followup_mutation() {
-                    return action;
-                }
-                self.conceal_lasso_points.pop();
-                self.show_feedback_toast("[頂点を戻す]".to_string());
+            if self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealUndo)
+                == EditActionBodyOutcome::EndKeys
+            {
                 return action;
-            }
-            if self.undo_conceal() {
-                self.show_feedback_toast("[元に戻す]".to_string());
-            } else {
-                self.show_feedback_warning("[履歴なし]".to_string());
             }
         }
 
@@ -791,23 +907,12 @@ impl App {
         let key_del = self
             .keymap
             .consume_action(ctx, KeyAction::ConcealDeleteShape);
-        if key_del
-            && let Some(idx) = self.conceal_selected_shape
-            && idx < self.conceal_shapes.len()
-        {
-            if !self.admit_book_append_followup_mutation() {
+        if key_del {
+            if self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealDeleteShape)
+                == EditActionBodyOutcome::EndKeys
+            {
                 return action;
             }
-            self.push_conceal_undo();
-            self.conceal_shapes.remove(idx);
-            self.conceal_selected_shape = None;
-            self.conceal_drag = None;
-            self.conceal_mask_texture = None;
-            // shape 構成が変わったので合成 cache を失効させる (Codex P2 R3 #1)。
-            if let Some(fs_idx) = self.fullscreen_idx {
-                self.clear_conceal_caches(fs_idx);
-            }
-            self.show_feedback_toast("[ベクタ削除]".to_string());
         }
 
         // フルスクリーンビューポートでは egui の modifier 状態が stale になり得るため、
@@ -852,76 +957,68 @@ impl App {
         }
 
         // ツール切替: S/B/K/L/P/I/V/H/R/O
-        let mut switched: Option<ConcealTool> = None;
+        let mut switched: Option<KeyAction> = None;
         if self
             .keymap
             .consume_action(ctx, KeyAction::ConcealToolSelect)
         {
-            switched = Some(ConcealTool::Select);
+            switched = Some(KeyAction::ConcealToolSelect);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolBrush) {
-            switched = Some(ConcealTool::Brush);
+            switched = Some(KeyAction::ConcealToolBrush);
         }
         if self
             .keymap
             .consume_action(ctx, KeyAction::ConcealToolBucket)
         {
-            switched = Some(ConcealTool::Bucket);
+            switched = Some(KeyAction::ConcealToolBucket);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolLasso) {
-            switched = Some(ConcealTool::Lasso);
+            switched = Some(KeyAction::ConcealToolLasso);
         }
         if self
             .keymap
             .consume_action(ctx, KeyAction::ConcealToolPolygon)
         {
-            switched = Some(ConcealTool::Polygon);
+            switched = Some(KeyAction::ConcealToolPolygon);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolLine) {
-            switched = Some(ConcealTool::Line);
+            switched = Some(KeyAction::ConcealToolLine);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolVLine) {
-            switched = Some(ConcealTool::VertLine);
+            switched = Some(KeyAction::ConcealToolVLine);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolHLine) {
-            switched = Some(ConcealTool::HorizLine);
+            switched = Some(KeyAction::ConcealToolHLine);
         }
         if self.keymap.consume_action(ctx, KeyAction::ConcealToolRect) {
-            switched = Some(ConcealTool::Rect);
+            switched = Some(KeyAction::ConcealToolRect);
         }
         if self
             .keymap
             .consume_action(ctx, KeyAction::ConcealToolEllipse)
         {
-            switched = Some(ConcealTool::Ellipse);
+            switched = Some(KeyAction::ConcealToolEllipse);
         }
-        if let Some(tool) = switched
-            && self.switch_conceal_tool(tool)
-        {
-            let toast = self.conceal_tool_toast(Self::conceal_tool_base_label(tool), tool);
-            self.show_feedback_toast(toast);
+        if let Some(tool_action) = switched {
+            self.apply_conceal_key_action(ctx, _fs_idx, tool_action);
         }
 
         // D: 描画モード, F: 消去モード
         let key_d = self.keymap.consume_action(ctx, KeyAction::ConcealPaintMode);
         let key_f = self.keymap.consume_action(ctx, KeyAction::ConcealEraseMode);
         if key_d {
-            self.conceal_paint_mode = true;
-            self.show_feedback_toast("[描画モード]".to_string());
+            self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealPaintMode);
         }
         if key_f {
-            self.conceal_paint_mode = false;
-            self.show_feedback_toast("[消去モード]".to_string());
+            self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealEraseMode);
         }
 
         // T: 隠蔽タイプを順次切替 (Mosaic → WhiteFill → BlackFill → Blur → Mosaic …)。
         // タイプ変更はグローバルパラメータの変更なので世代を bump。
         let key_t = self.keymap.consume_action(ctx, KeyAction::ConcealTypeCycle);
         if key_t {
-            let next = self.settings.conceal_type.next();
-            self.settings.conceal_type = next;
-            self.bump_conceal_generation();
-            self.show_feedback_toast(format!("[処理: {}]", next.label()));
+            self.apply_conceal_key_action(ctx, _fs_idx, KeyAction::ConcealTypeCycle);
         }
 
         // 1/2/3/4: プリセット適用 (modifier なし)。consume_key の結果を一旦ローカル
@@ -936,7 +1033,16 @@ impl App {
         .iter()
         .position(|action| self.keymap.consume_action(ctx, *action));
         if let Some(slot) = preset_slot {
-            self.apply_conceal_preset(slot);
+            self.apply_conceal_key_action(
+                ctx,
+                _fs_idx,
+                [
+                    KeyAction::ConcealPreset1,
+                    KeyAction::ConcealPreset2,
+                    KeyAction::ConcealPreset3,
+                    KeyAction::ConcealPreset4,
+                ][slot],
+            );
         }
 
         // 未使用キーを消費してフルスクリーン共通ショートカットの動作を抑止する

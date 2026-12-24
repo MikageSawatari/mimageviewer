@@ -2,6 +2,7 @@ use crate::app::{App, ExportCropCreateDrag, ExportCropDrag};
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::export_crop::{CropAspectMode, CropHandle, CropRect, CropSettings};
 use crate::keymap::KeyAction;
+use crate::ui_erase::EditActionBodyOutcome;
 
 /// A gesture has precisely two terminals; end reasons choose one in a single policy below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +428,22 @@ impl App {
         self.leave_page_edit_single_view(pivot);
     }
 
+    /// Execute a resolved Press action. Input ownership and key consumption stay in the handler.
+    pub(crate) fn apply_crop_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: KeyAction,
+    ) -> EditActionBodyOutcome {
+        match action {
+            KeyAction::CropExecute => {
+                self.execute_export_crop(ctx, fs_idx);
+            }
+            _ => return EditActionBodyOutcome::NotForScreen,
+        }
+        EditActionBodyOutcome::Continue
+    }
+
     pub(crate) fn handle_export_crop_keys(
         &mut self,
         ctx: &egui::Context,
@@ -472,7 +489,7 @@ impl App {
         }
         self.service_export_crop_drag(ctx, fs_idx, &Default::default());
         if self.keymap.consume_action(ctx, KeyAction::CropExecute) {
-            self.execute_export_crop(ctx, fs_idx);
+            self.apply_crop_key_action(ctx, fs_idx, KeyAction::CropExecute);
         }
         action
     }

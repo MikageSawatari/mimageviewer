@@ -383,10 +383,13 @@ impl App {
             || !viewport.is_positive()
             || !pixels_per_point.is_finite()
             || pixels_per_point <= 0.0
-            || pages.len() != composition.pages_in_screen_order(self.spread_mode).len()
+            || pages.len()
+                != composition
+                    .pages_in_screen_order(self.viewer_unit_mode())
+                    .len()
             || pages
                 .iter()
-                .zip(composition.pages_in_screen_order(self.spread_mode))
+                .zip(composition.pages_in_screen_order(self.viewer_unit_mode()))
                 .any(|(page, expected)| {
                     page.occurrence != expected
                         || [page.texture_size, page.layout_size, page.source_size]
@@ -426,7 +429,7 @@ impl App {
         if !self.fs_in_page_scroll_surface() {
             return;
         }
-        let expected = composition.pages_in_screen_order(self.spread_mode);
+        let expected = composition.pages_in_screen_order(self.viewer_unit_mode());
         let pages = expected
             .iter()
             .map(|occurrence| {
@@ -510,13 +513,13 @@ impl App {
     fn fs_scroll_input_composition(&self) -> Option<SpreadDisplayComposition> {
         let idx = self.fullscreen_idx?;
         let base = self.peek_spread_display_composition_for_anchor(idx)?;
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand = base.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         let crate::book_composition::PresentationDecision::Allowed(allowed) =
             self.book_presentation_allowed(&demand)
         else {
             return None;
         };
-        base.permitted_projection(self.spread_mode, &allowed)
+        base.permitted_projection(self.viewer_unit_mode(), &allowed)
     }
 
     #[cfg(test)]
@@ -595,7 +598,7 @@ impl App {
         let seek_allowed = self.fullscreen_seek_overlay_allowed(idx, false);
         let strip_has_content = if self.settings.still_seek_strip_visible && seek_allowed {
             let navigation = &self.viewer_navigation_caches;
-            if navigation.source != Some((self.items_generation, self.reading_flow)) {
+            if navigation.source != Some(self.viewer_navigation_source()) {
                 return None;
             }
             navigation
@@ -617,7 +620,7 @@ impl App {
         let seek = self.still_seek_geometry_for_navigation_chrome(full_rect, chrome);
         let panels = self.still_side_panel_layout(full_rect, idx, false, false, seek);
         let viewport = seek.media_rect_with_side_panels(full_rect, panels.reserve);
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         let spread = occurrences.len() == 2;
         let mode = self.effective_fullscreen_fit_mode();
         let mut trims = Vec::new();
@@ -746,7 +749,7 @@ impl App {
                 .iter()
                 .map(|page| page.occurrence)
                 .collect::<Vec<_>>()
-                != composition.pages_in_screen_order(self.spread_mode)
+                != composition.pages_in_screen_order(self.viewer_unit_mode())
         {
             return false;
         }
@@ -776,7 +779,7 @@ impl App {
                 layout,
                 zoom,
                 self.fs_pan,
-                self.spread_mode
+                self.viewer_unit_mode()
                     .reading_direction()
                     .unwrap_or(self.reading_direction),
                 self.settings.fullscreen_n_scroll_order,
@@ -823,7 +826,7 @@ impl App {
 
     fn fs_scroll_unit_load_failed(&self, composition: &SpreadDisplayComposition) -> bool {
         composition
-            .pages_in_screen_order(self.spread_mode)
+            .pages_in_screen_order(self.viewer_unit_mode())
             .iter()
             .any(|page| {
                 self.fs_page_load_state(page.idx) == crate::app::FsPageLoadState::LoadFailed
@@ -845,7 +848,7 @@ impl App {
                 &self.fullscreen_page_layout,
                 self.fs_page_scroll_drawn_zoom(),
                 self.fs_pan,
-                self.spread_mode
+                self.viewer_unit_mode()
                     .reading_direction()
                     .unwrap_or(self.reading_direction),
                 self.settings.fullscreen_n_scroll_order,
@@ -905,7 +908,7 @@ impl App {
             &self.fullscreen_page_layout,
             effective_zoom,
             pan,
-            self.spread_mode
+            self.viewer_unit_mode()
                 .reading_direction()
                 .unwrap_or(self.reading_direction),
             self.settings.fullscreen_n_scroll_order,

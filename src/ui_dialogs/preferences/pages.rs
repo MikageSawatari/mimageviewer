@@ -2248,6 +2248,26 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 
     ui.add_space(8.0);
+    anchored(ui, state, "slideshow/order", |ui, state| {
+        ui.label("順番:");
+        use crate::settings::SlideshowOrder;
+        let order = &mut state.settings.slideshow_order;
+        ui.radio_value(order, SlideshowOrder::List, SlideshowOrder::List.label());
+        ui.radio_value(
+            order,
+            SlideshowOrder::Random,
+            SlideshowOrder::Random.label(),
+        );
+        ui.label(
+            egui::RichText::new(
+                "ランダムでは、一覧の画像を 1 枚ずつ順不同に表示します (見開き表示でも 1 枚ずつ)。本の中のページは順番どおりです",
+            )
+            .size(11.0)
+            .weak(),
+        );
+    });
+
+    ui.add_space(8.0);
     anchored(ui, state, "slideshow/continuous", |ui, state| {
         ui.label("連結読みスライドショー:");
         ui.horizontal(|ui| {

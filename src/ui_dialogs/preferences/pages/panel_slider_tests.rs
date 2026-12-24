@@ -1,5 +1,6 @@
 //! Exercise the production preferences renderers against the actual draft owner.
-//! No native window, GPU renderer, font discovery, or preview worker is used.
+//! No native window, font discovery, or preview worker is used. Snapshot cases
+//! use the shared GPU renderer; draft/input cases remain headless.
 use super::*;
 use crate::ui_helpers::panel_slider::{
     assert_numeric_entry_survives_conditional_rows, begin_panel_slider_recording,
@@ -55,6 +56,77 @@ fn fixture() -> crate::app::AppTestEnvForTest {
     draft.ui_font_preview_rx = Some(receiver);
     app.pref_state = Some(Box::new(draft));
     app
+}
+
+#[test]
+fn slideshow_order_preferences_radios_edit_only_draft_and_snapshots() {
+    use crate::settings::SlideshowOrder;
+    let mut snapshots = egui_kittest::SnapshotResults::default();
+    for (order, name) in [
+        (
+            SlideshowOrder::List,
+            "preferences_slideshow_order_list_light",
+        ),
+        (
+            SlideshowOrder::Random,
+            "preferences_slideshow_order_random_dark",
+        ),
+    ] {
+        let app = fixture();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(700.0, 650.0))
+            .build_ui_state(
+                move |root, app: &mut crate::app::AppTestEnvForTest| {
+                    crate::os_theme::apply_resolved(
+                        root.ctx(),
+                        if order == SlideshowOrder::List {
+                            crate::os_theme::ResolvedTheme::Light
+                        } else {
+                            crate::os_theme::ResolvedTheme::Dark
+                        },
+                    );
+                    egui::CentralPanel::default().show(root, |ui| {
+                        page_slideshow(ui, app.pref_state.as_mut().unwrap());
+                    });
+                },
+                app,
+            );
+        harness.run();
+        harness.get_by_label("ランダム").click();
+        harness.run();
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .slideshow_order,
+            SlideshowOrder::Random
+        );
+        assert_eq!(
+            harness.state().settings.slideshow_order,
+            SlideshowOrder::List
+        );
+        if order == SlideshowOrder::List {
+            harness.get_by_label("一覧順").click();
+            harness.run();
+        }
+        assert_eq!(
+            harness
+                .state()
+                .pref_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .slideshow_order,
+            order
+        );
+        harness.snapshot(name);
+        snapshots.extend(harness.take_snapshot_results());
+    }
+    snapshots.unwrap();
 }
 
 #[test]

@@ -1,0 +1,257 @@
+# 操作カスタマイズの移動先 (§1.1212 B)
+
+対象は旧6タブ、設定の内側4タブ、割り当て編集、描き取り。
+保存先は既存の PreferencesState の下書き。外枠の OK、キャンセル、破棄確認は共通。
+キーとマウス側は同じ操作でも別々に編集する。
+
+| 今できること | 新しい場所 |
+| --- | --- |
+| コマンド一覧: 操作名・説明・場所の検索 | 操作から探す / 検索 |
+| コマンド一覧: キー名の検索・検索をクリア | 操作から探す / キー欄・クリア |
+| コマンド一覧: 場所の絞り込み | 操作から探す / 画面 |
+| コマンド一覧: 割り当てありだけ | 操作から探す / 割り当てのあるものだけ |
+| キー・マウス・ジェスチャ・リングの割り当てを一覧で確認 | 操作から探す / 表の各列 |
+| リングだけにある操作 | 操作から探す / 同じ表。入力から決める / 候補 |
+| 操作名の詳細・競合の警告 | 操作から探す / 行の詳細・キー編集 |
+| キーボード: 全体共通・一覧・閲覧共通・評価・画像・動画・編集の場所 | 入力から決める / キーボード / 場所 |
+| キーボード: 1操作3個までのキー | 操作から探す / 操作を選択 / キーの行 / キーを追加 |
+| キーボード: 文字でキーを入力 | 同上 / キー1～3 |
+| キーボード: 実際に押して取り込む・Escで取り込みだけ中止 | 同上 / 押して入力 |
+| キーボード: 修飾キーを押し続ける操作 | 同上 / 修飾キーの選択 |
+| キーボード: キーを押して入力の側から選ぶ | 入力から決める / キーボード / 押して選ぶ |
+| キーボード: 主キー・ナビゲーション・テンキーの図 | 入力から決める / キーボード / 図から選ぶ。操作から探す / キー編集 |
+| キーボード: 図のCtrl・Shift・Alt | 同上 / 図の修飾キー |
+| キーボード: 割り当てのないキーにも追加 | 入力から決める / キーボード / キーに追加する操作 |
+| キーボード: 選択キーの全操作を場所ごとに表示 | 入力から決める / キーボード / このキーに入っている操作 (すべて) |
+| キーボード: 選択キーから個別に外す | 同上 / 対象操作の × |
+| キーボード: 満杯の3欄から置換行を選ぶ | 同上 / インラインのキー編集 / このキーに置換 |
+| キーボード: 競合・予約キーの説明、保存は許す | 操作から探す / キー編集。入力から決める / 候補・キー編集 |
+| キーボード: この操作だけ既定に戻す | 操作から探す / この操作のキーを既定に戻す |
+| キーボード: 全キーを既定に戻す | 動きの設定 / 初期値 |
+| マウス: 戻る・進む・ホイールクリックを3画面別に変更 | 入力から決める / 各ボタン / 画面ごとの設定 |
+| マウス: 「なし」で解除 | 同上 / 候補の先頭「なし」。操作から探す / × |
+| マウス: 画面のボタン既定値に戻す | 入力から決める / 下部右端 / 選んだ入力を全部の画面で既定に戻す |
+| リング: 8方向を一覧・画像・動画で別々に変更 | 入力から決める / リングの方向 / 画面ごとの設定 |
+| リング: 操作の説明・現在の値 | 同上 / 画面の行・共通候補 |
+| リング: 操作側から方向を追加・外す | 操作から探す / リング (右ドラッグとパッド X+方向で共通) |
+| リング: 既定に戻す | 入力から決める / 選んだ方向を全部の画面で既定に戻す |
+| ジェスチャ: 一覧・画像・動画の登録済みの形 | 入力から決める / ジェスチャの各行 |
+| ジェスチャ: 編集画面で共通の登録 | 入力から決める / 編集画面で共通のジェスチャ (画面別とは独立) |
+| ジェスチャ: 描いて追加・操作を指定 | 入力から決める / ジェスチャを追加 / 描き取り後の候補。操作から探す / 描いて追加 |
+| ジェスチャ: 描き直す | 入力から決める / 形の描き直し・順番・削除 / 描き直し |
+| ジェスチャ: 順番を上下に変更 | 同上 / 上へ・下へ |
+| ジェスチャ: 個別に削除 | 同上 / 削除 |
+| ジェスチャ: 重複警告・先頭が働く | 同上 / 重複の警告。描き取りにも既存の重複表示 |
+| ジェスチャ: 同じ形の操作を3画面まとめて変更 | 入力から決める / 同じ形に同じ操作を入れる / 変更の予告 |
+| 描き取り: 4ストロークまで・連続方向の圧縮・線の表示 | 既存の小さい描き取りダイアログ |
+| 描き取り: 追加・更新・やり直し・閉じる | 同上 |
+| ゲームパッド: 固定ボタン・スティック・十字・トリガーの図と説明 | 入力から決める / ゲームパッドの固定ボタン / 各画面の図 |
+| ゲームパッド: X+方向の操作を編集 | 入力から決める / 右ドラッグのリングと共通 |
+| ゲームパッド: 無効時の案内 | 入力から決める / 固定ボタン・リング |
+| 設定 / 動作: リングの案内 | 動きの設定 / 動作の案内 |
+| 設定 / 動作: ジェスチャの登録一覧・入力中の案内 | 同上 |
+| 設定 / 動作: ジェスチャ実行後の通知 | 同上 |
+| 設定 / 右ドラッグ: 3画面と編集共通の用途 | 動きの設定 / 右ドラッグと右クリック |
+| 設定 / 右クリック: 画像・動画の短押し | 同上 |
+| 設定 / 右ドラッグ: 一覧で開始時にファイルを選ぶ | 同上 |
+| 設定 / マウスボタン: 左クリックの2方式 | 動きの設定 / 左クリックと動画のホイール |
+| 設定 / マウスボタン: 動画の通常ホイール・通常とAltの秒数 | 同上 (保存先・意味を変更しない) |
+| 設定 / ゲームパッド: 操作の有効無効 | 動きの設定 / ゲームパッド |
+| 共有ファイルの読み書き・世代との比較・取り込み | 動きの設定 / 共有ファイルの読み書き・比較 → 既存の共有画面 |
+| 操作の設定全体を既定に戻す | 動きの設定 / 操作の設定をすべて既定に戻す (既存Bundleの既定値) |
+| OKで下書きを確定・保存 | 外枠の OK |
+| キャンセル・×、変更があれば破棄の確認 | 既存の外枠・破棄確認 |
+| IME入力中と確認ダイアログ中のキー取り込み遮断 | 既存の外枠から同じ遮断判定を渡す |
+
+## スクリプトのキー
+
+各スロットには全体用・一覧用・画像用・動画用の4操作を残す。名前が同じでも保存IDで別の行を選ぶ。
+「操作から探す」の操作行、または「入力から決める」のキー候補の場所で個別に選べる。
+20個すべてに同じ経路があり、押し続ける操作の候補には混ぜない。
+
+| スロット | 全体用 | 一覧用 | 画像用 | 動画用 |
+| --- | --- | --- | --- | --- |
+| 1 | ScriptSlot1 | GridScriptSlot1 | FsImageScriptSlot1 | FsVideoScriptSlot1 |
+| 2 | ScriptSlot2 | GridScriptSlot2 | FsImageScriptSlot2 | FsVideoScriptSlot2 |
+| 3 | ScriptSlot3 | GridScriptSlot3 | FsImageScriptSlot3 | FsVideoScriptSlot3 |
+| 4 | ScriptSlot4 | GridScriptSlot4 | FsImageScriptSlot4 | FsVideoScriptSlot4 |
+| 5 | ScriptSlot5 | GridScriptSlot5 | FsImageScriptSlot5 | FsVideoScriptSlot5 |
+| 6 | ScriptSlot6 | GridScriptSlot6 | FsImageScriptSlot6 | FsVideoScriptSlot6 |
+| 7 | ScriptSlot7 | GridScriptSlot7 | FsImageScriptSlot7 | FsVideoScriptSlot7 |
+| 8 | ScriptSlot8 | GridScriptSlot8 | FsImageScriptSlot8 | FsVideoScriptSlot8 |
+| 9 | ScriptSlot9 | GridScriptSlot9 | FsImageScriptSlot9 | FsVideoScriptSlot9 |
+| 10 | ScriptSlot10 | GridScriptSlot10 | FsImageScriptSlot10 | FsVideoScriptSlot10 |
+| 11 | ScriptSlot11 | GridScriptSlot11 | FsImageScriptSlot11 | FsVideoScriptSlot11 |
+| 12 | ScriptSlot12 | GridScriptSlot12 | FsImageScriptSlot12 | FsVideoScriptSlot12 |
+| 13 | ScriptSlot13 | GridScriptSlot13 | FsImageScriptSlot13 | FsVideoScriptSlot13 |
+| 14 | ScriptSlot14 | GridScriptSlot14 | FsImageScriptSlot14 | FsVideoScriptSlot14 |
+| 15 | ScriptSlot15 | GridScriptSlot15 | FsImageScriptSlot15 | FsVideoScriptSlot15 |
+| 16 | ScriptSlot16 | GridScriptSlot16 | FsImageScriptSlot16 | FsVideoScriptSlot16 |
+| 17 | ScriptSlot17 | GridScriptSlot17 | FsImageScriptSlot17 | FsVideoScriptSlot17 |
+| 18 | ScriptSlot18 | GridScriptSlot18 | FsImageScriptSlot18 | FsVideoScriptSlot18 |
+| 19 | ScriptSlot19 | GridScriptSlot19 | FsImageScriptSlot19 | FsVideoScriptSlot19 |
+| 20 | ScriptSlot20 | GridScriptSlot20 | FsImageScriptSlot20 | FsVideoScriptSlot20 |
+
+## 検査の移動
+
+- `command_filter_assigned_dark` と `command_chords_catalog_dark` の旧画面の画像検査を削除し、
+  `tests/ui_snapshot.rs` の `operation_customize_*` 20シナリオへ置き換える。チェックボックスとキー編集の性質の検査は残す。
+- 別ダイアログのタイトルの検査を削除する。操作行の選択後は下部のインライン編集になるため。
+- 左クリックのOK・保存・再読込とキャンセルの検査は「動きの設定」から同じラジオへ進む。
+- ホバー計測のキーボードの入口は「入力から決める / キーボード」へ移す。
+- 旧一覧の描画・行計算・幅キャッシュは`cfg(test)`からも削除する。検査は新しい描画とby_operation / modelを使う。
+  キー文字幅は現在のキー枠を実際に描いて検査する。削除・移行の対応は末尾の表に記録する。
+- アクセシビリティのホバー検査は、全行のノード生成から、仮想化で実際に描いた行の説明と遅延生成を検査する形へ移す。
+
+## 今回の検証範囲
+
+実装指示に従い cargo check / test / build / nextest、実機の操作、PNG生成、独立レビューは実行しない。
+追加した検査と画像シナリオは未実行。最後に cargo fmt を1回だけ実行する。
+
+## 図に合わせた配置の更新
+
+- 操作側の絞り込みは1行目が検索・キー・クリア、2行目が画面・分類・入力・割り当てあり。
+  キーの保存場所の選択をここから除き、実行できる画面で絞る。保存場所は行のhoverとキー編集に示す。
+- 操作行は全面で選択し、縞と選択色を付ける。編集はキー・ボタン・ジェスチャ・リングの4行。
+  追加はキーの編集欄と、ボタン・形・方向の各メニューへ移す。入れ替えの確認中は編集欄を確認表に差し替える。
+- 入力側の左枠は固定幅、右枠は残りの幅。各枠の縦スクロールは1つだけとし、候補は外枠のclipで仮想化する。
+  狭幅は入力の選択欄を上に出す。キーボードでも左枠を残し、図だけ横スクロールを使う。
+- 入力側のまとめる行も画面の行も、選択中の行全体を塗る。選んだ入力の既定への復帰はOKと同じ下部行の右端。
+- 2つのタブの画面とキー欄は独立。タブ変更では取り込み・描き取り・確認待ちを取り消す。
+- キーの既定への復帰は、実効値が既定と一致すれば上書き記録を削除する。
+  継承のないジェスチャの×は行を削除し、継承画面の明示的な「なし」は残す。
+- 全体の既定への復帰は下書きの既存Bundleの範囲を維持し、確認を経て行う。
+  対象はキー・ボタン・ジェスチャ・リング・操作の動作設定・追加画面。メニューは既存の確定時の所有規則に従う。
+- 既存19定義に重なりの場面を1つ追加して20定義とし、見本の状態を新しい配置で描く。
+  cargoの検査・ビルド・画像生成・実機は今回の指示で実行しない。
+
+## 描画不変・クリア・位置合わせの修正
+
+- 動きの設定の右ドラッグ・右クリック短押しは、表示用の値から利用者が別の値を選んだ場合だけ書き込む。
+  ガイド表示、左クリック、動画ホイールと秒数、ゲームパッド、共有・初期値の部品も確認し、
+  チェック・選択・押下のない描画では設定を書き換えない。秒数は既存の範囲外値を描画時に丸めない。
+  `drawing_each_tab_preserves_settings_and_cancel_closes_without_discard` は既定と旧リング有効・右ドラッグ4か所未設定の
+  2状態で、3タブそれぞれの設定JSON不変と、未編集キャンセルが捨てる確認なしで閉じることを検査する。
+  `bulk_reset_requires_confirmation_and_cancel_does_not_edit` は変更していない。
+- クリアは検索・キーの文字だけを消す。前の「チェックも戻す仕様に変更済み」という記述は誤りだったため訂正した。
+  `clear_restores_every_operation_filter` は `clear_empties_only_the_search_texts` に改名し、
+  画面・分類・入力・割り当てありを保つ検査に直した。
+- 一覧への位置合わせは要求をそのフレームで消費し、選択行が絞り込みで隠れていても要求を残さない。
+  表示領域はScrollAreaの最小64とそろえ、行高・間隔・件数から求めた末尾以内へオフセットを制限する。
+  行からの重複する `scroll_to_me` は削除した。
+  `revealing_last_operation_settles_and_keeps_the_last_row_visible` と
+  `hidden_selection_consumes_reveal_and_leaves_the_list_scrollable` で実ダイアログの収束・末尾・ホイールを検査する。
+  `painted_row_stride_last_row_and_header_alignment` は範囲外の固定値を末尾の位置へ変え、行間隔・末尾の選択・列のそろいの検査を残す。
+- キー候補の状態は `CandidateState::Assigned` / `NeedsReplacement` とし、文言は `label()` で取得する。
+  クリックの判定は型で行い、既存の候補3通りの実画面検査を維持する。
+- キー文字列検査の許可は、消えた案内「例: F11 / Numpad9」の1項目だけ削除した。
+  今回の製品コードには固定キー名の文字列を追加していない。
+- この修正のテスト実行・コンパイル・PNG生成は未実施。cargoは全編集後のfmt1回だけとする。
+
+## 画像確認後の修正 (fixB-3)
+
+- 行と見出しは同じ列計算とpainter描画を使う。Ui::putを使わず、行送りは行高とitem spacingの和。
+  一覧のキーは個別の枠、画面未指定では操作名の横に場所を示す。
+- 編集は全幅の3列を明示配置する。値と×を折り返しの単位にし、題・場所・キーの既定への復帰を上に置く。
+  クリアはリリース版と同じく検索・キーの文字だけを消し、画面・分類・入力・割り当てありは残す。
+  「重なりだけ表示」「相手を開く」は別の操作で、引き続きすべての絞り込みを外す。
+- 確認は両タブで同じ部品に差し替える。変更表だけスクロールし、確定と取消は下に固定する。
+  入力側では左枠を残して無効にし、右枠を確認だけにする。狭幅では入力の選択欄を無効にする。
+- 入力側は約250の左枠。画面の行と候補は左寄せ、左枠の短い値だけ右寄せ。
+  条件は弱い文字で示し、まとめる場合は画面別の条件をhoverへ出す。
+- 製品と画像用fixtureは既定の窓サイズ・本文の高さ・スクロールのスタイルを共用する。
+  明るい場面は描画中に配色を適用し、Lightであることを検査する。20場面を定義し、既存PNGは変更しない。
+- 閉じたキー編集欄・別の操作行・別の入力への変更は取り込みを取消す。
+  保存・読み直し・共有モーダル後の取り込み再開の検査は残す。
+
+## 残りの配置と名前の調整 (fixB-4)
+
+- 分類欄は「分類: 本とコレクション」のgalleyから幅を取る。操作側の検索は1行目の残り幅、キーは150、クリアは右端。画面・入力・分類は2行目で省略しない幅を取る。
+  絞り込みと候補検索の部品は同じ高さの領域で縦中央にそろえる。
+- セルは文字・弱い文字・右寄せの弱い文字・個別のキー枠を型で指定する。場所や条件も補助文として別に渡す。
+  選択中は補助文と枠線もselectionの文字色を使う。見出しはstrongの色と下線で区別する。
+- 操作一覧のマウス・ジェスチャ・リングは入力と画面の一覧を保持する。画面を絞ったときはその画面の値だけ、絞らないときは同じ入力をまとめて画面名を添える。
+  リング欄では方向だけを表示し、全体の値はhoverに残す。編集欄の追加部品は固定列、長い値は値の列内で折り返す。
+- 確認は両タブとも枠内に表示する。短い表では直下に確認ボタンを置き、長い表だけスクロールする。
+  変わらない画面も同じ3列の表に載せ、同じ設定なら「変わりません (同じ操作です)」とする。確認待ちではOKを無効にする。
+- 候補の読み上げ名は「画面に割り当てる: 操作」または「まとめて割り当てる: 操作」。条件は名前へ混ぜない。
+  分類列を広げ、左見出しは「リング / パッド X+方向」「ジェスチャ」、画面別の表は「画面 | 操作」にそろえる。
+- 分類は「ウィンドウ」。RightDragContextの共通labelは操作設定外の表示にも使われるため保ち、この画面の表示と読み上げだけ「編集画面」にする。
+- PNGは変更せず、撮影定義は既存19場面に重なりの1場面を加えて20場面にする。galleyの幅・省略の有無・縦中央の位置、選択色、確認中のOKを描画する検査を追加する。cargoによるコンパイルとテストは今回も実行しない。
+
+## 確認からの取消と検査API
+
+- 入れ替え確認中のEscは「やめる」と同じく確認だけを取消す。設定画面は残し、下書きとliveの割り当てを変更しない。確認がなければ何もしない。
+  子の破棄確認・設定の読み書き画面・IME・キー取り込み・ジェスチャ描画が前面にある間は、その画面のEscを優先する。
+  キャンセルと窓の閉じるボタンは既存の閉じる経路を使い、下書きに別の変更があれば破棄確認を出す。確認待ちの割り当ては適用しない。
+- 実際のダイアログを描画する検査で、Esc後の確認・OK・割り当て、変更の有無によるキャンセル、子の破棄確認のEsc、前面の入力による保護を確かめる。
+- このツリーのCargo.lockはegui / egui_kittest 0.38.0、kittest 0.5.0。検査のContextは`global_style()`を使う。
+  vendor/egui、vendor/epaintとregistryの該当版で、Context・Ui・Galley・ScrollArea・HarnessBuilder・Harness・Nodeとラベル検索のマクロが持つ定義と引数を照合する。
+  APIのソース照合は、未実行のコンパイル・テストの代わりにはしない。
+
+## 現在の画像との差分を直す変更
+
+- 絞り込みは2行。案内は「操作の名前で検索」「キーで絞り込む」。案内と選択値のgalleyが省略されない検査を残す。
+- タブ本文は製品と撮影用の両方で必要な高さを必ず確保する。確認枠は内容の高さを使い、OK・キャンセルは確認の前後で移動しない。両タブ・小さい窓・200%の検査を追加する。
+- まとめる行の候補の現在値はcommonを使う。異なる場合は選択なし、すべてなしの場合は「なし」が現在値。3通りの表示と、画像と同じ候補を選び直した場合の一括適用を検査する。
+- 確認の列比率は0.18 / 0.34 / 0.48。変更しない理由は型で保持し、短い確認専用文と全文hoverを分ける。候補の理由は変更しない。Unavailableの11種類と同じ操作の計12種類について省略を検査する。
+- 右の見出し・確認・既定復帰では「ジェスチャ 形」と表示する。左一覧と操作側の値は形だけ。キー候補の場所は欄の内側に前置きを含め、説明は「一覧の空き位置から」にそろえる。
+
+### キーの知らせの移行と旧一覧の廃止
+
+- キーの重なりがある場合だけ件数と「重なりだけ表示」を出す。押すと検索・キー・画面・分類・割り当てありを解除し、重なりのフィルターにする。
+- 重なるキーの枠・文字はwarn色。選択中は文字をselection色に保つ。行の読み上げ名とhoverにも相手を含める。
+  キー行の下と入力側の現在値には種類・相手を示し、種類のhelpは従来のものを共用する。「相手を開く」は選択・編集欄を移し、絞り込みを解除して対象行まで送る。
+- raw_overridden_actionsは新画面が実際に使う。壊れたキー文字列や空の上書きも「キーを変更済み」に含める。hoverで変更済みを示し、既定への復帰は上書きがある場合だけ有効にする。
+- 入力側のキー候補は「割り当て済み」「置き換えが必要」を場所とともに補助文に出す。前者のクリックは変更しない。後者は既存の3枠編集へ進み、空きがある場合は補助文を増やさない。
+- 候補から直接適用できない長押し等のキー制約は、現在のキー編集へ渡して検証する。共有される入力は最初の1行だけでなく該当する各操作行へ投影し、詳細説明の検索語も検索対象に残す。
+- **まとまり順にする。探すのは検索・分類・画面の絞り込みで行う。** 自然順には戻さない。
+- 撮影定義は20件。operation_conflict_darkを追加する。PNGは編集・生成しない。
+
+旧一覧の行・キャッシュ・幅の型、旧一覧/旧編集の描画と参照用計算、自然順比較、旧タブ/ターゲットの検査専用variant、単体フェーズ計測を本体・cfg(test)から削除する。
+製品経路をたどり、現在のキー編集で使うassignment_summary/幅計算、キーボード図・tooltip、キー編集/取り込み、ジェスチャ記録、共有と実行の処理は残す。
+raw_overridden_actions、競合の種類/helpも新しい製品経路から使う。テスト専用の旧一覧計算は残さない。
+
+実ダイアログの回帰検査はreal_dialog_conflict_banner_filter_and_peer_navigation、real_dialog_raw_overrides_filter_and_default_button、real_dialog_key_candidates_report_assigned_replace_and_free。
+明暗・選択の警告色はconflict_chip_text_and_frame_use_theme_warning_without_losing_selection_text、全スロットの文脈はcurrent_script_slots_select_exact_context_through_real_candidatesで調べる。
+
+### 削除・移行したテスト
+
+aは新しい製品経路での検査へ移行、bは同じ検査へ統合、cは廃止画面固有の検査を廃止する。
+
+| 旧テスト | 区分 | 代わりの検査・理由 |
+|---|---|---|
+| `command_assignment_1095_all_context_long_label_wraps_inside_inset` | c | 旧インセット/旧編集タブの幅専用。新しい省略・全文説明はcurrent_rows_keep_lazy_tooltips_and_accessible_full_descriptionsで検査 |
+| `operation_labels_sort_numbers_naturally` | c | 自然順は採らずまとまり順にする決定。current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshotが新しい順序を固定 |
+| `source_chord_candidates_match_shared_operation_and_key_filters` | a | real_dialog_key_candidates_report_assigned_replace_and_free + real_dialog_assigned_checkbox_and_key_search_are_read_only。2つのビューの検索所有者は独立 |
+| `script_939_source_chord_candidates_identify_all_slot_contexts_and_select_exact_action` | a | current_script_slots_select_exact_context_through_real_candidates（20×4文脈・tooltipも確認） |
+| `script_939_edit_candidates_lists_and_keyboard_tooltips_keep_each_actual_context` | a | current_script_slots_select_exact_context_through_real_candidates（20×4文脈・tooltipも確認） |
+| `script_939_screen_slots_use_scoped_key_rows_and_preserve_global_ring_rows` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources + current_script_slots_select_exact_context_through_real_candidates |
+| `script_slot_ring_assignments_share_global_key_rows_and_descriptions` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources + current_script_slots_select_exact_context_through_real_candidates |
+| `saved_group_ring_assignments_share_key_rows_and_descriptions` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources + current_script_slots_select_exact_context_through_real_candidates |
+| `page_overview_toggle_name_survives_compaction_and_selects_the_shared_operation` | a | current_page_overview_row_keeps_toggle_name_description_and_search_aliases |
+| `operation_labels_keep_drive_commands_contiguous_with_zip_pdf_commands` | c | 自然順は採らずまとまり順にする決定。current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshotが新しい順序を固定 |
+| `settings_dialog_key_actions_map_to_grid_ring_actions` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources（全キー/非キー操作・ボタン/リング/ジェスチャ・保存値不変） |
+| `copy_key_actions_map_to_matching_ring_contexts` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources（全キー/非キー操作・ボタン/リング/ジェスチャ・保存値不変） |
+| `command_assignment_filter_keeps_defaults_and_added_keys_but_removes_unassigned` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
+| `command_assignment_filter_preserves_row_order_and_combines_context_name_and_key_search` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
+| `command_assignment_filter_keeps_each_input_source_and_shared_pad_when_ring_is_disabled` | a | current_input_sources_remain_visible_when_ring_pad_or_gesture_mode_is_disabled。非アクティブでも保存された値を表示する |
+| `command_assignment_filter_gesture_mode_updates_rows_and_cache` | a | current_input_sources_remain_visible_when_ring_pad_or_gesture_mode_is_disabled。非アクティブでも保存された値を表示する |
+| `command_assignment_filter_gamepad_enabled_updates_rows_and_cache` | a | current_input_sources_remain_visible_when_ring_pad_or_gesture_mode_is_disabled。非アクティブでも保存された値を表示する |
+| `command_assignment_filter_cache_rebuilds_only_after_filter_or_assignments_change` | a | current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot。フィルターはキャッシュ外で評価する |
+| `command_assignment_filter_keyboard_ignores_non_key_assignments` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
+| `command_assignment_filter_checkbox_changes_overview_rows_without_editing_settings` | a | real_dialog_assigned_checkbox_and_key_search_are_read_only + current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot |
+| `command_assignment_filter_clear_preserves_checkbox_and_candidates_ignore_assignment_filter` | a | clear_empties_only_the_search_texts + real_dialog_key_candidates_report_assigned_replace_and_free。クリアは検索・キーの文字だけを消し、画面・分類・入力・割り当てありを維持する |
+| `hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources + real_dialog_assigned_checkbox_and_key_search_are_read_only（旧計算との比較を廃止） |
+| `hover811_rows_rebuild_for_each_input_and_preserve_mid_frame_snapshot` | a | current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot。フィルターはキャッシュ外で評価する |
+| `hover811_width_reuses_and_tracks_actual_font_selection_spacing_and_alignment` | c | 削除した旧列幅キャッシュ/スタンプ固有。新描画の文字幅はcurrent_key_chips_keep_all_five_long_chords_on_one_line |
+| `hover811_width_tracks_pixels_fonts_definitions_and_text_options_without_rebuilding_rows` | c | 削除した旧列幅キャッシュ/スタンプ固有。新描画の文字幅はcurrent_key_chips_keep_all_five_long_chords_on_one_line |
+| `hover811_row_tooltips_are_lazy_and_accesskit_preserves_every_description` | a | current_rows_keep_lazy_tooltips_and_accessible_full_descriptions |
+| `hover808_page_render_refreshes_cache_on_next_frame` | b | hover808_cache_reuses_unchanged_and_tracks_assignment_reset_and_direct_edits + real_dialog_key_candidates_report_assigned_replace_and_free |
+| `command_chords_keep_one_line_and_reserve_measured_column_width` | a | current_key_chips_keep_all_five_long_chords_on_one_line（同じ5本の長いキーを実描画） |
+| `video_seek_key_actions_map_to_matching_video_ring_actions_only` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources（全キー/非キー操作・ボタン/リング/ジェスチャ・保存値不変） |
+| `video_seek_assignment_is_visible_in_physical_mouse_ui` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources（全キー/非キー操作・ボタン/リング/ジェスチャ・保存値不変） |
+| `spread_step_key_rows_map_both_directions_to_image_assignments` | a | current_catalog_projects_every_native_key_binding_and_all_input_sources（全キー/非キー操作・ボタン/リング/ジェスチャ・保存値不変） |
+
+headless_preferences_hover_measurementは残し、現在のダイアログ全体の測定を使う。削除した旧command_listのphase_breakdown/breakdownだけの測定ループは廃止する。
+コンパイル・テスト・画像の再生成は今回の指示により実行しない。API/呼び出し元の静的確認は、未実施の実行検証の代わりにはしない。

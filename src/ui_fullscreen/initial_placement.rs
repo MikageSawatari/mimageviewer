@@ -218,7 +218,7 @@ impl App {
             request.kind.pan(
                 unit,
                 viewport,
-                self.spread_mode
+                self.viewer_unit_mode()
                     .reading_direction()
                     .unwrap_or(self.reading_direction),
                 request.origin_pan,
@@ -254,7 +254,7 @@ impl App {
                 request.kind.pan(
                     zero_pan_unit.expect("validated placement material"),
                     viewport,
-                    self.spread_mode
+                    self.viewer_unit_mode()
                         .reading_direction()
                         .unwrap_or(self.reading_direction),
                     egui::Vec2::ZERO,
