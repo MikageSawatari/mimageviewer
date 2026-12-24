@@ -429,6 +429,11 @@ impl App {
         self.show_settings_restore = true;
     }
 
+    pub(crate) fn open_operation_customize_share_dialog(&mut self) {
+        self.open_settings_restore_dialog();
+        self.settings_restore_state.tab = SettingsRestoreTab::OperationCustomize;
+    }
+
     pub(crate) fn show_settings_restore_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_settings_restore {
             return;

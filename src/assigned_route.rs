@@ -44,6 +44,16 @@ pub enum Condition {
     MusicOnly,
 }
 impl Condition {
+    /// Compact UI wording, without nested parentheses.
+    pub fn inline_message(self) -> &'static str {
+        match self {
+            Self::Always => "",
+            Self::Animation => "アニメーション画像のとき",
+            Self::MusicOnly => "音楽のとき。動画では使えません",
+            Self::VideoOnly => "動画のとき。音楽では使えません",
+            Self::VideoFile => "動画ファイルのとき",
+        }
+    }
     pub fn message(self) -> &'static str {
         match self {
             Self::Always => "",

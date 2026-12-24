@@ -1,0 +1,251 @@
+//! Static scenarios use the production draft and renderers, without App or workers.
+use super::*;
+use crate::keymap::{Chord, KeyName};
+use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D};
+pub const ALL_SCREENS: &[Screen] = &[
+    Screen::Grid,
+    Screen::Image,
+    Screen::Video,
+    Screen::PageOverview,
+    Screen::Erase,
+    Screen::Conceal,
+    Screen::Crop,
+    Screen::SnsSplit,
+    Screen::Text,
+    Screen::LocalAdjust,
+];
+pub struct OperationCustomizeSnapshot {
+    state: PreferencesState,
+}
+impl OperationCustomizeSnapshot {
+    pub fn new(scene: &str) -> Self {
+        let mut state = PreferencesState::from_settings(
+            &Settings::default(),
+            crate::external_tool::LaunchTarget::None,
+            None,
+            crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new().snapshot(),
+            false,
+            0,
+            0,
+            0,
+        );
+        state.assignment_screens = ALL_SCREENS;
+        state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GridCopyFiles,
+        ));
+        state.operation_view.targets = vec![Screen::Grid];
+        match scene {
+            "unassigned" | "closed" => {
+                for s in model::screens(state.assignment_screens) {
+                    for b in [
+                        MouseButtonSlot::Back,
+                        MouseButtonSlot::Forward,
+                        MouseButtonSlot::Middle,
+                    ] {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Button(b),
+                            Some(RingActionId::None),
+                        );
+                    }
+                    for &d in RingDirection::all() {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Ring(d),
+                            Some(RingActionId::None),
+                        );
+                    }
+                }
+                for &c in RightDragContext::all() {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(c)
+                        .bindings
+                        .clear();
+                }
+                if scene == "closed" {
+                    state.assignment_screens = &[];
+                }
+            }
+            "many" => {
+                for s in model::screens(state.assignment_screens) {
+                    for b in [
+                        MouseButtonSlot::Back,
+                        MouseButtonSlot::Forward,
+                        MouseButtonSlot::Middle,
+                    ] {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            s,
+                            &Input::Button(b),
+                            Some(RingActionId::CopyFiles),
+                        );
+                    }
+                }
+            }
+            "replace" => {
+                assert_ne!(
+                    state.settings.ring_shortcuts.mouse_buttons_grid.back,
+                    RingActionId::None
+                );
+                state.operation_view.pending = Some(model::Proposal::new(
+                    &state.settings.ring_shortcuts,
+                    Input::Button(MouseButtonSlot::Back),
+                    RingActionId::CopyFiles,
+                    &[Screen::Grid],
+                    state.assignment_screens,
+                    false,
+                ));
+            }
+            "conflict" => {
+                state.operation_view.input_filter = 5;
+                state
+                    .settings
+                    .keymap
+                    .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+                state
+                    .settings
+                    .keymap
+                    .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F13)]);
+            }
+            "behavior" => {
+                state.operation_tab = OperationCustomizeTab::Settings;
+            }
+            _ => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                if scene == "different" {
+                    state.operation_view.expanded_screens = true;
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Image,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::ImageSlideshow),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Video,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::None),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Erase,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::None),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Crop,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::Key(KeyAction::CropExecute)),
+                    );
+                    state.operation_view.input_screen = Some(Screen::Image);
+                }
+                if scene == "grouped" {
+                    state.operation_view.input = Input::Button(MouseButtonSlot::Middle);
+                    state.operation_view.pending = Some(model::Proposal::new(
+                        &state.settings.ring_shortcuts,
+                        Input::Button(MouseButtonSlot::Middle),
+                        RingActionId::CopyFiles,
+                        model::PRIMARY,
+                        state.assignment_screens,
+                        true,
+                    ));
+                }
+                if scene == "ring" {
+                    state.operation_view.input = Input::Ring(RingDirection::all()[0]);
+                }
+                if scene == "gestures" {
+                    state.operation_view.expanded_gestures = true;
+                    let pattern = vec![D::Left, D::Down];
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gestures_image
+                        .bindings
+                        .extend((0..10).map(|_| {
+                            MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles)
+                        }));
+                    state.operation_view.input = Input::Gesture(pattern);
+                    state.operation_view.input_screen = Some(Screen::Image);
+                }
+                if scene == "keys" {
+                    for a in [
+                        KeyAction::GridCopyFiles,
+                        KeyAction::GridCopyPath,
+                        KeyAction::ScriptSlot1,
+                        KeyAction::GridScriptSlot1,
+                    ] {
+                        state
+                            .settings
+                            .keymap
+                            .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+                    }
+                    state.operation_view.input = Input::Keyboard;
+                    state.operation_view.key_input = Chord::key(KeyName::F13).display_name();
+                }
+            }
+        }
+        if matches!(scene, "unassigned" | "many" | "replace") {
+            state.operation_view.filter_screen = Some(Screen::Grid);
+            state.operation_view.category = "ファイル".into();
+            state.command_filter =
+                crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+        }
+        if scene == "many" {
+            state.settings.keymap.set_override_chords(
+                KeyAction::GridCopyFiles,
+                vec![Chord::key(KeyName::F13), Chord::key(KeyName::F14)],
+            );
+            let pattern = vec![D::Left, D::Down];
+            model::write(
+                &mut state.settings.ring_shortcuts,
+                Screen::Grid,
+                &Input::Gesture(pattern),
+                Some(RingActionId::CopyFiles),
+            );
+            model::write(
+                &mut state.settings.ring_shortcuts,
+                Screen::Grid,
+                &Input::Ring(RingDirection::Up),
+                Some(RingActionId::CopyFiles),
+            );
+        }
+        Self { state }
+    }
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
+        egui::Window::new("操作カスタマイズ")
+            .id(egui::Id::unique("operation_customize_snapshot"))
+            .collapsible(false)
+            .fixed_pos(safe.min)
+            .fixed_size(DIALOG_SIZE.min(safe.size()))
+            .show(ctx, |ui| {
+                ui.spacing_mut().scroll = pref_panel_scroll_style();
+                tabs(ui, &mut self.state);
+                ui.separator();
+                let measured = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    super::super::draw_operation_customize_footer(ui, &self.state)
+                });
+                let height = measured.body_height_at_least(ui, 140.0);
+                let panel_size = egui::vec2(ui.available_width(), height);
+                ui.allocate_ui_with_layout(
+                    panel_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_size(panel_size);
+                        ui.set_max_size(panel_size);
+                        draw(ui, &mut self.state, true);
+                    },
+                );
+                crate::ui_dialogs::measured_footer::MeasuredFooter::record_body_end(ui);
+                let intent = measured.show(ui, |ui| {
+                    super::super::draw_operation_customize_footer(ui, &self.state)
+                });
+                apply_footer_intent(&mut self.state, intent.2);
+            });
+    }
+}

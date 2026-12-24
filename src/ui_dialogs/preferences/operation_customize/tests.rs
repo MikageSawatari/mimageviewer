@@ -1,0 +1,3609 @@
+use super::*;
+use crate::keymap::{Chord, KeyName, Keymap};
+use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D, RingShortcutSettings};
+use snapshots::ALL_SCREENS;
+
+#[test]
+fn d2_menu_names_find_existing_and_unified_command_rows() {
+    use egui_kittest::kittest::Queryable;
+    for (action, alias, screen) in [
+        (
+            KeyAction::GridOpenFolderInExplorer,
+            "フォルダを開く",
+            Screen::Grid,
+        ),
+        (
+            KeyAction::FsOpenFolderInExplorer,
+            "フォルダを開く",
+            Screen::Image,
+        ),
+        (
+            KeyAction::GridCopyFileName,
+            "ページ名をコピー",
+            Screen::Grid,
+        ),
+        (KeyAction::FsCopyFileName, "ページ名をコピー", Screen::Image),
+        (
+            KeyAction::GridCopyPath,
+            "代表画像のパスをコピー",
+            Screen::Grid,
+        ),
+    ] {
+        for view in 0..3 {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.command_filter = alias.into();
+            s.operation_view.candidate_search = alias.into();
+            s.operation_view.key_input = "F24".into();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1400.0, 1000.0))
+                .build_ui_state(
+                    move |ui, s| match view {
+                        0 => by_operation::draw(ui, s, true),
+                        1 => {
+                            let _ = candidates::draw_keys(ui, s);
+                        }
+                        _ => {
+                            let _ = candidates::draw(
+                                ui,
+                                s,
+                                screen,
+                                &Input::Button(MouseButtonSlot::Back),
+                                None,
+                                None,
+                            );
+                        }
+                    },
+                    s,
+                );
+            h.run();
+            let label = crate::keymap::compact_key_action_label(action);
+            let name = match view {
+                0 => format!("操作を選ぶ: {} / {}", action.context().description(), label),
+                1 => format!("キーに追加: {} / {}", action.context().description(), label),
+                _ => {
+                    let a = route::canonical(
+                        RingActionId::Key(action),
+                        screen,
+                        route::AssignmentInput::MouseButton,
+                    );
+                    candidates::assignment_name(
+                        screen,
+                        false,
+                        a.label_for_context(route::legacy_context(screen)),
+                    )
+                }
+            };
+            assert!(
+                h.query_all_by_label_contains(&name).next().is_some(),
+                "{action:?}, view={view}"
+            );
+        }
+    }
+}
+
+#[test]
+fn d2_eight_new_actions_have_catalog_candidates_categories_and_one_owner() {
+    use egui_kittest::kittest::Queryable;
+    for (key, screen, category) in [
+        (
+            KeyAction::GridOpenFolderInExplorer,
+            Screen::Grid,
+            "ファイル",
+        ),
+        (KeyAction::GridJumpToFolder, Screen::Grid, "場所"),
+        (KeyAction::GridJumpToBookFolder, Screen::Grid, "場所"),
+        (KeyAction::GridCopyEditBundle, Screen::Grid, "編集"),
+        (KeyAction::GridPasteEditBundle, Screen::Grid, "編集"),
+        (KeyAction::FsOpenFolderInExplorer, Screen::Video, "ファイル"),
+        (KeyAction::FsCopyEditBundle, Screen::Image, "編集"),
+        (KeyAction::FsPasteEditBundle, Screen::Image, "編集"),
+    ] {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        let input = Input::Button(MouseButtonSlot::Back);
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            screen,
+            &input,
+            Some(RingActionId::Key(key)),
+        );
+        let rows = by_operation::build(&mut s);
+        let owned: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.mouse
+                    .iter()
+                    .any(|g| g.input == input && g.screens.contains(&screen))
+            })
+            .collect();
+        assert_eq!(owned.len(), 1, "{key:?}");
+        assert_eq!(owned[0].target, controls::OperationOverviewTarget::Key(key));
+        assert_eq!(owned[0].category, category);
+        let action = route::canonical(RingActionId::Key(key), screen, input.kind());
+        assert_eq!(candidates::category(&action, screen), category);
+        assert_eq!(row_owner::target(&action, screen), owned[0].target);
+        s.operation_view.candidate_search = key.description().into();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1400.0, 1000.0))
+            .build_ui_state(
+                move |ui, s| {
+                    let _ = candidates::draw(
+                        ui,
+                        s,
+                        screen,
+                        &Input::Button(MouseButtonSlot::Back),
+                        None,
+                        None,
+                    );
+                },
+                s,
+            );
+        h.run();
+        // The Explorer image alias has a shorter name; Video uses the new Key ID.
+        h.get_by_label(&candidates::assignment_name(
+            screen,
+            false,
+            action.label_for_context(route::legacy_context(screen)),
+        ));
+    }
+}
+
+mod arrow_owner_1212_notice_tests {
+    use super::*;
+
+    #[test]
+    fn arrow_owner_1212_editor_distinguishes_notice_from_conflict() {
+        for (action, warning) in [
+            (KeyAction::FsRotateCw, false),
+            (KeyAction::GridSelectAll, true),
+        ] {
+            let mut s = state();
+            for key in [KeyAction::FsRotateCw, KeyAction::GridSelectAll] {
+                s.settings
+                    .keymap
+                    .set_override_chords(key, vec![Chord::key(KeyName::Right)]);
+            }
+            let cache = s.command_keymap();
+            let (message, conflict) =
+                controls::command_slot_message(&cache.conflicts, action, "Right").unwrap();
+            assert_eq!(conflict, warning);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut color = egui::Color32::TRANSPARENT;
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1800.0),
+                    )),
+                    time: Some(0.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    color = if warning {
+                        ui.visuals().warn_fg_color
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    controls::command_editor_for_action(
+                        ui,
+                        &mut s,
+                        &cache.keymap,
+                        &cache.conflicts,
+                        true,
+                        action,
+                    );
+                },
+            );
+            fn text_colors(shape: &egui::Shape, message: &str, result: &mut Vec<egui::Color32>) {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == message => {
+                        result.extend(text.galley.job.sections.iter().map(|s| s.format.color))
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            text_colors(shape, message, result);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut colors = Vec::new();
+            for shape in &out.shapes {
+                text_colors(&shape.shape, &message, &mut colors);
+            }
+            assert!(!colors.is_empty(), "actual inline editor omitted {message}");
+            assert!(colors.iter().all(|c| *c == color));
+            out.drop_without_applying_deltas();
+        }
+    }
+}
+
+fn state() -> PreferencesState {
+    // Assignment fixtures need the real draft, not GPU/addon/device discovery.
+    PreferencesState::for_commit(
+        &Settings::default(),
+        #[cfg(windows)]
+        &[],
+    )
+}
+
+#[test]
+fn conflict_wording_and_details_use_screen_terms_without_duplicate_prefixes() {
+    use crate::keymap::BindingConflictKind as K;
+    for (kind, label) in [
+        (K::Hard, "同じ画面で重なり"),
+        (K::ActiveOverlap, "同時に使う画面で重なり"),
+        (K::TriggerMismatch, "押し方が違う割り当てと重なり"),
+        (K::Reserved, "固定のキーと重なり"),
+    ] {
+        assert_eq!(controls::binding_conflict_kind_label(kind), label);
+        assert!(!controls::binding_conflict_kind_help(kind).contains("文脈"));
+    }
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    for a in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+        s.settings
+            .keymap
+            .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+    }
+    let cache = s.command_keymap();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(900.0, 300.0))
+        .build_ui_state(
+            |ui, s| {
+                key_status::draw_notices(ui, s, &cache.conflicts, KeyAction::GridCopyFiles);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("F13: 同じ画面で重なり — パスをコピー (一覧)");
+}
+
+#[test]
+fn keyboard_overlap_summary_keeps_five_operation_rows_and_fixed_peer_name() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let actions = [
+        KeyAction::GridCopyFiles,
+        KeyAction::GridCopyPath,
+        KeyAction::GridCopyFileName,
+        KeyAction::GridCopyImage,
+        KeyAction::GridCopyEditedImage,
+    ];
+    let chord = Chord::key(KeyName::F13);
+    for a in actions {
+        s.settings.keymap.set_override_chords(a, vec![chord]);
+    }
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(650.0, 400.0))
+        .build_ui_state(
+            |ui, (s, chord): &mut (PreferencesState, Chord)| {
+                let cache = s.command_keymap();
+                by_input::key_assignments(ui, s, &cache.keymap, &cache.conflicts, *chord);
+            },
+            (s, chord),
+        );
+    h.run();
+    h.get_by_label("このキーは 5 個の操作で重なっています");
+    assert_eq!(h.query_all_by_label("同じ画面で重なり").count(), 5);
+    assert_eq!(h.query_all_by_label_contains("のキーを外す").count(), 5);
+    for (kind, remove) in h
+        .query_all_by_label("同じ画面で重なり")
+        .zip(h.query_all_by_label_contains("のキーを外す"))
+    {
+        assert!((kind.rect().center().y - remove.rect().center().y).abs() < 1.0);
+    }
+    for a in actions {
+        h.get_by_label(&format!(
+            "{}のキーを外す",
+            crate::keymap::compact_key_action_label(a)
+        ));
+    }
+    assert_eq!(h.query_all_by_label_contains("重なり:").count(), 0);
+    h.get_by_label("パスをコピーのキーを外す").click();
+    h.run();
+    assert!(
+        !Keymap::from_settings(&h.state().0.settings.keymap)
+            .effective_chords(KeyAction::GridCopyPath)
+            .contains(&chord)
+    );
+    h.get_by_label("このキーは 4 個の操作で重なっています");
+    let arrow = Chord::key(KeyName::Left);
+    h.state_mut().1 = arrow;
+    for a in actions {
+        h.state_mut()
+            .0
+            .settings
+            .keymap
+            .set_override_chords(a, vec![arrow]);
+    }
+    h.state_mut()
+        .0
+        .settings
+        .keymap
+        .set_override_chords(KeyAction::EraseToolBrush, vec![arrow]);
+    h.run();
+    let fixed = crate::keymap::ReservedBindingKind::PlainArrowNavigation.label();
+    h.get_by_label(&format!("固定のキーと重なり — {}", fixed));
+    h.state_mut().0.settings.keymap.overrides.clear();
+    h.state_mut().1 = chord;
+    h.run();
+    assert_eq!(h.query_all_by_label_contains("このキーは").count(), 0);
+}
+
+#[test]
+fn editor_assignment_guidance_uses_body_font_and_weak_color() {
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    let mut font = None;
+    let mut weak = None;
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 614.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            font = Some(egui::TextStyle::Body.resolve(ui.style()));
+            weak = Some(ui.visuals().weak_text_color());
+            by_operation::draw(ui, &mut s, false);
+        },
+    );
+    let text = out
+        .shapes
+        .iter()
+        .find_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape {
+                (t.galley.text()
+                    == "ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。")
+                    .then_some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        &text.galley.job.sections[0].format.font_id,
+        font.as_ref().unwrap()
+    );
+    assert_eq!(text.galley.job.sections[0].format.color, weak.unwrap());
+    out.drop_without_applying_deltas();
+}
+
+#[test]
+fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                KeyAction::GridCopyFiles,
+            ));
+            s.operation_view.targets = vec![Screen::Grid];
+        }
+        h.run();
+        let sample = || {
+            h.ctx
+                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .unwrap()
+        };
+        let settled = sample().2;
+        let (available, reserve, list) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_height_budget")))
+            .unwrap();
+        let (content, _, _) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .unwrap();
+        let full_height = (content * scale).ceil() / scale;
+        assert!(reserve <= full_height, "{size:?}: {content}, {reserve}");
+        if reserve < full_height {
+            assert_eq!(settled, 64.0); // Only the two-row minimum can constrain the editor.
+        } else if reserve < 240.0 {
+            assert!(list > (available - 240.0).max(64.0));
+        }
+        if scale == 1.0 {
+            assert!(list > (available - 240.0).max(64.0));
+        }
+        assert_eq!(list, settled);
+        let ok = h.get_by_label("  OK  ").rect();
+        let cancel = h.get_by_label("キャンセル").rect();
+        for _ in 0..3 {
+            h.run_steps(1);
+            let sample = h
+                .ctx
+                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .unwrap();
+            assert_eq!(sample.2, settled);
+            let editor = h
+                .ctx
+                .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+                .unwrap();
+            let key = h.ctx.data(|d| {
+                d.get_temp::<Option<(f32, f32, f32, f32, bool, bool, bool, bool)>>(egui::Id::new(
+                    "operation_editor_cache_key",
+                ))
+            });
+            assert!(!editor.2, "editor cache invalidated: {key:?}");
+            assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        }
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            for &a in KeyAction::all()
+                .iter()
+                .filter(|a| a.is_user_facing() && a.context() == crate::keymap::KeyContext::Grid)
+                .take(12)
+            {
+                s.settings
+                    .keymap
+                    .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+            }
+            s.settings
+                .keymap
+                .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+        }
+        h.run();
+        let (_, _, viewport) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+            .unwrap();
+        assert!(viewport >= ROW_HEIGHT * 2.0);
+        let (content, viewport, _) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .unwrap();
+        assert!(content > viewport);
+        assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+        assert!(h.ctx.content_rect().contains_rect(ok));
+        assert!(h.ctx.content_rect().contains_rect(cancel));
+    }
+}
+
+macro_rules! actual_dialog {
+    () => {{
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 850.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        h
+    }};
+}
+
+#[test]
+fn current_rows_keep_lazy_tooltips_and_accessible_full_descriptions() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.set(0));
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let mut s = state();
+    ctx.run_ui(Default::default(), |ui| {
+        by_operation::draw(ui, &mut s, false)
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.get()), 0);
+    let h = actual_dialog!();
+    let mut count = 0;
+    for node in h.query_all_by_label_contains("操作を選ぶ:") {
+        let label = node.accesskit_node().label().unwrap();
+        let action = KeyAction::all()
+            .iter()
+            .copied()
+            .find(|a| {
+                label
+                    == format!(
+                        "操作を選ぶ: {} / {}",
+                        a.context().description(),
+                        crate::keymap::compact_key_action_label(*a)
+                    )
+            })
+            .unwrap();
+        assert_eq!(
+            node.accesskit_node().description().as_deref(),
+            Some(controls::key_action_detail_label(action))
+        );
+        count += 1;
+    }
+    assert!(count > 0);
+    assert!(controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.get()) > 0);
+}
+
+#[test]
+fn current_key_chips_keep_all_five_long_chords_on_one_line() {
+    let values: Vec<String> = [
+        "Ctrl+Alt+NumpadSubtract",
+        "Ctrl+Alt+-",
+        "Ctrl+Shift+PageUp",
+        "Alt+Home",
+        "Ctrl+Shift+F24",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 300.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            table_row(
+                ui,
+                "long_chords",
+                "long_chords",
+                false,
+                false,
+                &[Cell::new("", 1.0).kind(CellKind::Keys(&values))],
+            );
+        },
+    );
+    let mut y = None;
+    for value in values {
+        let t = out
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == value).then_some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(!t.galley.elided);
+        assert_eq!(t.galley.rows.len(), 1);
+        let font = t.galley.job.sections[0].format.font_id.clone();
+        let color = t.galley.job.sections[0].format.color;
+        let expected = ctx.fonts_mut(|f| f.layout_no_wrap(value, font, color).size());
+        assert_eq!(t.galley.size(), expected);
+        if let Some(y) = y {
+            assert_eq!(t.pos.y, y);
+        } else {
+            y = Some(t.pos.y);
+        }
+    }
+    out.drop_without_applying_deltas();
+}
+
+#[test]
+fn conflict_chip_text_and_frame_use_theme_warning_without_losing_selection_text() {
+    for theme in [
+        crate::os_theme::ResolvedTheme::Light,
+        crate::os_theme::ResolvedTheme::Dark,
+    ] {
+        for selected in [false, true] {
+            let ctx = egui::Context::default();
+            crate::os_theme::apply_resolved(&ctx, theme);
+            let keys = vec!["F13".to_owned()];
+            let mut warn = egui::Color32::TRANSPARENT;
+            let mut text = warn;
+            let out = ctx.run_ui(Default::default(), |ui| {
+                warn = ui.visuals().warn_fg_color;
+                text = if selected {
+                    ui.visuals().selection.stroke.color
+                } else {
+                    warn
+                };
+                table_row(
+                    ui,
+                    "warning",
+                    "warning",
+                    selected,
+                    false,
+                    &[Cell::new("", 1.0).kind(CellKind::WarningKeys(&keys, &keys))],
+                );
+            });
+            assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Rect(r) if r.stroke.color==warn && r.stroke.width>0.0)));
+            let t = out
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        (t.galley.text() == "F13").then_some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(t.galley.job.sections[0].format.color, text);
+            out.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn real_dialog_conflict_banner_filter_and_peer_navigation() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    assert_eq!(
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .command_keymap()
+            .conflicts
+            .len(),
+        0
+    );
+    assert_eq!(h.query_all_by_label_contains("キーの重なりが").count(), 0);
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        for action in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+            s.settings
+                .keymap
+                .set_override_chords(action, vec![Chord::key(KeyName::F13)]);
+        }
+        s.command_filter = "見つからない検索".into();
+        s.command_key_filter = "F24".into();
+        s.operation_view.category = "補正".into();
+    }
+    h.run();
+    h.get_by_label("キーの重なりが 1 件あります");
+    h.get_by_label("重なりだけ表示").click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.operation_view.input_filter, 5);
+    assert!(s.command_filter.is_empty());
+    assert!(s.command_key_filter.is_empty());
+    assert!(s.operation_view.category.is_empty());
+    assert!(s.operation_view.filter_screen.is_none());
+    let name = format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
+    );
+    h.get_by_label_contains(&name).click();
+    h.run();
+    let peer = format!(
+        "相手を開く: {}",
+        controls::contextual_key_action_label(KeyAction::GridCopyPath)
+    );
+    h.get_by_label(&peer).scroll_to_me();
+    h.run();
+    h.get_by_label(&peer).click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(
+        s.operation_view.selected,
+        Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GridCopyPath
+        ))
+    );
+    assert_eq!(s.operation_view.input_filter, 0);
+    let prefix = format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyPath)
+    );
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label_contains(&prefix).rect())
+    );
+}
+
+#[test]
+fn real_dialog_raw_overrides_filter_and_default_button() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.settings.keymap.overrides = vec![
+            crate::keymap::KeyBindingOverride {
+                action: KeyAction::GridCopyFiles.ini_name().into(),
+                chords: vec![],
+            },
+            crate::keymap::KeyBindingOverride {
+                action: KeyAction::GridCopyPath.ini_name().into(),
+                chords: vec!["invalid chord".into()],
+            },
+        ];
+    }
+    h.run();
+    h.get_by_label("入力の種類で絞り込む").click();
+    h.run();
+    h.get_by_label("キーを変更済み").click();
+    h.run();
+    assert_eq!(
+        controls::raw_overridden_actions(
+            &h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .keymap
+        )
+        .len(),
+        2
+    );
+    for action in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+        let prefix = format!(
+            "操作を選ぶ: 一覧 / {}",
+            crate::keymap::compact_key_action_label(action)
+        );
+        h.get_by_label_contains(&prefix).click();
+        h.run();
+        h.get_by_label_contains(&prefix).hover();
+        h.run_steps(4);
+        h.get_by_label("キーを既定から変更しています");
+        assert!(
+            !h.get_by_label("この操作のキーを既定に戻す")
+                .accesskit_node()
+                .is_disabled()
+        );
+        h.get_by_label("この操作のキーを既定に戻す").click();
+        h.run();
+        assert!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .keymap
+                .override_chord_labels(action)
+                .is_none()
+        );
+        assert!(
+            h.get_by_label("この操作のキーを既定に戻す")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+}
+
+#[test]
+fn real_dialog_key_candidates_report_assigned_replace_and_free() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let chord = Chord::key(KeyName::F13);
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.key_input = chord.display_name();
+        s.operation_assignment_keyboard_context = Some(crate::keymap::KeyContext::Grid);
+        s.command_assignment_filter = CommandAssignmentFilter::Assigned;
+        s.command_filter = "候補に影響しない検索".into();
+        s.command_key_filter = "F24".into();
+        s.settings.keymap.set_override_chords(
+            KeyAction::GridCopyFiles,
+            vec![chord, Chord::key(KeyName::F14), Chord::key(KeyName::F15)],
+        );
+        s.settings.keymap.set_override_chords(
+            KeyAction::GridCopyPath,
+            vec![
+                Chord::key(KeyName::F14),
+                Chord::key(KeyName::F15),
+                Chord::key(KeyName::F16),
+            ],
+        );
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridToggleStackMode, vec![]);
+    }
+    for (action, status) in [
+        (KeyAction::GridCopyFiles, Some("割り当て済み")),
+        (KeyAction::GridCopyPath, Some("置き換えが必要")),
+        (KeyAction::GridToggleStackMode, None),
+    ] {
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+            s.operation_assignment_editor = None;
+        }
+        h.run();
+        let label = format!(
+            "キーに追加: 一覧 / {}{}",
+            crate::keymap::compact_key_action_label(action),
+            status.map(|s| format!(" / {s}")).unwrap_or_default()
+        );
+        h.get_by_label(&label).scroll_to_me();
+        h.run();
+        let before = h
+            .state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .keymap
+            .clone();
+        h.get_by_label(&label).click();
+        h.run();
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        match status {
+            Some("割り当て済み") => assert_eq!(s.settings.keymap, before),
+            Some(_) => {
+                assert_eq!(s.settings.keymap, before);
+                assert_eq!(
+                    s.operation_assignment_editor.as_ref().map(|e| &e.target),
+                    Some(&OperationAssignmentTarget::Key(action))
+                );
+                assert_eq!(s.command_chord_inputs, ["F14", "F15", "F16"]);
+            }
+            None => assert!(
+                crate::keymap::Keymap::from_settings(&s.settings.keymap)
+                    .effective_chords(action)
+                    .contains(&chord)
+            ),
+        }
+    }
+}
+
+#[test]
+fn current_script_slots_select_exact_context_through_real_candidates() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    for slot in 1..=20 {
+        let actions: Vec<_> = [
+            "ScriptSlot",
+            "GridScriptSlot",
+            "FsImageScriptSlot",
+            "FsVideoScriptSlot",
+        ]
+        .iter()
+        .map(|prefix| KeyAction::parse_ini_name(&format!("{prefix}{slot}")).unwrap())
+        .collect();
+        for &action in &actions {
+            {
+                let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+                s.operation_tab = OperationCustomizeTab::Input;
+                s.operation_view.input = Input::Keyboard;
+                s.operation_view.key_input = "F13".into();
+                s.operation_assignment_keyboard_context = None;
+                s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+                s.settings
+                    .keymap
+                    .overrides
+                    .retain(|o| !o.action.contains("ScriptSlot"));
+                for &a in &actions {
+                    s.settings.keymap.set_override_chords(a, vec![]);
+                }
+            }
+            h.run();
+            let name = format!(
+                "キーに追加: {} / {}",
+                action.context().description(),
+                crate::keymap::compact_key_action_label(action)
+            );
+            h.get_by_label("キーに追加する操作を検索").scroll_to_me();
+            h.run();
+            let rect = h.get_by_label("キーに追加する操作を検索").rect();
+            h.hover_at(egui::pos2(rect.center().x, rect.bottom() + 24.0));
+            for _ in 0..20 {
+                if h.query_by_label(&name).is_some() {
+                    break;
+                }
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -180.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                });
+                // Wheel input delays tooltips until the pointer is still.
+                // Eight simulated frames cover that finite wait; run's budget stays four.
+                h.run_steps(8);
+                h.run();
+            }
+            h.get_by_label(&name).scroll_to_me();
+            h.run();
+            h.get_by_label(&name).click();
+            h.run();
+            let map = crate::keymap::Keymap::from_settings(
+                &h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .keymap,
+            );
+            for &a in &actions {
+                assert_eq!(
+                    map.effective_chords(a).contains(&Chord::key(KeyName::F13)),
+                    a == action,
+                    "slot={slot}: {a:?}, selected={action:?}"
+                );
+            }
+            let tooltip = controls::keyboard_chord_tooltip(&map, Chord::key(KeyName::F13), None);
+            assert!(tooltip.contains(&format!(
+                "{} / {}",
+                action.context().description(),
+                action.description()
+            )));
+        }
+    }
+}
+
+#[test]
+fn current_page_overview_row_keeps_toggle_name_description_and_search_aliases() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    for query in ["ページ一覧の表示切替", "表示切替", "元のページ表示"] {
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .command_filter = query.into();
+        h.run();
+        let name = format!(
+            "操作を選ぶ: {} / ページ一覧の表示切替",
+            KeyAction::FsPageOverviewToggle.context().description()
+        );
+        h.get_by_label(&name).click();
+        h.run();
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .selected,
+            Some(controls::OperationOverviewTarget::Key(
+                KeyAction::FsPageOverviewToggle
+            ))
+        );
+    }
+    assert_eq!(
+        controls::key_action_detail_label(KeyAction::FsPageOverviewToggle),
+        controls::ring_action_detail_label(
+            &RingActionId::ImagePageOverview,
+            RingShortcutContext::ImageFullscreen
+        )
+    );
+    assert!(
+        controls::key_action_detail_label(KeyAction::FsPageOverviewToggle)
+            .contains("もう一度実行すると一覧を閉じ")
+    );
+}
+
+#[test]
+fn real_dialog_assigned_checkbox_and_key_search_are_read_only() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.assignment_screens = ALL_SCREENS;
+        let patterns = by_input::patterns(s);
+        for screen in model::screens(ALL_SCREENS) {
+            for input in [
+                Input::Button(MouseButtonSlot::Back),
+                Input::Button(MouseButtonSlot::Forward),
+                Input::Button(MouseButtonSlot::Middle),
+            ]
+            .into_iter()
+            .chain(RingDirection::all().iter().copied().map(Input::Ring))
+            .chain(patterns.iter().cloned().map(Input::Gesture))
+            {
+                model::write(
+                    &mut s.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    Some(RingActionId::None),
+                );
+            }
+        }
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridCopyFiles, vec![]);
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F13)]);
+        s.operation_view.filter_screen = Some(Screen::Grid);
+        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    }
+    h.run();
+    let before = serde_json::to_value(
+        &h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings,
+    )
+    .unwrap();
+    let prefix = format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
+    );
+    h.get_by_label(&prefix);
+    h.get_by_label("割り当てのあるものだけ").click();
+    h.run();
+    assert!(h.query_by_label(&prefix).is_none());
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyPath);
+        s.command_key_filter = "F13".into();
+    }
+    h.run();
+    let prefix = format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyPath)
+    );
+    h.get_by_label(&prefix);
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .command_key_filter = "F24".into();
+    h.run();
+    assert!(h.query_by_label(&prefix).is_none());
+    assert_eq!(
+        serde_json::to_value(
+            &h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+        )
+        .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn current_input_sources_remain_visible_when_ring_pad_or_gesture_mode_is_disabled() {
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let inputs = [
+        Input::Button(MouseButtonSlot::Back),
+        Input::Ring(RingDirection::Up),
+        Input::Gesture(vec![D::Left, D::Down]),
+    ];
+    for input in &inputs {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            Screen::Grid,
+            input,
+            Some(RingActionId::CopyFiles),
+        );
+    }
+    for gamepad in [false, true] {
+        for mode in [
+            crate::ring_shortcut::RightDragMode::Disabled,
+            crate::ring_shortcut::RightDragMode::RingShortcut,
+            crate::ring_shortcut::RightDragMode::MouseGesture,
+        ] {
+            s.settings.gamepad_enabled = gamepad;
+            s.settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, mode);
+            let rows = by_operation::build(&mut s);
+            let row = rows
+                .iter()
+                .find(|r| {
+                    r.target == controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles)
+                })
+                .unwrap();
+            for (input, groups) in inputs.iter().zip([&row.mouse, &row.ring, &row.gestures]) {
+                assert!(
+                    groups
+                        .iter()
+                        .any(|g| &g.input == input && g.screens.contains(&Screen::Grid))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
+    let started = std::time::Instant::now();
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let initial = by_operation::build(&mut s);
+    let mut cases = Vec::new();
+    for &action in KeyAction::all().iter().filter(|a| a.is_user_facing()) {
+        assert!(
+            initial
+                .iter()
+                .any(|r| r.target == controls::OperationOverviewTarget::Key(action)),
+            "{action:?}"
+        );
+        for (context, native) in crate::ring_shortcut::ring_bindings_for_key_action(action) {
+            let target = if action == KeyAction::FsZoomMode && native == RingActionId::ImageZoomMode
+            {
+                controls::OperationOverviewTarget::Ring {
+                    context,
+                    action: native.clone(),
+                }
+            } else {
+                controls::OperationOverviewTarget::Key(action)
+            };
+            cases.push((target, route::screen_for_context(context), native));
+        }
+    }
+    for &context in RingShortcutContext::all() {
+        let screen = route::screen_for_context(context);
+        for action in RingActionId::available_for_context(context)
+            .into_iter()
+            .filter(|a| *a != RingActionId::None && row_owner::key(a, screen).is_none())
+        {
+            cases.push((
+                controls::OperationOverviewTarget::Ring {
+                    context,
+                    action: action.clone(),
+                },
+                screen,
+                action,
+            ));
+        }
+    }
+    // Share a build across every non-overlapping physical slot. Aliases with
+    // the same assignment share the slot too, but each logical row is checked.
+    type Case = (
+        controls::OperationOverviewTarget,
+        Screen,
+        Input,
+        RingActionId,
+    );
+    let mut batches: Vec<Vec<Case>> = Vec::new();
+    for (target, screen, action) in cases {
+        for input in [
+            Input::Button(MouseButtonSlot::Back),
+            Input::Ring(RingDirection::Up),
+            Input::Gesture(vec![D::Left, D::Down]),
+        ] {
+            let action = route::canonical(action.clone(), screen, input.kind());
+            if route::assigned_route(&action, screen, input.kind(), ALL_SCREENS)
+                .selectable
+                .is_err()
+            {
+                continue;
+            }
+            let index = batches
+                .iter()
+                .position(|batch| {
+                    batch
+                        .iter()
+                        .all(|(_, s, i, a)| *s != screen || *i != input || *a == action)
+                })
+                .unwrap_or(batches.len());
+            if index == batches.len() {
+                batches.push(Vec::new());
+            }
+            batches[index].push((target.clone(), screen, input, action));
+        }
+    }
+    let build_count = batches.len();
+    let mut slowest = std::time::Duration::ZERO;
+    for batch in batches {
+        s.settings.ring_shortcuts = RingShortcutSettings::default();
+        for (_, screen, input, action) in &batch {
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                *screen,
+                input,
+                Some(action.clone()),
+            );
+        }
+        let before = s.settings.ring_shortcuts.clone();
+        let build_started = std::time::Instant::now();
+        let rows = by_operation::build(&mut s);
+        slowest = slowest.max(build_started.elapsed());
+        for (target, screen, input, _) in batch {
+            let row = rows.iter().find(|r| r.target == target).unwrap();
+            let groups = match input {
+                Input::Button(_) => &row.mouse,
+                Input::Ring(_) => &row.ring,
+                _ => &row.gestures,
+            };
+            assert!(
+                groups
+                    .iter()
+                    .any(|g| g.input == input && g.screens.contains(&screen)),
+                "{target:?} {screen:?} {input:?}"
+            );
+        }
+        let zoom = rows
+            .iter()
+            .find(|r| r.target == controls::OperationOverviewTarget::Key(KeyAction::FsZoomMode))
+            .unwrap();
+        assert!(zoom.mouse.is_empty() && zoom.ring.is_empty() && zoom.gestures.is_empty());
+        assert_eq!(s.settings.ring_shortcuts, before);
+    }
+    eprintln!(
+        "catalog: {build_count} builds, max={slowest:?}, total={:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn current_native_alias_contracts_keep_contexts_and_shared_descriptions() {
+    use crate::ring_shortcut::ring_bindings_for_key_action as bindings;
+    use RingShortcutContext::{Grid, ImageFullscreen as Image, VideoFullscreen as Video};
+    for (key, context, ring) in [
+        (
+            KeyAction::GridPhysicalParentFolder,
+            Grid,
+            RingActionId::GridPhysicalParentFolder,
+        ),
+        (
+            KeyAction::FsPageOverviewToggle,
+            Image,
+            RingActionId::ImagePageOverview,
+        ),
+        (
+            KeyAction::GridOrganizeFiles,
+            Grid,
+            RingActionId::GridOrganizeFiles,
+        ),
+        (
+            KeyAction::FsFitModeCycle,
+            Image,
+            RingActionId::ImageFitModeCycle,
+        ),
+        (
+            KeyAction::GridOpenPreferences,
+            Grid,
+            RingActionId::OpenPreferences,
+        ),
+        (
+            KeyAction::GridOpenOperationCustomize,
+            Grid,
+            RingActionId::OpenOperationCustomize,
+        ),
+        (
+            KeyAction::VideoSeekBackSmall,
+            Video,
+            RingActionId::VideoSeekBackSmall,
+        ),
+        (
+            KeyAction::VideoSeekForwardSmall,
+            Video,
+            RingActionId::VideoSeekForwardSmall,
+        ),
+        (
+            KeyAction::VideoSeekBackMedium,
+            Video,
+            RingActionId::VideoSeekBackMedium,
+        ),
+        (
+            KeyAction::VideoSeekForwardMedium,
+            Video,
+            RingActionId::VideoSeekForwardMedium,
+        ),
+        (
+            KeyAction::VideoSeekBackLarge,
+            Video,
+            RingActionId::VideoSeekBackLarge,
+        ),
+        (
+            KeyAction::VideoSeekForwardLarge,
+            Video,
+            RingActionId::VideoSeekForwardLarge,
+        ),
+        (
+            KeyAction::FsSpreadStepPrev,
+            Image,
+            RingActionId::ImageSpreadStepPrev,
+        ),
+        (
+            KeyAction::FsSpreadStepNext,
+            Image,
+            RingActionId::ImageSpreadStepNext,
+        ),
+    ] {
+        assert_eq!(bindings(key), vec![(context, ring.clone())]);
+        for input in route::AssignmentInput::all() {
+            assert!(
+                route::assigned_route(
+                    &ring,
+                    route::screen_for_context(context),
+                    input,
+                    ALL_SCREENS
+                )
+                .selectable
+                .is_ok()
+            );
+        }
+    }
+    for key in [KeyAction::FsZoomIn, KeyAction::FsZoomOut] {
+        assert!(bindings(key).is_empty());
+    }
+    for (grid, image, ring) in [
+        (
+            KeyAction::GridCopyFiles,
+            KeyAction::FsCopyFiles,
+            RingActionId::CopyFiles,
+        ),
+        (
+            KeyAction::GridCopyPath,
+            KeyAction::FsCopyPath,
+            RingActionId::ImageCopyPath,
+        ),
+        (
+            KeyAction::GridCopyFileName,
+            KeyAction::FsCopyFileName,
+            RingActionId::ImageCopyFileName,
+        ),
+        (
+            KeyAction::GridCopyImage,
+            KeyAction::FsCopyImage,
+            RingActionId::ImageCopyToClipboard,
+        ),
+        (
+            KeyAction::GridCopyEditedImage,
+            KeyAction::FsCopyEditedImage,
+            RingActionId::CopyEditedImage,
+        ),
+    ] {
+        for (key, context) in [(grid, Grid), (image, Image)] {
+            assert_eq!(bindings(key), vec![(context, ring.clone())]);
+            for input in route::AssignmentInput::all() {
+                assert!(
+                    route::assigned_route(
+                        &ring,
+                        route::screen_for_context(context),
+                        input,
+                        ALL_SCREENS
+                    )
+                    .selectable
+                    .is_ok()
+                );
+            }
+        }
+    }
+    let mut s = state();
+    for (script, count) in [(true, 20), (false, 44)] {
+        let rings: Vec<_> = RingActionId::available_for_context(Grid)
+            .into_iter()
+            .filter(|r| {
+                if script {
+                    r.script_slot_key_action().is_some()
+                } else {
+                    r.saved_group_key_action().is_some()
+                }
+            })
+            .collect();
+        assert_eq!(rings.len(), count);
+        for ring in rings {
+            let key = if script {
+                ring.script_slot_key_action()
+            } else {
+                ring.saved_group_key_action()
+            }
+            .unwrap();
+            let actual = bindings(key);
+            assert_eq!(actual.len(), 3);
+            if script {
+                assert_eq!(
+                    crate::keymap::compact_key_action_label(key),
+                    key.description()
+                );
+            }
+            for &context in RingShortcutContext::all() {
+                assert!(actual.contains(&(context, ring.clone())));
+                assert_eq!(
+                    controls::ring_action_detail_label(&ring, context),
+                    controls::key_action_detail_label(key)
+                );
+                if !script {
+                    assert_eq!(ring.label_for_context(context), key.description());
+                }
+            }
+        }
+    }
+    for &context in RingShortcutContext::all() {
+        s.settings.ring_shortcuts.profile_mut(context).slots[0] = RingActionId::ScriptSlot1;
+        s.settings.ring_shortcuts.profile_mut(context).slots[1] = RingActionId::OpenCollection1;
+    }
+    let rows = by_operation::build(&mut s);
+    for (key, ring) in [
+        (KeyAction::ScriptSlot1, RingActionId::ScriptSlot1),
+        (
+            KeyAction::GridOpenCollection1,
+            RingActionId::OpenCollection1,
+        ),
+    ] {
+        let row = rows
+            .iter()
+            .find(|r| r.target == controls::OperationOverviewTarget::Key(key))
+            .unwrap();
+        assert_eq!(row.ring.iter().flat_map(|g| &g.screens).count(), 3);
+        assert!(!rows.iter().any(|r| matches!(&r.target, controls::OperationOverviewTarget::Ring { action, .. } if *action == ring)));
+    }
+}
+
+#[test]
+fn current_catalog_order_and_cache_follow_assignments_without_losing_old_snapshot() {
+    use std::sync::Arc;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let a = by_operation::build(&mut s);
+    assert!(Arc::ptr_eq(&a, &by_operation::build(&mut s)));
+    let order: Vec<_> = a
+        .iter()
+        .filter_map(|r| {
+            if let controls::OperationOverviewTarget::Key(k) = r.target {
+                Some(k)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        order,
+        KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|a| a.is_user_facing())
+            .collect::<Vec<_>>()
+    );
+    s.settings
+        .keymap
+        .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F24)]);
+    let b = by_operation::build(&mut s);
+    assert!(!Arc::ptr_eq(&a, &b));
+    assert_eq!(
+        b.iter()
+            .find(|r| r.target == controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+            .unwrap()
+            .keys,
+        vec!["F24"]
+    );
+    assert_ne!(
+        a.iter()
+            .find(|r| r.target == controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+            .unwrap()
+            .keys,
+        vec!["F24"]
+    );
+    for context in RightDragContext::all() {
+        s.settings
+            .ring_shortcuts
+            .set_right_drag_mode(*context, crate::ring_shortcut::RightDragMode::MouseGesture);
+    }
+    model::write(
+        &mut s.settings.ring_shortcuts,
+        Screen::Grid,
+        &Input::Button(MouseButtonSlot::Back),
+        Some(RingActionId::MinimizeWindow),
+    );
+    let c = by_operation::build(&mut s);
+    assert!(!Arc::ptr_eq(&b, &c));
+    s.settings.gamepad_enabled = !s.settings.gamepad_enabled;
+    let d = by_operation::build(&mut s);
+    assert!(Arc::ptr_eq(&c, &d));
+    s.command_filter = "コピー".into();
+    s.command_key_filter = "F24".into();
+    s.operation_view.filter_screen = Some(Screen::Grid);
+    s.command_assignment_filter = CommandAssignmentFilter::Assigned;
+    assert!(Arc::ptr_eq(&d, &by_operation::build(&mut s)));
+    s.settings.keymap.overrides.clear();
+    let reset = by_operation::build(&mut s);
+    assert!(!Arc::ptr_eq(&d, &reset));
+    let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+    assert_eq!(
+        b.iter().find(|r| r.target == target).unwrap().keys,
+        vec!["F24"]
+    );
+    assert_eq!(
+        reset.iter().find(|r| r.target == target).unwrap().keys,
+        Keymap::default().chord_labels(KeyAction::GridCopyFiles)
+    );
+}
+
+#[test]
+fn gesture_heading_confirmation_and_reset_identify_input_kind() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Gesture(vec![D::Left, D::Down]);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(
+            |ui, s| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 1200.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| draw(ui, s, true),
+                );
+                let reset = footer(ui, s);
+                apply_footer_intent(s, reset);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("ジェスチャ ←↓");
+    h.get_by_label("ジェスチャ ←↓ を全部の画面で既定に戻す");
+    let s = h.state_mut();
+    s.operation_view.pending = Some(model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        s.operation_view.input.clone(),
+        RingActionId::MinimizeWindow,
+        model::PRIMARY,
+        ALL_SCREENS,
+        true,
+    ));
+    h.run();
+    h.get_by_label("ジェスチャ ←↓をまとめて設定しますか");
+}
+
+#[test]
+fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for case in 0..3 {
+        let mut s = state();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.input = Input::Ring(RingDirection::Up);
+        s.operation_view.candidate_search = "最小化".into();
+        for &screen in model::PRIMARY {
+            let action = if case == 2 {
+                RingActionId::None
+            } else if case == 0 && screen == Screen::Grid {
+                RingActionId::None
+            } else if case == 0 && screen == Screen::Video {
+                RingActionId::QuitApplication
+            } else {
+                RingActionId::MinimizeWindow
+            };
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &Input::Ring(RingDirection::Up),
+                Some(action),
+            );
+        }
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1400.0, 1800.0))
+            .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+        h.run();
+        let selected = h
+            .query_all_by_label_contains("まとめて割り当てる:")
+            .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .count();
+        assert_eq!(selected, if case == 0 { 0 } else { 1 });
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| by_input::draw(ui, h.state_mut(), true),
+        );
+        let marked: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    t.galley
+                        .text()
+                        .starts_with("今の設定:")
+                        .then(|| t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        match case {
+            0 => assert!(marked.is_empty()),
+            1 => assert_eq!(
+                marked,
+                vec![format!(
+                    "今の設定: {}",
+                    RingActionId::MinimizeWindow
+                        .label_for_context(RingShortcutContext::ImageFullscreen)
+                )]
+            ),
+            _ => assert_eq!(marked, vec!["今の設定: なし"]),
+        }
+        out.drop_without_applying_deltas();
+        if case == 0 {
+            let label = RingActionId::MinimizeWindow
+                .label_for_context(RingShortcutContext::ImageFullscreen);
+            h.get_by_label(&format!("まとめて割り当てる: {label}"))
+                .click();
+            h.run();
+            assert!(h.state().operation_view.pending.is_some());
+            h.get_by_label("変更する").click();
+            h.run();
+            for &screen in model::PRIMARY {
+                assert_eq!(
+                    model::resolved(
+                        &h.state().settings.ring_shortcuts,
+                        screen,
+                        &Input::Ring(RingDirection::Up),
+                        ALL_SCREENS
+                    )
+                    .action,
+                    RingActionId::MinimizeWindow
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmation_does_not_move_dialog_footer_in_either_tab() {
+    use egui_kittest::kittest::Queryable;
+    for tab in [
+        OperationCustomizeTab::Commands,
+        OperationCustomizeTab::Input,
+    ] {
+        for (size, scale) in [
+            (egui::vec2(1093.0, 614.0), 1.0),
+            (egui::vec2(960.0, 540.0), 2.0),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            {
+                let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+                s.operation_tab = tab;
+                pending_back_assignment(s);
+                s.operation_view.pending = None;
+            }
+            h.run();
+            let before = [
+                h.get_by_label("  OK  ").rect(),
+                h.get_by_label("キャンセル").rect(),
+            ];
+            pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+            h.run();
+            assert_eq!(
+                before,
+                [
+                    h.get_by_label("  OK  ").rect(),
+                    h.get_by_label("キャンセル").rect()
+                ]
+            );
+            h.get_by_label("やめる").click();
+            h.run();
+            assert_eq!(
+                before,
+                [
+                    h.get_by_label("  OK  ").rect(),
+                    h.get_by_label("キャンセル").rect()
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn all_unchanged_reasons_fit_confirmation_column_at_default_width() {
+    use route::Unavailable::*;
+    let reasons = [
+        Hold,
+        WrongScreen(Screen::Video),
+        EditingSafety,
+        Editing,
+        PageOverview,
+        KeyOnly,
+        Unconnected,
+        Unknown,
+        EditRing,
+        EditCommon,
+        NotForEditing,
+    ];
+    let mut s = state();
+    pending_back_assignment(&mut s);
+    let p = s.operation_view.pending.as_mut().unwrap();
+    p.changes.clear();
+    p.unchanged = std::iter::once((Screen::Grid, model::UnchangedReason::Same))
+        .chain(
+            reasons
+                .into_iter()
+                .map(|r| (Screen::Grid, model::UnchangedReason::Unavailable(r))),
+        )
+        .collect();
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(584.0, 1200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| confirmation(ui, &mut s),
+    );
+    let labels: Vec<_> = s
+        .operation_view
+        .pending
+        .as_ref()
+        .unwrap()
+        .unchanged
+        .iter()
+        .map(|(_, r)| format!("変わりません ({})", r.short()))
+        .collect();
+    for label in labels {
+        let t = output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == label).then_some(t)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(!t.galley.elided, "{label}");
+    }
+    output.drop_without_applying_deltas();
+}
+
+fn pending_back_assignment(s: &mut PreferencesState) {
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    s.operation_view.pending = Some(model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        ALL_SCREENS,
+        false,
+    ));
+}
+
+#[test]
+fn escape_cancels_only_pending_assignment_and_is_inert_without_one() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for tab in [
+        OperationCustomizeTab::Commands,
+        OperationCustomizeTab::Input,
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_tab = tab;
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        let draft = serde_json::to_value(
+            &h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings,
+        )
+        .unwrap();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(!h.state().show_operation_customize_discard_confirm);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert!(s.operation_view.pending.is_none());
+        assert_eq!(s.operation_tab, tab);
+        assert_eq!(serde_json::to_value(&s.settings).unwrap(), draft);
+        pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+        h.run();
+        assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(!h.state().show_operation_customize_discard_confirm);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert!(s.operation_view.pending.is_none());
+        assert_eq!(serde_json::to_value(&s.settings).unwrap(), draft);
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        assert!(!h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    }
+}
+
+#[test]
+fn cancel_pending_assignment_closes_clean_draft_and_preserves_dirty_draft_until_discard() {
+    use egui_kittest::kittest::Queryable;
+    for dirty in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            pending_back_assignment(s);
+            if dirty {
+                s.settings.gamepad_enabled = !s.settings.gamepad_enabled;
+            }
+        }
+        h.run();
+        h.get_by_label("キャンセル").click();
+        h.run();
+        assert_eq!(h.state().show_operation_customize, dirty);
+        assert_eq!(h.state().show_operation_customize_discard_confirm, dirty);
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        if dirty {
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .pending
+                    .is_some()
+            );
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert!(h.state().show_operation_customize);
+            assert!(!h.state().show_operation_customize_discard_confirm);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .pending
+                    .is_some()
+            );
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+        } else {
+            assert!(h.state().operation_customize_state.is_none());
+        }
+    }
+}
+
+#[test]
+fn escape_does_not_cancel_pending_assignment_behind_restore_or_capture() {
+    for owner in ["restore", "capture", "gesture"] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(
+                |ui, app| {
+                    app.show_operation_customize_dialog(ui.ctx());
+                    app.show_settings_restore_dialog(ui.ctx());
+                },
+                app,
+            );
+        h.run();
+        pending_back_assignment(h.state_mut().operation_customize_state.as_mut().unwrap());
+        match owner {
+            "restore" => h.state_mut().open_settings_restore_dialog(),
+            "capture" => {
+                h.state_mut()
+                    .operation_customize_state
+                    .as_mut()
+                    .unwrap()
+                    .command_capture_slot = Some(0)
+            }
+            "gesture" => by_input::record(
+                h.state_mut().operation_customize_state.as_mut().unwrap(),
+                RingActionId::CopyFiles,
+                None,
+            ),
+            _ => unreachable!(),
+        }
+        h.run();
+        let live = serde_json::to_value(&h.state().settings).unwrap();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(h.state().show_operation_customize);
+        assert!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .pending
+                .is_some()
+        );
+        assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
+    }
+}
+
+#[test]
+fn different_screen_values_have_independent_cross_buttons() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::ScriptSlot1,
+    ));
+    s.operation_view.targets = vec![Screen::Grid, Screen::Image];
+    s.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::ScriptSlot1;
+    s.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::None;
+    s.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ScriptSlot1;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    h.get_by_label("戻るボタン (一覧)");
+    h.get_by_label("ホイールクリック (画像)");
+    let remove = "ホイールクリックの割り当てを外す: 画像";
+    h.get_by_label(remove).scroll_to_me();
+    h.run();
+    h.get_by_label(remove).click();
+    h.run();
+    assert_eq!(
+        h.state().settings.ring_shortcuts.mouse_buttons_image.middle,
+        RingActionId::None
+    );
+    assert_eq!(
+        h.state().settings.ring_shortcuts.mouse_buttons_grid.back,
+        RingActionId::ScriptSlot1
+    );
+}
+
+#[test]
+fn held_operation_keeps_all_input_rows_with_reasons() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::FsZoomMode,
+    ));
+    s.operation_view.filter_screen = Some(Screen::Image);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    let reason = route::Unavailable::Hold.message();
+    assert_eq!(h.get_all_by_label(&reason).count(), 3);
+    assert!(h.query_by_label("ボタンを追加").is_none());
+    assert!(h.query_by_label("方向を追加").is_none());
+    assert!(h.query_by_label("形を追加").is_none());
+}
+
+#[test]
+fn tab_buttons_keep_each_view_destination_and_cancel_transient_inputs() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.filter_screen = Some(Screen::Grid);
+    s.operation_view.input_screen = Some(Screen::Video);
+    s.command_key_filter = "一覧の検索".into();
+    s.operation_view.key_input = "入力側のキー".into();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(|ui, s| tabs(ui, s), s);
+    h.run();
+    {
+        let s = h.state_mut();
+        s.command_capture_slot = Some(0);
+        by_input::record(s, RingActionId::CopyFiles, None);
+        s.operation_mouse_gesture_recorder
+            .as_mut()
+            .unwrap()
+            .recording = true;
+        propose(
+            s,
+            Input::Button(MouseButtonSlot::Back),
+            RingActionId::CopyFiles,
+            &[Screen::Grid],
+            false,
+        );
+    }
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let s = h.state();
+    assert_eq!(s.operation_view.filter_screen, Some(Screen::Grid));
+    assert_eq!(s.operation_view.input_screen, Some(Screen::Video));
+    assert_eq!(s.command_key_filter, "一覧の検索");
+    assert_eq!(s.operation_view.key_input, "入力側のキー");
+    assert!(s.command_capture_slot.is_none());
+    assert!(s.operation_mouse_gesture_recorder.is_none());
+    assert!(s.operation_view.pending.is_none());
+    h.get_by_label("操作から探す").click();
+    h.run();
+    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
+}
+
+#[test]
+fn grouped_row_is_a_full_width_selected_hit_target() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input_screen = Some(Screen::Image);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+    h.run();
+    h.get_by_label("一覧・画像・動画にまとめて設定").click();
+    h.run();
+    assert_eq!(h.state().operation_view.input_screen, None);
+    let ctx = egui::Context::default();
+    let mut rect = egui::Rect::NOTHING;
+    let color = ctx.global_style().visuals.selection.bg_fill;
+    let output = ctx.run_ui(Default::default(), |ui| {
+        rect = table_row(
+            ui,
+            "selected_group",
+            "まとめる行",
+            true,
+            false,
+            &[Cell::new("まとめる行", 0.5), Cell::new("今の値", 0.5)],
+        )
+        .rect;
+    });
+    assert!(output.shapes.iter().any(|s|matches!(&s.shape,egui::epaint::Shape::Rect(r) if r.fill==color && r.rect.contains_rect(rect))),"selection covers the entire row");
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn reset_key_button_removes_default_equivalent_records() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let a = KeyAction::GridCopyFiles;
+    let defaults = Keymap::from_settings(&Default::default());
+    let chords = defaults.effective_chords(a);
+    let chord = chords[0];
+    s.settings.keymap.set_override_chords(a, chords);
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    s.operation_view.key_input = chord.display_name();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(
+            |ui, s| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 800.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| by_input::draw(ui, s, true),
+                );
+                let reset = footer(ui, s);
+                apply_footer_intent(s, reset);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.run();
+    assert!(h.state().settings.keymap.override_chord_labels(a).is_none());
+}
+
+#[test]
+fn gesture_cross_deletes_legacy_row_but_keeps_inherited_none() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let p = vec![D::Left, D::Down];
+    s.settings.ring_shortcuts.mouse_gestures_grid.bindings =
+        vec![MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles)];
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+    h.run();
+    let label = format!(
+        "{}の割り当てを外す: 一覧",
+        crate::ring_shortcut::format_mouse_gesture_pattern(&p)
+    );
+    h.get_by_label(&label).scroll_to_me();
+    h.run();
+    h.get_by_label(&label).click();
+    h.run();
+    assert!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_grid
+            .bindings
+            .is_empty()
+    );
+    let mut settings = RingShortcutSettings::default();
+    model::remove(&mut settings, Screen::Erase, &Input::Gesture(p.clone()));
+    assert_eq!(
+        settings.screens[Screen::Erase.name()].gestures[0].action,
+        RingActionId::None
+    );
+}
+
+#[test]
+fn bulk_reset_requires_confirmation_and_cancel_does_not_edit() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.settings.gamepad_enabled = false;
+    let before = serde_json::to_value(&s.settings).unwrap();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, s| behavior::draw(ui, s), s);
+    h.run();
+    h.get_by_label("操作の設定をすべて既定に戻す").click();
+    h.run();
+    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+    h.get_by_label("やめる").click();
+    h.run();
+    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+    h.get_by_label("操作の設定をすべて既定に戻す").click();
+    h.run();
+    h.get_by_label("既定に戻す").click();
+    h.run();
+    assert!(h.state().settings.gamepad_enabled);
+}
+
+#[test]
+fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 1600.0))
+        .build_ui_state(
+            |ui, (s, mode)| match mode {
+                0 => by_operation::draw(ui, s, true),
+                1 => {
+                    let _ = candidates::draw_keys(ui, s);
+                }
+                2 => {
+                    let _ = candidates::draw(
+                        ui,
+                        s,
+                        Screen::Image,
+                        &Input::Button(MouseButtonSlot::Back),
+                        None,
+                        None,
+                    );
+                }
+                _ => behavior::draw(ui, s),
+            },
+            (state(), 0usize),
+        );
+    for (mode, names) in [
+        (
+            0,
+            &["画面で絞り込む", "分類で絞り込む", "入力の種類で絞り込む"][..],
+        ),
+        (1, &["分類で絞り込む", "キーを割り当てる場所"][..]),
+        (2, &["分類で絞り込む"][..]),
+        (3, &["動画・音声の通常ホイール"][..]),
+    ] {
+        h.state_mut().1 = mode;
+        h.run();
+        for name in names {
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, name);
+        }
+    }
+}
+
+#[test]
+fn closed_screens_preserve_legacy_candidates_and_draft() {
+    let state = state();
+    let before = serde_json::to_value(&state.settings).unwrap();
+    assert!(state.assignment_screens.is_empty());
+    assert_eq!(model::screens(&[]), model::PRIMARY);
+    for &c in RingShortcutContext::all() {
+        let s = route::screen_for_context(c);
+        for input in route::AssignmentInput::all() {
+            let actual: Vec<_> = candidates::inventory(s, input, &[])
+                .into_iter()
+                .filter(|(_, r)| r.is_ok())
+                .map(|(a, _)| a)
+                .collect();
+            let expected = match input {
+                route::AssignmentInput::Ring => RingActionId::available_for_context(c),
+                route::AssignmentInput::MouseButton => {
+                    RingActionId::available_for_mouse_button_context(c)
+                }
+                route::AssignmentInput::Gesture => RingActionId::available_for_right_drag_context(
+                    controls::right_drag_context_for_ring_context(c),
+                ),
+            };
+            assert_eq!(actual.len(), expected.len());
+            for a in expected {
+                assert!(actual.contains(&a), "missing {a:?}");
+            }
+        }
+    }
+    assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
+}
+#[test]
+fn unedited_ok_with_closed_screens_keeps_saved_operation_values() {
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.ring_shortcuts.sanitize();
+    let before =
+        crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings);
+    let draft = super::super::tests::preferences_state_for_test(&app.settings);
+    assert!(draft.assignment_screens.is_empty());
+    app.apply_operation_customize_state(Box::new(draft));
+    assert!(before.settings_eq(
+        &crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings)
+    ));
+    let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+    assert!(before.settings_eq(
+        &crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+            &db.load_into_settings().unwrap()
+        )
+    ));
+}
+#[test]
+fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Settings;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, s| draw(ui, s, true), s);
+    h.run();
+    for name in [
+        "右ドラッグのリングショートカットガイドを表示する",
+        "マウスジェスチャの登録一覧 / 入力中表示を表示する",
+        "マウスジェスチャ実行後の通知を表示する",
+        "ファイル上で右ドラッグを始めたとき、そのファイルを選択",
+        "クリックでページを送る (既定)",
+        "クリックでは送らず、ダブルクリックで閉じる",
+        "ゲームパッドの操作を受け付ける",
+        "共有ファイルの読み書き・比較",
+        "すべてのキーを既定に戻す",
+        "操作の設定をすべて既定に戻す",
+    ] {
+        h.get_by_label(name);
+    }
+    let p = vec![D::Left, D::Down];
+    {
+        let s = h.state_mut();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = Input::EditCommon;
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![
+            MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles),
+            MouseGestureBinding::new(p.clone(), RingActionId::None),
+        ];
+    }
+    h.run();
+    h.get_by_label("重複: 先頭の設定が働きます");
+    h.get_all_by_label("下へ").next().unwrap().click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings[0]
+            .action,
+        RingActionId::None
+    );
+    h.get_all_by_label("描き直し").next().unwrap().click();
+    h.run();
+    let recorder = h.state().operation_mouse_gesture_recorder.as_ref().unwrap();
+    assert_eq!(recorder.context(), RightDragContext::EditMode);
+    assert_eq!(recorder.replace_index, Some(0));
+    let name = format!(
+        "{}のジェスチャ1を削除: {}",
+        "編集画面",
+        crate::ring_shortcut::format_mouse_gesture_pattern(&p)
+    );
+    h.get_by_label(&name).click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings
+            .len(),
+        1
+    );
+}
+#[test]
+fn proposal_does_not_edit_until_accepted_and_cancel_preserves_every_field() {
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let before = serde_json::to_value(&s.settings).unwrap();
+    propose(
+        &mut s,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        false,
+    );
+    assert!(s.operation_view.pending.is_some());
+    assert_eq!(serde_json::to_value(&s.settings).unwrap(), before);
+    s.operation_view.pending = None;
+    assert_eq!(serde_json::to_value(&s.settings).unwrap(), before);
+    propose(
+        &mut s,
+        Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        false,
+    );
+    let image = s.settings.ring_shortcuts.mouse_buttons_image.clone();
+    let video = s.settings.ring_shortcuts.mouse_buttons_video.clone();
+    s.operation_view
+        .pending
+        .take()
+        .unwrap()
+        .apply(&mut s.settings.ring_shortcuts);
+    assert_eq!(
+        s.settings.ring_shortcuts.mouse_buttons_grid.back,
+        RingActionId::CopyFiles
+    );
+    assert_eq!(s.settings.ring_shortcuts.mouse_buttons_image, image);
+    assert_eq!(s.settings.ring_shortcuts.mouse_buttons_video, video);
+}
+#[test]
+fn grouped_admission_preserves_unusable_screens_and_predicts_image_inheritance() {
+    let mut settings = RingShortcutSettings::default();
+    let input = Input::Button(MouseButtonSlot::Middle);
+    let proposal = model::Proposal::new(
+        &settings,
+        input.clone(),
+        RingActionId::ImageSlideshow,
+        model::PRIMARY,
+        ALL_SCREENS,
+        true,
+    );
+    assert!(!proposal.unchanged.is_empty());
+    assert!(proposal.inherited.contains(&Screen::PageOverview));
+    let untouched: Vec<_> = proposal
+        .unchanged
+        .iter()
+        .map(|(s, _)| (*s, model::resolved(&settings, *s, &input, ALL_SCREENS)))
+        .collect();
+    proposal.apply(&mut settings);
+    for (s, before) in untouched {
+        assert_eq!(model::resolved(&settings, s, &input, ALL_SCREENS), before);
+    }
+}
+#[test]
+fn common_values_use_canonical_meanings_and_detect_differences() {
+    let mut settings = RingShortcutSettings::default();
+    let input = Input::Button(MouseButtonSlot::Back);
+    for &s in model::PRIMARY {
+        model::write(&mut settings, s, &input, Some(RingActionId::CopyFiles));
+    }
+    assert_eq!(
+        model::common(&settings, &input, ALL_SCREENS),
+        Some(RingActionId::CopyFiles)
+    );
+    model::write(
+        &mut settings,
+        Screen::Video,
+        &input,
+        Some(RingActionId::None),
+    );
+    assert!(model::common(&settings, &input, ALL_SCREENS).is_none());
+}
+#[test]
+fn inheritance_explicit_none_and_own_value_round_trip_through_settings_db() {
+    let mut settings = Settings::default();
+    let input = Input::Button(MouseButtonSlot::Middle);
+    model::write(
+        &mut settings.ring_shortcuts,
+        Screen::Erase,
+        &input,
+        Some(RingActionId::None),
+    );
+    model::write(
+        &mut settings.ring_shortcuts,
+        Screen::Crop,
+        &input,
+        Some(RingActionId::CopyFiles),
+    );
+    let descriptions: Vec<_> = [Screen::PageOverview, Screen::Erase, Screen::Crop]
+        .iter()
+        .map(|&s| model::description(&settings.ring_shortcuts, s, &input, ALL_SCREENS))
+        .collect();
+    assert!(descriptions[0].starts_with("画像と同じ"));
+    assert!(descriptions[1].contains("この画面では使わない"));
+    assert!(descriptions[2].contains("この画面の設定"));
+    let temp = tempfile::tempdir().unwrap();
+    let db = crate::settings_db::SettingsDb::create_new(temp.path()).unwrap();
+    db.save_full(&settings).unwrap();
+    drop(db);
+    let db = crate::settings_db::SettingsDb::open(temp.path()).unwrap();
+    let loaded = db.load_into_settings().unwrap();
+    for (i, s) in [Screen::PageOverview, Screen::Erase, Screen::Crop]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(
+            model::description(&loaded.ring_shortcuts, *s, &input, ALL_SCREENS),
+            descriptions[i]
+        );
+    }
+}
+#[test]
+fn all_actions_have_known_categories_and_hidden_reasons_stay_hidden() {
+    for &k in KeyAction::all() {
+        assert!(candidates::CATEGORIES.contains(&k.assignment_category()));
+    }
+    for s in Screen::all() {
+        for kind in route::AssignmentInput::all() {
+            for (a, result) in candidates::inventory(s, kind, ALL_SCREENS) {
+                assert!(candidates::CATEGORIES.contains(&candidates::category(&a, s)));
+                assert!(!matches!(
+                    result,
+                    Err(route::Unavailable::Unconnected | route::Unavailable::Unknown)
+                ));
+            }
+        }
+    }
+}
+#[test]
+fn every_action_on_a_conflicting_key_and_each_script_scope_remains_independent() {
+    let mut s = state();
+    let chord = Chord::key(KeyName::F13);
+    let actions = [
+        KeyAction::ScriptSlot1,
+        KeyAction::GridScriptSlot1,
+        KeyAction::FsImageScriptSlot1,
+        KeyAction::FsVideoScriptSlot1,
+    ];
+    for a in actions {
+        s.settings.keymap.set_override_chords(a, vec![chord]);
+    }
+    let keymap = Keymap::from_settings(&s.settings.keymap);
+    for a in actions {
+        assert!(controls::actions_for_chord(&keymap, chord, None).contains(&a));
+    }
+    s.settings.keymap.disable_action(KeyAction::GridScriptSlot1);
+    let keymap = Keymap::from_settings(&s.settings.keymap);
+    assert!(
+        !controls::actions_for_chord(&keymap, chord, None).contains(&KeyAction::GridScriptSlot1)
+    );
+    for a in [
+        KeyAction::ScriptSlot1,
+        KeyAction::FsImageScriptSlot1,
+        KeyAction::FsVideoScriptSlot1,
+    ] {
+        assert!(controls::actions_for_chord(&keymap, chord, None).contains(&a));
+    }
+}
+#[test]
+fn all_twenty_script_slots_in_four_scopes_are_individually_editable() {
+    let mut s = state();
+    let chord = Chord::key(KeyName::F13);
+    let mut actions = Vec::new();
+    for slot in 1..=20 {
+        for prefix in [
+            "ScriptSlot",
+            "GridScriptSlot",
+            "FsImageScriptSlot",
+            "FsVideoScriptSlot",
+        ] {
+            let a = KeyAction::parse_ini_name(&format!("{prefix}{slot}")).unwrap();
+            s.settings.keymap.set_override_chords(a, vec![chord]);
+            actions.push(a);
+        }
+    }
+    for &target in &actions {
+        let mut changed = s.settings.keymap.clone();
+        changed.disable_action(target);
+        let map = Keymap::from_settings(&changed);
+        for &a in &actions {
+            assert_eq!(
+                map.effective_chords(a).contains(&chord),
+                a != target,
+                "{a:?} after changing {target:?}"
+            );
+        }
+    }
+}
+#[test]
+fn gesture_duplicate_first_match_and_scoped_reset_preserve_other_inputs() {
+    let mut settings = RingShortcutSettings::default();
+    let p = vec![D::Left, D::Down];
+    settings.mouse_gestures_edit.bindings = vec![
+        MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles),
+        MouseGestureBinding::new(p.clone(), RingActionId::None),
+    ];
+    assert!(
+        controls::mouse_gesture_duplicate_label(&settings, RightDragContext::EditMode, &p)
+            .is_some()
+    );
+    assert_eq!(
+        settings.mouse_gestures_edit.action_for_pattern(&p),
+        RingActionId::CopyFiles
+    );
+    settings.mouse_gestures_edit.bindings.swap(0, 1);
+    assert_eq!(
+        settings.mouse_gestures_edit.action_for_pattern(&p),
+        RingActionId::None
+    );
+    let edit = settings.mouse_gestures_edit.clone();
+    let ring = settings.image.clone();
+    model::write(
+        &mut settings,
+        Screen::Erase,
+        &Input::Button(MouseButtonSlot::Back),
+        Some(RingActionId::None),
+    );
+    model::reset_input(
+        &mut settings,
+        &Input::Button(MouseButtonSlot::Back),
+        ALL_SCREENS,
+    );
+    assert_eq!(settings.mouse_gestures_edit, edit);
+    assert_eq!(settings.image, ring);
+    assert!(!settings.screens.contains_key(Screen::Erase.name()));
+}
+#[test]
+fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
+    use egui_kittest::kittest::NodeT;
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    let name = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    h.get_by_label("操作を検索").click();
+    h.run();
+    h.get_by_label("操作を検索").type_text(&name);
+    h.run();
+    h.get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
+        .click();
+    h.run();
+    let add = format!(
+        "戻るボタンに{}を追加",
+        RingActionId::Key(KeyAction::GridCopyFiles)
+            .label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    h.get_by_label("ボタンを追加").scroll_to_me();
+    h.run();
+    h.get_by_label("ボタンを追加").click();
+    h.run();
+    h.get_by_label(&add).click();
+    h.run();
+    assert_ne!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .mouse_buttons_grid
+            .back,
+        RingActionId::CopyFiles
+    );
+    assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    h.get_by_label("  OK  ").click();
+    h.run();
+    assert!(h.state().show_operation_customize);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_some()
+    );
+    h.get_by_label("入れ替える").click();
+    h.run();
+    h.get_by_label("  OK  ").click();
+    h.run();
+    let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+    assert_eq!(
+        db.load_into_settings()
+            .unwrap()
+            .ring_shortcuts
+            .mouse_buttons_grid
+            .back,
+        RingActionId::CopyFiles
+    );
+    drop(db);
+    h.state_mut().show_operation_customize = true;
+    h.run();
+    h.get_by_label("動きの設定").click();
+    h.run();
+    h.get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("クリックでは送らず、ダブルクリックで閉じる")
+        .click();
+    h.run();
+    h.get_by_label("キャンセル").click();
+    h.run();
+    assert!(h.state().show_operation_customize_discard_confirm);
+}
+
+#[test]
+fn filter_combo_galleys_are_complete_and_controls_are_centered() {
+    use egui_kittest::kittest::Queryable;
+    fn texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t),
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    texts(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for width in [900.0_f32, 1093.0, 960.0] {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.category = "本とコレクション".into();
+        s.operation_view.filter_screen = Some(Screen::LocalAdjust);
+        s.operation_view.input_filter = 3;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width.min(900.0) - 14.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(input.clone(), |ui| by_operation::filters(ui, &mut s))
+            .drop_without_applying_deltas();
+        let output = ctx.run_ui(input, |ui| by_operation::filters(ui, &mut s));
+        let mut drawn = Vec::new();
+        for shape in &output.shapes {
+            texts(&shape.shape, &mut drawn);
+        }
+        for label in [
+            "操作の名前で検索",
+            "キーで絞り込む",
+            "分類: 本とコレクション",
+            "画面: 補正レイヤー",
+            "入力: ジェスチャあり",
+        ] {
+            let t = drawn
+                .iter()
+                .find(|t| t.galley.text() == label)
+                .unwrap_or_else(|| panic!("{width}: {label}"));
+            let font = egui::TextStyle::Button.resolve(&ctx.global_style());
+            let expected = ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(label.into(), font, t.fallback_color)
+                    .size()
+                    .x
+            });
+            assert!(!t.galley.elided, "{width}: {label}");
+            assert!(t.galley.size().x + 0.1 >= expected, "{width}: {label}");
+        }
+        output.drop_without_applying_deltas();
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(width.min(900.0) - 14.0, 200.0))
+            .build_ui_state(by_operation::filters, s);
+        h.run();
+        let labels = [
+            "操作を検索",
+            "キーで絞り込む",
+            "画面で絞り込む",
+            "分類で絞り込む",
+            "入力の種類で絞り込む",
+            "割り当てのあるものだけ",
+            "クリア",
+        ];
+        for row in [&[labels[0], labels[1], labels[6]][..], &labels[2..6]] {
+            let center = h.get_by_label(row[0]).rect().center().y;
+            for label in row {
+                let rect = h.get_by_label(label).rect();
+                assert!(
+                    (rect.center().y - center).abs() <= 0.5,
+                    "{width}: {label}: {rect:?}, center={center}"
+                );
+                assert!(h.ctx.content_rect().contains_rect(rect), "{width}: {label}");
+            }
+        }
+        assert!(h.get_by_label(labels[0]).rect().bottom() < h.get_by_label(labels[2]).rect().top());
+    }
+}
+
+#[test]
+fn selected_cells_use_selection_foreground_for_suffixes_and_key_frames() {
+    let ctx = egui::Context::default();
+    let keys = vec!["Space".to_owned(), "Enter".to_owned()];
+    let mut expected = egui::Color32::TRANSPARENT;
+    let output = ctx.run_ui(Default::default(), |ui| {
+        expected = ui.visuals().selection.stroke.color;
+        table_row(
+            ui,
+            "selected",
+            "selected",
+            true,
+            false,
+            &[
+                Cell::new("name", 0.5).suffix(Some("suffix")),
+                Cell::new("weak", 0.2).kind(CellKind::RightWeak),
+                Cell::new("", 0.3).kind(CellKind::Keys(&keys)),
+            ],
+        );
+    });
+    let mut text_count = 0;
+    let mut frames = 0;
+    for shape in &output.shapes {
+        match &shape.shape {
+            egui::Shape::Text(t) => {
+                assert_eq!(t.galley.job.sections[0].format.color, expected);
+                text_count += 1;
+            }
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 => {
+                assert_eq!(r.stroke.color, expected);
+                frames += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(text_count, 5);
+    assert_eq!(frames, 2);
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn assignment_names_and_inline_conditions_are_literal_and_screen_scoped() {
+    assert_eq!(
+        candidates::assignment_name(Screen::Image, false, "なし"),
+        "画像に割り当てる: なし"
+    );
+    assert_eq!(
+        candidates::assignment_name(Screen::Video, true, "本棚に追加"),
+        "まとめて割り当てる: 本棚に追加"
+    );
+    assert_eq!(
+        route::Condition::VideoOnly.inline_message(),
+        "動画のとき。音楽では使えません"
+    );
+    assert_eq!(KeyAction::GlobalOpenFolder.assignment_category(), "場所");
+    assert!(candidates::CATEGORIES.contains(&"ウィンドウ"));
+    assert_eq!(
+        KeyAction::ToggleDetachedViewerMode.assignment_category(),
+        "ウィンドウ"
+    );
+    assert_eq!(drag_context_label(RightDragContext::EditMode), "編集画面");
+    assert_eq!(RightDragContext::EditMode.label(), "編集モード");
+}
+
+#[test]
+fn pending_input_assignment_disables_ok_without_discarding_draft() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.pending = Some(model::Proposal::new(
+            &s.settings.ring_shortcuts,
+            Input::Button(MouseButtonSlot::Middle),
+            RingActionId::CopyFiles,
+            model::PRIMARY,
+            ALL_SCREENS,
+            true,
+        ));
+    }
+    let before = h.state().settings.ring_shortcuts.clone();
+    h.run();
+    assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    h.get_by_label("  OK  ").click();
+    h.run();
+    assert!(h.state().show_operation_customize);
+    assert_eq!(h.state().settings.ring_shortcuts, before);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_some()
+    );
+    h.get_by_label("やめる").click();
+    h.run();
+    assert!(!h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .pending
+            .is_none()
+    );
+}
+
+#[test]
+fn painted_row_stride_last_row_and_header_alignment() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(700.0, 300.0))
+        .build_ui_state(
+            |ui, state: &mut (bool, Vec<egui::Rect>, Option<usize>, f32)| {
+                state.1.clear();
+                state.3 = row_step(ui);
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .vertical_scroll_offset(if state.0 {
+                        (row_step(ui) * 100.0 - ui.spacing().item_spacing.y - 180.0).max(0.0)
+                    } else {
+                        0.0
+                    })
+                    .show_rows(ui, ROW_HEIGHT, 100, |ui, range| {
+                        for i in range {
+                            let response = table_row(
+                                ui,
+                                i,
+                                &format!("row {i}"),
+                                false,
+                                i % 2 == 1,
+                                &[Cell::new("first", 0.4), Cell::new("second", 0.6)],
+                            );
+                            state.1.push(response.rect);
+                            if response.clicked() {
+                                state.2 = Some(i);
+                            }
+                        }
+                    });
+            },
+            (false, Vec::new(), None, 0.0),
+        );
+    h.run();
+    assert!(h.state().1.len() > 1);
+    for pair in h.state().1.windows(2) {
+        assert!((pair[1].top() - pair[0].top() - h.state().3).abs() < 0.1);
+    }
+    h.state_mut().0 = true;
+    h.run();
+    h.get_by_label("row 99").click();
+    h.run();
+    assert_eq!(h.state().2, Some(99));
+    let ctx = egui::Context::default();
+    let output = ctx.run_ui(Default::default(), |ui| {
+        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, ROW_HEIGHT),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| table_header(ui, &[("header-left", 0.4), ("header-right", 0.6)]),
+        );
+        egui::ScrollArea::vertical()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .max_height(100.0)
+            .show_rows(ui, ROW_HEIGHT, 100, |ui, range| {
+                for i in range {
+                    table_row(
+                        ui,
+                        i,
+                        "aligned",
+                        false,
+                        false,
+                        &[Cell::new("body-left", 0.4), Cell::new("body-right", 0.6)],
+                    );
+                }
+            });
+    });
+    let x = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                if let egui::epaint::Shape::Text(t) = &s.shape {
+                    (t.galley.text() == label).then_some(t.pos.x)
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    assert_eq!(x("header-left"), x("body-left"));
+    assert_eq!(x("header-right"), x("body-right"));
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn closing_key_editor_changing_operation_and_input_cancel_capture() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.operation_view.key_editor_open = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, s| draw(ui, s, true), s);
+    h.run();
+    h.state_mut().command_capture_slot = Some(0);
+    h.get_by_label("キーを追加").click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+    h.state_mut().command_capture_slot = Some(1);
+    let name = crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder);
+    h.get_by_label(&format!("操作を選ぶ: 全体共通 / {name}"))
+        .click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+    change_tab(h.state_mut(), OperationCustomizeTab::Input);
+    h.run();
+    h.state_mut().command_capture_slot = Some(2);
+    h.get_by_label("入力を選ぶ: 進むボタン").click();
+    h.run();
+    assert!(h.state().command_capture_slot.is_none());
+}
+
+#[test]
+fn confirmation_heading_change_and_actions_are_visible_at_both_sizes() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        for (scene, grouped) in [("replace", false), ("grouped", true)] {
+            let input = Input::Button(if grouped {
+                MouseButtonSlot::Middle
+            } else {
+                MouseButtonSlot::Back
+            });
+            let proposal = model::Proposal::new(
+                &RingShortcutSettings::default(),
+                input.clone(),
+                RingActionId::CopyFiles,
+                if grouped {
+                    model::PRIMARY
+                } else {
+                    &[Screen::Grid]
+                },
+                ALL_SCREENS,
+                grouped,
+            );
+            let change = proposal.changes.first().unwrap();
+            let context = route::legacy_context(change.screen);
+            let row = format!(
+                "{}: {} → {}",
+                change.screen.label(),
+                change.before.label_for_context(context),
+                change.after.label_for_context(context)
+            );
+            let heading = format!(
+                "{}{}",
+                input.label(),
+                if grouped {
+                    "をまとめて設定しますか"
+                } else {
+                    "の割り当てを入れ替えますか"
+                }
+            );
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(
+                    |ui, fixture: &mut snapshots::OperationCustomizeSnapshot| {
+                        fixture.draw(ui.ctx())
+                    },
+                    snapshots::OperationCustomizeSnapshot::new(scene),
+                );
+            h.run();
+            let action = if grouped {
+                "変更する"
+            } else {
+                "入れ替える"
+            };
+            let viewport = h.ctx.content_rect();
+            for label in [
+                heading.as_str(),
+                row.as_str(),
+                action,
+                "やめる",
+                "  OK  ",
+                "キャンセル",
+            ] {
+                assert!(
+                    viewport.contains_rect(h.get_by_label(label).rect()),
+                    "{scene}: {size:?}, {scale}, {label}"
+                );
+            }
+            assert!(h.get_by_label(action).rect().top() >= h.get_by_label(&row).rect().bottom());
+        }
+    }
+}
+
+#[test]
+fn clear_empties_only_the_search_texts() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.command_filter = "コピー".into();
+    s.command_key_filter = "Ctrl".into();
+    s.operation_view.filter_screen = Some(Screen::Grid);
+    s.operation_view.category = "ファイル".into();
+    s.operation_view.input_filter = 2;
+    s.command_assignment_filter = CommandAssignmentFilter::Assigned;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(900.0, 200.0))
+        .build_ui_state(by_operation::filters, s);
+    h.run();
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("クリア").rect())
+    );
+    h.get_by_label("クリア").click();
+    h.run();
+    assert!(h.state().command_filter.is_empty());
+    assert!(h.state().command_key_filter.is_empty());
+    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
+    assert_eq!(h.state().operation_view.category, "ファイル");
+    assert_eq!(h.state().operation_view.input_filter, 2);
+    assert!(h.state().command_assignment_filter == CommandAssignmentFilter::Assigned);
+}
+
+#[test]
+fn drawing_each_tab_preserves_settings_and_cancel_closes_without_discard() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    for legacy_ring_enabled in [false, true] {
+        let mut settings = Settings::default();
+        if legacy_ring_enabled {
+            // Exercise legacy inheritance as well as the unconfigured defaults.
+            let ring = &mut settings.ring_shortcuts;
+            ring.mouse_flick_enabled = true;
+            ring.right_drag_grid = None;
+            ring.right_drag_image = None;
+            ring.right_drag_video = None;
+            ring.right_drag_edit = None;
+        }
+        for tab in [
+            OperationCustomizeTab::Commands,
+            OperationCustomizeTab::Input,
+            OperationCustomizeTab::Settings,
+        ] {
+            *h.state_mut().settings = settings.clone();
+            h.state_mut().operation_customize_state = Some(Box::new(PreferencesState::for_commit(
+                &settings,
+                #[cfg(windows)]
+                &[],
+            )));
+            h.state_mut().show_operation_customize = true;
+            let before = serde_json::to_value(&settings).unwrap();
+            h.run();
+            h.get_by_label(tab.label()).click();
+            h.run();
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert_eq!(s.operation_tab, tab);
+            assert_eq!(
+                serde_json::to_value(&s.settings).unwrap(),
+                before,
+                "{tab:?}"
+            );
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+            h.get_by_label("キャンセル").click();
+            h.run();
+            assert!(!h.state().show_operation_customize, "{tab:?}");
+            assert!(!h.state().show_operation_customize_discard_confirm);
+            assert!(h.state().operation_customize_state.is_none());
+            assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let name = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let rows = by_operation::build(s);
+        let row = rows.last().unwrap();
+        let context = match &row.target {
+            controls::OperationOverviewTarget::Key(k) => k.context().description(),
+            controls::OperationOverviewTarget::Ring { context, .. } => context.label(),
+        };
+        let name = format!("操作を選ぶ: {} / {}", context, row.label);
+        by_operation::select_targets(s, &row.target);
+        s.operation_view.selected = Some(row.target.clone());
+        s.operation_view.reveal_selected = true;
+        name
+    };
+    // run() fails if the offset keeps requesting immediate repaints.
+    h.run();
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label(&name).rect())
+    );
+    let (offset, content, viewport) = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .unwrap();
+    assert!(offset >= 0.0 && offset <= (content - viewport).max(0.0));
+    for transition in [0, 1, 2] {
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            match transition {
+                0 => s.operation_view.selected = None,
+                1 => {
+                    let rows = by_operation::build(s);
+                    s.operation_view.selected = Some(rows.last().unwrap().target.clone());
+                    s.operation_view.reveal_selected = true;
+                }
+                _ => s.command_filter = "コピー".into(),
+            }
+        }
+        h.run(); // The unchanged four-step budget must cover every transition.
+        let (offset, content, viewport) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+            .unwrap();
+        assert!(
+            offset >= 0.0 && offset <= (content - viewport).max(0.0),
+            "transition={transition}: {offset}, {content}, {viewport}"
+        );
+    }
+}
+
+#[test]
+fn hidden_selection_consumes_reveal_and_leaves_the_list_scrollable() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let target = controls::OperationOverviewTarget::Key(KeyAction::GlobalOpenFolder);
+        by_operation::select_targets(s, &target);
+        s.operation_view.selected = Some(target);
+        s.command_filter = "スクリプト".into();
+        s.operation_view.reveal_selected = true;
+    }
+    h.run_steps(1);
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    h.run();
+    assert!(
+        h.query_by_label(&format!(
+            "操作を選ぶ: {} / {}",
+            KeyAction::GlobalOpenFolder.context().description(),
+            crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder)
+        ))
+        .is_none()
+    );
+    let first = h.query_all_by_label_contains("操作を選ぶ:").next().unwrap();
+    let first_label = first.accesskit_node().label().unwrap().to_owned();
+    let point = first.rect().center();
+    h.hover_at(point);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -180.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    });
+    // Wheel input delays tooltips until the pointer is still. This is a
+    // finite eight-frame wait, not an increase to run's four-frame budget.
+    h.run_steps(8);
+    h.run();
+    let after = h.query_all_by_label_contains("操作を選ぶ:").next().unwrap();
+    assert_ne!(after.accesskit_node().label().unwrap(), first_label);
+    assert!(
+        !h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .reveal_selected
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .selected,
+        Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GlobalOpenFolder
+        ))
+    );
+}
+
+#[test]
+fn zoom_candidates_keep_all_six_actual_contexts_and_tooltips() {
+    use egui_kittest::kittest::Queryable;
+    let actions = [
+        KeyAction::FsScrubZoomHold,
+        KeyAction::EraseScrubZoomHold,
+        KeyAction::ConcealScrubZoomHold,
+        KeyAction::CropScrubZoomHold,
+        KeyAction::TextScrubZoomHold,
+        KeyAction::LaScrubZoomHold,
+    ];
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 850.0))
+        .build_ui_state(
+            |ui, s| {
+                candidates::draw_keys(ui, s);
+            },
+            state(),
+        );
+    for action in actions {
+        let s = h.state_mut();
+        s.operation_assignment_keyboard_context = Some(action.context());
+        s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+        s.operation_view.key_input.clear();
+        h.run();
+        h.get_by_label(&format!(
+            "キーに追加: {} / {}",
+            action.context().description(),
+            crate::keymap::compact_key_action_label(action)
+        ));
+        let map = Keymap::from_settings(&h.state().settings.keymap);
+        let tooltip = controls::keyboard_chord_tooltip(&map, Chord::ctrl(KeyName::Space), None);
+        assert!(tooltip.contains(action.context().description()));
+        assert!(
+            by_operation::build(h.state_mut())
+                .iter()
+                .any(|r| r.target == controls::OperationOverviewTarget::Key(action))
+        );
+    }
+}
+
+#[test]
+fn current_filters_combine_each_context_name_with_case_insensitive_key_text() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let mut actions = Vec::new();
+    for &a in KeyAction::all()
+        .iter()
+        .filter(|a| a.is_user_facing() && a.trigger() == crate::keymap::KeyTrigger::Press)
+    {
+        if !actions
+            .iter()
+            .any(|b: &KeyAction| b.context() == a.context())
+        {
+            actions.push(a);
+        }
+    }
+    for &a in &actions {
+        s.settings.keymap.set_override_chords(
+            a,
+            vec![Chord::key(KeyName::F11), Chord::key(KeyName::Numpad9)],
+        );
+    }
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 850.0))
+        .build_ui_state(|ui, s| by_operation::draw(ui, s, false), s);
+    for action in actions {
+        for text in ["f11", "numpad9", "F12"] {
+            let s = h.state_mut();
+            s.command_filter = action.context().description().into();
+            s.command_key_filter = text.into();
+            s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(action));
+            s.operation_view.reveal_selected = true;
+            h.run();
+            let prefix = format!(
+                "操作を選ぶ: {} / {}",
+                action.context().description(),
+                crate::keymap::compact_key_action_label(action)
+            );
+            assert_eq!(
+                h.query_all_by_label_contains(&prefix).next().is_some(),
+                text != "F12"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_selectable_screen_action_has_exactly_one_catalog_row() {
+    let started = std::time::Instant::now();
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let mut cases = Vec::new();
+    for screen in Screen::all() {
+        for (action, result) in
+            candidates::inventory(screen, route::AssignmentInput::Gesture, ALL_SCREENS)
+        {
+            if result.is_err() || action == RingActionId::None {
+                continue;
+            }
+            // Each case owns a distinct valid shape, so all screen/action cases
+            // can be projected by one real build without overwriting a slot.
+            let mut n = cases.len() + 1;
+            let mut previous = 0;
+            let mut pattern = vec![D::Up];
+            while n > 0 {
+                previous = (previous + 1 + n % 3) % 4;
+                pattern.push(D::all()[previous]);
+                n /= 3;
+            }
+            let input = Input::Gesture(pattern);
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(action.clone()),
+            );
+            cases.push((screen, action, input));
+        }
+    }
+    let rows = by_operation::build(&mut s);
+    for (screen, action, input) in &cases {
+        let actual: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.gestures
+                    .iter()
+                    .any(|g| g.input == *input && g.screens.contains(screen))
+            })
+            .collect();
+        assert_eq!(actual.len(), 1, "{screen:?}: {action:?}");
+        assert_eq!(actual[0].target, row_owner::target(action, *screen));
+        assert!(row_owner::accepts(
+            &actual[0].target,
+            *screen,
+            input.kind(),
+            ALL_SCREENS
+        ));
+    }
+    // Integrated inventories: A2 155 + A3 186 + A4 84 + C1 22 + C2b 71 = 518,
+    // before legacy-only entries. Keep the lower bound when these routes are connected.
+    assert!(
+        cases.len() > 500,
+        "integrated catalog: {} cases",
+        cases.len()
+    );
+    assert!(started.elapsed().as_secs_f32() < 60.0);
+}
+
+#[test]
+fn shared_collection_and_copy_assignments_have_only_their_semantic_owner() {
+    let mut s = state();
+    let input = Input::Button(MouseButtonSlot::Back);
+    for screen in model::PRIMARY {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            *screen,
+            &input,
+            Some(RingActionId::OpenCollection1),
+        );
+    }
+    let rows = by_operation::build(&mut s);
+    let owners: Vec<_> = rows
+        .iter()
+        .filter(|r| r.mouse.iter().any(|g| g.input == input))
+        .collect();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        owners[0].target,
+        controls::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1)
+    );
+    assert_eq!(owners[0].mouse[0].screens, model::PRIMARY);
+    for screen in model::PRIMARY {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            *screen,
+            &input,
+            Some(RingActionId::CopyFiles),
+        );
+    }
+    let rows = by_operation::build(&mut s);
+    for screen in model::PRIMARY {
+        let owners: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.mouse
+                    .iter()
+                    .any(|g| g.input == input && g.screens.contains(screen))
+            })
+            .collect();
+        assert_eq!(owners.len(), 1, "{screen:?}");
+        assert_eq!(
+            owners[0].target,
+            match screen {
+                Screen::Grid => controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles),
+                Screen::Image => controls::OperationOverviewTarget::Key(KeyAction::FsCopyFiles),
+                _ => controls::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::VideoFullscreen,
+                    action: RingActionId::CopyFiles
+                },
+            }
+        );
+    }
+}
+
+#[test]
+fn operation_scrollbar_drag_keeps_its_position_on_following_frames() {
+    let mut h = actual_dialog!();
+    let (rect, _) = h
+        .ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap();
+    let pos = egui::pos2(rect.right() + 13.0, rect.top() + 4.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.run_steps(1);
+    let pos = egui::pos2(pos.x, rect.center().y);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.hover_at(egui::Pos2::ZERO);
+    h.run();
+    let before = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .unwrap()
+        .0;
+    assert!(before > 0.0);
+    h.run_steps(2);
+    let after = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .unwrap()
+        .0;
+    assert_eq!(after, before);
+    let (_, id) = h
+        .ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap();
+    assert_eq!(
+        egui::scroll_area::State::load(&h.ctx, id)
+            .unwrap()
+            .unclamped_offset()
+            .y,
+        after
+    );
+}
+
+#[test]
+fn hover808_page_render_refreshes_cache_on_next_frame() {
+    use std::sync::Arc;
+    let ctx = egui::Context::default();
+    let mut draft = state();
+    draft.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    fn frame(ctx: &egui::Context, draft: &mut PreferencesState, time: f64) {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| by_operation::draw(ui, draft, false),
+        );
+        let cache = draft
+            .command_keymap_cache
+            .as_ref()
+            .expect("page must use its draft cache");
+        assert_eq!(cache.source, draft.settings.keymap);
+        let fresh = crate::keymap::Keymap::from_settings(&draft.settings.keymap);
+        assert_eq!(
+            cache.keymap.chord_labels(KeyAction::GridCopyFiles),
+            fresh.chord_labels(KeyAction::GridCopyFiles)
+        );
+        assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
+        fn has_monospace_chord(shape: &egui::epaint::Shape, value: &str) -> bool {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    text.galley.text() == value
+                        && text.galley.job.sections.iter().any(|section| {
+                            section.format.font_id.family == egui::FontFamily::Monospace
+                        })
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().any(|shape| has_monospace_chord(shape, value))
+                }
+                _ => false,
+            }
+        }
+        for value in fresh.chord_labels(KeyAction::GridCopyFiles) {
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| has_monospace_chord(&shape.shape, &value)),
+                "row did not display current chord {value}"
+            );
+        }
+        output.drop_without_applying_deltas();
+    }
+    frame(&ctx, &mut draft, 0.0);
+    let initial = Arc::clone(draft.command_keymap_cache.as_ref().unwrap());
+    frame(&ctx, &mut draft, 1.0);
+    assert!(Arc::ptr_eq(
+        &initial,
+        draft.command_keymap_cache.as_ref().unwrap()
+    ));
+    draft.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+    controls::apply_command_editor(&mut draft, KeyAction::GridCopyFiles);
+    frame(&ctx, &mut draft, 2.0);
+    let assigned = Arc::clone(draft.command_keymap_cache.as_ref().unwrap());
+    assert!(!Arc::ptr_eq(&initial, &assigned));
+    draft.settings.keymap.overrides.clear();
+    frame(&ctx, &mut draft, 3.0);
+    let reset = Arc::clone(draft.command_keymap_cache.as_ref().unwrap());
+    assert!(!Arc::ptr_eq(&assigned, &reset));
+    draft
+        .settings
+        .keymap
+        .overrides
+        .push(crate::keymap::KeyBindingOverride {
+            action: "GridCopyFiles".into(),
+            chords: vec!["Esc".into()],
+        });
+    frame(&ctx, &mut draft, 4.0);
+    assert!(!Arc::ptr_eq(
+        &reset,
+        draft.command_keymap_cache.as_ref().unwrap()
+    ));
+    assert!(
+        !draft
+            .command_keymap_cache
+            .as_ref()
+            .unwrap()
+            .conflicts
+            .is_empty()
+    );
+}

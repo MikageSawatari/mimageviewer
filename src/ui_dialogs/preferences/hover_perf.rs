@@ -59,34 +59,37 @@ fn draw(
             .show(ctx, |ui| {
                 draw_operation_customize_tabs(ui, state);
                 ui.separator();
-                let available = ui.available_size();
-                let height = (available.y - 42.0 - 12.0).max(140.0);
-                let panel = egui::vec2(available.x, height);
+                let measured = super::super::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    draw_operation_customize_footer(ui, state)
+                });
+                let panel = egui::vec2(
+                    ui.available_width(),
+                    measured.body_height_at_least(ui, 140.0),
+                );
                 ui.allocate_ui_with_layout(panel, egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_size(panel);
                     ui.set_max_size(panel);
                     ui.spacing_mut().scroll = pref_panel_scroll_style();
-                    let output = egui::ScrollArea::vertical()
-                        .scroll_source(egui::scroll_area::ScrollSource {
-                            drag: egui::scroll_area::DragScroll::Always,
-                            ..Default::default()
-                        })
-                        .id_salt("operation_customize_panel")
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .auto_shrink([false, false])
-                        .max_height(height)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            draw_operation_customize_page(ui, state, false);
-                        });
-                    scroll = Some(ScrollObservation {
-                        viewport: output.inner_rect,
-                        offset_y: output.state.clamped_offset().y,
-                        content_height: output.content_size.y,
-                    });
+                    draw_operation_customize_page(ui, state, false);
+                    super::super::measured_footer::MeasuredFooter::record_body_end(ui);
                 });
-                footer(ui);
+                if matches!(scene, Scene::Commands) {
+                    scroll = ctx.data(|d| {
+                        let (viewport, _) = d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(
+                            "operation_scroll_geometry",
+                        ))?;
+                        let (offset_y, content_height, _) = d.get_temp::<(f32, f32, f32)>(
+                            egui::Id::new("operation_scroll_sample"),
+                        )?;
+                        Some(ScrollObservation {
+                            viewport,
+                            offset_y,
+                            content_height,
+                        })
+                    });
+                }
+                let intent = measured.show(ui, |ui| draw_operation_customize_footer(ui, state));
+                assert!(!intent.0 && !intent.1 && !intent.2);
             });
     } else {
         egui::Window::new("環境設定")
@@ -296,8 +299,9 @@ pub(super) fn state(overrides: bool) -> PreferencesState {
         }
     }
     let mut state = super::tests::preferences_state_for_test(&settings);
-    state.operation_tab = OperationCustomizeTab::Keyboard;
-    assert!(state.operation_keyboard_context.is_none());
+    state.operation_tab = OperationCustomizeTab::Input;
+    state.operation_view.input = operation_customize::model::Input::Keyboard;
+    assert!(state.operation_assignment_keyboard_context.is_none());
     assert_eq!(state.selected, PreferencesPage::General);
     state
 }
@@ -466,10 +470,10 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     );
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
-    assert_eq!(state.operation_tab, OperationCustomizeTab::Keyboard);
+    assert_eq!(state.operation_tab, OperationCustomizeTab::Input);
     assert!(state.operation_assignment_editor.is_none());
     assert!(state.command_capture_slot.is_none());
-    assert!(state.command_selected.is_none());
+    assert!(state.operation_view.selected.is_none());
     assert!(state.search_query.is_empty());
     if scene != Scene::Outside {
         assert!(
@@ -667,9 +671,9 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Commands);
-    assert!(state.operation_keyboard_context.is_none());
+    assert!(state.operation_assignment_keyboard_context.is_none());
     assert!(state.operation_assignment_editor.is_none());
-    assert!(state.command_selected.is_none());
+    assert!(state.operation_view.selected.is_none());
     assert!(state.command_edit_loaded_for.is_none());
     assert!(state.command_capture_slot.is_none());
     assert!(state.command_editor_source_chord.is_none());
@@ -730,26 +734,6 @@ fn headless_preferences_hover_measurement() {
         for accessible in [false, true] {
             for scrolling in [false, true] {
                 let result = commands_case(overrides, accessible, scrolling);
-                println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-                cases.push(result);
-            }
-        }
-    }
-    for overrides in [false, true] {
-        let result = pages::hover_measurement::breakdown(&mut state(overrides), WARMUP, MEASURED);
-        println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-        cases.push(result);
-    }
-    for commands in [false, true] {
-        for overrides in [false, true] {
-            for accessible in [false, true] {
-                let result = pages::hover_measurement::phase_breakdown(
-                    &mut state(overrides),
-                    WARMUP,
-                    MEASURED,
-                    commands,
-                    accessible,
-                );
                 println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
                 cases.push(result);
             }

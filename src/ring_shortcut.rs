@@ -43,9 +43,9 @@ impl RingShortcutContext {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Grid => "グリッド",
-            Self::ImageFullscreen => "画像フルスクリーン",
-            Self::VideoFullscreen => "動画フルスクリーン",
+            Self::Grid => crate::keymap::OperationScreenId::Grid.label(),
+            Self::ImageFullscreen => crate::keymap::OperationScreenId::Image.label(),
+            Self::VideoFullscreen => crate::keymap::OperationScreenId::Video.label(),
         }
     }
 }
@@ -82,9 +82,9 @@ impl RightDragContext {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Grid => "グリッド",
-            Self::ImageFullscreen => "画像フルスクリーン",
-            Self::VideoFullscreen => "動画フルスクリーン",
+            Self::Grid => crate::keymap::OperationScreenId::Grid.label(),
+            Self::ImageFullscreen => crate::keymap::OperationScreenId::Image.label(),
+            Self::VideoFullscreen => crate::keymap::OperationScreenId::Video.label(),
             Self::EditMode => "編集モード",
         }
     }
@@ -761,6 +761,229 @@ pub enum RingActionId {
 }
 
 impl RingActionId {
+    /// 操作一覧と割り当て候補で共用する分類。
+    pub fn assignment_category(&self) -> &'static str {
+        match self {
+            Self::Key(k) => k.assignment_category(),
+            Self::Unknown(_) => "表示",
+            Self::None
+            | Self::PinRepresentativeThumb
+            | Self::GridToggleDetails
+            | Self::GridToggleSnapshotLock
+            | Self::GridToggleCheck
+            | Self::GridSelectAll
+            | Self::GridOpenSelectedAsList
+            | Self::GridColumnCount1
+            | Self::GridColumnCount2
+            | Self::GridColumnCount3
+            | Self::GridColumnCount4
+            | Self::GridColumnCount5
+            | Self::GridColumnCount6
+            | Self::GridColumnCount7
+            | Self::GridColumnCount8
+            | Self::GridColumnCount9
+            | Self::GridColumnCount10
+            | Self::GridColumnCount11
+            | Self::GridColumnCount12
+            | Self::GridColumnCount13
+            | Self::GridColumnCount14
+            | Self::GridColumnCount15
+            | Self::GridColumnCount16
+            | Self::GridColumnCount17
+            | Self::GridColumnCount18
+            | Self::GridColumnCount19
+            | Self::GridColumnCount20
+            | Self::ImageHome
+            | Self::ImageEnd
+            | Self::ImageRotateLeft
+            | Self::ImageRotateRight
+            | Self::ImageCapture
+            | Self::ImageToggleMetadata
+            | Self::ImageSlideshow
+            | Self::ImageZoomMode
+            | Self::ImagePixelGrid
+            | Self::ImageBackgroundCycle
+            | Self::ImageFitModeCycle
+            | Self::ImageComparePin => "表示",
+            Self::ScriptSlot1
+            | Self::ScriptSlot2
+            | Self::ScriptSlot3
+            | Self::ScriptSlot4
+            | Self::ScriptSlot5
+            | Self::ScriptSlot6
+            | Self::ScriptSlot7
+            | Self::ScriptSlot8
+            | Self::ScriptSlot9
+            | Self::ScriptSlot10
+            | Self::ScriptSlot11
+            | Self::ScriptSlot12
+            | Self::ScriptSlot13
+            | Self::ScriptSlot14
+            | Self::ScriptSlot15
+            | Self::ScriptSlot16
+            | Self::ScriptSlot17
+            | Self::ScriptSlot18
+            | Self::ScriptSlot19
+            | Self::ScriptSlot20 => "スクリプト",
+            Self::AddToBook
+            | Self::AddToCollection
+            | Self::OpenCollection1
+            | Self::OpenCollection2
+            | Self::OpenCollection3
+            | Self::OpenCollection4
+            | Self::OpenCollection5
+            | Self::OpenCollection6
+            | Self::OpenCollection7
+            | Self::OpenCollection8
+            | Self::OpenCollection9
+            | Self::OpenCollection10
+            | Self::OpenCollection11
+            | Self::OpenCollection12
+            | Self::OpenCollection13
+            | Self::OpenCollection14
+            | Self::OpenCollection15
+            | Self::OpenCollection16
+            | Self::OpenCollection17
+            | Self::OpenCollection18
+            | Self::OpenCollection19
+            | Self::OpenCollection20
+            | Self::CollectionPrev
+            | Self::CollectionNext
+            | Self::OpenBook1
+            | Self::OpenBook2
+            | Self::OpenBook3
+            | Self::OpenBook4
+            | Self::OpenBook5
+            | Self::OpenBook6
+            | Self::OpenBook7
+            | Self::OpenBook8
+            | Self::OpenBook9
+            | Self::OpenBook10
+            | Self::OpenBook11
+            | Self::OpenBook12
+            | Self::OpenBook13
+            | Self::OpenBook14
+            | Self::OpenBook15
+            | Self::OpenBook16
+            | Self::OpenBook17
+            | Self::OpenBook18
+            | Self::OpenBook19
+            | Self::OpenBook20
+            | Self::BookPrev
+            | Self::BookNext
+            | Self::VideoBookmark => "本とコレクション",
+            Self::ToggleDetachedViewer
+            | Self::ToggleWindowMode
+            | Self::ToggleMaximize
+            | Self::MinimizeWindow
+            | Self::CloseMainWindow
+            | Self::QuitApplication
+            | Self::CloseFullscreen
+            | Self::OpenPreferences
+            | Self::OpenOperationCustomize => "ウィンドウ",
+            Self::ClearRecentFolders
+            | Self::ClearSearchInputHistory
+            | Self::ClearReadingHistory
+            | Self::ClearQuickFolderSlots
+            | Self::CycleFavorite
+            | Self::OpenFavorite1
+            | Self::OpenFavorite2
+            | Self::OpenFavorite3
+            | Self::OpenFavorite4
+            | Self::OpenFavorite5
+            | Self::OpenFavorite6
+            | Self::OpenFavorite7
+            | Self::OpenFavorite8
+            | Self::OpenFavorite9
+            | Self::OpenFavorite10
+            | Self::OpenFavorite11
+            | Self::OpenFavorite12
+            | Self::OpenFavorite13
+            | Self::OpenFavorite14
+            | Self::OpenFavorite15
+            | Self::OpenFavorite16
+            | Self::OpenFavorite17
+            | Self::OpenFavorite18
+            | Self::OpenFavorite19
+            | Self::OpenFavorite20
+            | Self::OpenDriveC
+            | Self::OpenDriveD
+            | Self::OpenDriveE
+            | Self::OpenDriveF
+            | Self::OpenDriveG
+            | Self::OpenDriveH
+            | Self::OpenDriveI
+            | Self::OpenDriveJ
+            | Self::OpenDriveK
+            | Self::OpenDriveL
+            | Self::OpenDriveM
+            | Self::OpenDriveN
+            | Self::OpenDriveO
+            | Self::OpenDriveP
+            | Self::OpenDriveQ
+            | Self::OpenDriveR
+            | Self::OpenDriveS
+            | Self::OpenDriveT
+            | Self::OpenDriveU
+            | Self::OpenDriveV
+            | Self::OpenDriveW
+            | Self::OpenDriveX
+            | Self::OpenDriveY
+            | Self::OpenDriveZ
+            | Self::OpenLocationDriveList
+            | Self::OpenLocationReadingHistory
+            | Self::OpenLocationRating1
+            | Self::OpenLocationRating2
+            | Self::OpenLocationRating3
+            | Self::OpenLocationRating4
+            | Self::OpenLocationRating5
+            | Self::OpenLocationBooksRoot
+            | Self::OpenLocationDesktop
+            | Self::OpenLocationPictures
+            | Self::OpenLocationDownloads
+            | Self::GridHistoryBack
+            | Self::GridHistoryForward
+            | Self::GridParentFolder
+            | Self::GridPhysicalParentFolder
+            | Self::TreeFolderPrev
+            | Self::TreeFolderNext
+            | Self::SiblingFolderPrev
+            | Self::SiblingFolderNext
+            | Self::ImageOpenFolder => "場所",
+            Self::GridOrganizeFiles
+            | Self::CopyFiles
+            | Self::CopyEditedImage
+            | Self::ImageCopyToClipboard
+            | Self::ImageCopyPath
+            | Self::ImageCopyFileName => "ファイル",
+            Self::GridOpenSelectedAsPage
+            | Self::GridScrollTop
+            | Self::GridScrollBottom
+            | Self::GridMoveFirst
+            | Self::GridMoveLast
+            | Self::ImagePageOverview => "移動",
+            Self::ImageSpreadShiftLeft
+            | Self::ImageSpreadShiftRight
+            | Self::ImageSpreadShiftPrev
+            | Self::ImageSpreadShiftNext
+            | Self::ImageSpreadStepPrev
+            | Self::ImageSpreadStepNext => "見開き",
+            Self::VideoCapture
+            | Self::VideoMute
+            | Self::VideoLoop
+            | Self::VideoMarkerPrev
+            | Self::VideoMarkerNext
+            | Self::VideoTileMode
+            | Self::VideoExternalPlayer
+            | Self::VideoSeekBackSmall
+            | Self::VideoSeekForwardSmall
+            | Self::VideoSeekBackMedium
+            | Self::VideoSeekForwardMedium
+            | Self::VideoSeekBackLarge
+            | Self::VideoSeekForwardLarge => "再生",
+        }
+    }
+
     pub fn canonical(
         action: Self,
         screen: crate::keymap::OperationScreenId,

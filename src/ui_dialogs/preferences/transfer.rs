@@ -1102,7 +1102,6 @@ mod tests {
         ] {
             let mut app = crate::app::setup_app_for_test();
             app.show_operation_customize = true;
-            app.open_settings_restore_dialog();
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(1200.0, 950.0))
@@ -1118,15 +1117,33 @@ mod tests {
                 );
             harness.run();
             let action = KeyAction::GridToggleStackMode;
+            let name = crate::keymap::compact_key_action_label(action);
+            harness.get_by_label("操作を検索").click();
+            harness.run();
+            harness.get_by_label("操作を検索").type_text(&name);
+            harness.run();
+            harness
+                .get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
+                .click();
+            harness.run();
+            harness.get_by_label("キーを追加").scroll_to_me();
+            harness.run();
+            harness.get_by_label("キーを追加").click();
+            harness.run();
             let state = harness
                 .state_mut()
                 .operation_customize_state
                 .as_mut()
                 .unwrap();
-            state.operation_assignment_editor = Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::Key(action),
-                tab: OperationAssignmentTab::Keyboard,
-            });
+            assert!(state.operation_view.key_editor_open);
+            assert_eq!(
+                state.operation_view.selected,
+                Some(
+                    super::super::operation_customize::controls::OperationOverviewTarget::Key(
+                        action,
+                    )
+                )
+            );
             state.command_edit_loaded_for = Some(action);
             state.command_chord_inputs = ["Ctrl+Q".into(), String::new(), String::new()];
             state.command_capture_slot = Some(1);
@@ -1134,6 +1151,7 @@ mod tests {
             let inputs = state.command_chord_inputs.clone();
             let notice = state.command_edit_notice.clone();
             let editor = state.operation_assignment_editor.clone();
+            harness.state_mut().open_settings_restore_dialog();
             let live_before = serde_json::to_value(&harness.state().settings).unwrap();
             let generation = crate::settings::save_generation();
             let _worker = match phase {

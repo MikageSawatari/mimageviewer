@@ -88,3 +88,63 @@ fn preferences_footer_changes_in_body_pass_through_real_window() {
 fn operation_footer_changes_in_body_pass_through_real_window() {
     actual_window_body_change(true);
 }
+
+#[test]
+fn operation_footer_measurement_is_read_only_and_reset_click_is_delivered_once() {
+    use crate::keymap::{Chord, KeyAction, KeyName};
+    use operation_customize::{OperationCustomizeTab, model::Input};
+    let mut state = PreferencesState::for_commit(
+        &Settings::default(),
+        #[cfg(windows)]
+        &[],
+    );
+    state.operation_tab = OperationCustomizeTab::Input;
+    state.operation_view.input = Input::Keyboard;
+    state.operation_view.key_input = "F24".into();
+    state
+        .settings
+        .keymap
+        .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F24)]);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(
+            |ui, (state, clicks): &mut (PreferencesState, usize)| {
+                let before = (
+                    state.settings.keymap.clone(),
+                    state.settings.ring_shortcuts.clone(),
+                );
+                let measured = super::super::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    let intent = draw_operation_customize_footer(ui, state);
+                    assert_eq!(intent, (false, false, false), "measurement accepted input");
+                });
+                assert_eq!(before.0, state.settings.keymap);
+                assert_eq!(before.1, state.settings.ring_shortcuts);
+                let intent = measured.show(ui, |ui| draw_operation_customize_footer(ui, state));
+                if intent.2 {
+                    *clicks += 1;
+                }
+                operation_customize::apply_footer_intent(state, intent.2);
+            },
+            (state, 0),
+        );
+    h.run();
+    assert_eq!(
+        h.query_all_by_label("このキーをすべての場所で既定に戻す")
+            .count(),
+        1
+    );
+    assert_eq!(h.state().1, 0);
+    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.run();
+    h.run_steps(3);
+    assert_eq!(h.state().1, 1);
+    assert!(
+        h.state()
+            .0
+            .settings
+            .keymap
+            .override_chord_labels(KeyAction::GridCopyFiles)
+            .is_none()
+    );
+}
