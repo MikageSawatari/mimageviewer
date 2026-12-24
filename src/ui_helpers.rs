@@ -3963,7 +3963,7 @@ mod tests {
         let popup = egui::Id::unique("background_speed_popup");
         let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup);
         for pass in 0..5 {
-            let _ = ctx.run_ui(
+            let output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -4013,6 +4013,7 @@ mod tests {
                     }
                 },
             );
+            output.drop_without_applying_deltas();
             if pass >= 2 {
                 ctx.memory(|memory| {
                     let layers = memory.layer_ids().collect::<Vec<_>>();
