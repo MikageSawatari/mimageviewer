@@ -59303,6 +59303,7 @@ impl App {
             && self.viewer_navigation_caches.all_items_are_images(
                 self.items_generation,
                 self.reading_flow,
+                self.slideshow_sequence_revision,
                 &self.items,
             );
         self.current_book_identity_with_image_classification(idx, all_images)

@@ -51,8 +51,8 @@ fn slideshow_hidden_search_uses_single_stills_in_proposed_round_and_stops_all_hi
                     content_type: None,
                 })
                 .collect();
-            env.items
-                .insert(2, GridItem::Video(env.tmp.path().join("skip.mp4")));
+            let skipped = GridItem::Video(env.tmp.path().join("skip.mp4"));
+            env.items.insert(2, skipped);
             env.visible_indices = (0..env.items.len()).collect();
             env.image_metas = vec![None; env.items.len()];
             env.thumbnails = vec![ThumbnailState::Pending; env.items.len()];

@@ -1097,6 +1097,33 @@ mod tests {
         assert!(prepared.entries[0].source_path.ends_with("0.jpg"));
     }
 
+    #[derive(Default)]
+    struct MissingSourceIo {
+        results: HashMap<(PathBuf, MissingSourceProbe), Result<bool, std::io::ErrorKind>>,
+        calls: Vec<(PathBuf, MissingSourceProbe)>,
+    }
+
+    impl MissingSourceIo {
+        fn set(
+            &mut self,
+            path: &str,
+            probe: MissingSourceProbe,
+            result: Result<bool, std::io::ErrorKind>,
+        ) {
+            self.results.insert((PathBuf::from(path), probe), result);
+        }
+
+        fn probe(
+            &mut self,
+            path: &Path,
+            probe: MissingSourceProbe,
+        ) -> Result<bool, std::io::ErrorKind> {
+            let key = (path.to_path_buf(), probe);
+            self.calls.push(key.clone());
+            self.results.get(&key).copied().unwrap_or(Ok(true))
+        }
+    }
+
     #[test]
     fn removable_missing_accepts_nearest_reachable_directory() {
         use std::io::ErrorKind::NotFound;
