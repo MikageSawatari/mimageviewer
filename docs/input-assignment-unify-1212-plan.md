@@ -1072,6 +1072,9 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 
 ### D3 選択画面の所有者 (単純化、検証待ち)
 
+固定キーは pre-input hook で記録した同じ pass・viewport の文字入力欄と popup に譲る。egui は Esc の begin-pass 処理でフォーカスを外すため、現在のフォーカスや popup は参照しない。
+Enter・矢印も同じ記録に従い、譲ったキーは消費せず選択画面を残す。モーダル・変換中の判定は維持し、フォーカスの無い次の pass の Esc は選択画面を閉じる。
+
 途中案の待機・分割・退役からの選択終了は撤去した。
 所有者 MainWindow / Viewer(context) は残し、再利用されない既存 context ID と面を区別する。viewport は現在の状態から求める。
 favorite_picker_valid は選択の存在・面/context・現在のviewport・モーダルなしを読み取るだけとする。egui/nativeキー・描画・native表示がこの1判定を見る。文字入力・IME・popup・右クリックメニューにキーを譲る既存受付も維持する。

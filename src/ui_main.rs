@@ -43499,3 +43499,10 @@ impl crate::app::App {
         }
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn draw_favorite_picker_address_for_test(&mut self, ui: &mut egui::Ui) {
+        self.render_address_bar(ui, false, &[]);
+    }
+}

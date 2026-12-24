@@ -21,6 +21,7 @@ fn disabled_part(part: usize, _: usize) {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.gamepad_favorite_picker = None;
     if part == 0 {
         app.fullscreen_idx = None;
@@ -110,6 +111,7 @@ fn d3_picker_grid_owner_does_not_take_detached_native_close_keys() {
         for delivered in [false, true] {
             let mut app = super::section1463_input_close_tests::fixture(true);
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             let path = app.tmp.path().to_owned();
             app.settings
                 .favorites
@@ -149,6 +151,7 @@ fn d3_picker_viewer_owner_rejects_grid_and_sibling_context() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     let owner = app.gamepad_favorite_picker.as_ref().unwrap().owner;
     let sibling = app.build_window_context_for_test(121203, |app| {
         app.items = vec![GridItem::Video(std::path::PathBuf::from("sibling.mp4"))];
@@ -191,6 +194,7 @@ fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
         let mut app = super::d3_tests::native_picker_app();
         app.fullscreen_idx = None;
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         app.handle_gamepad_start(&ctx, MainWindow);
         if block == 0 {
             app.show_preferences = true;
@@ -212,10 +216,10 @@ fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
                 })
                 .drop_without_applying_deltas();
             }
+            if block == 3 {
+                egui::Popup::open_id(&ctx, egui::Id::unique("owner-popup"));
+            }
             crate::test_ui::run_1212_pass(&ctx, raw(key), |ctx| {
-                if block == 3 {
-                    egui::Popup::open_id(ctx, egui::Id::unique("owner-popup"));
-                }
                 let (nav, _, _) = app.input_root_keyboard(ctx);
                 assert!(nav.is_none());
                 assert!(ctx.input(|i| i.key_pressed(key)), "block={block}/{key:?}");
@@ -244,6 +248,7 @@ fn d3_picker_pad_new_target_closes_picker_and_runs_button_once() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.fullscreen_idx = None; // the pad is delivered to the list
     app.gamepad_favorite_picker = None;
     let (_, probe) = other_window_with_picker(&mut app, &ctx);
@@ -328,6 +333,7 @@ fn d3_picker_opening_in_another_window_clears_the_old_overlay() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.fullscreen_idx = None;
     app.gamepad_favorite_picker = None;
     let (_, probe) = other_window_with_picker(&mut app, &ctx);
@@ -346,6 +352,7 @@ fn lifecycle_part(part: usize, _: usize) {
     for selector in [false, true] {
         let mut app = super::d3_tests::native_picker_app();
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         app.main_hwnd = Some(1);
         app.fullscreen_idx = None;
         app.gamepad_favorite_picker = None;
@@ -425,6 +432,7 @@ fn d3_picker_owner_modal_closes_without_consuming_escape_or_native_close() {
     };
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.show_preferences = true;
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Escape), |ctx| {
         assert!(app.handle_favorite_picker_keys(ctx).is_none());
@@ -444,6 +452,7 @@ fn d3_picker_foreground_none_keeps_selector_until_miv_delivery() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.fullscreen_idx = None;
     app.settings.gamepad_enabled = false;
     {
@@ -466,6 +475,7 @@ fn d3_picker_retire_then_delivery_ends_selector_and_does_not_reuse_context_id() 
         app.fullscreen_idx = None;
         app.settings.gamepad_enabled = false;
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         let old = app.build_window_context_for_test(121299, |app| install_video(app, "retire.mp4"));
         app.with_window_context_for_test(old, |app| {
             if selector {
@@ -491,4 +501,194 @@ fn d3_picker_presentation_change_uses_current_viewport_without_changing_owner() 
     assert_eq!(app.gamepad_favorite_picker.as_ref().unwrap().owner, owner);
     assert!(app.favorite_picker_valid(Viewer, app.fullscreen_viewport_id()));
     assert!(!app.favorite_picker_valid(Viewer, egui::ViewportId::ROOT));
+}
+
+fn draw_picker_input(app: &mut App, ui: &mut egui::Ui, address: bool) {
+    if address {
+        app.draw_favorite_picker_address_for_test(ui);
+    } else {
+        let response =
+            app.draw_pinned_search_section(ui, crate::ui_pinned_search::PinnedSearchKind::Local);
+        app.handle_pinned_search_actions(ui.ctx(), response.inner.actions);
+        app.record_search_input_focus(ui.ctx());
+    }
+}
+
+crate::test_parts::in_parts!(d3_picker_real_input_keeps_first_escape_and_navigation => real_input_part [search address]);
+fn real_input_part(part: usize, _: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = super::d3_tests::native_picker_app();
+    app.fullscreen_idx = None;
+    let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
+    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    app.handle_gamepad_start(&ctx, MainWindow);
+    let address = part == 1;
+    if address {
+        app.begin_address_breadcrumb_edit(&ctx);
+    } else {
+        app.settings.show_toolbar_search_local = true;
+        app.ensure_search_session(crate::ui_pinned_search::PinnedSearchKind::Local);
+        app.search_focus_request = true;
+    }
+    crate::test_ui::run_1212_ui(&ctx, Default::default(), |ui| {
+        draw_picker_input(&mut app, ui, address)
+    })
+    .drop_without_applying_deltas();
+    let original = app.gamepad_favorite_picker.clone();
+    for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter] {
+        // Re-enter after Enter because the editor legitimately ends its own focus.
+        if address {
+            app.begin_address_breadcrumb_edit(&ctx);
+        } else {
+            app.ensure_search_session(crate::ui_pinned_search::PinnedSearchKind::Local);
+            app.search_focus_request = true;
+        }
+        crate::test_ui::run_1212_ui(&ctx, Default::default(), |ui| {
+            draw_picker_input(&mut app, ui, address)
+        })
+        .drop_without_applying_deltas();
+        crate::test_ui::run_1212_ui(&ctx, raw(key), |ui| {
+            let ctx = ui.ctx().clone();
+            let owner = app.capture_search_escape_input(&ctx);
+            app.input_root_keyboard(&ctx);
+            assert!(ctx.input(|input| input.key_pressed(key)));
+            assert_eq!(app.gamepad_favorite_picker, original);
+            draw_picker_input(&mut app, ui, address);
+            app.route_search_escape(
+                &ctx,
+                owner,
+                &mut crate::app::pinned_search::EscapeClaim::default(),
+            );
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(app.gamepad_favorite_picker, original);
+        if key == egui::Key::Enter {
+            if address {
+                assert!(app.address_breadcrumb_edit.is_none());
+            } else {
+                assert!(!app.search_has_focus);
+            }
+        } else {
+            let field = if address {
+                egui::Id::unique("folder_address_input")
+            } else {
+                crate::ui_pinned_search::PinnedSearchKind::Local.input_id()
+            };
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(field));
+        }
+    }
+    if address {
+        app.begin_address_breadcrumb_edit(&ctx);
+    } else {
+        app.ensure_search_session(crate::ui_pinned_search::PinnedSearchKind::Local);
+        app.search_focus_request = true;
+    }
+    crate::test_ui::run_1212_ui(&ctx, Default::default(), |ui| {
+        draw_picker_input(&mut app, ui, address)
+    })
+    .drop_without_applying_deltas();
+    if address {
+        app.address = "cancel this edit".into();
+    }
+    crate::test_ui::run_1212_ui(&ctx, raw(egui::Key::Escape), |ui| {
+        let ctx = ui.ctx().clone();
+        let owner = app.capture_search_escape_input(&ctx);
+        app.input_root_keyboard(&ctx);
+        assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+        draw_picker_input(&mut app, ui, address);
+        app.route_search_escape(
+            &ctx,
+            owner,
+            &mut crate::app::pinned_search::EscapeClaim::default(),
+        );
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(app.gamepad_favorite_picker, original);
+    assert!(ctx.memory(|memory| memory.focused()).is_none());
+    if address {
+        assert!(app.address_breadcrumb_edit.is_none());
+        assert_ne!(app.address, "cancel this edit");
+    } else {
+        assert!(!app.search_has_focus);
+        assert!(!app.show_search_bar);
+    }
+    crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Escape), |ctx| {
+        app.input_root_keyboard(ctx);
+    })
+    .drop_without_applying_deltas();
+    assert!(app.gamepad_favorite_picker.is_none());
+}
+
+#[test]
+fn d3_picker_viewer_text_editor_keeps_escape() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = super::d3_tests::native_picker_app();
+    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    let viewport = app.favorite_picker_viewport(Viewer);
+    assert_ne!(viewport, egui::ViewportId::ROOT);
+    let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
+    let mut text = String::new();
+    let mut input = raw(egui::Key::Escape);
+    input.viewport_id = viewport;
+    input.viewports.entry(viewport).or_default();
+    let mut initial = input.clone();
+    initial.events.clear();
+    ctx.run_ui(initial, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut text))
+            .request_focus();
+    })
+    .drop_without_applying_deltas();
+    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+        assert!(app.handle_favorite_picker_keys(ctx).is_none());
+        assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
+    })
+    .drop_without_applying_deltas();
+    assert!(app.gamepad_favorite_picker.is_some());
+}
+
+crate::test_parts::in_parts!(d3_picker_ime_keys_keep_composing_and_finished_input => ime_picker_part [cancel confirm finished_cancel finished_confirm]);
+fn ime_picker_part(part: usize, _: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = super::d3_tests::native_picker_app();
+    app.fullscreen_idx = None;
+    let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
+    app.settings.show_toolbar_search_local = true;
+    app.ensure_search_session(crate::ui_pinned_search::PinnedSearchKind::Local);
+    app.search_focus_request = true;
+    app.handle_gamepad_start(&ctx, MainWindow);
+    crate::test_ui::run_1212_ui(&ctx, Default::default(), |ui| {
+        draw_picker_input(&mut app, ui, false)
+    })
+    .drop_without_applying_deltas();
+    let mut composing = egui::RawInput::default();
+    composing
+        .events
+        .push(egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "\u{691c}\u{7d22}".into(),
+            active_range_chars: None,
+        }));
+    crate::test_ui::run_1212_ui(&ctx, composing, |ui| draw_picker_input(&mut app, ui, false))
+        .drop_without_applying_deltas();
+    let key = if part % 2 == 0 {
+        egui::Key::Escape
+    } else {
+        egui::Key::Enter
+    };
+    let mut input = raw(key);
+    if part >= 2 {
+        input.events.insert(
+            0,
+            egui::Event::Ime(egui::ImeEvent::Commit("\u{691c}\u{7d22}".into())),
+        );
+    }
+    let original = app.gamepad_favorite_picker.clone();
+    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+        assert!(app.handle_favorite_picker_keys(ctx).is_none());
+        assert!(ctx.input(|input| input.key_pressed(key)));
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(app.gamepad_favorite_picker, original);
 }

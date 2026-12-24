@@ -163,26 +163,27 @@ pub(crate) fn popup_owns_keyboard(ctx: &egui::Context) -> bool {
 }
 
 #[derive(Clone)]
-struct PassEscapeOwner {
+struct PassInputOwners {
     pass: u64,
     popups: egui::ViewportIdMap<egui::Id>,
+    text_inputs: egui::ViewportIdMap<egui::Id>,
 }
 
-fn escape_owner_id(viewport: egui::ViewportId) -> egui::Id {
-    egui::Id::unique(("popup_escape_owner", viewport))
+fn pass_input_owners_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("pass_input_owners", viewport))
 }
 
-struct PopupEscapeInputPolicy;
+struct PassInputOwnershipPolicy;
 
-impl egui::Plugin for PopupEscapeInputPolicy {
+impl egui::Plugin for PassInputOwnershipPolicy {
     fn debug_name(&self) -> &'static str {
-        "miv_popup_escape_ownership"
+        "miv_pass_input_ownership"
     }
 
     fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // The input hook runs before Memory switches to the incoming viewport.
-        // Snapshot every reported viewport before any widget can open/close a
-        // menu. ROOT may handle a key for a child before that child starts its
+        // Snapshot popup and text owners in every reported viewport before
+        // widgets process input. ROOT may handle a key for a child before that child starts its
         // next pass; its previous pass's snapshot is already expired then.
         let viewport = input.viewport_id;
         let popups = input
@@ -192,16 +193,29 @@ impl egui::Plugin for PopupEscapeInputPolicy {
             .chain(std::iter::once(viewport))
             .filter_map(|id| egui::Popup::current_open_id_for(ctx, id).map(|popup| (id, popup)))
             .collect();
-        let snapshot = PassEscapeOwner {
+        // Capture focus before begin_pass releases it for Escape. Read Memory
+        // outside TextEditState::load: both acquire the Context lock.
+        let text_inputs = input
+            .viewports
+            .keys()
+            .copied()
+            .chain(std::iter::once(viewport))
+            .filter_map(|viewport| {
+                let focused = ctx.memory(|memory| memory.focused_in(viewport))?;
+                egui::text_edit::TextEditState::load(ctx, focused).map(|_| (viewport, focused))
+            })
+            .collect();
+        let snapshot = PassInputOwners {
             pass: ctx.cumulative_pass_nr_for(viewport),
             popups,
+            text_inputs,
         };
-        ctx.data_mut(|data| data.insert_temp(escape_owner_id(viewport), snapshot));
+        ctx.data_mut(|data| data.insert_temp(pass_input_owners_id(viewport), snapshot));
     }
 }
 
-pub(crate) fn install_popup_escape_policy(ctx: &egui::Context) {
-    ctx.add_plugin(PopupEscapeInputPolicy);
+pub(crate) fn install_pass_input_ownership_policy(ctx: &egui::Context) {
+    ctx.add_plugin(PassInputOwnershipPolicy);
 }
 
 /// The viewport-local Memory popup before widgets process this pass's input.
@@ -210,11 +224,24 @@ pub(crate) fn popup_at_pass_start(ctx: &egui::Context) -> Option<egui::Id> {
     retained_escape_popup_for(ctx, ctx.viewport_id())
 }
 
+/// The focused text editor in this viewport before begin_pass processes keys.
+/// Like popup_at_pass_start, this record expires with the receiving pass.
+pub(crate) fn text_input_at_pass_start(ctx: &egui::Context) -> Option<egui::Id> {
+    let viewport = ctx.viewport_id();
+    let pass = ctx.cumulative_pass_nr();
+    let id = pass_input_owners_id(viewport);
+    ctx.data(|data| {
+        data.get_temp::<PassInputOwners>(id)
+            .filter(|snapshot| snapshot.pass == pass)
+            .and_then(|snapshot| snapshot.text_inputs.get(&viewport).copied())
+    })
+}
+
 fn retained_escape_popup_for(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Id> {
     let pass = ctx.cumulative_pass_nr();
-    let id = escape_owner_id(ctx.viewport_id());
+    let id = pass_input_owners_id(ctx.viewport_id());
     ctx.data(|data| {
-        data.get_temp::<PassEscapeOwner>(id)
+        data.get_temp::<PassInputOwners>(id)
             .filter(|snapshot| snapshot.pass == pass)
             .and_then(|snapshot| snapshot.popups.get(&viewport).copied())
     })
@@ -1920,5 +1947,79 @@ mod input_projection_tests {
             clipboard_semantic_requests(&[egui::Event::Paste("text".into())]),
             (false, false)
         );
+    }
+}
+
+#[cfg(test)]
+mod pass_input_owner_tests {
+    fn input(viewport: egui::ViewportId) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            focused: true,
+            ..Default::default()
+        };
+        input.viewports.entry(viewport).or_default();
+        input
+    }
+
+    #[test]
+    fn d3_text_owner_snapshot_is_viewport_local_and_expires_each_pass() {
+        let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        let child = egui::ViewportId::from_hash_of("picker-text-child");
+        let field = egui::Id::unique("picker-text");
+        let mut text = String::new();
+        ctx.run_ui(input(child), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(field))
+                .request_focus();
+        })
+        .drop_without_applying_deltas();
+        // ROOT's snapshot includes the reported child but its local text owner is empty.
+        let mut root_input = input(egui::ViewportId::ROOT);
+        root_input.viewports.entry(child).or_default();
+        ctx.run_ui(root_input, |ui| {
+            assert_eq!(super::text_input_at_pass_start(ui.ctx()), None);
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(input(child), |ui| {
+            assert_eq!(super::text_input_at_pass_start(ui.ctx()), Some(field));
+            ui.ctx().memory_mut(|memory| memory.surrender_focus(field));
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(input(child), |ui| {
+            assert_eq!(super::text_input_at_pass_start(ui.ctx()), None);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn d3_text_owner_snapshot_precedes_escape_and_ignores_live_focus_changes() {
+        let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
+        let field = egui::Id::unique("picker-escape-text");
+        let mut text = String::new();
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(field))
+                .request_focus();
+        })
+        .drop_without_applying_deltas();
+        let mut escape = input(egui::ViewportId::ROOT);
+        escape.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ctx.run_ui(escape, |ui| {
+            assert_eq!(ui.ctx().memory(|memory| memory.focused()), None);
+            assert_eq!(super::text_input_at_pass_start(ui.ctx()), Some(field));
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            ui.ctx().memory_mut(|memory| memory.request_focus(field));
+            assert_eq!(super::text_input_at_pass_start(ui.ctx()), None);
+        })
+        .drop_without_applying_deltas();
     }
 }

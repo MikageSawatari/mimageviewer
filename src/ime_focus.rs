@@ -19,7 +19,7 @@ pub(crate) use egui_ime::{
 /// Both plugins are idempotent by type, including repeated test setup calls.
 pub(crate) fn install_ime_input_policy(ctx: &egui::Context) {
     egui_ime::install_ime_input_policy(ctx);
-    crate::keyboard_input::install_popup_escape_policy(ctx);
+    crate::keyboard_input::install_pass_input_ownership_policy(ctx);
 }
 
 pub(crate) fn track_drag_value_focus(response: &egui::Response) {

@@ -106,6 +106,7 @@ fn native_picker_direction_part(part: usize, _: usize) {
         for repeat in [false, true] {
             // The App fixture holds a process-wide lock, so the two sides run in turn.
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             let expected = {
                 let mut pad = native_picker_app();
                 crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
@@ -132,6 +133,7 @@ fn native_picker_direction_part(part: usize, _: usize) {
             };
             let mut app = native_picker_app();
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             if rebound {
                 app.keymap = Keymap::from_ini_str(&format!("[FsVideo]\nVideoPlayPause = {name}\n"));
             }
@@ -193,6 +195,7 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
             let pad_page = {
                 let mut pad = picker_app();
                 let ctx = egui::Context::default();
+                crate::ime_focus::install_ime_input_policy(&ctx);
                 crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
                     let nav = pad.dispatch_gamepad_favorite_picker_button(
                         ctx,
@@ -209,6 +212,7 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
             };
             let mut app = picker_app();
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
                 if refused {
                     let key = if vk == 0x0D {
@@ -252,6 +256,7 @@ fn d3_native_picker_refused_modal_does_not_accept_native_confirmation() {
     let root = app.tmp.path().to_owned();
     crate::app::root_dialog_test_effects::refuse_close(&mut app, &root);
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     app.handle_native_video_key_event(&ctx, 0, native_picker_key(0x0D, false));
     assert!(app.gamepad_favorite_picker.is_some());
     assert!(app.mouse_ring_nav.is_none());
@@ -265,6 +270,7 @@ fn d3_native_picker_opening_enter_repeat_does_not_confirm() {
     app.gamepad_favorite_picker = None;
     app.keymap = Keymap::from_ini_str("[FsCommon]\nFsOpenFavoritePicker = Enter\n");
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
         app.handle_native_video_key_event(ctx, 0, native_picker_key(0x0D, false));
         assert!(app.gamepad_favorite_picker.is_some());
@@ -353,6 +359,7 @@ fn body_part(part: usize, _: usize) {
         for entry in 0..3 {
             let mut app = crate::app::setup_app_for_test();
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
             app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
             app.visible_indices = vec![0];
@@ -461,6 +468,7 @@ fn d3_window_commands_are_requests_without_moving_windows() {
     ] {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         let mut input = egui::RawInput::default();
         if key == KeyAction::FsMinimizeWindow {
             // The viewer reads its keys in its own window, which is the one to minimize.
@@ -497,6 +505,7 @@ fn d3_picker_keys_share_pad_selection_and_claim_repeats() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     for n in 0..3 {
         let path = app.tmp.path().join(n.to_string());
         app.settings
@@ -554,6 +563,7 @@ fn d3_picker_tabs_confirm_and_arrow_assignment_precedence() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
+    crate::ime_focus::install_ime_input_policy(&ctx);
     let target = app.tmp.path().join("favorite");
     app.settings
         .favorites
@@ -645,6 +655,7 @@ fn d3_grid_physical_press_repeat_and_modal_admission() {
         for blocked in [false, true] {
             let mut app = crate::app::setup_app_for_test();
             let ctx = egui::Context::default();
+            crate::ime_focus::install_ime_input_policy(&ctx);
             app.keymap = Keymap::from_ini_str(&format!("[Grid]\n{} = F16\n", key.ini_name()));
             app.show_preferences = blocked;
             for repeat in [false, true] {
@@ -674,6 +685,7 @@ fn d3_all_eleven_bindings_claim_hold_without_reexecution() {
             key.ini_name()
         ));
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         for repeat in [false, true, true] {
             crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::F16, repeat), |ctx| {
                 crate::keyboard_input::cache_keyboard_owner(
@@ -709,6 +721,7 @@ fn d3_fullscreen_edit_screen_rejects_new_press_actions() {
     {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
+        crate::ime_focus::install_ime_input_policy(&ctx);
         app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
         app.fullscreen_idx = Some(0);
         app.conceal_mode = true;

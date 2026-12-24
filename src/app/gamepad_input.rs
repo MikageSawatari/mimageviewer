@@ -6796,7 +6796,10 @@ impl App {
             crate::app::ActionSurface::MainWindow
         };
         if !self.favorite_picker_valid(surface, ctx.viewport_id())
-            || !self.assigned_remote_owner_allowed(ctx, ctx.viewport_id())
+            || self.any_modal_dialog_open_for_fullscreen_keys()
+            || crate::ime_focus::ime_input_active_in_viewport(ctx, ctx.viewport_id())
+            || crate::keyboard_input::text_input_at_pass_start(ctx).is_some()
+            || crate::keyboard_input::popup_at_pass_start(ctx).is_some()
             || crate::keyboard_input::keyboard_input_permits(ctx)
                 .current_level
                 .is_none()
