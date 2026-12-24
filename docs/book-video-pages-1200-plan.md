@@ -999,10 +999,11 @@ mask_detect は既存の modal 判定・修復時の再描画・`mask_detect_win
 
 一覧や右クリックメニューを開いたままタイトルバーをドラッグすると、`Area::begin` が窓だけを `touch` し、
 `end_pass` では窓が順位1、表示中の popup が順位0となる。ドラッグの終了はクリックではないため、popup が閉じずに裏へ残る。
-両方の書き出し窓は、描画後にその viewport の開いている popup を `set_sublayer(window_layer, popup_layer)` で毎 pass 直接の子に登録する。
+両方の書き出し窓は、描画後にその viewport の開いている popup を調べ、別の親が登録されていなければ `set_sublayer(window_layer, popup_layer)` で毎 pass 直接の子に登録する。
 この登録は書き出し窓だけの共通 helper とし、mask_detect の経路は変えない。
-書き出しを開く製品側の入口は、どちらも背景の「書き出し」ボタンのクリックだけで、背景の ComboBox・メニュー・色の popup はその外側のクリックで閉じる。
-ループの ExportDialog は編集用の popup を描かず、パラパラの書き出し中は背景の操作を無効にするため、同じ開いている popup を背景と書き出し窓の両方の子にする経路はない。
+ポインタで背景の「書き出し」ボタンをクリックすると背景の popup は閉じるが、アクセシビリティの Click 操作では `any_click()` が発生せず、背景の速さの一覧が残る入口がある。
+両ツールとも背景を先に描き、その popup の親を登録してから書き出し窓を描く。共通 helper は `parent_layer` が別の親を示す場合は登録せず、背景の一覧を背景の直上・書き出し窓より下に保つ。
+これにより同じ popup に背景と書き出し窓の2つの親が付くことを防ぐ。popup を閉じる巡回や持ち主の記録は追加しない。
 描画ハーネスには、一覧と右クリックメニューを開いたまま実際に窓をドラッグし、移動・重なり・項目のクリックを調べる回帰テストを両方のツールに追加する。
 
 背景の候補はループアニメーションの `loop_anim_modal` (modal_layer とその Area)、パラパラ再生の `flipbook_canvas` と `flipbook_controls`。

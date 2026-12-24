@@ -49,13 +49,15 @@ pub(crate) fn maintain_window_above_background_panels(
 }
 
 /// Keep this modal window's open popup above it even while its title bar moves.
-/// Call after drawing the window, whose controls own the viewport's popups.
+/// Call after drawing the background popup owners and then the window. A popup
+/// already owned by another surface must remain that surface's direct child.
 pub(crate) fn own_window_popup(ctx: &egui::Context, window_layer: egui::LayerId) {
     if let Some(popup) = egui::Popup::current_open_id_for(ctx, ctx.viewport_id()) {
-        ctx.set_sublayer(
-            window_layer,
-            egui::LayerId::new(egui::Order::Foreground, popup),
-        );
+        let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup);
+        let parent = ctx.memory(|memory| memory.areas().parent_layer(popup_layer));
+        if parent.is_none_or(|parent| parent == window_layer) {
+            ctx.set_sublayer(window_layer, popup_layer);
+        }
     }
 }
 
@@ -3949,6 +3951,78 @@ pub fn draw_centered_elided_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_popup_keeps_existing_background_parent_when_export_opens() {
+        let ctx = egui::Context::default();
+        let background = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("background_controls"),
+        );
+        let window = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("export_window"));
+        let popup = egui::Id::unique("background_speed_popup");
+        let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup);
+        for pass in 0..5 {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    // Production order: draw the background and register its
+                    // popup before drawing the newly requested export window.
+                    egui::Area::new(background.id)
+                        .order(background.order)
+                        .fixed_pos(egui::pos2(20.0, 20.0))
+                        .show(ui.ctx(), |ui| {
+                            let response = ui.button("Speed");
+                            if pass == 1 {
+                                egui::Popup::open_id(ui.ctx(), popup);
+                            }
+                            let shown = egui::Popup::menu(&response).id(popup).show(|ui| {
+                                let _ = ui.button("12 fps");
+                            });
+                            if shown.is_some() {
+                                ui.ctx().set_sublayer(background, popup_layer);
+                            }
+                        });
+                    if pass >= 2 {
+                        egui::Area::new(window.id)
+                            .order(window.order)
+                            .fixed_pos(egui::pos2(200.0, 100.0))
+                            .show(ui.ctx(), |ui| {
+                                ui.label("Export settings");
+                            });
+                        assert_eq!(
+                            egui::Popup::current_open_id_for(&ctx, ctx.viewport_id()),
+                            Some(popup)
+                        );
+                        own_window_popup(&ctx, window);
+                        // Checking both child sets before end_pass is independent
+                        // of HashMap iteration order: the old helper adds a second
+                        // parent even if parent_layer happens to return background.
+                        ctx.memory(|memory| {
+                            let areas = memory.areas();
+                            assert_eq!(areas.parent_layer(popup_layer), Some(background));
+                            assert_eq!(areas.child_layers(background).count(), 1);
+                            assert_eq!(areas.child_layers(window).count(), 0);
+                        });
+                    }
+                },
+            );
+            if pass >= 2 {
+                ctx.memory(|memory| {
+                    let layers = memory.layer_ids().collect::<Vec<_>>();
+                    let position = |layer| layers.iter().position(|id| *id == layer).unwrap();
+                    assert!(position(background) < position(popup_layer));
+                    assert!(position(popup_layer) < position(window));
+                });
+            }
+        }
+    }
 
     #[test]
     fn snapshot_texture_assets_survive_local_drop_without_name_or_context_aliasing() {
