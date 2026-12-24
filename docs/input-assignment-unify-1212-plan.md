@@ -616,8 +616,17 @@
   | `FsPageScrollUp/Down/Left/Right`、`FsPageNScrollNext/Prev`、`FsPageScrollOrTurnNext/Prev` | `fs_in_page_scroll_surface()` |
   | `FsPageOverviewToggle` | `page_overview_available()` |
   | `FsSeekStripToggle` | `fullscreen_seek_overlay_allowed()` |
-  | `FsSpaceCheck`・`FsClose` | アニメーション画像でない (閉じるは今の受付の条件も) |
-  | `FsScrubZoomHold` | スクラブズームを受け付ける状態 |
+  | `FsSpaceCheck` | キー側の `animated_playback_active` が偽（現在は `media.animated`＝`fs_entry_is_animated` から計算） |
+  | `FsClose` | 状態は静止画。実入力は `should_close_fullscreen_on_enter()`（Enterを離すまでの抑止を含む）も共有 |
+  | `FsScrubZoomHold` | `scrub_canvas`。左ボタンの状態・位置・パネル・既存ドラッグ等の `can_start` は見ない |
+  | `FsToggleMetadata` | `fs_side_panel_key_owner` が受付経路と一致 |
+  | `VideoExternalPlayer` | egui・native の動画。音楽には受け手なし |
+  | `VideoPlayPause` | AnimationではFsVideoスコープの例外として認める。通常画像では除外 |
+  | `UndoLastAction` | 実キーの `edit_history_key_permit()` と所有者。egui動画でも受け取り、A4のMusicOnlyを持ち込まない |
+  | 音楽の動画操作 | 実キーの受け手表で限定する。VideoCapture・VideoAddToActiveBook・VideoPin・VideoTileMode等は受け手なし。A4の割り当て用述語とは別 |
+  | `FsPageOverviewToggle` の実入力 | 状態条件に加え、seek前の入力所有者条件も確認する。先読みは状態条件だけ |
+  | `VideoAddToCollectionTarget` のnative受付 | `fullscreen_idx == Some(fs_idx)`。resolverも同じ下位判定を使う |
+  | 音声ファイルの `VideoToggleAudioMode` | 初回を消費してno-opで戻る受け手がある。割り当て用VideoFile制限を実キーへ持ち込まない |
 
   実装のとき、画像・動画・音楽のキー処理にある条件つきの受け取りを全部数え直し、この表を関数の中の 1 つの `match` にする。
 - **受け取った後で何もしない操作** (比較する相手が無い、`FsZoomMode` が使えない表示で理由を出す等) は持ち主のまま。固定へは流さない。
@@ -632,6 +641,7 @@
    (`33560`)。後の読み込みを遅らせるためのもので、修飾なしの矢印は同じ持ち主の判定を使う。
    設定できるページ送りの操作自身の押し続けと、受け付けたページ送りの記録は今のまま。
    サムネイルの先読みに使う `detect_scroll_input_intent()` (`runtime_ops.rs:191`) は一覧のためのもので、変えない。
+   この2つは画面・操作の状態条件だけを見る。所有者（FocusedUi・TextInput・モーダル）の判定は実キー処理だけで行い、先読みとの食い違いは許す。別viewportの当passの所有者をROOTから推測しない。
 3. native の動画の解決。連打のときも、**初回の押下と同じ優先順で操作を 1 つ選び、その操作が連打を受けないなら、受けて終わる**
    (固定のシークにも、後ろの別の操作にも進めない)。押した記録は持たず、解決の順番だけで決まる。4 つの矢印に同じ決まりを使う。
    - 終わり方は「実行した」でも「該当なし」でもなく、`NativeVideoKeyOutcome::Blocked` に専用の理由を足す。HUD を出さず、閉じる所有者も変えない。
@@ -668,6 +678,7 @@ egui の経路では、再生・停止などが今も連打を受ける。これ
 あわせて、矢印を無条件の移動・シークと案内している所を直す: ショートカットのヘルプ (`context_shortcuts.rs:45`・`152`・`442`、
 `native_video.rs:9686`)、生成する既定 INI の説明 (`keymap.rs:11601`・`11632`)。割り当てがある矢印には、割り当てた操作のほうを出す。
 AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作」の説明で、個々の操作の競合とは分ける。
+ヘルプは表示中の経路・状態・タイルの既存優先で候補を絞る。当たる割り当てがなければ既定行のキーと説明をそのまま返し、残った固定方向も1行にまとめる。見出しはegui/nativeとも従来の「固定キー」を保つ。nativeは左右の実効操作列を確保なしで比較し、変わったときだけ固定行を作り直す。
 
 ### 15.4 急に働き始める割り当て (更新履歴に書く)
 
@@ -695,6 +706,21 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 - 変わらないことの固定: 右から左の本の ←→、Shift+矢印、ページ内スクロールの設定、タイル表示、ページ一覧 (通常と別表示の両方)、
   消しゴム・隠蔽加工・補正レイヤーの微調整、一覧の矢印と警告、動画だけに割り当てたときの画像の矢印。
 - 警告: §15.3 の表の 1 行ずつと、2 行に当たる操作。設定の画面の件数・ログ・AI 連携の一致。ヘルプの案内。
+
+### 実装の記録 — D1
+
+- `ui_fullscreen/arrow_owner.rs` に5経路の状態判定と実入力の所有者判定を分離した。
+- Keymap構築時に全操作を1回走査し、実効chordを4つの矢印候補へ振り分ける。設定確定・取消で新しいKeymapを構築する既存経路を使用。
+- 固定矢印の画像consumer、動画/音楽の固定シーク、固定/設定可能なページ送りのhold判定へ接続。操作の問い合わせ順・本体・Shift/RTL・タイルは維持する。
+- nativeのplain矢印は初回の順序で解決し、連打不可なら専用Blockedで終了。HUD・閉じる所有者を変更しない。
+- レーティングも問い合わせ前に初回相当イベントへ揃える。モーダル/VST/文字入力の既存優先を維持する。
+- `scrub_canvas` と画像の操作別context判定を共有。ページ一覧のseek前拒否条件を読み取り専用の下位関数に分離した。
+- raw `binding_conflicts` は維持し、設定画面・読込ログ・AIは `presented_binding_conflicts` を使う。矢印の置換案内は `plain_arrow_notice`。
+- ヘルプは経路・状態・タイル優先に合う実効操作名だけを表示する。見出し「固定キー」と既定行、残る固定方向のグループを維持する。nativeは実効操作列が同じなら同じArcを返し、固定行の文字列を作らない。既定INIも更新した。
+- 実キーの方向が来たpassだけegui/未消費Win32を調べ、候補を複製せず判定する。所有者がModalなら矢印の割り当ても持ち主にならない（一般のkeymap所有者判定は維持）。ヘルプは修飾・方向単位、置換案内は通常色・ツールチップなし。
+- `arrow_owner_1212_*` は候補キャッシュ行列と独立した物理受付表を分離。全disableを廃し候補ごとに構築し、`in_parts!`で候補16分割・受付表5分割（時間は未計測）。
+- 各不一致、スライダー、実Undo/シーク、native評価/再生連打・HUD、Shift、スクロール/連結読み、設定/ログ/AI、agyの指摘、実ダイアログ中の画像/root/egui動画/音楽/native入口を回帰試験化。長い行列はin_parts!で分割し、入力はRAIIで後片付けする（追加・変更分は未実行、所要時間未計測）。
+- cargoは最後のfmt1回のみ。コンパイル・試験・製品起動・commit・他モデルへの依頼は行わない。
 
 ## 16. 右クリックメニューの操作を足す (単位 D2)
 

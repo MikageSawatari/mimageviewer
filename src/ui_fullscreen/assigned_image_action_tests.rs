@@ -52,6 +52,7 @@ pub(crate) fn ready(ctx: &egui::Context, key: KeyAction) -> crate::app::AppTestE
         app.rotation_cache
             .insert(idx, crate::rotation_db::Rotation::None);
     }
+    app.rebuild_page_identities_for_test();
     app
 }
 
@@ -307,12 +308,12 @@ fn assigned_image_table_has_no_unknown_execution_body() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_after_delivery_effects_match_physical_key_handler() {
+crate::test_parts::in_parts!(assigned_image_after_delivery_effects_match_physical_key_handler => image_after_delivery_effects [p0 p1 p2 p3 p4 p5]);
+fn image_after_delivery_effects(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
-    for key in image_keys() {
+    for key in crate::test_parts::rows_of(image_keys(), part, parts) {
         let mut expected = None;
         let mut expected_effects = None;
         for route in 0..6 {
@@ -373,65 +374,79 @@ fn assigned_image_after_delivery_effects_match_physical_key_handler() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_text_ime_modal_edit_and_overview_reject_all_image_keys() {
+crate::test_parts::in_parts!(assigned_image_text_ime_modal_edit_and_overview_reject_all_image_keys => ownership_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29 p30 p31 p32 p33 p34 p35 p36 p37 p38 p39 p40 p41 p42 p43 p44 p45 p46 p47]);
+fn ownership_part(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
-    for key in image_keys() {
-        for mode in 0..6 {
-            let ctx = egui::Context::default();
-            let mut app = ready(&ctx, key);
-            ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
-                match mode {
-                    0 | 1 => crate::keyboard_input::cache_keyboard_owner(
-                        ctx,
-                        KeyboardOwner::TextInput {
-                            viewport: ctx.viewport_id(),
-                            widget_id: egui::Id::unique("image-input"),
-                            phase: if mode == 0 {
-                                TextInputPhase::Focused
-                            } else {
-                                TextInputPhase::ImeComposing
-                            },
-                        },
-                    ),
-                    2 => {
-                        app.show_preferences = true;
-                        crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::Modal);
-                    }
-                    3 => app.erase_mode = true,
-                    4 => {
-                        assert!(app.open_page_overview_for_viewer(ctx));
-                    }
-                    5 => app.capture_region_selection = Some(CaptureRegionSelection::new(1, false)),
-                    _ => unreachable!(),
-                }
-                let before = snapshot(&mut app, &FsKeyAction::default());
-                if mode < 3 {
-                    let action = app.handle_fs_key_input(ctx, 1, false);
-                    assert_eq!(
-                        snapshot(&mut app, &action),
-                        before,
-                        "physical key: {key:?} mode={mode}"
-                    );
-                }
-                assert!(
-                    matches!(
-                        app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned),
-                        AssignedOutcome::Rejected(_)
-                    ),
-                    "{key:?} mode={mode}"
-                );
-                assert_eq!(
-                    snapshot(&mut app, &FsKeyAction::default()),
-                    before,
-                    "{key:?} mode={mode}"
-                );
-            })
-            .drop_without_applying_deltas();
-            #[cfg(windows)]
+    #[cfg(windows)]
+    struct Cleanup;
+    #[cfg(windows)]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
             crate::key_input::clear_test_frame();
         }
+    }
+    #[cfg(windows)]
+    let _cleanup = Cleanup;
+    for (key, mode) in crate::test_parts::rows_of(
+        image_keys()
+            .into_iter()
+            .flat_map(|key| (0..6).map(move |mode| (key, mode))),
+        part,
+        parts,
+    ) {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, key);
+        ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
+            match mode {
+                0 | 1 => crate::keyboard_input::cache_keyboard_owner(
+                    ctx,
+                    KeyboardOwner::TextInput {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::unique("image-input"),
+                        phase: if mode == 0 {
+                            TextInputPhase::Focused
+                        } else {
+                            TextInputPhase::ImeComposing
+                        },
+                    },
+                ),
+                2 => {
+                    app.show_preferences = true;
+                    crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::Modal);
+                }
+                3 => app.erase_mode = true,
+                4 => {
+                    assert!(app.open_page_overview_for_viewer(ctx));
+                }
+                5 => app.capture_region_selection = Some(CaptureRegionSelection::new(1, false)),
+                _ => unreachable!(),
+            }
+            let before = snapshot(&mut app, &FsKeyAction::default());
+            if mode < 3 {
+                let action = app.handle_fs_key_input(ctx, 1, false);
+                assert_eq!(
+                    snapshot(&mut app, &action),
+                    before,
+                    "physical key: {key:?} mode={mode}"
+                );
+            }
+            assert!(
+                matches!(
+                    app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned),
+                    AssignedOutcome::Rejected(_)
+                ),
+                "{key:?} mode={mode}"
+            );
+            assert_eq!(
+                snapshot(&mut app, &FsKeyAction::default()),
+                before,
+                "{key:?} mode={mode}"
+            );
+        })
+        .drop_without_applying_deltas();
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
     }
 }
 
@@ -664,12 +679,12 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_browser_repeats_match_event_based_keys_in_the_same_context() {
+crate::test_parts::in_parts!(assigned_image_browser_repeats_match_event_based_keys_in_the_same_context => image_browser_repeats [p0 p1 p2]);
+fn image_browser_repeats(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
-    for action in image_keys() {
+    for action in crate::test_parts::rows_of(image_keys(), part, parts) {
         // These keys additionally sample the OS's physical held state. Browser
         // repeats already mean held input; test that contract separately below.
         if matches!(action, KeyAction::FsPageNext | KeyAction::FsPagePrev) {
@@ -702,7 +717,9 @@ fn assigned_image_browser_repeats_match_event_based_keys_in_the_same_context() {
                             "egui repeat: {action:?}"
                         );
                         let outcome = if route == 0 {
-                            app.handle_fs_key_input(ctx, 1, false)
+                            // The first press can move the anchor; the next pass uses the new page.
+                            let current = app.fullscreen_idx.unwrap_or(1);
+                            app.handle_fs_key_input(ctx, current, false)
                         } else {
                             delivered(&mut app, ctx, action, route - 1, repeat)
                         };
@@ -805,13 +822,13 @@ fn assigned_image_browser_page_repeats_are_logical_held_deliveries() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
+crate::test_parts::in_parts!(assigned_image_depth_admission_and_effects_match_the_key_handler => image_depth_admission [p0 p1 p2 p3]);
+fn image_depth_admission(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
     for panorama in [false, true] {
-        for action in image_keys() {
+        for action in crate::test_parts::rows_of(image_keys(), part, parts) {
             let mut expected = None;
             for assigned in [false, true] {
                 let ctx = egui::Context::default();

@@ -18740,7 +18740,7 @@ pub struct App {
         Option<std::sync::Arc<[crate::video::native_presenter::NativeOverlayTagDef]>>,
     #[cfg(windows)]
     pub(crate) native_overlay_shortcut_help_cache:
-        Option<std::sync::Arc<crate::video::native_presenter::NativeOverlayShortcutHelp>>,
+        Option<native_video::NativeOverlayShortcutHelpCache>,
     pub(crate) fullscreen_tag_picker_open: bool,
     pub(crate) fullscreen_tag_picker_input: String,
     pub(crate) fullscreen_tag_picker_row_key: Option<String>,

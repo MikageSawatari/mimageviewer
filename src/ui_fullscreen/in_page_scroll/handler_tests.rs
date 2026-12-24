@@ -2158,3 +2158,30 @@ fn saved_k_press_runs_in_existing_handler_order_before_new_page_scroll_press() {
         });
     }
 }
+
+#[test]
+fn arrow_owner_1212_scroll_handler_owns_down_instead_of_fixed_page_turn() {
+    let _serial = crate::key_input::lock_test_input();
+    for modal in [false, true] {
+        let ctx = egui::Context::default();
+        page_turn::install(&ctx);
+        let mut app = app(&ctx, SpreadMode::Single);
+        app.settings.fullscreen_up_down_key_action = FullscreenUpDownKeyAction::PageTurn;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsPageScrollDown = Down\n");
+        seed(&ctx, &mut app);
+        let before = app.fs_pan;
+        let idx = app.fullscreen_idx.unwrap();
+        frame(&ctx, tap(egui::Key::ArrowDown), |_, ctx| {
+            assert!(app.fs_scroll_layout_matches(ctx));
+            app.show_preferences = modal;
+            let result = app.handle_fs_key_input(ctx, idx, false);
+            assert!(result.page_nav.is_none());
+            if modal {
+                assert_eq!(app.fs_pan, before);
+            } else {
+                assert_ne!(app.fs_pan, before, "scroll must have a positive effect");
+            }
+        });
+        crate::key_input::clear_test_frame();
+    }
+}

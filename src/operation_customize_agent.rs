@@ -977,7 +977,7 @@ fn prepare_edits_with_screens(
             before_keys.apply(&mut candidate.keymap, &key_changes, &changed_actions);
         result.conflicts = candidate_keys
             .keymap(&candidate.keymap)
-            .binding_conflicts()
+            .presented_binding_conflicts()
             .into_iter()
             .filter(|conflict| related(conflict, &changed_actions))
             .map(conflict_row)
@@ -1300,7 +1300,7 @@ fn get_operations_with_screens(
             }
             overrides
                 .keymap(&candidate.keymap)
-                .binding_conflicts()
+                .presented_binding_conflicts()
                 .into_iter()
                 .filter(|conflict| {
                     actions
@@ -1540,10 +1540,58 @@ mod input_assignment_1212_agent {
                 assert!(Slot::parse_with_screens(&name, &opened).is_err());
             }
         }
+        // The image screen is connected (A3): places open there from a mouse button too.
         let slot = Slot::Mouse(RingShortcutContext::ImageFullscreen, MouseButtonSlot::Back);
-        assert!(
-            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &opened)
-                .is_err()
+        assert_eq!(
+            slot.checked_action(&json!("key:GridOpenFavorite1"), &opened)
+                .unwrap(),
+            RingActionId::OpenFavorite1
         );
+        assert!(
+            slot.assign_with_screens(
+                &mut b,
+                &json!("key:GridOpenFavorite1"),
+                NEW_ASSIGNMENT_SCREENS
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod arrow_owner_1212_presentation_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_agent_editor_and_log_share_presented_conflicts() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.keymap = KeymapSettings::default();
+        bundle.keymap.set_override_chords(
+            KeyAction::FsRotateCw,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle.keymap.set_override_chords(
+            KeyAction::GridSelectAll,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle
+            .keymap
+            .set_override_chords(KeyAction::VideoMute, vec![Chord::key(keymap::KeyName::Up)]);
+        let map = Keymap::from_settings(&bundle.keymap);
+        let presented = map.presented_binding_conflicts();
+        let query: OperationsQuery = serde_json::from_value(json!({"view":"conflicts"})).unwrap();
+        let page = get_operations(&bundle, &query).unwrap();
+        let expected: Vec<_> = presented
+            .iter()
+            .copied()
+            .map(conflict_row)
+            .map(OperationRow::Conflict)
+            .map(PageRow::Value)
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&page.items).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(map.warnings().len(), presented.len());
+        assert!(map.binding_conflicts().len() > presented.len());
     }
 }

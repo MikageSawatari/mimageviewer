@@ -1941,7 +1941,7 @@ impl PreferencesState {
             return Arc::clone(cache);
         }
         let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
-        let conflicts = keymap.binding_conflicts();
+        let conflicts = keymap.presented_binding_conflicts();
         let cache = Arc::new(CommandKeymapCache {
             source: self.settings.keymap.clone(),
             keymap,

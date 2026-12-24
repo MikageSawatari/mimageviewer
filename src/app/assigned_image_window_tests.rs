@@ -243,6 +243,47 @@ fn assigned_image_root_keyboard_and_before_render_assignment_finish_one_navigati
     }
 }
 
+#[test]
+fn arrow_owner_1212_root_real_modal_blocks_rotation_and_fixed_page_turn() {
+    let _serial = crate::key_input::lock_test_input();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+        }
+    }
+    let _cleanup = Cleanup;
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsRotateCw);
+    app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsRotateCw = Right\n");
+    app.settings.video_in_window_mode = false;
+    app.native_video_in_window_active = false;
+    app.viewer_presentation = ViewerPresentation::Fullscreen;
+    app.show_context_shortcuts_help = true;
+    ctx.run_pass(raw(vec![]), |ctx| app.show_context_shortcuts_dialog(ctx))
+        .drop_without_applying_deltas();
+    assert!(app.show_context_shortcuts_help && app.any_modal_dialog_open_for_fullscreen_keys());
+    let rotation = app.get_rotation(1);
+    ctx.run_pass(
+        raw(vec![egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]),
+        |ctx| {
+            let (navigation, from_close, frame) = app.input_root_keyboard(ctx);
+            assert!(navigation.is_none() && !from_close);
+            assert!(frame.is_none_or(|frame| frame.after_viewer.is_none()));
+        },
+    )
+    .drop_without_applying_deltas();
+    assert_eq!(app.fullscreen_idx, Some(1));
+    assert_eq!(app.get_rotation(1), rotation);
+    assert!(app.show_context_shortcuts_help);
+}
+
 fn configure(context: &mut App, path: PathBuf) {
     context.items = vec![GridItem::Image(path)];
     context.thumbnails = vec![ThumbnailState::Pending];

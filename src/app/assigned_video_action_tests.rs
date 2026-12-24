@@ -53,6 +53,50 @@ fn native_key(repeat: bool) -> crate::video::native_window::NativeVideoKeyEvent 
         repeat,
     }
 }
+crate::test_parts::in_parts!(assigned_native_audio_mode_enter_from_key_and_assignment => audio_mode_enter_part [key assigned]);
+fn audio_mode_enter_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+        }
+    }
+    let _cleanup = Cleanup;
+    for assigned in crate::test_parts::rows_of([false, true], part, parts) {
+        let ctx = egui::Context::default();
+        let mut app = ready(KeyAction::VideoToggleAudioMode);
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.fs_video_player(0)
+            .unwrap()
+            .set_native_presenter_hwnd_for_test(0x1234);
+        assert_eq!(
+            app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+            crate::app::assigned_action::AssignedSurface::NativeVideo
+        );
+        assert_eq!(app.video_audio_mode, None);
+        if assigned {
+            assert!(matches!(
+                app.run_assigned_native_video_action(
+                    &ctx,
+                    press(KeyAction::VideoToggleAudioMode, false),
+                    RingScriptPhase::BeforeRender
+                ),
+                AssignedOutcome::Executed { .. }
+            ));
+        } else {
+            let result = app.dispatch_native_video_key_event(&ctx, 0, native_key(false));
+            assert_eq!(
+                result,
+                NativeVideoKeyOutcome::Action(KeyAction::VideoToggleAudioMode)
+            );
+        }
+        assert_eq!(app.video_audio_mode, Some(0));
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.fs_video_player(0).unwrap().position(), 100.);
+    }
+}
+
 fn snapshot(app: &mut App) -> String {
     let player = app.fs_video_player(0).unwrap();
     let values = (
@@ -787,12 +831,12 @@ fn assigned_native_public_browser_repeats_match_native_key_policy() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-#[test]
-fn assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold() {
+crate::test_parts::in_parts!(assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold => native_public_table_effects [p0 p1 p2 p3]);
+fn native_public_table_effects(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
     let mut failures = Vec::new();
-    for action in public_keys() {
+    for action in crate::test_parts::rows_of(public_keys(), part, parts) {
         let mut expected = None;
         for entry in 0..PUBLIC_ENTRIES.len() {
             let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -853,6 +897,8 @@ fn assigned_native_public_text_modal_tile_and_inherited_overview_do_not_leak() {
             if mode == "overview" {
                 let video = app.items[0].clone();
                 app.items[0] = GridItem::Image(app.tmp.path().join("before-video.png"));
+                app.items_generation += 1;
+                app.rebuild_page_identities_for_test();
                 ctx.run_pass(
                     egui::RawInput {
                         focused: true,

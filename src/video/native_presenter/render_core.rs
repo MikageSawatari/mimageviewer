@@ -25669,6 +25669,68 @@ mod chrome_suppression_interaction_tests {
         ))
     }
 
+    #[test]
+    fn arrow_owner_1212_native_real_modal_does_not_forward_rotation_or_fixed_seek() {
+        let _serial = crate::key_input::lock_test_input();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::keymap::Keymap::empty().install_global_native_video_shortcuts();
+                crate::key_input::clear_test_frame();
+            }
+        }
+        let _cleanup = Cleanup;
+        let map = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoRotateCw = Right\n");
+        map.install_global_native_video_shortcuts();
+        let mut target = CpuOverlayBatchTarget::new(false);
+        target.state.open_shortcut_help_from_assignment();
+        // Commit the actual dialog through the production CPU render/batch path.
+        run_native_event_batch(&mut target, &[]).unwrap();
+        assert!(target.state.shortcut_help_open);
+        assert!(target.state.input_routing().modal_dialog_active);
+        let event =
+            NativeVideoWindowEvent::KeyDown(crate::video::native_window::NativeVideoKeyEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1212),
+                virtual_key: 0x27,
+                scan_code: 0,
+                extended: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+                repeat: false,
+            });
+        let run = run_native_event_batch(&mut target, std::slice::from_ref(&event)).unwrap();
+        assert!(
+            run.commands.is_empty(),
+            "no rotation or seek may be produced by the dialog"
+        );
+        let outcome = NativeOverlayInputOutcome {
+            routing: run.routing,
+            event_dispositions: run.event_dispositions,
+            commands: run.commands,
+            window_intents: run.window_intents,
+            hud_regions: Vec::new(),
+            #[cfg(feature = "test-script")]
+            ui_smoke_command_attributions: Vec::new(),
+        };
+        assert!(
+            !outcome.should_forward_to_ui(0, &event),
+            "neither the assigned rotation nor fixed seek can reach App"
+        );
+        assert!(target.state.shortcut_help_open);
+        target.state.shortcut_help_open = false;
+        target.state.dirty = true;
+        let run = run_native_event_batch(&mut target, std::slice::from_ref(&event)).unwrap();
+        let NativeOverlayInputDisposition::Routing(routing) = run.event_dispositions[0] else {
+            panic!("key routing missing");
+        };
+        assert!(!routing.modal_dialog_active);
+        assert!(
+            routing.should_forward_to_ui(&event),
+            "the same Right key reaches App without the dialog"
+        );
+    }
+
     #[derive(Default)]
     struct RecordingOverlayGpu {
         attached: bool,
