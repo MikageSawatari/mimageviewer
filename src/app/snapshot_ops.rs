@@ -5046,6 +5046,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut app =
                 crate::ui_fullscreen::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+            let ready_pages = [0, 1].map(|idx| (idx, app.fs_cache.remove(&idx).unwrap()));
             app.active_quick_folder_slot = None;
             app.settings.detached_viewer_open_images_in_window = false;
             app.settings.page_turn_animation_enabled = false;
@@ -5073,10 +5074,17 @@ mod tests {
             app.current_folder = Some(root);
             app.activate_snapshot(SnapshotSourceLabel::Mixed);
             drain_snapshot_identity_preparation(&mut app);
+            // Pinning replaces the rows and drops their decoded pages; restore the two
+            // stills as if they were opened from the pinned list.
+            for (idx, page) in ready_pages {
+                app.fs_cache.insert(idx, page);
+            }
             app.settings.slideshow_order = SlideshowOrder::Random;
             app.fullscreen_idx = Some(0);
             app.begin_slideshow_playback(0);
-            let current = *app.viewer_sequence_order().last().unwrap();
+            // Only stills join the order and A is pinned first, so B is always last.
+            assert_eq!(app.viewer_sequence_order(), &[0, 1]);
+            let current = 1;
             app.fullscreen_idx = Some(current);
             let expected = app.capture_fs_display_unit(current).unwrap().pages[0]
                 .texture
