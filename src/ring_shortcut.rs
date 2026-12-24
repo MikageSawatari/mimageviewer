@@ -4143,8 +4143,17 @@ impl GamepadFavoritePickerTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FavoritePickerOwner {
+    MainWindow,
+    Viewer {
+        context: crate::app::ViewerContextId,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GamepadFavoritePickerState {
+    pub(crate) owner: FavoritePickerOwner,
     pub tab: GamepadFavoritePickerTab,
     pub favorites: GamepadListCursor,
     pub smart_folders: GamepadListCursor,

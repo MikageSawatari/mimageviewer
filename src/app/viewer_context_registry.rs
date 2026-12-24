@@ -5308,6 +5308,11 @@ impl App {
 
     #[cfg(windows)]
     fn split_current_context_preserving_main_grid_payload(&mut self) -> Box<ViewerContextBundle> {
+        // The old context remains main, while its viewer is transferred to a new
+        // context. A selector cannot retain authority over that different owner.
+        if self.end_favorite_picker_for_viewer(self.projected_viewer_context_id()) {
+            self.set_native_video_ring_picker_overlay(None);
+        }
         // This boundary executes only after the table admitted the successful fork.
         // Depth belongs to the original main fullscreen identity. Retire its request
         // and callback slot before moving viewer state to a new owner. Panorama's
@@ -7288,6 +7293,7 @@ impl App {
         self.close_composition_editor_for_context(id);
         self.cancel_image_folder_zip_for_context(id);
         self.viewer_contexts.table.begin_retire(id)?;
+        self.end_favorite_picker_for_viewer(id);
         self.retire_viewer_reopen_requests(id);
         self.release_retiring_context_output(id, retiring_window);
         if let Some(window_id) = retiring_window {

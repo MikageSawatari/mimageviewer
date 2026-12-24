@@ -2,6 +2,8 @@ const FAVORITE_PICKER_HELP: &str = "左右:タブ切替  上下:選択  A/Enter:
 
 #[cfg(all(test, windows))]
 mod d3_tests;
+#[cfg(all(test, windows))]
+mod favorite_picker_owner_tests;
 mod physical;
 
 #[cfg(test)]
@@ -406,15 +408,16 @@ use crate::gamepad::{
 use crate::grid_item::GridItem;
 use crate::keymap::KeyAction;
 use crate::ring_shortcut::{
-    GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor, GamepadLocationEntry,
-    GamepadLocationNav, GamepadLocationPickerState, GamepadVideoMarkerPickerState,
-    MOUSE_FLICK_MOVE_THRESHOLD_PX, MOUSE_FLICK_NEUTRAL_RADIUS_PX, MOUSE_GESTURE_STEP_THRESHOLD_PX,
-    MouseButtonSlot, MouseFlickOutcome, MouseFlickState, MouseGestureDirection, MouseGestureState,
-    PickerListMode, PickerListState, RightDragCommand, RightDragContext, RightDragMode,
-    RightDragOwner, RightDragRecognition, RingActionId, RingDirection, RingPickerAnchor,
-    RingPickerGridSortTarget, RingPickerOriginalState, RingPickerRatingTarget, RingPickerRowId,
-    RingPickerState, RingShortcutContext, format_mouse_gesture_pattern, mouse_flick_guide_delay,
-    mouse_flick_menu_delay, mouse_gesture_direction_from_delta,
+    FavoritePickerOwner, GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
+    GamepadLocationEntry, GamepadLocationNav, GamepadLocationPickerState,
+    GamepadVideoMarkerPickerState, MOUSE_FLICK_MOVE_THRESHOLD_PX, MOUSE_FLICK_NEUTRAL_RADIUS_PX,
+    MOUSE_GESTURE_STEP_THRESHOLD_PX, MouseButtonSlot, MouseFlickOutcome, MouseFlickState,
+    MouseGestureDirection, MouseGestureState, PickerListMode, PickerListState, RightDragCommand,
+    RightDragContext, RightDragMode, RightDragOwner, RightDragRecognition, RingActionId,
+    RingDirection, RingPickerAnchor, RingPickerGridSortTarget, RingPickerOriginalState,
+    RingPickerRatingTarget, RingPickerRowId, RingPickerState, RingShortcutContext,
+    format_mouse_gesture_pattern, mouse_flick_guide_delay, mouse_flick_menu_delay,
+    mouse_gesture_direction_from_delta,
 };
 use crate::ui_main::LocationJumpTarget;
 
@@ -4839,7 +4842,7 @@ impl App {
         let Some(picker) = self.gamepad_favorite_picker.as_ref() else {
             return;
         };
-        if self.dispatched_input_surface() != surface {
+        if !self.favorite_picker_owner_matches(surface, ui.ctx().viewport_id()) {
             return;
         }
         ui.painter()
@@ -5368,7 +5371,7 @@ impl App {
                 }
                 match event {
                     PadBatchEvent::SessionEnded => {
-                        self.clear_gamepad_input_overlays(ctx);
+                        self.clear_pad_only_input_overlays(ctx);
                         self.commit_ring_picker_in_owner(ctx);
                         self.gamepad.state.end_delivered_session();
                     }
@@ -5436,7 +5439,7 @@ impl App {
                 for event in events {
                     match event {
                         PadBatchEvent::SessionEnded => {
-                            self.clear_gamepad_input_overlays(ctx);
+                            self.clear_pad_only_input_overlays(ctx);
                             self.commit_ring_picker_in_owner(ctx);
                             self.gamepad.state.end_delivered_session();
                         }
@@ -5708,6 +5711,7 @@ impl App {
         action: PadAction,
         close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
+        self.reconcile_gamepad_favorite_picker_owner(ctx);
         if action.kind == PadActionKind::SuppressedRelease {
             if action.button == PadButton::West
                 && self
@@ -5802,9 +5806,15 @@ impl App {
                     PadButton::Select if action.kind == PadActionKind::Press => {
                         self.handle_gamepad_select(ctx)
                     }
-                    PadButton::Start if action.kind == PadActionKind::Press => {
-                        self.handle_gamepad_start(ctx)
-                    }
+                    PadButton::Start if action.kind == PadActionKind::Press => self
+                        .handle_gamepad_start(
+                            ctx,
+                            if self.gamepad_targets_viewer() {
+                                crate::app::ActionSurface::Viewer
+                            } else {
+                                crate::app::ActionSurface::MainWindow
+                            },
+                        ),
                     PadButton::LeftShoulder => {
                         self.handle_gamepad_folder_nav(ctx, false);
                         None
@@ -5913,6 +5923,11 @@ impl App {
         now: Instant,
         close_results: &mut super::ViewerCloseResults,
     ) -> bool {
+        // This runs for every poll. A neutral stick is not an operation in the new
+        // window, so moving the foreground alone leaves the selector where it is.
+        if self.gamepad_analog_active() {
+            self.reconcile_gamepad_favorite_picker_owner(ctx);
+        }
         if self.page_overview.session().is_some() && self.gamepad_targets_viewer() {
             return self.dispatch_page_overview_gamepad_analog(ctx, now);
         }
@@ -6271,7 +6286,7 @@ impl App {
         }
         let mut picker = self.build_ring_picker_state(context);
         picker.clamp_row(picker_rows_for_context(context).len());
-        self.gamepad_favorite_picker = None;
+        self.close_favorite_picker(ctx);
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
         self.ring_picker = Some(Box::new(picker));
@@ -6700,26 +6715,125 @@ impl App {
         ctx.request_repaint();
     }
 
+    pub(crate) fn favorite_picker_owner_for_surface(
+        &self,
+        surface: crate::app::ActionSurface,
+    ) -> FavoritePickerOwner {
+        match surface {
+            crate::app::ActionSurface::MainWindow => FavoritePickerOwner::MainWindow,
+            crate::app::ActionSurface::Viewer => FavoritePickerOwner::Viewer {
+                context: self.projected_viewer_context_id(),
+            },
+        }
+    }
+
+    pub(crate) fn favorite_picker_viewport(
+        &self,
+        surface: crate::app::ActionSurface,
+    ) -> egui::ViewportId {
+        if surface == crate::app::ActionSurface::MainWindow
+            || matches!(
+                self.viewer_chrome_surface(),
+                crate::ui_helpers::ViewerChromeSurface::MainEmbedded
+            )
+        {
+            egui::ViewportId::ROOT
+        } else {
+            self.fullscreen_viewport_id()
+        }
+    }
+
+    pub(crate) fn end_favorite_picker_for_viewer(
+        &mut self,
+        context: super::ViewerContextId,
+    ) -> bool {
+        if self
+            .gamepad_favorite_picker
+            .as_ref()
+            .is_some_and(|picker| picker.owner == (FavoritePickerOwner::Viewer { context }))
+        {
+            self.gamepad_favorite_picker = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn favorite_picker_modal_closed(
+        &mut self,
+        ctx: &egui::Context,
+        surface: crate::app::ActionSurface,
+        viewport: egui::ViewportId,
+    ) -> bool {
+        let modal = if surface == crate::app::ActionSurface::MainWindow {
+            self.any_dialog_open()
+        } else {
+            self.any_modal_dialog_open_for_fullscreen_keys()
+        };
+        if modal && self.favorite_picker_owner_matches(surface, viewport) {
+            self.close_favorite_picker(ctx);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn favorite_picker_owner_matches(
+        &self,
+        surface: crate::app::ActionSurface,
+        viewport: egui::ViewportId,
+    ) -> bool {
+        let receiver = self.favorite_picker_owner_for_surface(surface);
+        let target = self.favorite_picker_viewport(surface);
+        viewport == target
+            && self
+                .gamepad_favorite_picker
+                .as_ref()
+                .is_some_and(|picker| picker.owner == receiver)
+    }
+
+    fn close_favorite_picker(&mut self, ctx: &egui::Context) {
+        let owner = self
+            .gamepad_favorite_picker
+            .take()
+            .map(|picker| picker.owner);
+        if let Some(FavoritePickerOwner::Viewer { context, .. }) = owner {
+            let _ = self.with_viewer_context_state(context, |app| {
+                app.clear_native_video_picker_overlay(ctx);
+            });
+        }
+    }
+
+    fn reconcile_gamepad_favorite_picker_owner(&mut self, ctx: &egui::Context) {
+        let surface = if self.gamepad_targets_viewer() {
+            crate::app::ActionSurface::Viewer
+        } else {
+            crate::app::ActionSurface::MainWindow
+        };
+        let viewport = self.favorite_picker_viewport(surface);
+        if self.gamepad_favorite_picker.is_some()
+            && !self.favorite_picker_owner_matches(surface, viewport)
+        {
+            self.close_favorite_picker(ctx);
+        }
+    }
+
     // The picker owns these keys only in the viewport which paints it. Consume
     // the complete batch before dispatch, including repeat and release events.
     pub(crate) fn handle_favorite_picker_keys(
         &mut self,
         ctx: &egui::Context,
     ) -> Option<Option<AddressBarNav>> {
-        if self.gamepad_favorite_picker.is_none() || self.ime_input_active(ctx) {
+        if self.gamepad_favorite_picker.is_none() {
             return None;
         }
-        let viewer = self.dispatched_input_surface() == crate::app::ActionSurface::Viewer;
-        let target = if viewer
-            && !matches!(
-                self.viewer_chrome_surface(),
-                crate::ui_helpers::ViewerChromeSurface::MainEmbedded
-            ) {
-            self.fullscreen_viewport_id()
+        let viewer_viewport = self.favorite_picker_viewport(crate::app::ActionSurface::Viewer);
+        let surface = if self.fullscreen_idx.is_some() && ctx.viewport_id() == viewer_viewport {
+            crate::app::ActionSurface::Viewer
         } else {
-            egui::ViewportId::ROOT
+            crate::app::ActionSurface::MainWindow
         };
-        if ctx.viewport_id() != target
+        if self.favorite_picker_modal_closed(ctx, surface, ctx.viewport_id())
+            || !self.favorite_picker_owner_matches(surface, ctx.viewport_id())
+            || !self.assigned_remote_owner_allowed(ctx, ctx.viewport_id())
             || crate::keyboard_input::keyboard_input_permits(ctx)
                 .current_level
                 .is_none()
@@ -6858,7 +6972,7 @@ impl App {
                         self.confirm_gamepad_favorite_picker(ctx)
                     }
                     PadButton::East | PadButton::Start if action.kind == PadActionKind::Press => {
-                        self.gamepad_favorite_picker = None;
+                        self.close_favorite_picker(ctx);
                         self.clear_native_video_picker_overlay(ctx);
                         self.gamepad.state.require_directional_neutral();
                         ctx.request_repaint();
@@ -6966,7 +7080,7 @@ impl App {
         if favorite_target.is_none() && smart_folder_target.is_none() {
             return None;
         }
-        self.gamepad_favorite_picker = None;
+        self.close_favorite_picker(ctx);
         self.clear_native_video_picker_overlay(ctx);
         self.gamepad.state.require_directional_neutral();
         if self.projected_viewer_session_open() {
@@ -7124,12 +7238,22 @@ impl App {
         self.clear_gamepad_input_overlays(ctx);
     }
 
+    fn clear_pad_only_input_overlays(&mut self, ctx: &egui::Context) {
+        let had_overlay = self.gamepad_location_picker.take().is_some()
+            | self.gamepad_video_marker_picker.take().is_some();
+        if had_overlay {
+            self.clear_native_video_picker_overlay(ctx);
+            self.sync_native_video_favorite_picker_overlay(ctx);
+            ctx.request_repaint();
+        }
+    }
+
     fn clear_gamepad_input_overlays(&mut self, ctx: &egui::Context) {
         let had_overlay = self.gamepad_favorite_picker.is_some()
             || self.gamepad_location_picker.is_some()
             || self.gamepad_video_marker_picker.is_some();
         if had_overlay {
-            self.gamepad_favorite_picker = None;
+            self.close_favorite_picker(ctx);
             self.gamepad_location_picker = None;
             self.gamepad_video_marker_picker = None;
             self.clear_native_video_picker_overlay(ctx);
@@ -7905,14 +8029,18 @@ impl App {
     fn sync_native_video_favorite_picker_overlay(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         {
-            let overlay = (self.current_ring_shortcut_context()
-                == RingShortcutContext::VideoFullscreen)
-                .then(|| {
-                    self.gamepad_favorite_picker
-                        .as_ref()
-                        .map(|picker| self.native_video_favorite_picker_overlay(picker))
-                })
-                .flatten();
+            let viewport = self.favorite_picker_viewport(crate::app::ActionSurface::Viewer);
+            let overlay = (self
+                .favorite_picker_owner_matches(crate::app::ActionSurface::Viewer, viewport)
+                && self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx)))
+            .then(|| {
+                self.gamepad_favorite_picker
+                    .as_ref()
+                    .map(|picker| self.native_video_favorite_picker_overlay(picker))
+            })
+            .flatten();
             if self
                 .set_native_video_ring_picker_overlay(overlay)
                 .is_some_and(|(_, changed)| changed)
@@ -10222,7 +10350,14 @@ impl App {
             RingActionId::CycleFavorite => {
                 #[cfg(test)]
                 crate::ui_fullscreen::root_key_effect_probe::record("d3:CycleFavorite".into());
-                self.handle_gamepad_start(ctx)
+                self.handle_gamepad_start(
+                    ctx,
+                    if context == RingShortcutContext::Grid {
+                        crate::app::ActionSurface::MainWindow
+                    } else {
+                        crate::app::ActionSurface::Viewer
+                    },
+                )
             }
             RingActionId::AddToBook => {
                 self.apply_ring_add_to_book(ctx, context);
@@ -11594,7 +11729,11 @@ impl App {
         self.dispatch_native_video_key(ctx, fs_idx, vk, false, false, repeat, close_results);
     }
 
-    fn handle_gamepad_start(&mut self, ctx: &egui::Context) -> Option<AddressBarNav> {
+    fn handle_gamepad_start(
+        &mut self,
+        ctx: &egui::Context,
+        surface: crate::app::ActionSurface,
+    ) -> Option<AddressBarNav> {
         if self.is_snapshot_active() {
             self.show_feedback_warning(
                 "スナップショット中は他のフォルダに移動できません".to_string(),
@@ -11623,6 +11762,7 @@ impl App {
             self.settings.smart_folders.len(),
         );
         let mut picker = GamepadFavoritePickerState {
+            owner: self.favorite_picker_owner_for_surface(surface),
             tab,
             favorites: GamepadListCursor::new(favorite_selected),
             smart_folders: GamepadListCursor::new(smart_folder_selected),
@@ -11660,7 +11800,7 @@ impl App {
         };
         update_video_marker_picker_scroll(&mut picker, markers.len());
         self.ring_picker = None;
-        self.gamepad_favorite_picker = None;
+        self.close_favorite_picker(ctx);
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = Some(picker);
         ctx.request_repaint();
@@ -11688,7 +11828,7 @@ impl App {
         };
         update_location_picker_scroll(&mut picker);
         self.ring_picker = None;
-        self.gamepad_favorite_picker = None;
+        self.close_favorite_picker(ctx);
         self.gamepad_video_marker_picker = None;
         self.gamepad_location_picker = Some(picker);
         ctx.request_repaint();
@@ -14487,6 +14627,13 @@ mod tests {
                         GamepadFavoritePickerState, GamepadFavoritePickerTab, GamepadListCursor,
                     };
                     app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                        owner: app.favorite_picker_owner_for_surface(
+                            if app.fullscreen_idx.is_some() {
+                                crate::app::ActionSurface::Viewer
+                            } else {
+                                crate::app::ActionSurface::MainWindow
+                            },
+                        ),
                         tab: GamepadFavoritePickerTab::Favorites,
                         favorites: GamepadListCursor::new(0),
                         smart_folders: GamepadListCursor::new(0),
@@ -15044,18 +15191,33 @@ mod tests {
         assert!(!batch.saw_input_event);
     }
 
-    /// パッドでしか閉じられない overlay は、OFF の遷移で一緒に閉じる。
+    /// OFF ではキーでも閉じられるお気に入りを保持し、パッド専用の場所・マーカーを閉じる。
     #[test]
-    fn turning_the_pad_off_closes_the_overlays_only_the_pad_can_dismiss() {
+    fn turning_the_pad_off_keeps_favorite_and_closes_pad_only_pickers() {
         let ctx = egui::Context::default();
         let mut app = crate::app::setup_app_for_test();
         app.settings.gamepad_enabled = true;
         app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+            owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+                crate::app::ActionSurface::Viewer
+            } else {
+                crate::app::ActionSurface::MainWindow
+            }),
             tab: GamepadFavoritePickerTab::Favorites,
             favorites: GamepadListCursor::new(0),
             smart_folders: GamepadListCursor::new(0),
         });
 
+        app.gamepad_location_picker = Some(crate::ring_shortcut::GamepadLocationPickerState {
+            selected: 0,
+            scroll_top: 0,
+            entries: vec![],
+        });
+        app.gamepad_video_marker_picker =
+            Some(crate::ring_shortcut::GamepadVideoMarkerPickerState {
+                selected: 0,
+                scroll_top: 0,
+            });
         app.settings.gamepad_enabled = false;
         let batch = app.sample_gamepad_input_with_logic_for_test(&ctx);
         assert!(
@@ -15065,9 +15227,11 @@ mod tests {
         app.dispatch_gamepad_batch_with_admission(&ctx, batch, |_, _| false);
 
         assert!(
-            app.gamepad_favorite_picker.is_none(),
-            "閉じる手段が消えた overlay を残さない"
+            app.gamepad_favorite_picker.is_some(),
+            "favorite remains keyboard-dismissible"
         );
+        assert!(app.gamepad_location_picker.is_none());
+        assert!(app.gamepad_video_marker_picker.is_none());
     }
 
     #[test]
@@ -15761,6 +15925,7 @@ mod tests {
     #[test]
     fn start_picker_tab_switch_preserves_each_tab_cursor() {
         let mut picker = GamepadFavoritePickerState {
+            owner: crate::ring_shortcut::FavoritePickerOwner::MainWindow,
             tab: GamepadFavoritePickerTab::Favorites,
             favorites: GamepadListCursor::new(4),
             smart_folders: GamepadListCursor::new(20),
@@ -17836,6 +18001,11 @@ mod physical_boundary_tests {
         let mut app = crate::app::setup_app_for_test();
         app.settings.gamepad_enabled = true;
         app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+            owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+                crate::app::ActionSurface::Viewer
+            } else {
+                crate::app::ActionSurface::MainWindow
+            }),
             tab: GamepadFavoritePickerTab::Favorites,
             favorites: GamepadListCursor::new(0),
             smart_folders: GamepadListCursor::new(0),
@@ -18407,7 +18577,7 @@ mod section1463_input_close_tests {
 
     const WINDOW: u64 = 1_463_950;
 
-    fn fixture(video: bool) -> AppTestEnv {
+    pub(super) fn fixture(video: bool) -> AppTestEnv {
         let mut app = setup_app();
         let path = app
             .tmp
@@ -18640,6 +18810,11 @@ mod section1463_input_close_tests {
                 app.settings.favorites =
                     vec![crate::settings::FavoriteEntry::new("target".into(), path)];
                 app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+                        crate::app::ActionSurface::Viewer
+                    } else {
+                        crate::app::ActionSurface::MainWindow
+                    }),
                     tab: GamepadFavoritePickerTab::Favorites,
                     favorites: GamepadListCursor::new(0),
                     smart_folders: GamepadListCursor::new(0),
@@ -18722,6 +18897,11 @@ mod section1463_input_close_tests {
                     target.clone(),
                 )];
                 app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+                        crate::app::ActionSurface::Viewer
+                    } else {
+                        crate::app::ActionSurface::MainWindow
+                    }),
                     tab: GamepadFavoritePickerTab::Favorites,
                     favorites: GamepadListCursor::new(0),
                     smart_folders: GamepadListCursor::new(0),

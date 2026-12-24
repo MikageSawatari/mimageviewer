@@ -40,7 +40,7 @@ fn d3_assignment_categories_match_legacy_ring_commands() {
     }
 }
 
-fn native_picker_app() -> crate::app::AppTestEnvForTest {
+pub(super) fn native_picker_app() -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
     let path = app.tmp.path().join("picker.mp4");
     app.items = vec![GridItem::Video(path.clone())];
@@ -67,6 +67,11 @@ fn native_picker_app() -> crate::app::AppTestEnvForTest {
         .smart_folders
         .push(crate::settings::SmartFolderDefinition::new("smart"));
     app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+        owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+            crate::app::ActionSurface::Viewer
+        } else {
+            crate::app::ActionSurface::MainWindow
+        }),
         tab: GamepadFavoritePickerTab::Favorites,
         favorites: GamepadListCursor::new(1),
         smart_folders: GamepadListCursor::new(0),
@@ -473,7 +478,7 @@ fn d3_picker_keys_share_pad_selection_and_claim_repeats() {
             .push(crate::settings::FavoriteEntry::new(n.to_string(), path));
     }
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Enter, false), |ctx| {
-        app.handle_gamepad_start(ctx);
+        app.handle_gamepad_start(ctx, crate::app::ActionSurface::MainWindow);
         assert!(
             App::take_favorite_picker_keys(ctx).is_empty(),
             "opening Enter was retained"
@@ -535,7 +540,7 @@ fn d3_picker_tabs_confirm_and_arrow_assignment_precedence() {
         .push(crate::settings::SmartFolderDefinition::new("smart"));
     app.keymap = Keymap::from_ini_str("[Grid]\nGridQuitApplication = Right\n");
     crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-        app.handle_gamepad_start(ctx);
+        app.handle_gamepad_start(ctx, crate::app::ActionSurface::MainWindow);
     })
     .drop_without_applying_deltas();
     for (key, expected) in [
@@ -579,7 +584,7 @@ fn d3_picker_other_viewport_and_ime_do_not_receive_keys() {
         .favorites
         .push(crate::settings::FavoriteEntry::new("test".into(), target));
     crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-        app.handle_gamepad_start(ctx);
+        app.handle_gamepad_start(ctx, crate::app::ActionSurface::MainWindow);
     })
     .drop_without_applying_deltas();
     let mut other = raw(egui::Key::Escape, false);

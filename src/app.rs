@@ -92826,7 +92826,7 @@ impl App {
         self.fs_secondary_press.cancel();
         self.mouse_ring_flick = None;
         self.mouse_gesture = None;
-        self.gamepad_favorite_picker = None;
+        self.end_favorite_picker_for_viewer(self.projected_viewer_context_id());
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
         self.mouse_ring_grid_target_idx = None;

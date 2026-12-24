@@ -10597,3 +10597,12 @@ PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固�
 選択画面のキーは既存の描画面と viewport が一致する窓でだけ受け、既存入力面の通知を使う。
 ページ送りの前に消費し、移動と閉じる結果を既存 finisher へ返す接続であり、遅延・再試行・窓の推定や新しい状態は追加しない。
 実装担当による構造上の照合のみで、独立レビュー・ClaudeCode の検収・実機確認は未実施。検収後の追加指示で native 選択キーも接続した。App に到着したキーだけを扱い、presenter の Esc の先取りを維持する。決定はパッドと同じ try_close_fullscreen を呼び、即時終了または TerminalClose の既存所有者へ渡す。追加の close_owner は作らず、移動だけを mouse_ring_nav へ返す。今回の追加差分のレビュー・実機確認は未実施。
+
+### D3 所有者の P2 修正 (実装済み・検証待ち)
+
+症状パッチではなく、選択画面の持ち主を1つにする構造の修正。MainWindow / Viewer(context ID) を開く時に確定し、viewport は現在の表示状態から算出する。egui/nativeキー・パッド・描画・native overlay が共通の所有照合を使う。
+所有窓のモーダルでは閉じてキーを残し、文字入力・IME・popup では閉じずにキーを譲る。パッドを別の窓で操作したときは旧選択だけ終了して通常処理へ進む (前面が移っただけ・スティックが中立のときは閉じない)。
+content reset (app.rs) は終了中の viewer 所有の選択に限定。content reset を経ない破棄も registry の begin_retire 成功後に同じ終了関数を通す。別窓/MainWindow の選択には触らない。
+AtRest/ParkedLive の保持では所有者を維持する。legacy main から別 context への分離では旧 viewer の所有が終わるため選択と旧 overlay を閉じる。決定時は先に選択を閉じてから既存 try_close_fullscreen を呼び、終了要求を増やさない。
+ViewerContextId は既存の next_serial.checked_add による単調増加で再利用しない。note_input_surface の従来の副作用は保持し、所有判定の根拠には使わない。
+遅延・再試行・追加repaintによる修正、番号の新規発行、viewport/配置の推測はない。追加差分のコンパイル・試験・独立レビュー・実機確認は未実施。

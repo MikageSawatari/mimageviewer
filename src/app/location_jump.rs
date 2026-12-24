@@ -1310,6 +1310,11 @@ mod tests {
             }
             _ => {
                 app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    owner: app.favorite_picker_owner_for_surface(if app.fullscreen_idx.is_some() {
+                        crate::app::ActionSurface::Viewer
+                    } else {
+                        crate::app::ActionSurface::MainWindow
+                    }),
                     tab: GamepadFavoritePickerTab::Favorites,
                     favorites: GamepadListCursor::new(0),
                     smart_folders: GamepadListCursor::new(0),
