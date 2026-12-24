@@ -39,14 +39,14 @@ pub(super) fn stage10_painted_texts(
     ctx.set_pixels_per_point(scale);
     let mut result = Vec::new();
     for frame in 0..8 {
-        let output = ctx.run(
+        let output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
                 time: Some(frame as f64 / 60.0),
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| draw(ui));
             },
         );
         result.clear();
@@ -122,14 +122,14 @@ fn stage10_candidate_filters_precede_the_uninterrupted_none_and_action_rows() {
     let none = h.get_by_label(&none_name).rect();
     let first = h
         .query_all_by_label_contains("画像に割り当てる:")
-        .filter(|n| n.accesskit_node().label() != Some(none_name.as_str()))
+        .filter(|n| n.accesskit_node().label().as_deref() != Some(none_name.as_str()))
         .map(|n| n.rect())
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap();
     assert!((search.center().y - reason.center().y).abs() < 1.0);
     assert!(reason.right() > search.right() && reason.bottom() < none.top());
     assert!(
-        (first.top() - none.bottom() - h.ctx.style().spacing.item_spacing.y).abs() < 1.0,
+        (first.top() - none.bottom() - h.ctx.global_style().spacing.item_spacing.y).abs() < 1.0,
         "{none:?} {first:?}"
     );
 }
