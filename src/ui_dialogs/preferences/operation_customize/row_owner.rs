@@ -1,0 +1,85 @@
+//! The single logical row for one screen's physical assignment.
+use super::*;
+use controls::OperationOverviewTarget as Target;
+use std::sync::OnceLock;
+
+type Owners = Vec<(Screen, Vec<(RingActionId, KeyAction)>)>;
+fn owners() -> &'static Owners {
+    static OWNERS: OnceLock<Owners> = OnceLock::new();
+    OWNERS.get_or_init(|| {
+        let declared: Vec<_> = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|k| k.is_user_facing())
+            .flat_map(|k| {
+                crate::ring_shortcut::ring_bindings_for_key_action(k)
+                    .into_iter()
+                    // A per-press toggle is not the held zoom operation.
+                    .filter(move |(_, a)| {
+                        !(k == KeyAction::FsZoomMode && *a == RingActionId::ImageZoomMode)
+                    })
+                    .map(move |(c, a)| (route::screen_for_context(c), a, k))
+            })
+            .collect();
+        Screen::all()
+            .map(|s| {
+                let mut actions = RingActionId::available_for_context(route::legacy_context(s));
+                actions.extend(
+                    declared
+                        .iter()
+                        .filter(|(screen, _, _)| *screen == s)
+                        .map(|(_, a, _)| a.clone()),
+                );
+                let mut rows = Vec::new();
+                for a in actions {
+                    if rows.iter().any(|(old, _)| *old == a) {
+                        continue;
+                    }
+                    let key = route::row_key(&a, s).or_else(|| {
+                        declared
+                            .iter()
+                            .find(|(screen, action, _)| *screen == s && *action == a)
+                            .map(|(_, _, k)| *k)
+                    });
+                    if let Some(k) = key {
+                        rows.push((a, k));
+                    }
+                }
+                (s, rows)
+            })
+            .collect()
+    })
+}
+pub(super) fn key(action: &RingActionId, screen: Screen) -> Option<KeyAction> {
+    if let RingActionId::Key(k) = action {
+        return Some(*k);
+    }
+    owners()
+        .iter()
+        .find(|(s, _)| *s == screen)
+        .and_then(|(_, rows)| rows.iter().find(|(a, _)| a == action).map(|(_, k)| *k))
+}
+pub(super) fn target(action: &RingActionId, screen: Screen) -> Target {
+    key(action, screen)
+        .map(Target::Key)
+        .unwrap_or_else(|| Target::Ring {
+            context: route::legacy_context(screen),
+            action: action.clone(),
+        })
+}
+pub(super) fn accepts(
+    target: &Target,
+    screen: Screen,
+    input: route::AssignmentInput,
+    opened: &[Screen],
+) -> bool {
+    let action = match target {
+        Target::Key(k) => RingActionId::Key(*k),
+        Target::Ring { action, .. } => action.clone(),
+    };
+    let action = route::canonical(action, screen, input);
+    self::target(&action, screen) == *target
+        && route::assigned_route(&action, screen, input, opened)
+            .selectable
+            .is_ok()
+}

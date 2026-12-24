@@ -903,18 +903,23 @@ fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
             "{action:?}"
         );
         for (context, native) in crate::ring_shortcut::ring_bindings_for_key_action(action) {
-            cases.push((
-                controls::OperationOverviewTarget::Key(action),
-                route::screen_for_context(context),
-                native,
-            ));
+            let target = if action == KeyAction::FsZoomMode && native == RingActionId::ImageZoomMode
+            {
+                controls::OperationOverviewTarget::Ring {
+                    context,
+                    action: native.clone(),
+                }
+            } else {
+                controls::OperationOverviewTarget::Key(action)
+            };
+            cases.push((target, route::screen_for_context(context), native));
         }
     }
     for &context in RingShortcutContext::all() {
         let screen = route::screen_for_context(context);
         for action in RingActionId::available_for_context(context)
             .into_iter()
-            .filter(|a| *a != RingActionId::None && route::row_key(a, screen).is_none())
+            .filter(|a| *a != RingActionId::None && row_owner::key(a, screen).is_none())
         {
             cases.push((
                 controls::OperationOverviewTarget::Ring {
@@ -992,6 +997,11 @@ fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
                 "{target:?} {screen:?} {input:?}"
             );
         }
+        let zoom = rows
+            .iter()
+            .find(|r| r.target == controls::OperationOverviewTarget::Key(KeyAction::FsZoomMode))
+            .unwrap();
+        assert!(zoom.mouse.is_empty() && zoom.ring.is_empty() && zoom.gestures.is_empty());
         assert_eq!(s.settings.ring_shortcuts, before);
     }
     eprintln!(
@@ -3104,4 +3114,169 @@ fn current_filters_combine_each_context_name_with_case_insensitive_key_text() {
             );
         }
     }
+}
+
+#[test]
+fn every_selectable_screen_action_has_exactly_one_catalog_row() {
+    let started = std::time::Instant::now();
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let mut cases = Vec::new();
+    for screen in Screen::all() {
+        for (action, result) in
+            candidates::inventory(screen, route::AssignmentInput::Gesture, ALL_SCREENS)
+        {
+            if result.is_err() || action == RingActionId::None {
+                continue;
+            }
+            // Each case owns a distinct valid shape, so all screen/action cases
+            // can be projected by one real build without overwriting a slot.
+            let mut n = cases.len() + 1;
+            let mut previous = 0;
+            let mut pattern = vec![D::Up];
+            while n > 0 {
+                previous = (previous + 1 + n % 3) % 4;
+                pattern.push(D::all()[previous]);
+                n /= 3;
+            }
+            let input = Input::Gesture(pattern);
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(action.clone()),
+            );
+            cases.push((screen, action, input));
+        }
+    }
+    let rows = by_operation::build(&mut s);
+    for (screen, action, input) in &cases {
+        let actual: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.gestures
+                    .iter()
+                    .any(|g| g.input == *input && g.screens.contains(screen))
+            })
+            .collect();
+        assert_eq!(actual.len(), 1, "{screen:?}: {action:?}");
+        assert_eq!(actual[0].target, row_owner::target(action, *screen));
+        assert!(row_owner::accepts(
+            &actual[0].target,
+            *screen,
+            input.kind(),
+            ALL_SCREENS
+        ));
+    }
+    assert!(cases.len() > 500);
+    assert!(started.elapsed().as_secs_f32() < 60.0);
+}
+
+#[test]
+fn shared_collection_and_copy_assignments_have_only_their_semantic_owner() {
+    let mut s = state();
+    let input = Input::Button(MouseButtonSlot::Back);
+    for screen in model::PRIMARY {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            *screen,
+            &input,
+            Some(RingActionId::OpenCollection1),
+        );
+    }
+    let rows = by_operation::build(&mut s);
+    let owners: Vec<_> = rows
+        .iter()
+        .filter(|r| r.mouse.iter().any(|g| g.input == input))
+        .collect();
+    assert_eq!(owners.len(), 1);
+    assert_eq!(
+        owners[0].target,
+        controls::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1)
+    );
+    assert_eq!(owners[0].mouse[0].screens, model::PRIMARY);
+    for screen in model::PRIMARY {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            *screen,
+            &input,
+            Some(RingActionId::CopyFiles),
+        );
+    }
+    let rows = by_operation::build(&mut s);
+    for screen in model::PRIMARY {
+        let owners: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r.mouse
+                    .iter()
+                    .any(|g| g.input == input && g.screens.contains(screen))
+            })
+            .collect();
+        assert_eq!(owners.len(), 1, "{screen:?}");
+        assert_eq!(
+            owners[0].target,
+            match screen {
+                Screen::Grid => controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles),
+                Screen::Image => controls::OperationOverviewTarget::Key(KeyAction::FsCopyFiles),
+                _ => controls::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::VideoFullscreen,
+                    action: RingActionId::CopyFiles
+                },
+            }
+        );
+    }
+}
+
+#[test]
+fn operation_scrollbar_drag_keeps_its_position_on_following_frames() {
+    let mut h = actual_dialog!();
+    let (rect, _) = h
+        .ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap();
+    let pos = egui::pos2(rect.right() + 13.0, rect.top() + 4.0);
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.run_steps(1);
+    let pos = egui::pos2(pos.x, rect.center().y);
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    h.hover_at(egui::Pos2::ZERO);
+    h.run();
+    let before = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .unwrap()
+        .0;
+    assert!(before > 0.0);
+    h.run_steps(2);
+    let after = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .unwrap()
+        .0;
+    assert_eq!(after, before);
+    let (_, id) = h
+        .ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap();
+    assert_eq!(
+        egui::scroll_area::State::load(&h.ctx, id)
+            .unwrap()
+            .unclamped_offset()
+            .y,
+        after
+    );
 }

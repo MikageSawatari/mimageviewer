@@ -9,6 +9,7 @@ mod candidates;
 pub(crate) mod controls;
 mod key_status;
 pub mod model;
+mod row_owner;
 pub(crate) mod snapshots;
 #[cfg(test)]
 mod tests;

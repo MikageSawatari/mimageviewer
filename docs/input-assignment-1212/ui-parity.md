@@ -258,6 +258,29 @@ headless_preferences_hover_measurementは残し、現在のダイアログ全体
 
 ## 19531098f のサブPC結果への修正・移行表の再照合
 
+### 3ddf142db 後のID・表示行の修正
+
+- 一覧のStateを読むIDは `make_persistent_id(IdSalt::new("operation_virtual_rows"))` とし、
+  ScrollAreaのID生成と一致させた。部品の状態を外から読む箇所は単位Bでここだけ。
+  縦横ScrollArea・CollapsingHeader・ComboBoxも検索したが、ほかに同じ外部読み出しはない。
+  table_rowのmake_persistent_idは直接ui.interactへ渡すIDなので変更しない。
+- row_ownerに「画面＋操作が表示される行」を集約。画面に有効なrow_key、旧版の
+  ring_bindings_for_key_actionの画面と操作の組、独立のリング行の順に1つへ決める。
+  一覧投影・リング行の抑止・詳細の割り当て先・画面絞り込み・候補の分類とキー表示で共用する。
+  対応表は初回だけ作る。非対応の保存済み値も他画面のキー行へ誤表示せず、独立行と理由を残す。
+- ImageZoomModeだけは保持操作FsZoomModeと統合しない（設計§3/§6）。
+  current_catalog_projects_every_native_key_binding_and_all_input_sourcesの期待を独立リング行へ直し、
+  FsZoomModeの行にマウス・リング・ジェスチャが入らないことも毎バッチ検査する。
+- 新規検査: operation_scrollbar_drag_keeps_its_position_on_following_frames（実際のバーをドラッグ）、
+  every_selectable_screen_action_has_exactly_one_catalog_row（全10画面×選択可能な操作を固有の形へまとめて書き、
+  1回のbuildで実際の投影行がちょうど1つか検査、60秒上限）、
+  shared_collection_and_copy_assignments_have_only_their_semantic_owner（3画面の共有操作とコピーの誤帰属）。
+- 失敗5件の後続assertも確認した。hidden_selectionは8フレームのtooltip静止待ち後のホイール位置、
+  revealing_lastは末尾の可視性と詳細の開閉・減件後の範囲、real_dialog_conflictは相手へ移った後の選択行、
+  current_native_alias_contractsは20/44操作の共有説明と3画面投影・重複なし、current_catalogは全バッチの
+  入力投影と保存値不変・保持ズーム行の空欄を維持する。前者3件の期待は変更していない。
+  修正後のコンパイル・試験実行・60秒以内の実測は未実施。
+
 4d2316584後の表示調整: 操作詳細の全内容高を選択・幅・割り当て・キー編集の開閉ごとに1回測り、
 初回だけ240を使う。表示領域の高さを測定値へ戻さず、最低2行の一覧と固定のフッターを保つ。
 1093×614と論理960×540・200%の回帰は

@@ -31,6 +31,7 @@ pub(crate) struct Rows {
     keys: KeymapSettings,
     opened: &'static [Screen],
     values: Arc<Vec<Row>>,
+    native_rows: Arc<Vec<Row>>,
 }
 #[derive(Clone)]
 pub struct InputGroup {
@@ -76,20 +77,9 @@ pub struct Row {
     pub conflict: bool,
 }
 fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
-    match target {
-        Target::Key(k) => {
-            route::row_key(action, screen) == Some(*k)
-                || route::canonical(
-                    RingActionId::Key(*k),
-                    screen,
-                    route::AssignmentInput::Gesture,
-                ) == *action
-        }
-        Target::Ring { action: a, context } => {
-            route::screen_for_context(*context) == screen && *a == *action
-        }
-    }
+    row_owner::target(action, screen) == *target
 }
+
 pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
     if let Some(rows) = &state.operation_view.rows {
         if rows.ring == state.settings.ring_shortcuts
@@ -140,38 +130,64 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             })
             .collect()
     };
-    if state.operation_view.rows.is_none() {
-        for &context in RingShortcutContext::all() {
-            let s = route::screen_for_context(context);
-            for a in RingActionId::available_for_context(context)
-                .into_iter()
-                .filter(|a| *a != RingActionId::None && route::row_key(a, s).is_none())
-            {
-                values.push(Row {
-                    label: a.label_for_context(context).into(),
-                    category: candidates::category(&a, s),
-                    target: Target::Ring { context, action: a },
-                    keys: vec![],
-                    mouse: vec![],
-                    gestures: vec![],
-                    ring: vec![],
-                    conflict: false,
-                });
+    values.retain(|r| matches!(r.target, Target::Key(_)));
+    let native_rows = if let Some(previous) = state
+        .operation_view
+        .rows
+        .as_ref()
+        .filter(|r| r.opened == state.assignment_screens)
+    {
+        Arc::clone(&previous.native_rows)
+    } else {
+        let mut native = Vec::new();
+        {
+            for &context in RingShortcutContext::all() {
+                let s = route::screen_for_context(context);
+                for a in RingActionId::available_for_context(context)
+                    .into_iter()
+                    .filter(|a| *a != RingActionId::None && row_owner::key(a, s).is_none())
+                {
+                    native.push(Row {
+                        label: a.label_for_context(context).into(),
+                        category: candidates::category(&a, s),
+                        target: Target::Ring { context, action: a },
+                        keys: vec![],
+                        mouse: vec![],
+                        gestures: vec![],
+                        ring: vec![],
+                        conflict: false,
+                    });
+                }
             }
         }
-    }
-    for s in model::screens(state.assignment_screens) {
-        // Resolve each row's canonical alias once per screen, rather than once
-        // per physical slot. row_key itself scans all key actions.
-        let aliases: Vec<_> = values
-            .iter()
-            .map(|row| match &row.target {
-                Target::Key(k) => {
-                    route::canonical(RingActionId::Key(*k), s, route::AssignmentInput::Gesture)
+        for s in model::screens(state.assignment_screens) {
+            for input in route::AssignmentInput::all() {
+                for (a, result) in candidates::inventory(s, input, state.assignment_screens) {
+                    if a == RingActionId::None || result.is_err() {
+                        continue;
+                    }
+                    let target = row_owner::target(&a, s);
+                    if matches!(target, Target::Ring { .. })
+                        && !native.iter().any(|r| r.target == target)
+                    {
+                        native.push(Row {
+                            target,
+                            label: a.label_for_context(route::legacy_context(s)).into(),
+                            category: candidates::category(&a, s),
+                            keys: vec![],
+                            mouse: vec![],
+                            gestures: vec![],
+                            ring: vec![],
+                            conflict: false,
+                        });
+                    }
                 }
-                Target::Ring { action, .. } => action.clone(),
-            })
-            .collect();
+            }
+        }
+        Arc::new(native)
+    };
+    values.extend(native_rows.iter().cloned());
+    for s in model::screens(state.assignment_screens) {
         let inputs = [
             MouseButtonSlot::Back,
             MouseButtonSlot::Forward,
@@ -192,17 +208,22 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                 continue;
             }
             let action = route::canonical(assigned.action, s, input.kind());
-            let key = route::row_key(&action, s);
-            for (row, _) in values
-                .iter_mut()
-                .zip(&aliases)
-                .filter(|(r, alias)| match &r.target {
-                    Target::Key(k) => key == Some(*k) || **alias == action,
-                    Target::Ring { context, .. } => {
-                        route::screen_for_context(*context) == s && **alias == action
-                    }
-                })
-            {
+            let owner = row_owner::target(&action, s);
+            // Keep an unsupported saved native value visible, with its reason
+            // in the editor, rather than attributing it to unrelated key rows.
+            if !values.iter().any(|r| r.target == owner) {
+                values.push(Row {
+                    target: owner.clone(),
+                    label: action.label_for_context(route::legacy_context(s)).into(),
+                    category: candidates::category(&action, s),
+                    keys: vec![],
+                    mouse: vec![],
+                    gestures: vec![],
+                    ring: vec![],
+                    conflict: false,
+                });
+            }
+            for row in values.iter_mut().filter(|r| r.target == owner) {
                 let groups = match &input {
                     Input::Button(_) => &mut row.mouse,
                     Input::Ring(_) => &mut row.ring,
@@ -226,6 +247,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
         keys: state.settings.keymap.clone(),
         opened: state.assignment_screens,
         values: Arc::clone(&values),
+        native_rows,
     });
     values
 }
@@ -294,20 +316,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     .is_none_or(|s| match &r.target {
                         Target::Key(k) => {
                             route::action_screens(*k).contains(&s)
-                                || route::assigned_route(
-                                    &route::canonical(
-                                        RingActionId::Key(*k),
-                                        s,
-                                        route::AssignmentInput::MouseButton,
-                                    ),
-                                    s,
-                                    route::AssignmentInput::MouseButton,
-                                    state.assignment_screens,
-                                )
-                                .selectable
-                                .is_ok()
+                                || route::AssignmentInput::all().iter().any(|&i| {
+                                    row_owner::accepts(&r.target, s, i, state.assignment_screens)
+                                })
                         }
-                        Target::Ring { context, .. } => route::screen_for_context(*context) == s,
+                        Target::Ring { .. } => route::AssignmentInput::all().iter().any(|&i| {
+                            row_owner::accepts(&r.target, s, i, state.assignment_screens)
+                        }),
                     })
         })
         .collect();
@@ -362,7 +377,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     });
     let content_height =
         (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
-    let id = ui.make_persistent_id("operation_virtual_rows");
+    let id = ui.make_persistent_id(egui::IdSalt::new("operation_virtual_rows"));
     let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
     let reveal = std::mem::take(&mut state.operation_view.reveal_selected);
     let position = if reveal
@@ -469,6 +484,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
         data.insert_temp(
+            egui::Id::new("operation_scroll_geometry"),
+            (output.inner_rect, output.id),
+        );
+        data.insert_temp(
             egui::Id::new("operation_scroll_sample"),
             (
                 output.state.unclamped_offset().y,
@@ -530,20 +549,12 @@ fn action(target: &Target) -> RingActionId {
     }
 }
 pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
-    let a = action(target);
     let available: Vec<_> = model::screens(state.assignment_screens)
         .into_iter()
-        .filter(|s| {
-            route::AssignmentInput::all().iter().any(|&input| {
-                route::assigned_route(
-                    &route::canonical(a.clone(), *s, input),
-                    *s,
-                    input,
-                    state.assignment_screens,
-                )
-                .selectable
-                .is_ok()
-            })
+        .filter(|&s| {
+            route::AssignmentInput::all()
+                .iter()
+                .any(|&i| row_owner::accepts(target, s, i, state.assignment_screens))
         })
         .collect();
     state.operation_view.targets = if let Some(s) = state.operation_view.filter_screen {
@@ -733,16 +744,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
         ui.horizontal_wrapped(|ui| {
             ui.label("割り当てる画面:");
             for screen in model::screens(state.assignment_screens) {
-                if !route::AssignmentInput::all().iter().any(|&i| {
-                    route::assigned_route(
-                        &route::canonical(a.clone(), screen, i),
-                        screen,
-                        i,
-                        state.assignment_screens,
-                    )
-                    .selectable
-                    .is_ok()
-                }) {
+                if !route::AssignmentInput::all()
+                    .iter()
+                    .any(|&i| row_owner::accepts(target, screen, i, state.assignment_screens))
+                {
                     continue;
                 }
                 let mut checked = state.operation_view.targets.contains(&screen);
@@ -849,16 +854,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                 "方向を追加",
             ),
         ] {
-            let usable = targets.iter().any(|&s| {
-                route::assigned_route(
-                    &route::canonical(a.clone(), s, kind),
-                    s,
-                    kind,
-                    state.assignment_screens,
-                )
-                .selectable
-                .is_ok()
-            });
+            let usable = targets
+                .iter()
+                .any(|&s| row_owner::accepts(target, s, kind, state.assignment_screens));
             let mut removal = Vec::new();
             let mut addition = None;
             let mut draw_new = false;

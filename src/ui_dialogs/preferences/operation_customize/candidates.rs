@@ -27,7 +27,7 @@ pub fn category(action: &RingActionId, screen: Screen) -> &'static str {
     if let RingActionId::Key(k) = action {
         return k.assignment_category();
     }
-    route::row_key(action, screen)
+    row_owner::key(action, screen)
         .map(|k| k.assignment_category())
         .unwrap_or_else(|| action.assignment_category())
 }
@@ -249,7 +249,7 @@ pub fn draw(
             } else {
                 label.to_owned()
             };
-            let keys = route::row_key(action, screen)
+            let keys = row_owner::key(action, screen)
                 .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                 .unwrap_or_default();
             let response = candidate_row(
