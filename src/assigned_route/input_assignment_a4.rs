@@ -48,5 +48,5 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
             );
         }
     }
-    assert!(NEW_ASSIGNMENT_SCREENS.is_empty());
+    assert_eq!(NEW_ASSIGNMENT_SCREENS, Screen::all().collect::<Vec<_>>());
 }

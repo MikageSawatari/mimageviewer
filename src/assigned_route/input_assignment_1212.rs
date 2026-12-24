@@ -429,7 +429,7 @@ fn input_assignment_1212_v650_fixtures_and_old_reader() {
     assert_eq!(old["mouse_buttons_image"]["forward"], "none");
     assert!(old.get("screens").is_none());
     let mut closed: RingShortcutSettings = serde_json::from_value(new.clone()).unwrap();
-    closed.sanitize();
+    closed.sanitize_with_screens(&[]);
     assert_eq!(serde_json::to_value(closed).unwrap(), old);
     let mut expanded: RingShortcutSettings = serde_json::from_value(new).unwrap();
     expanded.sanitize_with_screens(&open);
@@ -841,9 +841,9 @@ fn input_assignment_1212_ring_only_inventory() {
 fn input_assignment_1212_screens_reading_and_warning_compatibility() {
     let baseline: Value = serde_json::from_str(SETTINGS).unwrap();
     let mut plain: RingShortcutSettings = serde_json::from_value(baseline.clone()).unwrap();
-    plain.sanitize();
+    plain.sanitize_with_screens(&[]);
     let base_bundle: Value = serde_json::from_str(SHARE).unwrap();
-    let base = crate::operation_customize_share::parse_json(SHARE).unwrap();
+    let base = crate::operation_customize_share::parse_json_with_screens(SHARE, &[]).unwrap();
     for screens in [
         json!({"erase":{"back":"none"}}),
         json!({"future":{"back":42}}),
@@ -855,14 +855,16 @@ fn input_assignment_1212_screens_reading_and_warning_compatibility() {
         let mut full = serde_json::to_value(crate::settings::Settings::default()).unwrap();
         full["ring_shortcuts"] = settings.clone();
         let mut loaded: crate::settings::Settings = serde_json::from_value(full).unwrap();
-        loaded.ring_shortcuts.sanitize();
+        loaded.ring_shortcuts.sanitize_with_screens(&[]);
         assert_eq!(loaded.ring_shortcuts, plain);
         let mut parsed: RingShortcutSettings = serde_json::from_value(settings).unwrap();
-        parsed.sanitize();
+        parsed.sanitize_with_screens(&[]);
         assert_eq!(parsed, plain);
         let mut bundle = base_bundle.clone();
         bundle["ring_shortcuts"]["screens"] = screens;
-        let parsed = crate::operation_customize_share::parse_json(&bundle.to_string()).unwrap();
+        let parsed =
+            crate::operation_customize_share::parse_json_with_screens(&bundle.to_string(), &[])
+                .unwrap();
         assert_eq!(parsed.bundle, base.bundle);
         assert_eq!(parsed.ignored_items, base.ignored_items);
         assert_eq!(parsed.warnings, base.warnings);
@@ -1173,7 +1175,7 @@ fn input_assignment_1212_partial_screen_fields_survive() {
     assert_eq!(parsed.screens["text"].forward, Some(RingActionId::None));
     assert_eq!(parsed.screens["crop"].middle, Some(RingActionId::None));
     let mut closed = parsed;
-    closed.sanitize();
+    closed.sanitize_with_screens(&[]);
     assert!(closed.screens.is_empty());
 }
 #[test]

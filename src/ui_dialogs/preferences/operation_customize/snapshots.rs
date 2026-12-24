@@ -2,18 +2,7 @@
 use super::*;
 use crate::keymap::{Chord, KeyName};
 use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D};
-pub const ALL_SCREENS: &[Screen] = &[
-    Screen::Grid,
-    Screen::Image,
-    Screen::Video,
-    Screen::PageOverview,
-    Screen::Erase,
-    Screen::Conceal,
-    Screen::Crop,
-    Screen::SnsSplit,
-    Screen::Text,
-    Screen::LocalAdjust,
-];
+pub const ALL_SCREENS: &[Screen] = crate::assigned_route::NEW_ASSIGNMENT_SCREENS;
 pub struct OperationCustomizeSnapshot {
     state: PreferencesState,
 }

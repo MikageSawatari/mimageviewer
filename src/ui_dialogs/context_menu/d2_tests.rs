@@ -158,7 +158,6 @@ fn d2_saved_explorer_spelling_and_screen_routes() {
             failures.push(format!("{screen:?}: {route:?}"));
         }
     }
-    assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

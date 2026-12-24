@@ -971,7 +971,6 @@ fn assigned_image_connection_includes_video_and_keeps_inherited_surfaces_closed(
             }
         }
     }
-    assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
     for key in image_keys() {
         for input in AssignmentInput::all() {
             assert!(crate::assigned_route::runtime_action_allowed(

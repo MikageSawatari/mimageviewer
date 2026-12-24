@@ -201,7 +201,10 @@ fn operations_slots_choices_match_ui_validators_and_reject_wrong_addresses() {
     for slot in slots {
         assert_eq!(Slot::parse(&slot.name()).unwrap().name(), slot.name());
         for choice in slot.choices() {
-            let value = if matches!(slot, Slot::Gesture(_)) {
+            let value = if matches!(
+                slot,
+                Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
+            ) {
                 json!([{"pattern":"DR", "action":choice.value}])
             } else {
                 choice.value
@@ -275,7 +278,10 @@ fn operations_every_slot_restores_public_values_and_null_resets_to_its_default()
     let before = OperationCustomizeBundle::defaults();
     for slot in Slot::all() {
         let old = slot.value(&before);
-        let target = if matches!(slot, Slot::Gesture(_)) {
+        let target = if matches!(
+            slot,
+            Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
+        ) {
             json!([{"pattern":"LRLR","action":"none"},{"pattern":"LRLR","action":"none"}])
         } else {
             slot.choices()

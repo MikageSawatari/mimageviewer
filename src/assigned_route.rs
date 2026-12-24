@@ -3,7 +3,19 @@ use crate::keymap::{KeyAction, KeyTrigger, OperationScreenId as Screen};
 use crate::ring_shortcut::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const NEW_ASSIGNMENT_SCREENS: &[Screen] = &[];
+/// Screens whose new assignments are offered, stored and run. Every screen ships together.
+pub const NEW_ASSIGNMENT_SCREENS: &[Screen] = &[
+    Screen::Grid,
+    Screen::Image,
+    Screen::Video,
+    Screen::PageOverview,
+    Screen::Erase,
+    Screen::Conceal,
+    Screen::Crop,
+    Screen::SnsSplit,
+    Screen::Text,
+    Screen::LocalAdjust,
+];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignmentInput {
     MouseButton,

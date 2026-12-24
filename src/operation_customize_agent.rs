@@ -1425,7 +1425,12 @@ mod input_assignment_1212_agent {
         let (after, _) = prepare_edits_with_screens(&b, &edit, &open).unwrap();
         let query: OperationsQuery =
             serde_json::from_value(json!({"view":"inputs","slots":"mouse.screen.erase"})).unwrap();
-        assert!(get_operations(&b, &query).unwrap().items.is_empty());
+        assert!(
+            get_operations_with_screens(&b, &query, &[])
+                .unwrap()
+                .items
+                .is_empty()
+        );
         assert!(
             !get_operations_with_screens(&after, &query, &open)
                 .unwrap()
@@ -1435,7 +1440,7 @@ mod input_assignment_1212_agent {
         let query: OperationsQuery =
             serde_json::from_value(json!({"view":"choices","slot":"mouse.screen.erase.back"}))
                 .unwrap();
-        assert!(get_operations(&b, &query).is_err());
+        assert!(get_operations_with_screens(&b, &query, &[]).is_err());
         assert!(get_operations_with_screens(&b, &query, &open).is_ok());
         let edit: OperationEdits = serde_json::from_value(
             json!({"inputs":{"mouse.screen.erase.back":"key:ErasePreviewHold"}}),
@@ -1514,13 +1519,16 @@ mod input_assignment_1212_agent {
         ))
         .unwrap();
         assert_eq!(
-            Slot::all().iter().map(|s| s.name()).collect::<Vec<_>>(),
+            Slot::all_with_screens(&[])
+                .iter()
+                .map(|s| s.name())
+                .collect::<Vec<_>>(),
             slots
         );
-        for slot in Slot::all() {
+        for slot in Slot::all_with_screens(&[]) {
             let key = fixture["slots"][slot.name()].as_str().unwrap();
             for choice in slot
-                .choices()
+                .choices_with_screens(&[])
                 .iter()
                 .filter(|choice| choice.value == json!("image_open_folder"))
             {
@@ -1536,7 +1544,7 @@ mod input_assignment_1212_agent {
                 );
             }
             assert_eq!(
-                serde_json::to_value(slot.choices()).unwrap(),
+                serde_json::to_value(slot.choices_with_screens(&[])).unwrap(),
                 fixture["choices"][key],
                 "{}",
                 slot.name()
@@ -1548,7 +1556,7 @@ mod input_assignment_1212_agent {
         let opened: Vec<_> = OperationScreenId::all().collect();
         let mut b = OperationCustomizeBundle::defaults();
         let slots = Slot::all_with_screens(&opened);
-        assert_eq!(slots.len(), Slot::all().len() + 12 + 6 * 4);
+        assert_eq!(slots.len(), Slot::all_with_screens(&[]).len() + 12 + 6 * 4);
         for slot in slots {
             if let Slot::Screen(screen, part) = slot {
                 assert!(!screen.is_edit() || !matches!(part, ScreenSlot::Ring(_)));
@@ -1583,12 +1591,8 @@ mod input_assignment_1212_agent {
             RingActionId::OpenFavorite1
         );
         assert!(
-            slot.assign_with_screens(
-                &mut b,
-                &json!("key:GridOpenFavorite1"),
-                NEW_ASSIGNMENT_SCREENS
-            )
-            .is_err()
+            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &[])
+                .is_err()
         );
     }
 }
