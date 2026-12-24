@@ -343,6 +343,7 @@ fn targets_part(part: usize, parts: usize) {
     app.current_folder = Some(root.clone());
     app.selected = Some(1);
     let mut failures = Vec::new();
+    let mut enabled_paste_rows = 0;
     for mode in crate::test_parts::rows_of(0..3, part, parts) {
         for state in 0..5 {
             app.selected = (mode != 2).then_some(1);
@@ -359,6 +360,14 @@ fn targets_part(part: usize, parts: usize) {
                 (state != 1).then_some(std::time::SystemTime::UNIX_EPOCH);
             app.archive_source_override = (state == 2).then(|| root.join("source.zip"));
             app.items_are_global_search_view = state == 3;
+            app.edit_bundle_clipboard = Some(Box::new(crate::edit_bundle::EditBundleClipboard {
+                source_label: "D2 positive paste".into(),
+                bundle: crate::edit_bundle::PageEditBundle {
+                    source_size: [1, 1],
+                    adjust: Some(Default::default()),
+                    ..Default::default()
+                },
+            }));
             let idx = (mode != 2).then_some(1);
             let seed = app
                 .context_target_seed(idx, ContextMenuSurface::Grid)
@@ -395,6 +404,9 @@ fn targets_part(part: usize, parts: usize) {
                 (GridPasteEditBundle, MenuCommand::PasteEditBundle),
             ] {
                 let state = menu_state(&nodes, &command);
+                if key == GridPasteEditBundle && matches!(state, Some((true, _))) {
+                    enabled_paste_rows += 1;
+                }
                 let (result, effects) =
                     crate::ui_fullscreen::root_key_effect_probe::capture(|| {
                         app.execute_d2_key_action(&ctx, key)
@@ -421,6 +433,7 @@ fn targets_part(part: usize, parts: usize) {
             }
         }
     }
+    assert_eq!(enabled_paste_rows, if part == 0 { 5 } else { 0 });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

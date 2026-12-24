@@ -172,6 +172,11 @@ impl App {
         } else {
             self.fullscreen_idx
         };
+        // Mutation targets use the same visibility predicate as grid ratings.
+        // A stale hidden cursor must never become a background paste or another target.
+        if action == GridPasteEditBundle && idx.is_some_and(|idx| !self.idx_visible(idx)) {
+            return Err(());
+        }
         if surface == ContextMenuSurface::Grid && self.items_are_bookmark_view {
             if command != MenuCommand::OpenFolderInExplorer {
                 return Err(());

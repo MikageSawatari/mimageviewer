@@ -449,6 +449,11 @@ fn image_bundle_part(part: usize, parts: usize) {
     ) {
         let ctx = egui::Context::default();
         let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(&ctx, action);
+        app.spread_mode = SpreadMode::Ltr;
+        assert_eq!(
+            app.resolve_spread_pair(1),
+            crate::ui_fullscreen::SpreadPair::Double { left: 1, right: 2 }
+        );
         app.checked.extend([2, 3]);
         seed_clipboard(&mut app);
         let (_, expected) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
@@ -524,5 +529,130 @@ fn d2_tree_arrow_reaches_tree_checkpoint_before_all_five_grid_assignments() {
             trace(effects).is_empty(),
             "{action:?}: grid command leaked behind tree"
         );
+    }
+}
+
+#[test]
+fn d2_native_explorer_and_rating_keep_menu_admission_and_never_seek() {
+    let _serial = crate::key_input::lock_test_input();
+    let _cleanup = Cleanup;
+    for action in [KeyAction::FsOpenFolderInExplorer, KeyAction::RatingItem3] {
+        for menu in [false, true] {
+            for assigned in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app =
+                    crate::ui_fullscreen::assigned_image_action_tests::ready(&ctx, action);
+                let path = app.tmp.path().join("native-menu.mp4");
+                app.items[1] = GridItem::Video(path.clone());
+                app.rebuild_page_identities_for_test();
+                let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                player.set_position_for_test(100.);
+                app.fs_cache.insert(
+                    1,
+                    FsCacheEntry::Video {
+                        player: Box::new(player),
+                        load_seq: 0,
+                    },
+                );
+                app.fs_context_menu_idx = menu.then_some(1);
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = Right\n",
+                    action.context().ini_name(),
+                    action.ini_name()
+                ));
+                let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                    if assigned {
+                        app.apply_ring_action(
+                            &ctx,
+                            RingShortcutContext::VideoFullscreen,
+                            RingActionId::Key(action),
+                            "native-menu",
+                        );
+                    } else {
+                        app.dispatch_native_video_key_event(
+                            &ctx,
+                            1,
+                            crate::video::native_window::NativeVideoKeyEvent {
+                                receipt: crate::mouse_seek_debug::test_receipt(1212),
+                                virtual_key: 0x27,
+                                scan_code: 0x4d,
+                                extended: true,
+                                shift: false,
+                                ctrl: false,
+                                alt: false,
+                                repeat: false,
+                            },
+                        );
+                    }
+                });
+                if action == KeyAction::FsOpenFolderInExplorer {
+                    assert_eq!(
+                        effects
+                            .iter()
+                            .filter(|s| s.starts_with("explorer:"))
+                            .count(),
+                        1,
+                        "menu={menu} assigned={assigned}"
+                    );
+                } else {
+                    assert_eq!(app.get_rating(1), 3);
+                }
+                assert_eq!(
+                    app.fs_video_player(1).unwrap().position(),
+                    100.,
+                    "no fixed seek: {action:?}/{menu}/{assigned}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn d2_grid_paste_rejects_hidden_selection_like_rating_targets() {
+    let _serial = crate::key_input::lock_test_input();
+    let _cleanup = Cleanup;
+    for entry in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(
+            &ctx,
+            KeyAction::GridPasteEditBundle,
+        );
+        app.fullscreen_idx = None;
+        app.native_video_in_window_active = false;
+        seed_clipboard(&mut app);
+        app.selected = Some(1);
+        app.search_filter = Some(std::collections::HashSet::from([0]).into());
+        app.rebuild_visible_indices();
+        assert!(!app.idx_visible(1));
+        assert_ne!(
+            app.selected,
+            Some(1),
+            "ordinary filter reconciles the cursor"
+        );
+        // Ratings also defend against a temporarily stale cursor at the mutation boundary.
+        app.selected = Some(1);
+        assert!(app.ratable_targets().is_empty());
+        let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+            crate::test_ui::run_1212_pass(&ctx, raw(entry == 0), |ctx| match entry {
+                0 => app.handle_clipboard_shortcuts_with(ctx, || panic!("no fixed paste")),
+                1 => {
+                    app.apply_ring_action(
+                        ctx,
+                        RingShortcutContext::Grid,
+                        RingActionId::Key(KeyAction::GridPasteEditBundle),
+                        "hidden-paste",
+                    );
+                }
+                _ => {
+                    assert!(
+                        app.execute_d2_key_action(ctx, KeyAction::GridPasteEditBundle)
+                            .is_err()
+                    );
+                }
+            })
+            .drop_without_applying_deltas();
+        });
+        assert!(trace(effects).is_empty());
+        assert!(app.edit_bundle_paste_pending.is_none() && app.edit_bundle_apply_pending.is_none());
     }
 }
