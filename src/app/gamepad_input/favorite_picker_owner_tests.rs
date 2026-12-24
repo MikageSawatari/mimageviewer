@@ -31,11 +31,7 @@ fn disabled_part(part: usize, _: usize) {
         app.fs_cache.clear();
     }
     let probe = if part == 2 {
-        Some(
-            app.fs_video_player(0)
-                .unwrap()
-                .install_native_ui_probe_for_test(),
-        )
+        Some(install_probe(&mut app))
     } else {
         None
     };
@@ -185,7 +181,7 @@ fn d3_picker_viewer_owner_rejects_grid_and_sibling_context() {
 #[test]
 fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
     let _serial = crate::key_input::lock_test_input();
-    for block in 0..4 {
+    for block in 0..5 {
         let mut app = super::d3_tests::native_picker_app();
         app.fullscreen_idx = None;
         let ctx = egui::Context::default();
@@ -195,6 +191,9 @@ fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
         }
         if block == 1 {
             app.show_vst3_manager = true;
+        }
+        if block == 4 {
+            app.context_menu_idx = Some(0);
         }
         if block == 2 {
             let mut text = String::new();
@@ -224,13 +223,9 @@ fn d3_picker_pad_new_target_closes_picker_and_runs_button_once() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();
-    let probe = app
-        .fs_video_player(0)
-        .unwrap()
-        .install_native_ui_probe_for_test();
-    app.sync_native_video_favorite_picker_overlay(&ctx);
-    probe.drain_ring_overlay_commands();
-    app.fullscreen_idx = None; // the pad is now delivered to the list
+    app.fullscreen_idx = None; // the pad is delivered to the list
+    app.gamepad_favorite_picker = None;
+    let (_, probe) = other_window_with_picker(&mut app, &ctx);
     app.settings.folder_tree_pane_visible = false;
     app.settings.gamepad_enabled = true;
     crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
@@ -256,6 +251,95 @@ fn d3_picker_pad_new_target_closes_picker_and_runs_button_once() {
         app.folder_pane_visibility_request,
         Some(crate::ui_folder_pane::FolderPaneVisibilityRequest::Show)
     ));
+    assert!(overlay_cleared(&probe));
+}
+
+fn install_video(app: &mut crate::app::App, name: &str) {
+    app.items = vec![GridItem::Video(std::path::PathBuf::from(name))];
+    crate::app::detached_media_exchange_tests::install_media(app, 0);
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    app.detached_viewer_independent_active = true;
+}
+
+fn install_probe(app: &mut crate::app::App) -> crate::video::NativeUiProbeForTest {
+    match app.fs_cache.get_mut(&0) {
+        Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+        _ => panic!("the picker fixture must own a player"),
+    }
+}
+
+fn overlay_cleared(probe: &crate::video::NativeUiProbeForTest) -> bool {
+    probe.drain_ring_overlay_commands().iter().any(|cmd| {
+        matches!(
+            cmd,
+            crate::video::NativeRingOverlayCommandForTest::Picker(None)
+        )
+    })
+}
+
+fn open_with_probe(
+    app: &mut crate::app::App,
+    ctx: &egui::Context,
+) -> crate::video::NativeUiProbeForTest {
+    let probe = install_probe(app);
+    app.handle_gamepad_start(ctx, Viewer);
+    assert!(app.gamepad_favorite_picker.is_some());
+    probe.drain_ring_overlay_commands();
+    probe
+}
+
+fn other_window_with_picker(
+    app: &mut crate::app::App,
+    ctx: &egui::Context,
+) -> (
+    crate::app::ViewerContextId,
+    crate::video::NativeUiProbeForTest,
+) {
+    let other = app.build_window_context_for_test(121290, |app| install_video(app, "other.mp4"));
+    let probe = app.with_window_context_for_test(other, |app| open_with_probe(app, ctx));
+    (other, probe)
+}
+
+#[test]
+fn d3_picker_opening_in_another_window_clears_the_old_overlay() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = super::d3_tests::native_picker_app();
+    let ctx = egui::Context::default();
+    app.fullscreen_idx = None;
+    app.gamepad_favorite_picker = None;
+    let (_, probe) = other_window_with_picker(&mut app, &ctx);
+    app.handle_gamepad_start(&ctx, MainWindow);
+    assert_eq!(
+        app.gamepad_favorite_picker.as_ref().unwrap().owner,
+        crate::ring_shortcut::FavoritePickerOwner::MainWindow
+    );
+    assert!(overlay_cleared(&probe));
+}
+
+#[test]
+fn d3_picker_live_park_ends_only_the_parked_viewer() {
+    let _serial = crate::key_input::lock_test_input();
+    for surface in [Viewer, MainWindow] {
+        let mut app = super::d3_tests::native_picker_app();
+        let ctx = egui::Context::default();
+        app.fullscreen_idx = None;
+        app.gamepad_favorite_picker = None;
+        app.settings.detached_viewer_enabled = true;
+        app.build_active_context_for_test(Some(121291), crate::app::DetachedSource::Video, |app| {
+            install_video(app, "park.mp4")
+        });
+        let id = app.active_viewer_context_id().unwrap();
+        let probe = app
+            .with_viewer_context(id, |app| open_with_probe(app, &ctx))
+            .unwrap();
+        if surface == MainWindow {
+            app.handle_gamepad_start(&ctx, MainWindow);
+        }
+        assert!(app.park_active_detached_context_as_live_media(&ctx, "picker-owner-test"));
+        assert_eq!(app.gamepad_favorite_picker.is_some(), surface == MainWindow);
+        assert!(overlay_cleared(&probe));
+    }
 }
 
 #[test]
@@ -349,10 +433,7 @@ fn d3_picker_context_transfer_ends_only_old_viewer_and_clears_native_overlay() {
         let mut app = super::d3_tests::native_picker_app();
         let ctx = egui::Context::default();
         app.handle_gamepad_start(&ctx, surface);
-        let probe = app
-            .fs_video_player(0)
-            .unwrap()
-            .install_native_ui_probe_for_test();
+        let probe = install_probe(&mut app);
         app.sync_native_video_favorite_picker_overlay(&ctx);
         probe.drain_ring_overlay_commands();
         let transfer = app.split_current_context_preserving_main_grid();
@@ -373,7 +454,7 @@ fn d3_picker_context_transfer_ends_only_old_viewer_and_clears_native_overlay() {
 }
 
 #[test]
-fn d3_picker_parked_context_keeps_owner_until_its_retirement() {
+fn d3_picker_unrelated_context_retirement_keeps_the_owner() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     let ctx = egui::Context::default();

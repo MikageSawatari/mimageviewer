@@ -36167,7 +36167,8 @@ impl App {
             let favorite_picker_modal = self.favorite_picker_owner_matches(
                 crate::app::ActionSurface::Viewer,
                 ctx.viewport_id(),
-            ) && self.any_modal_dialog_open_for_fullscreen_keys();
+            ) && self
+                .favorite_picker_modal_open(crate::app::ActionSurface::Viewer);
             let normalize_active_before = self.normalize_state.is_some();
             if !self.sidecar_restore_blocks_projected_context()
                 && let Some(nav) = self.handle_favorite_picker_keys(ctx)

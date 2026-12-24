@@ -1073,11 +1073,11 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 ### D3 選択画面の所有者 (P2 修正、検証待ち)
 
 - 所有者は MainWindow / Viewer(context ID) の1値。開く時に確定し、HWND や viewport は保存しない。現在の viewport は表示状態から求める。受付・パッド・描画・native overlay は同じ所有照合を使う。
-- 所有窓にモーダルが開いたら毎フレームのキー入口で閉じ、Esc/Enter は消費しない。native 到着キーも同じ終了判定を使う。文字入力・IME・popup は閉じずに入力を譲る。assigned_remote_owner_allowed を共用し、main の any_dialog_open (VST3管理画面を含む) も使う。
+- 所有窓にモーダルが開いたら (右クリックメニューは含めない) 毎フレームのキー入口で閉じ、Esc/Enter は消費しない。native 到着キーも同じ終了判定を使う。文字入力・IME・popup は閉じずに入力を譲る。assigned_remote_owner_allowed を共用し、main の any_dialog_open (VST3管理画面を含む) も使う。
 - SessionEnded はお気に入りを閉じず、場所・マーカーだけ閉じる。release_gamepad_input_holds は sidecar 復元の1呼び出しだけなので全消去を維持。
 - パッドの操作の配り先が異なる場合は旧選択を閉じ、同じ操作を通常配送する。前面が移っただけ・スティックが中立のときは閉じない。native キーは別所有者なら通常の別窓終了へ渡す。
 - content reset は閉じる viewer が所有する選択だけを終了する。content reset を通らない context 破棄も retire_context_with_close_owner の共通境界で終了する。
-- 通常の AtRest/ParkedLive 保持は window/context が生きているので所有者を維持。legacy main から別 context へ資源を分離する場合は、旧 viewer の所有権終了として選択を閉じ、旧 native overlay も消す。新しい番号への付け替えはしない。
+- 別の viewer が前面になって待機 (still / ParkedLive) に入るときは、ほかの viewer の一時パネルと同じ所で選択を閉じる。native の選択欄は待機中の poll が毎回消すため、状態だけを残さない。別の窓で開き直すときも、旧い所有者の overlay を消してから置き換える。legacy main から別 context へ資源を分離する場合は、旧 viewer の所有権終了として選択を閉じ、旧 native overlay も消す。新しい番号への付け替えはしない。
 - context ID は既存 allocate_id の next_serial.checked_add で単調増加し、retire 後も再利用しない。再起動時は選択状態を保存しない。
 - note_input_surface は従来のリング・他ピッカー・toast の表示先を保つため従来どおり呼ぶ。選択画面の所有判定には使わない。
 - 検証は最後の cargo fmt のみ。追加・変更試験は未実行、追加の独立レビューは受けていない。

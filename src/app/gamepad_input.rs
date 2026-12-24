@@ -6743,6 +6743,15 @@ impl App {
         }
     }
 
+    /// Parking gives up the foreground, as it does for the other viewer panels. The shared
+    /// native picker slot is cleared by the parked poll, so the state must end with it.
+    pub(crate) fn end_favorite_picker_for_park(&mut self) {
+        if self.end_favorite_picker_for_viewer(self.projected_viewer_context_id()) {
+            #[cfg(windows)]
+            self.set_native_video_ring_picker_overlay(None);
+        }
+    }
+
     pub(crate) fn end_favorite_picker_for_viewer(
         &mut self,
         context: super::ViewerContextId,
@@ -6758,18 +6767,21 @@ impl App {
         false
     }
 
+    /// A menu keeps its own keys but leaves the selector open. Only a dialog ends it.
+    pub(crate) fn favorite_picker_modal_open(&self, surface: crate::app::ActionSurface) -> bool {
+        self.main_chrome_pointer_blocked()
+            || (surface == crate::app::ActionSurface::MainWindow && self.show_vst3_manager)
+    }
+
     pub(crate) fn favorite_picker_modal_closed(
         &mut self,
         ctx: &egui::Context,
         surface: crate::app::ActionSurface,
         viewport: egui::ViewportId,
     ) -> bool {
-        let modal = if surface == crate::app::ActionSurface::MainWindow {
-            self.any_dialog_open()
-        } else {
-            self.any_modal_dialog_open_for_fullscreen_keys()
-        };
-        if modal && self.favorite_picker_owner_matches(surface, viewport) {
+        if self.favorite_picker_modal_open(surface)
+            && self.favorite_picker_owner_matches(surface, viewport)
+        {
             self.close_favorite_picker(ctx);
             return true;
         }
@@ -11772,6 +11784,8 @@ impl App {
         self.ring_picker = None;
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
+        // A selector left open in another window loses its native overlay with its state.
+        self.close_favorite_picker(ctx);
         self.gamepad_favorite_picker = Some(picker);
         // Discard the opening press and the rest of its batch; never confirm it.
         Self::take_favorite_picker_keys(ctx);

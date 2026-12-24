@@ -73083,6 +73083,7 @@ impl App {
         // The same reason as in `close_fullscreen`: this is the other place that gives up the
         // fullscreen foreground, and a panel that only draws there must not outlive it.
         self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
+        self.end_favorite_picker_for_park();
         self.fs_front_pointer = Default::default();
         self.fs_primary_suppression = Default::default();
         self.cancel_mouse_ring_flick();
@@ -78198,6 +78199,7 @@ impl App {
             .with_viewer_context(active_id, |app| {
                 app.retire_exclusive_view_for_owner_change("park_active_live_media");
                 let snapshot = app.build_parked_live_media_window_snapshot(ctx)?;
+                app.end_favorite_picker_for_park();
                 let window_id = snapshot.id;
                 app.activate_mounted_as_independent_detached(window_id);
                 app.grid_scroll.renew_session();
