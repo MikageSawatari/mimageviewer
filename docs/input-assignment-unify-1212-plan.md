@@ -1040,12 +1040,12 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 新規試験: stage6_operation_recording_single_screen_confirms_cancels_and_keeps_other_screens、stage6_operation_recording_multiple_screens_keep_the_decided_action_and_targets、stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed、stage6_candidate_change_keeps_both_duplicate_registration_ids、stage6_unregistered_shape_disables_none_but_inherited_buttons_keep_it。
 - stage5_operation_recording_uses_the_normal_grouped_candidatesは上の1画面・複数画面試験に置換。全画面への拡張を成功扱いする旧期待を廃止し、操作・対象・入れ替え確認・取消不変・他画面不変の検査へ変更した。コンパイル・試験・実機は未実施。
 
-## 19. リングにだけある操作のキー対応 (単位 D3、名前は統括の確認待ち)
+## 19. リングにだけある操作のキー対応 (単位 D3)
 
 §4 の「今リングにだけある操作は `KeyAction` を足して一覧を 1 つにする」の実施。12-25 に v6.7 へ入れると決めた。既定のキーは全部無し。
 対象は、`RingActionId` のうち対応する `KeyAction` がどの画面にも無い 8 種類。`canonical` で今の ID に揃えるので、保存の綴りは変わらない。
 
-| 今の操作 (保存 ID) | 使える画面 | 今の実行の入口 | 新しい ini 名の案 |
+| 今の操作 (保存 ID) | 使える画面 | 今の実行の入口 | 新しい ini 名 (12-25 に決定) |
 | --- | --- | --- | --- |
 | ウィンドウ最小化 (`minimize_window`) | 一覧・画像・動画と音声 | `apply_ring_minimize_window` | `GridMinimizeWindow`、`FsMinimizeWindow` |
 | メインウィンドウを閉じる (`close_main_window`) | 一覧 | `request_main_window_close` | `GridCloseMainWindow` |
@@ -1054,13 +1054,16 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 | 一覧の先頭へスクロール (`grid_scroll_top`) | 一覧 | `request_grid_scroll(Top)` | `GridScrollTop` |
 | 一覧の末尾へスクロール (`grid_scroll_bottom`) | 一覧 | `request_grid_scroll(Bottom)` | `GridScrollBottom` |
 | 全画面ズームモード (`image_zoom_mode`) | 画像 | `toggle_fs_zoom_mode_action` | `FsZoomModeToggle` (押し続ける `FsZoomMode` とは別) |
-| お気に入り巡回 (`cycle_favorite`) | 一覧・画像・動画と音声 | `handle_gamepad_start` | `GridOpenFavoritePicker`、`FsOpenFavoritePicker` (入れるかは下の確認待ち) |
+| お気に入り巡回 (`cycle_favorite`) | 一覧・画像・動画と音声 | `handle_gamepad_start` | `GridOpenFavoritePicker`、`FsOpenFavoritePicker` |
 
 - 名前は今の決まりに合わせ、一覧は `Grid`、画像と動画の共通は `Fs` (`FsCommon`)、画像だけは `Fs` (`FsImage`) とする。
 - キーも今のリングと同じ関数を呼ぶ。終了と閉じるは eframe の通常の閉じる経路 (トレイ常駐・保存を含む) のまま。
 - 編集画面・ページ一覧では、今のリングと同じく使えない。連打 (押しっぱなし) では 1 回だけ働く。
 - お気に入り巡回は、選ぶ・決める・閉じるの受付がゲームパッドのボタンにしか無い (`dispatch_gamepad_favorite_picker_button`)。
-  キーから開くなら、矢印・Enter・Esc でも操作できるようにしないと、パッドの無い人は画面を閉じられない。
+  そこで、開いている間だけ矢印・Enter・Esc からも、パッドの「選ぶ・タブを替える・決める・閉じる」と同じ関数を呼ぶ (12-25 に決定)。
+  新しい状態や別の選択画面は作らない。開いている間は、この 4 種類のキーを後ろの画面へ渡さない。割り当てた操作より先に受け取る。
+  この 4 種類は固定のキーとし、理由を `docs/keymap-spec.md` に書く。マウスでは選べないまま (足さない)。
+- 設定画面での名前「お気に入り巡回」は実際の動きと合わない。「お気に入りを選ぶ」へ変える案を、利用者の画像の確認に添える。決まるまで変えない。
 - 対象外: 一覧にはキーがあり、画像・動画ではリング等からだけ使える場所の移動 (お気に入り 1〜20・ドライブ・本・コレクションなど)。
   画面ごとに `KeyAction` を足すと 100 前後の行が増えるため、この単位には入れない。
 
