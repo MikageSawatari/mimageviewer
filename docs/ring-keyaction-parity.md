@@ -5,6 +5,20 @@
 > 「リング/パッド/ジェスチャ (`RingActionId`) には登録したが、キーボード (`KeyAction`) には
 > 登録し忘れた」操作を洗い出し、再発を防ぐための対応表。
 
+## 操作の割り当ての共通仕様 (§1.1212)
+
+`src/assigned_route.rs` の `NEW_ASSIGNMENT_SCREENS` は全10画面を開いている。
+候補・保存可能性・実行先は `assigned_route` で別々に判定し、`KeyAction` の押下操作を
+マウス3ボタン・ジェスチャ・リング（パッドX+方向と共用）へ公開する。押し続ける18操作はキー専用。
+編集6画面ではリング不可。終了・メインウィンドウを閉じる・フィット循環の3操作は編集画面で新規選択不可。
+ページ一覧と編集画面の上書きは `RingShortcutSettings.screens` が所有する。継承・明示的なNone・指定操作を区別する。
+既存IDの意味・既定値は維持し、対応する既存IDがない押下操作は `RingActionId::Key`（`key:<ini名>`）で保存する。
+UI は `preferences/operation_customize/` の「操作から探す」「入力から決める」「動きの設定」。
+まとめて設定は一覧・画像・動画への個別書込で、継承層を増やさない。実行入口は
+`app/assigned_action.rs::run_assigned_action`。入力を認識した時点の画面と所有者に対してキーと同じ本体を実行する。
+ジェスチャ上限は8動作。詳細は [統合設計](input-assignment-unify-1212-plan.md) §3〜§7・§15・§16。
+この追記はコードの照合であり、コンパイル・試験・独立レビュー・実機確認の完了を示さない。
+
 ## スクリプト操作の対応（§1.363 段1〜5）
 
 | RingActionId | KeyAction | 文脈 | 保存ID |
@@ -105,7 +119,7 @@ global chord snapshot 方式 (`install_global_native_video_shortcuts` /
 | `ImageHome` / `ImageEnd` | Home/End 生処理 | KeyAction 化 | ✅ `FsJumpFirst` / `FsJumpLast` として KeyAction 化。既定 Home / End。画像 / 動画フルスクリーン共通 |
 | `ImageCopyToClipboard` | ring/マウス/パッドから画像をコピー | KeyAction化（§1.477） | ✅ `GridCopyImage` / `FsCopyImage`。メニューと同じ元画像コピーを実行する |
 | `ImageCopyPath` / `ImageCopyFileName` | ring/マウス/パッドからパス / ファイル名をコピー | KeyAction化（§1.477） | ✅ `GridCopyPath` / `FsCopyPath`、`GridCopyFileName` / `FsCopyFileName`。旧保存IDを維持する |
-| `ImageOpenFolder` | ring/マウス/パッドから Explorer で表示フォルダを開く。対応するキー操作なし | KeyAction 化 or ring 専用明記 | ⚪ ring 専用。画像フルスクリーン中の補助操作で、既存キーボード操作は無い |
+| `ImageOpenFolder` | ring/マウス/パッドと `FsOpenFolderInExplorer` から共通のExplorer起動へ送る | KeyAction 化 or ring 専用明記 | ✅ `FsOpenFolderInExplorer`、既定なし。既存 `image_open_folder` 保存IDを維持 |
 | `GridToggleSnapshotLock` | ring/マウス/パッドから ★固定を切替。対応するキー操作なし | キー操作があれば KeyAction、無ければ ring 専用明記 | ⚪ ring 専用。フォルダバー UI とリング用の一発操作として扱う |
 
 ## ✅ 対応済み (参考)
@@ -118,30 +132,29 @@ global chord snapshot 方式 (`install_global_native_video_shortcuts` /
 `ImageBackgroundCycle`→`FsBgCycle`、`ImageComparePin`→`FsCompareToggle`(比較系・近似)、
 `ImageSpreadShiftLeft/Right/Prev/Next`→`FsSpreadShiftLeft/Right/Prev/Next`、
 `ImageSpreadStepPrev/Next`→`FsSpreadStepPrev/Next`（読み順固定、既定なし、画像 FS）、
-`ImageZoomMode`→`FsZoomMode` (KeyHold の照準表示は一発アクションではスキップ)。
+`ImageZoomMode` は一発のズーム切替（`FsZoomMode` のKeyHoldとは独立）。
 動画 FS: `VideoCapture/Mute/Loop/Bookmark/MarkerPrev/MarkerNext/TileMode/ExternalPlayer` は同名 `KeyAction` あり。
 
 v3.7.0 の段階別シーク: `VideoSeekBackSmall/ForwardSmall/BackMedium/ForwardMedium/BackLarge/ForwardLarge`
 は RingActionId / KeyAction の両方へ対応する。小・大の既存 KeyAction ID と既定キーは維持し、
 中の KeyAction は既定割り当てなし。修飾なし左右キーと左右タップは従来の固定入力を保ち、
 中シークの設定秒数を使う。リング・マウスジェスチャ・ゲームパッド・キーの各経路が同じ小 / 中 / 大設定を参照する。
-物理 Back / Forward / Middle ボタンへの 6 シーク割り当ては、機器によって 1 クリックが
-複数の browser-navigation event として届く問題が未解消のため、v3.7.0 では候補から外し実行もしない。
+物理 Back / Forward / Middle ボタンにも6シークを割り当てられる。ブラウザーキーとOS AppCommandの
+同一押下は既存の共有入口で扱う。詳細は `next-version-mouse-seek-plan.md` §9。
 既に保存された `RingActionId` は serialized validity として保持し、sanitize / 保存で `None` に変えない。
 通常ホイールの「前後ファイル / 音量」選択は動画・音声の専用マウス設定であり、
 RingActionId や新しい固定キー操作を増やすものではない。
 
-## ⚪ ring/パッド専用
+## 保持操作の除外とring側に残る操作
 
 `FsScrubZoomHold` / `EraseScrubZoomHold` / `ConcealScrubZoomHold` / `CropScrubZoomHold` /
 `TextScrubZoomHold` / `LaScrubZoomHold` はホールド中の primary ドラッグを伴うキーボード専用操作。
 一発実行の RingActionId は追加しない。逆方向の棚卸しへの除外登録は不要。
 
-逆方向の意図的な対象外: `FsZoomIn` / `FsZoomOut` は段階ズームのキーボード専用操作。
-今回の採用範囲に従い RingActionId を増やさず、リング / ジェスチャ / マウスボタン / パッドへは対応させない。
-恒久テストは RingActionId → KeyAction の分類を検査するため、この2操作の除外登録は不要。
-
-`CycleFavorite` / `GridToggleSnapshotLock` / `ImageOpenFolder`。
+`FsZoomIn` / `FsZoomOut` は画像の押下操作として `Key(..)` からも選べる。
+`CycleFavorite` / `GridToggleSnapshotLock` はKeyActionがなくring側に残る。
+`ImageOpenFolder` は `FsOpenFolderInExplorer` と対応し、従来の保存IDを維持する。
+`ImageZoomMode` は一発切り替えで、押し続ける `FsZoomMode` と同じ操作として扱わない。
 
 `OpenFavorite1..20` / `OpenDriveC..Z` /
 `OpenLocationDriveList・ReadingHistory・Rating1..5・BooksRoot・Desktop・Pictures・Downloads` は

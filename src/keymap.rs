@@ -11930,7 +11930,10 @@ impl Keymap {
             "# - Alt+F4 / Alt+Tab / Alt+Esc / Alt+Space / Ctrl+Alt+Del / Win キー系など、\n",
         );
         out.push_str("#   OS が予約しているショートカットは keymap.ini では上書きできません。\n");
-        out.push_str("# - マウス、ゲームパッド、ドラッグ&ドロップ、OS/egui の貼り付け、\n");
+        out.push_str(
+            "# - マウス3ボタン・ジェスチャ・リング（パッドX+方向と共用）の割り当ては操作カスタマイズで変更します。\n",
+        );
+        out.push_str("# - ゲームパッドの固定ボタン、ドラッグ&ドロップ、OS/egui の貼り付け、\n");
         out.push_str(
             "#   IME 確定、右クリックメニュー、Escape ナビゲーション、一覧・図形編集の矢印、\n",
         );
