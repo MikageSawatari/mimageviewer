@@ -1188,6 +1188,7 @@ mod tests {
                 job_id: 731,
                 cancel: cancel.clone(),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: epoch,
                 allow_retained_orphan: false,
                 cancel_on_drop: true,

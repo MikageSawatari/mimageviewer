@@ -204,7 +204,6 @@ mod ai_size_limit_context_tests {
             let bytes = entry.pixels.as_raw().len() as u64;
             owner.retained_final_ai_cache.insert(
                 RetainedFinalAiKey {
-                    source_stamp: crate::app::RetainedSourceStamp(None),
                     raw_source: None,
                     item_key: item_key.to_owned(),
                     edit_size: entry.source_size,
@@ -212,6 +211,7 @@ mod ai_size_limit_context_tests {
                     bg: key.bg,
                 },
                 RetainedFinalAiEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     sana_input: None,
                     canonical_dims: None,
                     pixels: entry.pixels.clone(),
@@ -223,10 +223,10 @@ mod ai_size_limit_context_tests {
             );
             owner.retained_pdf_page_cache.insert(
                 RetainedPdfPageKey {
-                    source_stamp: crate::app::RetainedSourceStamp(None),
                     item_key: format!("{item_key}/pdf-final"),
                 },
                 RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: RetainedPdfPageCacheKind::FinalAi {
@@ -244,10 +244,10 @@ mod ai_size_limit_context_tests {
             );
             owner.retained_pdf_page_cache.insert(
                 RetainedPdfPageKey {
-                    source_stamp: crate::app::RetainedSourceStamp(None),
                     item_key: format!("{item_key}/pdf-raster"),
                 },
                 RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: RetainedPdfPageCacheKind::Raster {
@@ -388,6 +388,7 @@ mod ai_size_limit_context_tests {
                     job_id: 1969,
                     cancel: ai_cancel.clone(),
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,

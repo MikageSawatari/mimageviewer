@@ -4598,8 +4598,14 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
   source 選択も materialize と世代管理を持つ adapter の責務で、共有 executor は選択済み pixels
   だけを受け取る。
 - **AI 結果の保持 LRU**: 完了済みの final AI pixels は `retained_final_ai_cache` にも
-  `metadata_cache_key(idx) + source_stamp + edit_size + color_ai_hash + bg` で保持する。entry には
-  smart sharpen 判定用の `used_upscale` も保持する。通常の
+  `metadata_cache_key(idx) + edit_size + color_ai_hash + bg` で保持する。entry には
+  smart sharpen 判定用の `used_upscale` も保持する。キーに stamp は含めず、entry と AI job に
+  `RetainedSourceStamp` を持たせる。両方が既知で異なるときだけ再利用せず、片方が不明なら使う。
+  一覧情報だけで ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを採用する。
+  `None`・`Some((0, 0))`・ブックマーク一覧由来の日時は不明。追加 I/O はない。
+  遅い AI 結果は開始時の stamp を使い、現在の既知 stamp の結果を古い既知 stamp で置換しない。
+  検索 ZIP 絞り込み・ブックマーク一覧だけの閲覧は従来どおり古い絵が出る場合がある。
+  時刻は秒単位で、一覧の再読込みまでは古い値を使う。通常の
   `final_ai_cache` は fullscreen keep-set や `close_fullscreen()` で消えるが、保持 LRU は
   `retained_final_ai_cache_max_entries` / `retained_final_ai_cache_max_mib` の範囲で残る。
   再表示時は `final_ai_cache` miss の後に保持 LRU を参照し、ヒットした entry を live cache
@@ -4610,13 +4616,9 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
   されると LRU へ store できないため、保持 LRU が有効な場合だけ最大 1 件を
   `retained_final_ai_orphans` として live pending から外し、cancel せず完走させる。PDF ページは
   汎用 `retained_final_ai_cache` へ重複保存せず、PDF ページ専用の統合スロット
-  (`item_key + source_stamp` ごとに `Raster` / `FinalAi` のどちらか 1 つ) へ store する。PDF レンダリングが完了した段階では
+  (`Raster` / `FinalAi` のどちらか 1 つ) へ store する。PDF レンダリングが完了した段階では
   `Raster` として保持し、その後 final AI が完了したら同じページスロットを `FinalAi` に昇格して
-  raster pixels を解放する。stamp は一覧の更新時刻・大きさ (`None` を含む) から共通の
-  `RetainedSourceStamp` を作り、追加 I/O は行わない。AI job の保存には開始時の stamp を使う。
-  更新時刻は秒単位で、同じ秒・同じ大きさの中身の変更は見分けない。一覧を読み直すまでは
-  上書き前の値を使い、旧 stamp の entry は既存 LRU で退去する。RAW の `raw_source` は併用する。
-  この PDF ページスロットと汎用保持 LRU は同じ枚数 / MiB 予算で
+  raster pixels を解放する。この PDF ページスロットと汎用保持 LRU は同じ枚数 / MiB 予算で
   合算 LRU 退去される。再表示時に `FinalAi` が条件一致すれば PDF worker を起こさず、AI pixels
   から `final_composite_cache` を直接復元する。`Raster` lookup は固定 4096 ではなく、現在の
   display target と保持 raster の縦横比から必要長辺を再計算し、±10% 内だけを再利用する

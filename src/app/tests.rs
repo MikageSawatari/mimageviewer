@@ -59657,6 +59657,7 @@ mod pipeline_cache_refactor_tests {
                 job_id: 0,
                 key: ai_key,
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 source_size: edit_pixels.resolution(),
                 image: egui::ColorImage::filled([4, 4], egui::Color32::from_rgb(140, 130, 120)),
@@ -62761,6 +62762,7 @@ mod pipeline_cache_refactor_tests {
             job_id,
             cancel: Arc::clone(&cancel),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             allow_retained_orphan: false,
             cancel_on_drop: true,
@@ -62888,6 +62890,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key: ready_key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
@@ -62917,6 +62920,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key: unknown_key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
@@ -62978,6 +62982,7 @@ mod pipeline_cache_refactor_tests {
                 job_id: 44,
                 cancel: Arc::clone(&cancel),
                 retained_key: Some(retained_key),
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch,
                 allow_retained_orphan: true,
                 cancel_on_drop: true,
@@ -63021,7 +63026,6 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
-            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/scan.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63037,6 +63041,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: app.retained_final_ai_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -63081,7 +63086,6 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
-            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/old.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63099,6 +63103,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 1,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: app.retained_final_ai_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -63149,7 +63154,6 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
-            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/scan.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63167,6 +63171,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: stale_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -63306,7 +63311,6 @@ mod pipeline_cache_refactor_tests {
         assert!(
             app.retained_pdf_page_cache
                 .contains_key(&crate::app::RetainedPdfPageKey {
-                    source_stamp: retained_key.source_stamp,
                     item_key: retained_key.item_key.clone(),
                 }),
             "it belongs to the page it was computed for"
@@ -66281,7 +66285,7 @@ ar{n}.png"
                     };
                     assert_eq!(
                         hit,
-                        current == stamp,
+                        RetainedSourceStamp(stamp).matches(RetainedSourceStamp(current)),
                         "final_ai={final_ai} {stamp:?} -> {current:?}"
                     );
                 }
@@ -66326,20 +66330,159 @@ ar{n}.png"
                     app.image_metas[idx] = current;
                     assert_eq!(
                         app.canonical_source_dimensions(idx).is_some(),
-                        current == stamp
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
                     );
 
                     assert_eq!(
                         app.lookup_retained_final_ai(idx, key, [4, 6]).is_some(),
-                        current == stamp
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
                     );
                     assert_eq!(
                         app.retained_final_ai_matches_current(idx, app.effective_params(idx))
                             .is_some(),
-                        current == stamp
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn retained_stamp_unknown_and_bookmark_rows_preserve_cross_listing_reuse() {
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        let idx = push_image(&mut app, "C:/books/unknown.png");
+        app.image_metas = vec![Some((10, 20))];
+        let known = app.retained_source_stamp_for(idx);
+        let key = pdf_final_ai_key(&app, idx, [4, 6]);
+        assert!(app.insert_retained_final_ai(
+            idx,
+            key,
+            [4, 6],
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+        ));
+        for meta in [None, Some((0, 0))] {
+            app.image_metas[idx] = meta;
+            assert_eq!(
+                app.retained_source_stamp_for(idx),
+                RetainedSourceStamp(None)
+            );
+            assert_ne!(app.retained_source_stamp_for(idx), known);
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_some());
+        }
+        app.image_metas[idx] = Some((999, 20));
+        app.top_level_grid_view
+            .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
+        assert_eq!(
+            app.retained_source_stamp_for(idx),
+            RetainedSourceStamp(None)
+        );
+        assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_stamp_uses_projected_context_listing_kind() {
+        let mut app = setup_app();
+        push_image(&mut app, "C:/books/context.png");
+        app.image_metas = vec![Some((10, 20))];
+        let known = app.retained_source_stamp_for(0);
+        let other = app.build_window_context_for_test(122500, |owner| {
+            owner.items = vec![GridItem::Image(PathBuf::from("C:/books/context.png"))];
+            owner.image_metas = vec![Some((999, 20))];
+            owner
+                .top_level_grid_view
+                .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
+        });
+        app.with_viewer_context(other, |owner| {
+            assert_eq!(
+                owner.retained_source_stamp_for(0),
+                RetainedSourceStamp(None)
+            );
+        })
+        .unwrap();
+        assert_eq!(app.retained_source_stamp_for(0), known);
+    }
+
+    #[test]
+    fn retained_zip_ai_matches_real_archive_and_rating_listings_by_outer_mtime() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("book.zip");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("page.jpg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"image bytes").unwrap();
+        zip.finish().unwrap();
+        let original = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let set_time = |time| {
+            std::fs::File::options()
+                .write(true)
+                .open(&zip_path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(time))
+                .unwrap()
+        };
+        set_time(original);
+        let row = crate::rating_db::RatingRow {
+            key: crate::adjustment_db::zip_entry_key(&zip_path, "page.jpg"),
+            stars: 5,
+            rated_at_ms: None,
+            source_path: Some(zip_path.to_string_lossy().into_owned()),
+            kind: Some(crate::rating_db::RatingItemKind::ZipImage),
+            entry_name: Some("page.jpg".into()),
+            page_num: None,
+            dir_prefix: None,
+            archive_format: None,
+            zipdir_is_archive: None,
+            zipdir_representative: None,
+        };
+        let listings = || {
+            let entries = crate::zip_loader::enumerate_image_entries(&zip_path).unwrap();
+            let tree = crate::zip_tree::ZipTree::build(zip_path.clone(), entries);
+            let normal = book_materialization::materialize_archive_level(
+                &tree,
+                &[],
+                crate::settings::SortOrder::default(),
+                None,
+            );
+            let mut rows = vec![crate::rating_view::rating_row_to_view_row(&row).unwrap()];
+            let rated = crate::rating_view::sort_and_materialize_rows(
+                &mut rows,
+                crate::rating_view::RatingViewSort::default(),
+                &crate::settings::GridDisplayOrder::default(),
+            );
+            [normal, rated]
+        };
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        let initial = listings();
+        assert_ne!(
+            initial[0].1, initial[1].1,
+            "fixture uses entry size versus archive size"
+        );
+        app.install_new_items(initial[0].0.clone(), initial[0].1.clone());
+        let key = pdf_final_ai_key(&app, 0, [4, 6]);
+        assert!(app.insert_retained_final_ai(
+            0,
+            key,
+            [4, 6],
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+        ));
+        for (items, metas) in initial {
+            app.install_new_items(items, metas);
+            let key = pdf_final_ai_key(&app, 0, [4, 6]);
+            assert!(app.lookup_retained_final_ai(0, key, [4, 6]).is_some());
+        }
+        set_time(original + std::time::Duration::from_secs(2));
+        for (items, metas) in listings() {
+            app.install_new_items(items, metas);
+            let key = pdf_final_ai_key(&app, 0, [4, 6]);
+            assert!(app.lookup_retained_final_ai(0, key, [4, 6]).is_none());
         }
     }
 
@@ -66382,46 +66525,68 @@ ar{n}.png"
             app.image_metas = vec![Some((10, 20))];
             let key = pdf_final_ai_key(&app, idx, [4, 6]);
             let captured = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+            let stamp = app.retained_source_stamp_for(idx);
             let epoch = app.retained_final_ai_epoch;
-            app.image_metas[idx] = Some((11, 20));
-            let current = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
             let old = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::BLACK));
             let new = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
-            assert!(app.insert_retained_final_ai_with_key(
-                idx,
-                captured.clone(),
-                epoch,
-                Arc::clone(&old),
-                true
-            ));
+            app.image_metas[idx] = Some((11, 20));
+            assert!(
+                app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured.clone(),
+                    stamp,
+                    epoch,
+                    Arc::clone(&old),
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
             assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
-            assert!(app.insert_retained_final_ai_with_key(
-                idx,
-                current,
-                epoch,
-                Arc::clone(&new),
-                true
-            ));
-            assert!(app.insert_retained_final_ai_with_key(
-                idx,
-                captured,
-                epoch,
-                Arc::clone(&old),
-                true
-            ));
+            assert!(app.insert_retained_final_ai(idx, key, [4, 6], Arc::clone(&new)));
+            assert!(
+                !app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured.clone(),
+                    stamp,
+                    epoch,
+                    Arc::clone(&old),
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
             assert!(Arc::ptr_eq(
                 &app.lookup_retained_final_ai(idx, key, [4, 6])
                     .unwrap()
                     .pixels,
                 &new
             ));
-            app.image_metas[idx] = Some((10, 20));
-            assert!(Arc::ptr_eq(
-                &app.lookup_retained_final_ai(idx, key, [4, 6])
-                    .unwrap()
-                    .pixels,
-                &old
-            ));
+            app.items[idx] = if pdf {
+                GridItem::PdfPage {
+                    pdf_path: PathBuf::from("C:/books/other.pdf"),
+                    page_num: 0,
+                    content_type: None,
+                }
+            } else {
+                GridItem::Image(PathBuf::from("C:/books/other.png"))
+            };
+            assert!(
+                app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured,
+                    stamp,
+                    epoch,
+                    old,
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
         }
     }
 
@@ -66466,34 +66631,6 @@ ar{n}.png"
         ));
         app.poll_prefetch(&egui::Context::default(), PollPrefetchOrigin::TopLevel);
         assert!(app.retained_pdf_page_cache.is_empty());
-    }
-
-    #[test]
-    fn retained_pdf_ai_invalidation_clears_all_stamps_but_keeps_rasters() {
-        let mut app = setup_app();
-        enable_pdf_final_ai_params(&mut app);
-        let idx = push_pdf_page(&mut app, "C:/books/invalidate.pdf", 0);
-        let other = push_pdf_page(&mut app, "C:/books/other.pdf", 0);
-        app.image_metas = vec![None; 2];
-        let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
-        for stamp in [None, Some((10, 20)), Some((11, 20))] {
-            app.image_metas[idx] = stamp;
-            store_matching_pdf_final_ai(&mut app, idx, [4, 6], Arc::clone(&pixels));
-        }
-        app.image_metas[idx] = Some((12, 20));
-        assert!(app.insert_retained_pdf_page_raster(idx, [4, 6], Arc::clone(&pixels)));
-        store_matching_pdf_final_ai(&mut app, other, [4, 6], pixels);
-        app.clear_retained_final_ai_for_idx(idx);
-        assert_eq!(app.retained_pdf_page_cache.len(), 2);
-        assert!(
-            app.lookup_retained_pdf_page_raster(idx, 6, "invalidation_test")
-                .is_some()
-        );
-        assert!(app.has_retained_pdf_final_ai_for_current_params(other));
-        for stamp in [None, Some((10, 20)), Some((11, 20))] {
-            app.image_metas[idx] = stamp;
-            assert!(!app.has_retained_pdf_final_ai_for_current_params(idx));
-        }
     }
 
     #[test]
@@ -92657,6 +92794,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     job_id: 7,
                     cancel: Arc::clone(&cancel),
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,
@@ -92880,6 +93018,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     job_id: 99,
                     cancel,
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,
@@ -92894,6 +93033,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             job_id: 99,
             key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),

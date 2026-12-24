@@ -1297,7 +1297,6 @@ fn original_material_orphan_ai_carries_capture_dimensions_without_current_index_
         .unwrap();
     let retained_key = app.retained_final_ai_key_for(0, key, [4, 6]).unwrap();
     let page_key = RetainedPdfPageKey {
-        source_stamp: retained_key.source_stamp,
         item_key: retained_key.item_key.clone(),
     };
     let captured = CanonicalPageDimensions::new(1200, 1800);
@@ -1322,6 +1321,7 @@ fn original_material_orphan_ai_carries_capture_dimensions_without_current_index_
         key,
         canonical_dims: Some(captured),
         retained_key: Some(retained_key),
+        retained_source_stamp: crate::app::RetainedSourceStamp(None),
         retained_epoch,
         source_size: [4, 6],
         image: egui::ColorImage::filled([8, 12], egui::Color32::WHITE),

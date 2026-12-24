@@ -800,6 +800,7 @@ fn retained_pdf_fixture(
         assert!(app.insert_retained_pdf_final_ai_with_dimensions_and_sana(
             idx,
             retained,
+            crate::app::RetainedSourceStamp(None),
             pixels,
             true,
             canonical,

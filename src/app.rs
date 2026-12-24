@@ -11807,13 +11807,18 @@ pub(crate) struct FinalAiKey {
     pub(crate) bg: u8,
 }
 
-/// Listing metadata only; constructing a retained key must not perform source I/O.
+/// Listing metadata only; capturing a retained source must not perform source I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedSourceStamp(pub(crate) Option<(i64, i64)>);
 
+impl RetainedSourceStamp {
+    fn matches(self, current: Self) -> bool {
+        !matches!((self.0, current.0), (Some(stored), Some(now)) if stored != now)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedFinalAiKey {
-    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) raw_source: Option<(RawSourceIdentity, crate::raw::RawBrightness)>,
     pub(crate) item_key: String,
     pub(crate) edit_size: [usize; 2],
@@ -11833,6 +11838,7 @@ pub(crate) struct FinalAiEntry {
 }
 
 pub(crate) struct RetainedFinalAiEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) pixels: Arc<egui::ColorImage>,
@@ -11844,7 +11850,6 @@ pub(crate) struct RetainedFinalAiEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedPdfPageKey {
-    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) item_key: String,
 }
 
@@ -11875,6 +11880,7 @@ pub(crate) struct PdfPageMetadataSnapshot {
 }
 
 pub(crate) struct RetainedPdfPageEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) metadata: Option<PdfPageMetadataSnapshot>,
     pub(crate) kind: RetainedPdfPageCacheKind,
@@ -12106,6 +12112,7 @@ pub(crate) struct FinalAiPending {
     pub(crate) job_id: u64,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) allow_retained_orphan: bool,
     pub(crate) cancel_on_drop: bool,
@@ -12127,6 +12134,7 @@ pub(crate) enum FinalAiResult {
         key: FinalAiKey,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         retained_key: Option<RetainedFinalAiKey>,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         source_size: [usize; 2],
         image: egui::ColorImage,
@@ -12181,6 +12189,7 @@ pub(crate) struct AiJob {
     pub(crate) priority: AiJobPriority,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub(crate) manager: Arc<crate::ai::model_manager::ModelManager>,
@@ -91162,8 +91171,7 @@ impl App {
             return;
         };
         let Some(metadata) = self
-            .retained_pdf_page_cache
-            .get(&key)
+            .retained_pdf_entry_for(idx, &key)
             .and_then(|entry| entry.metadata)
         else {
             return;
@@ -94688,14 +94696,17 @@ impl App {
             return Some(size);
         }
         if let Some(size) = self.final_ai_pending.iter().find_map(|(key, pending)| {
-            (key.edit_key == edit_key)
-                .then(|| {
-                    pending
-                        .retained_key
-                        .as_ref()
-                        .map(|retained| retained.edit_size)
-                })
-                .flatten()
+            (key.edit_key == edit_key
+                && pending
+                    .retained_source_stamp
+                    .matches(self.retained_source_stamp_for(idx)))
+            .then(|| {
+                pending
+                    .retained_key
+                    .as_ref()
+                    .map(|retained| retained.edit_size)
+            })
+            .flatten()
         }) {
             return Some(size);
         }
@@ -94714,17 +94725,25 @@ impl App {
         }
         let edit_key = self.current_edit_result_key(idx);
         let item_key = self.metadata_cache_key(idx)?;
-        self.retained_final_ai_cache.keys().find_map(|retained| {
-            if retained.item_key != item_key {
-                return None;
-            }
-            let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
-            (self
-                .retained_final_ai_key_for(idx, key, retained.edit_size)
-                .as_ref()
-                == Some(retained))
-            .then_some((key, retained.edit_size))
-        })
+        self.retained_final_ai_cache
+            .iter()
+            .find_map(|(retained, entry)| {
+                if !entry
+                    .source_stamp
+                    .matches(self.retained_source_stamp_for(idx))
+                {
+                    return None;
+                }
+                if retained.item_key != item_key {
+                    return None;
+                }
+                let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
+                (self
+                    .retained_final_ai_key_for(idx, key, retained.edit_size)
+                    .as_ref()
+                    == Some(retained))
+                .then_some((key, retained.edit_size))
+            })
     }
 
     // ── 画像補正 ──────────────────────────────────────────────────
@@ -96281,12 +96300,16 @@ impl App {
     fn cancel_final_ai_pending_for_retained_key(
         &mut self,
         retained_key: &RetainedFinalAiKey,
+        source_stamp: RetainedSourceStamp,
         reason: &str,
     ) -> usize {
         let keys: Vec<FinalAiKey> = self
             .final_ai_pending
             .iter()
-            .filter(|(_, pending)| pending.retained_key.as_ref() == Some(retained_key))
+            .filter(|(_, pending)| {
+                pending.retained_key.as_ref() == Some(retained_key)
+                    && source_stamp.matches(pending.retained_source_stamp)
+            })
             .map(|(key, _)| *key)
             .collect();
         let mut cancelled = 0usize;
@@ -98608,7 +98631,53 @@ impl App {
     }
 
     pub(crate) fn retained_source_stamp_for(&self, idx: usize) -> RetainedSourceStamp {
-        RetainedSourceStamp(self.image_metas.get(idx).copied().flatten())
+        if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Bookmarks
+        ) || (matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Snapshot
+        ) && matches!(
+            self.top_level_grid_view.return_to(),
+            Some(top_level_grid_view::TopLevelGridRestore::Bookmarks(_))
+        )) {
+            return RetainedSourceStamp(None);
+        }
+        let meta = self
+            .image_metas
+            .get(idx)
+            .copied()
+            .flatten()
+            .filter(|meta| *meta != (0, 0));
+        RetainedSourceStamp(match self.items.get(idx) {
+            Some(GridItem::ZipImage { .. }) => meta.map(|(mtime, _)| (mtime, 0)),
+            Some(GridItem::Image(_) | GridItem::PdfPage { .. }) => meta,
+            _ => None,
+        })
+    }
+
+    fn retained_pdf_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedPdfPageKey,
+    ) -> Option<&RetainedPdfPageEntry> {
+        self.retained_pdf_page_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
+    }
+
+    fn retained_ai_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedFinalAiKey,
+    ) -> Option<&RetainedFinalAiEntry> {
+        self.retained_final_ai_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
     }
 
     fn retained_final_ai_key_for(
@@ -98626,7 +98695,6 @@ impl App {
             None
         };
         Some(RetainedFinalAiKey {
-            source_stamp: self.retained_source_stamp_for(idx),
             raw_source,
             item_key: self.metadata_cache_key(idx)?,
             edit_size,
@@ -98659,7 +98727,6 @@ impl App {
             return None;
         }
         Some(RetainedPdfPageKey {
-            source_stamp: self.retained_source_stamp_for(idx),
             item_key: self.metadata_cache_key(idx)?,
         })
     }
@@ -98683,7 +98750,7 @@ impl App {
             return None;
         }
         let key = self.retained_pdf_page_key_for(idx)?;
-        let entry = self.retained_pdf_page_cache.get(&key)?;
+        let entry = self.retained_pdf_entry_for(idx, &key)?;
         let RetainedPdfPageCacheKind::FinalAi {
             edit_size,
             color_ai_hash,
@@ -98724,6 +98791,7 @@ impl App {
         source_dims: [usize; 2],
         pixels: Arc<egui::ColorImage>,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let Some(key) = self.retained_pdf_page_key_for(idx) else {
             return false;
         };
@@ -98778,6 +98846,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims: Some(crate::page_dims::CanonicalPageDimensions::new(
                         source_dims[0] as u32,
                         source_dims[1] as u32,
@@ -98825,7 +98894,7 @@ impl App {
         self.adopt_retained_pdf_page_metadata(idx);
         let dimensions = self
             .retained_pdf_page_key_for(idx)
-            .and_then(|key| self.retained_pdf_page_cache.get(&key))
+            .and_then(|key| self.retained_pdf_entry_for(idx, &key))
             .and_then(|entry| match &entry.kind {
                 RetainedPdfPageCacheKind::Raster { pixels, .. } => {
                     Some((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32))
@@ -98876,7 +98945,7 @@ impl App {
             return None;
         };
 
-        let Some(entry) = self.retained_pdf_page_cache.get(&key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &key) else {
             self.log_retained_pdf_page_raster_miss(
                 idx,
                 &key.item_key,
@@ -99022,7 +99091,7 @@ impl App {
             return None;
         }
         let page_key = self.retained_pdf_page_key_for(idx)?;
-        let Some(entry) = self.retained_pdf_page_cache.get(&page_key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &page_key) else {
             return None;
         };
         let (entry_edit_size, color_ai_hash, bg, output_size) = match &entry.kind {
@@ -99116,10 +99185,9 @@ impl App {
         used_upscale: bool,
     ) -> bool {
         let canonical_dims = (self.metadata_cache_key(idx).as_ref()
-            == Some(&retained_key.item_key)
-            && self.retained_source_stamp_for(idx) == retained_key.source_stamp)
-            .then(|| self.canonical_source_dimensions(idx))
-            .flatten();
+            == Some(&retained_key.item_key))
+        .then(|| self.canonical_source_dimensions(idx))
+        .flatten();
         self.insert_retained_pdf_final_ai_with_dimensions(
             idx,
             retained_key,
@@ -99141,9 +99209,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             pixels,
             used_upscale,
             canonical_dims,
@@ -99156,6 +99226,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -99167,7 +99238,6 @@ impl App {
         // in - it is deliberately harvested after cancellation - and deriving the location from
         // the index put one document's page under another's key. `idx` is kept for the log only.
         let key = RetainedPdfPageKey {
-            source_stamp: retained_key.source_stamp,
             item_key: retained_key.item_key.clone(),
         };
         if let Some(current) = self.retained_pdf_page_key_for(idx)
@@ -99178,6 +99248,17 @@ impl App {
                  index_now_means={} - stored under computed_for",
                 key.item_key, current.item_key,
             ));
+        }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_pdf_page_cache
+                .get(&key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
         }
         let Some((max_entries, max_bytes)) = self.retained_final_ai_budget() else {
             self.clear_retained_pdf_page_cache("retained_pdf_page_budget_disabled");
@@ -99211,7 +99292,9 @@ impl App {
         let output_size = pixels.resolution();
         // Orphan AI jobs retain the metadata already filed under their computed
         // source key; they never borrow metadata from the current index's new page.
-        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key) {
+        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key)
+            && retained_source_stamp.matches(current_stamp)
+        {
             self.current_pdf_page_metadata_snapshot(idx)
         } else {
             None
@@ -99219,6 +99302,7 @@ impl App {
         .or_else(|| {
             self.retained_pdf_page_cache
                 .get(&key)
+                .filter(|entry| entry.source_stamp.matches(retained_source_stamp))
                 .and_then(|entry| entry.metadata)
         });
         let replaced = self
@@ -99226,6 +99310,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
@@ -100146,10 +100231,9 @@ impl App {
         used_upscale: bool,
     ) -> bool {
         let canonical_dims = (self.metadata_cache_key(idx).as_ref()
-            == Some(&retained_key.item_key)
-            && self.retained_source_stamp_for(idx) == retained_key.source_stamp)
-            .then(|| self.canonical_source_dimensions(idx))
-            .flatten();
+            == Some(&retained_key.item_key))
+        .then(|| self.canonical_source_dimensions(idx))
+        .flatten();
         self.insert_retained_final_ai_with_key_and_dimensions(
             idx,
             retained_key,
@@ -100173,9 +100257,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             pixels,
             used_upscale,
@@ -100189,6 +100275,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
@@ -100222,10 +100309,22 @@ impl App {
             ));
             return false;
         }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_final_ai_cache
+                .get(&retained_key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
+        }
         if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
             let stored = self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
                 idx,
                 retained_key.clone(),
+                retained_source_stamp,
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
@@ -100233,7 +100332,11 @@ impl App {
                 sana_input,
             );
             if stored {
-                self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
+                self.cancel_final_ai_pending_for_retained_key(
+                    &retained_key,
+                    retained_source_stamp,
+                    "pdf_retained_store",
+                );
             }
             return stored;
         }
@@ -100278,6 +100381,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    source_stamp: retained_source_stamp,
                     sana_input,
                     info,
                     canonical_dims,
@@ -100290,8 +100394,11 @@ impl App {
             .is_some();
         self.prune_retained_cross_session_cache_to_budget(max_entries, max_bytes);
         if self.retained_final_ai_cache.contains_key(&retained_key_log) {
-            let cancelled_pending =
-                self.cancel_final_ai_pending_for_retained_key(&retained_key_log, "retained_store");
+            let cancelled_pending = self.cancel_final_ai_pending_for_retained_key(
+                &retained_key_log,
+                retained_source_stamp,
+                "retained_store",
+            );
             crate::logger::log(format!(
                 "[AI] Retained final AI store idx={idx} item={} source={}x{} output={}x{} \
                  bytes={bytes} entries={} total_bytes={} max_entries={max_entries} \
@@ -100330,6 +100437,7 @@ impl App {
             );
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
+        self.retained_ai_entry_for(idx, &retained_key)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
         let (pixels, used_upscale, info, sana_input, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
@@ -100354,7 +100462,11 @@ impl App {
             self.retained_final_ai_cache.len(),
             self.retained_final_ai_cache_bytes(),
         ));
-        self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
+        self.cancel_final_ai_pending_for_retained_key(
+            &retained_key,
+            self.retained_source_stamp_for(idx),
+            "retained_hit",
+        );
         Some(FinalAiEntry {
             sana_input,
             info,
@@ -100408,8 +100520,7 @@ impl App {
                 return false;
             };
             return self
-                .retained_pdf_page_cache
-                .get(&page_key)
+                .retained_pdf_entry_for(idx, &page_key)
                 .is_some_and(|entry| match &entry.kind {
                     RetainedPdfPageCacheKind::FinalAi {
                         edit_size: entry_edit_size,
@@ -100425,7 +100536,7 @@ impl App {
                 });
         }
         self.retained_final_ai_key_for(idx, key, edit_size)
-            .is_some_and(|retained_key| self.retained_final_ai_cache.contains_key(&retained_key))
+            .is_some_and(|retained_key| self.retained_ai_entry_for(idx, &retained_key).is_some())
     }
 
     fn prune_retained_cross_session_cache_to_budget(&mut self, max_entries: usize, max_bytes: u64) {
@@ -100502,13 +100613,15 @@ impl App {
 
     fn clear_retained_final_ai_for_idx(&mut self, idx: usize) {
         if let Some(page_key) = self.retained_pdf_page_key_for(idx) {
-            let before_bytes = self.retained_pdf_page_cache_bytes();
-            let before_entries = self.retained_pdf_page_cache.len();
-            self.retained_pdf_page_cache.retain(|key, entry| {
-                key.item_key != page_key.item_key
-                    || !matches!(entry.kind, RetainedPdfPageCacheKind::FinalAi { .. })
-            });
-            if self.retained_pdf_page_cache.len() != before_entries {
+            let removed = self
+                .retained_pdf_page_cache
+                .get(&page_key)
+                .is_some_and(|entry| {
+                    matches!(entry.kind, RetainedPdfPageCacheKind::FinalAi { .. })
+                });
+            if removed {
+                let before_bytes = self.retained_pdf_page_cache_bytes();
+                self.retained_pdf_page_cache.remove(&page_key);
                 crate::logger::log(format!(
                     "[PDF] Retained page clear idx={idx} item={} kind=final_ai \
                      entries={} total_bytes={} removed_bytes={} reason=idx_final_pipeline_invalidation",
@@ -100893,6 +101006,7 @@ impl App {
             && priority == AiJobPriority::Display
             && retained_key.is_some()
             && self.retained_final_ai_budget().is_some();
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let retained_epoch = self.retained_final_ai_epoch;
         self.final_ai_job_seq = self.final_ai_job_seq.wrapping_add(1);
         let job_id = self.final_ai_job_seq;
@@ -100911,6 +101025,7 @@ impl App {
                 job_id,
                 cancel: Arc::clone(&cancel),
                 retained_key: retained_key.clone(),
+                retained_source_stamp,
                 retained_epoch,
                 allow_retained_orphan,
                 cancel_on_drop: true,
@@ -100952,6 +101067,7 @@ impl App {
                 priority,
                 cancel,
                 retained_key,
+                retained_source_stamp,
                 retained_epoch,
                 runtime,
                 manager,
@@ -102780,7 +102896,7 @@ impl App {
             })
             .or_else(|| {
                 let key = self.retained_pdf_page_key_for(idx)?;
-                self.retained_pdf_page_cache.get(&key)?.canonical_dims
+                self.retained_pdf_entry_for(idx, &key)?.canonical_dims
             })
             .or_else(|| {
                 let item_key = self.metadata_cache_key(idx)?;
@@ -102792,7 +102908,9 @@ impl App {
                         let current =
                             self.final_ai_key_for_pixels(edit_key, key.edit_size, params)?;
                         (key.item_key == item_key
-                            && key.source_stamp == self.retained_source_stamp_for(idx)
+                            && entry
+                                .source_stamp
+                                .matches(self.retained_source_stamp_for(idx))
                             && key.raw_source.is_none()
                             && key.color_ai_hash == current.color_ai_hash
                             && key.bg == current.bg)
@@ -103347,6 +103465,7 @@ impl App {
                     key,
                     canonical_dims,
                     retained_key,
+                    retained_source_stamp,
                     retained_epoch,
                     source_size,
                     image,
@@ -103372,6 +103491,7 @@ impl App {
                         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                             key.edit_key.idx,
                             retained_key,
+                            retained_source_stamp,
                             retained_epoch,
                             Arc::clone(&pixels),
                             used_upscale,
@@ -103389,6 +103509,7 @@ impl App {
                             self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                                 idx,
                                 retained_key,
+                                retained_source_stamp,
                                 self.retained_final_ai_epoch,
                                 Arc::clone(&pixels),
                                 used_upscale,
@@ -107866,7 +107987,7 @@ impl App {
         if let Some((key, size)) = self.retained_final_ai_matches_current(fs_idx, params) {
             let result = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) {
                 self.retained_pdf_page_key_for(fs_idx)
-                    .and_then(|key| self.retained_pdf_page_cache.get(&key))
+                    .and_then(|key| self.retained_pdf_entry_for(fs_idx, &key))
                     .and_then(|entry| match &entry.kind {
                         RetainedPdfPageCacheKind::FinalAi {
                             used_upscale, info, ..
@@ -107875,7 +107996,7 @@ impl App {
                     })
             } else {
                 self.retained_final_ai_key_for(fs_idx, key, size)
-                    .and_then(|key| self.retained_final_ai_cache.get(&key))
+                    .and_then(|key| self.retained_ai_entry_for(fs_idx, &key))
                     .map(|entry| (entry.used_upscale, entry.info))
             };
             if let Some((used_upscale, info)) = result {
@@ -117456,6 +117577,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let manager = &job.manager;
     let cancel = &job.cancel;
     let retained_key = job.retained_key.clone();
+    let retained_source_stamp = job.retained_source_stamp;
     let retained_epoch = job.retained_epoch;
 
     let (source, models) = crate::ai::final_pipeline::prepare_final_ai(
@@ -117517,6 +117639,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             job_id,
             key,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             source_size: output.source_size,
             image: output.image,

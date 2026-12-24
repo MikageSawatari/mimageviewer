@@ -883,16 +883,9 @@ mod tests {
         let removed_key = format!("{}::page_0", crate::epub_cache::src_key(&row.src_path));
         let unrelated_key = "c:/books/other.epub::page_0".to_owned();
         let pixels = std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]));
-        for (item_key, source_stamp) in [removed_key.clone(), unrelated_key.clone()]
-            .into_iter()
-            .flat_map(|item_key| {
-                [None, Some((10, 20)), Some((11, 20))]
-                    .map(|stamp| (item_key.clone(), crate::app::RetainedSourceStamp(stamp)))
-            })
-        {
+        for item_key in [removed_key.clone(), unrelated_key.clone()] {
             app.retained_final_ai_cache.insert(
                 crate::app::RetainedFinalAiKey {
-                    source_stamp,
                     raw_source: None,
                     item_key: item_key.clone(),
                     edit_size: [1, 1],
@@ -900,6 +893,7 @@ mod tests {
                     bg: 0,
                 },
                 crate::app::RetainedFinalAiEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     sana_input: None,
                     info: Default::default(),
                     canonical_dims: None,
@@ -910,11 +904,9 @@ mod tests {
                 },
             );
             app.retained_pdf_page_cache.insert(
-                crate::app::RetainedPdfPageKey {
-                    source_stamp,
-                    item_key,
-                },
+                crate::app::RetainedPdfPageKey { item_key },
                 crate::app::RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: crate::app::RetainedPdfPageCacheKind::Raster {
