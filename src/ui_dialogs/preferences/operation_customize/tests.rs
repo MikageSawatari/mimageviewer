@@ -2710,12 +2710,10 @@ fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
             "{action:?}"
         );
         for (context, native) in crate::ring_shortcut::ring_bindings_for_key_action(action) {
+            // The held key cannot be assigned; the toggle owns the shared command.
             let target = if action == KeyAction::FsZoomMode && native == RingActionId::ImageZoomMode
             {
-                controls::OperationOverviewTarget::Ring {
-                    context,
-                    action: native.clone(),
-                }
+                controls::OperationOverviewTarget::Key(KeyAction::FsZoomModeToggle)
             } else {
                 controls::OperationOverviewTarget::Key(action)
             };

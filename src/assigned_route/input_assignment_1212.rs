@@ -661,7 +661,11 @@ fn input_assignment_1212_row_keys_follow_screen() {
         row_key(&RingActionId::ScriptSlot1, Screen::Video),
         Some(KeyAction::FsVideoScriptSlot1)
     );
-    assert_eq!(row_key(&RingActionId::ImageZoomMode, Screen::Image), None);
+    // The toggle owns this row, never the held FsZoomMode.
+    assert_eq!(
+        row_key(&RingActionId::ImageZoomMode, Screen::Image),
+        Some(KeyAction::FsZoomModeToggle)
+    );
 }
 
 #[test]
@@ -813,7 +817,7 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
 }
 
 #[test]
-fn input_assignment_1212_ring_only_inventory() {
+fn input_assignment_1212_no_command_is_left_to_the_ring_only() {
     let ids: Vec<String> = serde_json::from_str(IDS).unwrap();
     let missing: std::collections::BTreeSet<_> = ids
         .into_iter()
@@ -822,20 +826,7 @@ fn input_assignment_1212_ring_only_inventory() {
             a != RingActionId::None && Screen::all().all(|s| row_key(&a, s).is_none())
         })
         .collect();
-    let expected = [
-        "minimize_window",
-        "close_main_window",
-        "quit_application",
-        "cycle_favorite",
-        "grid_toggle_snapshot_lock",
-        "grid_scroll_top",
-        "grid_scroll_bottom",
-        "image_zoom_mode",
-    ]
-    .map(str::to_string)
-    .into_iter()
-    .collect();
-    assert_eq!(missing, expected);
+    assert!(missing.is_empty(), "{missing:?}");
 }
 #[test]
 fn input_assignment_1212_screens_reading_and_warning_compatibility() {
