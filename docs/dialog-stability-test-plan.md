@@ -336,7 +336,8 @@ OSによる配置である。アニメーションを0にしているため、�
 ## 6. 記録
 
 観測はすべてサブ PC での nextest の出力 (画面なし、本物の App を GPU なしで回す)。実機で見たものではない。
-段 1 の実測範囲は 15 窓・17 ケース。段 2 はソース上の実装を追加したが、コンパイル・実行結果はまだない。
+ただし最後の版の通しは、メイン PC で流した (§6.3)。
+段 1 の範囲は 15 窓・17 ケース。段 2 を合わせた検査は 400 件で、最後の版 4a8052766 で全件成功した。
 段 2 の範囲、除外の根拠、追加したテスト入口と未実測の候補は
 [段 2 実装引継ぎ](dialog-stability-stage2-implementation.md) に記す。
 
@@ -455,12 +456,22 @@ t1249n (99baf743f、サブ PC、並列 10、全 545 件成功) の 1 件ごと�
 遅い上位 10 (サブ PC): `preferences_menu_tools` 73.6 / `preferences_context_separators_containers` 71.2 / `..._surfaces_part2` 62.1 / `..._first_part2` 60.3 / `..._surfaces` 59.8 / `preferences_menu_books` 58.9 / `preferences_menu_collections` 58.6 / `preferences_video` 57.8 / `preferences_context_separators_first` 55.6 / `preferences_context_scenario` 51.6 秒。
 上から 7 件は、この後で画面の大きさごとに分けた。
 
+最後の版 (4a8052766、メイン PC、2026-12-25、ほかの重い処理と並行) では、全 400 件が 464.5 秒で成功した。
+
+| 区分 | 件数 | 1 件ごとの時間の合計 |
+|---|---|---|
+| ふだんの全件に入る分 | 95 | 200 秒 |
+| リリース前だけの分 | 305 | 4,936 秒 |
+
+分けた 7 組 14 件は、別に流した計測で 1 件 23〜36 秒。60 秒を超える件は無い。
+遅い上位 10 (メイン PC、`dialog_stability_` は略): `preferences_video` 57.2 / `preferences_context_separators_first` 54.7 / `preferences_menu_settings` 52.5 / `preferences_context_scenario` 52.1 / `preferences` 51.8 / `preferences_context_menu_layout` 50.8 / `operation_customize_commands_large_hover` 50.6 / `..._small_hover` 50.4 / `image_combine_row_labels_output` 50.1 / `operation_customize_commands_large_survey` 49.8 秒。
+
 ## 7. master へ入れるとき
 
 入れるのは v6.6 の公開後 (統括の指示、2026-12-24)。
 
 **テスト以外のビルドに何も残らないこと**: 製品側で変えたのは次の 45 ファイル。`src/app/tests.rs` はそれ自体が `#[cfg(test)]` の中にあり、
-残る 44 ファイルは、基点 54dec879a と 99baf743f の両方から `cfg(test)` の項目を外して字句ごとに比べ、同一だった。最後の版でもう一度比べ、独立レビューの確認項目にも入れる。
+残る 44 ファイルは、基点 54dec879a と 99baf743f の両方から `cfg(test)` の項目を外して字句ごとに比べ、同一だった。最後の版 4a8052766 でも比べ直し、同じ結果だった。実装の独立レビュー (Astra 3 回) の確認項目にも入れ、毎回「混入なし」だった。
 
 - `src/app/`: `book_composition_editor`・`content_identity_restore`・`folder_manual_order`・`folder_targets`・`image_folder_zip_operation`・`mask_detect`・`saved_group_actions`・`sidecar_restore`・`smart_folder`・`tests`
 - `src/`: `auto_tag_job`・`capture`・`clipboard_capture/mod`・`clipboard_capture/fetch`・`edit_bundle_bulk`・`external_tool`・`ref_board/image_history`・`remote_ipc/ui`・`settings_restore`・`ui_flipbook`・`ui_loop_anim`
