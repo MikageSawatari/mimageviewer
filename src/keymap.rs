@@ -1166,7 +1166,7 @@ impl Chord {
         Self::Modifier(kind)
     }
 
-    const fn key_name(self) -> Option<KeyName> {
+    pub(crate) const fn key_name(self) -> Option<KeyName> {
         match self {
             Self::Key { key, .. } => Some(key),
             Self::Modifier(_) => None,

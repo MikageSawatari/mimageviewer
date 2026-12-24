@@ -26931,7 +26931,9 @@ mod arrow_owner_1212_native_tests {
             } else {
                 "[FsVideo]\nVideoVolumeUp = Right\n"
             });
-            let player = app.fs_video_player(0).unwrap();
+            let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+                panic!("native video fixture has no player");
+            };
             player.configure_native_timing_for_test(100., 300., false, false);
             player.set_volume(0.5);
             let key = crate::video::native_window::NativeVideoKeyEvent {
