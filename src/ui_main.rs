@@ -30140,7 +30140,7 @@ mod book_reorder_drag_tests {
             );
         }
         app.book_reorder = Some(Box::new(state));
-        for _ in 0..3 {
+        for pass in 0..4 {
             let output = ctx.run_pass(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -30151,7 +30151,8 @@ mod book_reorder_drag_tests {
                 },
                 |ctx| app.draw_book_reorder(ctx),
             );
-            for index in 0..3usize {
+            // A window's first pass only measures its contents and paints nothing.
+            for index in 0..if pass < 2 { 0 } else { 3usize } {
                 let rect = ctx.data(|data| {
                     data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", index)))
                         .unwrap()

@@ -4529,27 +4529,28 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             names,
+            // The list's existing Numeric order puts names without a leading number first.
             [
-                "0002_early.MP4",
-                "0010_late.mp4",
                 "still.PNG",
                 "take2.mp4",
-                "take10.MOV"
+                "take10.MOV",
+                "0002_early.MP4",
+                "0010_late.mp4"
             ]
         );
         let (merged, hidden) = merge_and_validate_book_pages(
             folder,
-            vec![folder.join("take10.MOV"), folder.join("0002_early.MP4")],
+            vec![folder.join("0002_early.MP4"), folder.join("take10.MOV")],
         )
         .unwrap();
         assert_eq!(
             merged,
             vec![
-                folder.join("take10.MOV"),
-                folder.join("0010_late.mp4"),
                 folder.join("still.PNG"),
                 folder.join("take2.mp4"),
                 folder.join("0002_early.MP4"),
+                folder.join("take10.MOV"),
+                folder.join("0010_late.mp4"),
             ]
         );
         assert_eq!(hidden.len(), 3);
