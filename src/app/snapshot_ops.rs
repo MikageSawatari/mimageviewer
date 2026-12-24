@@ -3983,6 +3983,23 @@ mod tests {
             }
             app.finish_snapshot_entry_scan_for_test();
             drain_snapshot_identity_preparation(&mut app);
+            if app.fs_nav_is_locked() {
+                // No frame is painted here. Check that the landed page owns the wait, then
+                // release it as presenting that page does before the next automatic move.
+                app.bind_fs_navigation_sequence_to_current_target();
+                let sequence = app
+                    .fs_holdover_tex
+                    .as_deref()
+                    .and_then(crate::app::FsHoldover::navigation_sequence)
+                    .expect("landed navigation sequence");
+                assert!(matches!(
+                    &sequence.target,
+                    crate::app::FsNavigationSequenceTarget::Display(target)
+                        if Some(target.anchor_idx) == app.fullscreen_idx
+                            && target.items_generation == app.items_generation
+                ));
+                app.release_fs_nav_lock();
+            }
         }
         assert!(!app.slideshow_playing, "outer progression must terminate");
         assert_eq!(&displayed[..2], &[a, b]);

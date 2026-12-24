@@ -110,6 +110,9 @@ fn slideshow_shuffle_folder_handoff_keeps_single_painted_holdover_through_close(
         .expect("painted singleton");
         assert_eq!(previous.pages.len(), 1);
         let owner = holdover as *const FsHoldover;
+        // The scan completion takes its request before closing internally; a close while
+        // the request is still pending is the reader leaving fullscreen.
+        assert!(app.folder_nav_pending.take().is_some());
         app.close_fullscreen_content();
         assert!(app.fs_nav_is_locked());
         assert_eq!(

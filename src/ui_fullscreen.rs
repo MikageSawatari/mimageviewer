@@ -6928,6 +6928,7 @@ const FS_OVERFLOW_PANEL_MARGIN: f32 = 12.0;
 const FS_OVERFLOW_PANEL_PADDING: f32 = 8.0;
 const FS_OVERFLOW_PANEL_HEADER_HEIGHT: f32 = 44.0;
 pub(crate) const FS_OVERFLOW_PANEL_ROW_HEIGHT: f32 = 48.0;
+const FS_SLIDESHOW_LINE_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug)]
 struct FsOverflowPanelRow {
@@ -7064,9 +7065,21 @@ fn fs_overflow_panel_body_row_count(state: FsOverflowPanelState) -> usize {
         FsOverflowPanelState::PageTurnAnimation => 4,
         FsOverflowPanelState::SpreadAdjustment => 6,
         FsOverflowPanelState::MusicNoteColor => 2,
-        // Four sliders, two headings, one order row, three end choices, and Back.
-        FsOverflowPanelState::Slideshow => 10,
+        // Four sliders, two half-height headings, three end choices, and Back.
+        // The half-height order line is added by `fs_overflow_panel_body_height`.
+        FsOverflowPanelState::Slideshow => 9,
     }
+}
+
+/// The slideshow order stays on one heading-high line: a full row would push the panel
+/// over the pinned seek bar's buttons at the smallest supported size (1093x614).
+fn fs_overflow_panel_body_height(state: FsOverflowPanelState) -> f32 {
+    let order_line = if state == FsOverflowPanelState::Slideshow {
+        FS_SLIDESHOW_LINE_HEIGHT
+    } else {
+        0.0
+    };
+    fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT + order_line
 }
 
 fn fs_overflow_panel_rect(
@@ -7085,7 +7098,7 @@ fn fs_overflow_panel_rect(
     let width = FS_OVERFLOW_PANEL_WIDTH.min(available_width);
     let desired_height = FS_OVERFLOW_PANEL_PADDING * 2.0
         + FS_OVERFLOW_PANEL_HEADER_HEIGHT
-        + fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+        + fs_overflow_panel_body_height(state);
     let height = desired_height.min(available_height);
     let left = full_rect.right() - FS_OVERFLOW_PANEL_MARGIN - width;
     Some(egui::Rect::from_min_size(
@@ -7418,8 +7431,10 @@ fn draw_fs_slideshow_slider<N: egui::emath::Numeric>(
 }
 
 fn draw_fs_slideshow_heading(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FS_SLIDESHOW_LINE_HEIGHT),
+        egui::Sense::hover(),
+    );
     ui.painter().text(
         egui::pos2(rect.left() + 12.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -7429,52 +7444,35 @@ fn draw_fs_slideshow_heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// One row: the label, then the ordinary panel rows side by side at half width.
 fn draw_fs_slideshow_order(
     ui: &mut egui::Ui,
     current: crate::settings::SlideshowOrder,
 ) -> Option<crate::settings::SlideshowOrder> {
-    let (row, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), FS_OVERFLOW_PANEL_ROW_HEIGHT),
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FS_SLIDESHOW_LINE_HEIGHT),
         egui::Sense::hover(),
     );
-    let mut label_ui = ui.new_child(
+    let mut line = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(row.shrink2(egui::vec2(12.0, 0.0)))
+            .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let left = label_ui.label("順番:").rect.right() + 8.0;
-    let gap = 4.0;
-    let width = ((row.right() - left - gap) * 0.5).max(0.0);
+    line.spacing_mut().item_spacing.x = 16.0;
+    line.label("順番:");
     let mut chosen = None;
-    for (position, order) in [
+    for order in [
         crate::settings::SlideshowOrder::List,
         crate::settings::SlideshowOrder::Random,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(left + position as f32 * (width + gap), row.top()),
-            egui::vec2(width, row.height()),
-        );
-        let mut half = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("slideshow_order", order as u8))
-                .max_rect(rect),
-        );
-        let selected = current == order;
-        if draw_fs_overflow_panel_row(
-            &mut half,
-            ("slideshow_order", order as u8),
-            order.label(),
-            if selected { "選択中" } else { "" },
-            selected,
-            true,
-            None,
-        )
-        .clicked()
-        {
+    ] {
+        let response = line.radio(current == order, order.label());
+        #[cfg(test)]
+        line.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("fs_slideshow_order_test_rect", order as u8)),
+                response.rect,
+            )
+        });
+        if response.clicked() && current != order {
             chosen = Some(order);
         }
     }
@@ -78066,7 +78064,7 @@ mod tests {
         ] {
             assert_eq!(
                 rect.height() - FS_OVERFLOW_PANEL_HEADER_HEIGHT - FS_OVERFLOW_PANEL_PADDING * 2.0,
-                fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT
+                fs_overflow_panel_body_height(state)
             );
         }
         assert_eq!(root.width(), FS_OVERFLOW_PANEL_WIDTH);
@@ -78209,8 +78207,7 @@ mod tests {
                     let body_fits = panel.height() + 0.01
                         >= FS_OVERFLOW_PANEL_HEADER_HEIGHT
                             + FS_OVERFLOW_PANEL_PADDING * 2.0
-                            + fs_overflow_panel_body_row_count(state) as f32
-                                * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+                            + fs_overflow_panel_body_height(state);
                     before.assert_height(
                         if body_fits {
                             HeightExpectation::Fits
@@ -78224,8 +78221,7 @@ mod tests {
                         // These states allocate fixed 48pt rows without gaps. Check actual
                         // content as well as viewport height: Fits alone would also accept
                         // a budget that accidentally counts the ambient spacing twice.
-                        let expected_body = fs_overflow_panel_body_row_count(state) as f32
-                            * FS_OVERFLOW_PANEL_ROW_HEIGHT
+                        let expected_body = fs_overflow_panel_body_height(state)
                             - if state == FsOverflowPanelState::Slideshow {
                                 // Back is fixed above the scrolling body.
                                 FS_OVERFLOW_PANEL_ROW_HEIGHT
@@ -78455,8 +78451,7 @@ mod tests {
         assert!((viewport.size() * ui_scale - size).length() < 1.0);
         if viewport.height() >= 720.0 {
             let panel = fs_overflow_panel_rect(viewport, state).unwrap();
-            let desired_body_height =
-                fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+            let desired_body_height = fs_overflow_panel_body_height(state);
             let desired_panel_height = FS_OVERFLOW_PANEL_HEADER_HEIGHT
                 + FS_OVERFLOW_PANEL_PADDING * 2.0
                 + desired_body_height;
