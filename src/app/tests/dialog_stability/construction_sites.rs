@@ -93,6 +93,7 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_dialogs/preferences/operation_script.rs", function: "draw_confirmation", count: 1, cases: &["preferences_script_enable", "preferences_script_reset"], reason: "" },
     Site { file: "src/ui_dialogs/preferences/pages.rs", function: "draw_confirmations", count: 4, cases: &["preferences_favorite_clear", "preferences_trt_delete", "preferences_editing_delete", "preferences_audio_clear"], reason: "" },
     Site { file: "src/ui_dialogs/preferences/operation_customize/controls.rs", function: "draw_mouse_gesture_recorder_dialog", count: 1, cases: &["operation_customize_mouse_recorder"], reason: "" },
+    Site { file: "src/ui_dialogs/preferences/operation_customize/snapshots.rs", function: "draw", count: 1, cases: &[], reason: "OperationCustomizeSnapshot::draw: doc-hidden snapshot fixture; no product App presentation path." },
     Site { file: "src/ui_dialogs/preferences/transfer.rs", function: "show_preferences_transfer_dialog", count: 1, cases: &["preferences_transfer_import", "preferences_transfer_export", "preferences_transfer_exported", "preferences_transfer_importing", "preferences_transfer_exporting"], reason: "" },
     Site { file: "src/ui_dialogs/quick_folder_missing.rs", function: "draw_quick_folder_missing_dialog", count: 1, cases: &["quick_folder_missing"], reason: "" },
     Site { file: "src/ui_dialogs/ref_board.rs", function: "draw_manager", count: 1, cases: &["ref_board_manager"], reason: "" },
