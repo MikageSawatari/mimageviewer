@@ -111,11 +111,11 @@ const GROUPS: &[(&[&str], &[Stage])] = &[
         &[Stage::Complete],
     ),
 ];
-fn group(owner: &str) -> Option<(&'static [&'static str], &'static [Stage])> {
+fn work_group(owner: &str) -> Option<(&'static [&'static str], &'static [Stage])> {
     GROUPS.iter().copied().find(|(names, _)| names[0] == owner)
 }
 pub(super) fn split(case: Case) -> Vec<Case> {
-    let Some((names, stages)) = group(case.name) else {
+    let Some((names, stages)) = work_group(case.name) else {
         return vec![case];
     };
     names
@@ -209,7 +209,7 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("screen partitions changed position ownership".into());
         }
-        let Some((_, expected_stages)) = group(part.owner) else {
+        let Some((_, expected_stages)) = work_group(part.owner) else {
             case.declaration_errors
                 .push(format!("unknown work owner {}", part.owner));
             continue;
