@@ -17277,7 +17277,10 @@ mod script_slot_assignment_stage_tests {
                 let (nav, slot) =
                     app.execute_right_drag_command_for_fullscreen_render(&ctx, command);
                 assert!(nav.navigation.is_none());
-                assert_eq!(slot, music.then_some(1));
+                assert_eq!(
+                    slot.map(|request| request.slot),
+                    music.then_some(crate::ui_fullscreen::FsScriptInput::Script(1))
+                );
                 assert_eq!(app.video_session_muted, !music);
                 if music {
                     app.apply_ring_action_before_fullscreen_render(

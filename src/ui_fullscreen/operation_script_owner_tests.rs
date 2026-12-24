@@ -466,11 +466,8 @@ fn operation_script_owner_linked_draw_ring_gesture_and_menu_requests_dispatch_on
             if entry == 2 {
                 // Native and egui menu selection share the existing slot extraction
                 // (covered in context_menu tests); the owner receives its returned slot.
-                app.collect_fs_script_slot(
-                    &mut frame,
-                    Some(app.fullscreen_script_input(1)),
-                    FsScriptEntry::ContextMenu,
-                );
+                let input = app.fullscreen_script_input(1);
+                app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::ContextMenu);
             } else {
                 let FsSecondaryInputOutcome::ScriptSlot(request) = app.apply_fs_secondary_input(
                     ctx,
@@ -577,7 +574,8 @@ fn operation_script_owner_all_entries_defer_until_tail_and_dispatch_navigation_o
         ctx.run_pass(input(vec![]), |ctx| {
             let mut frame = FsScriptFrame::default();
             let zoom = app.fs_zoom;
-            app.collect_fs_script_slot(&mut frame, Some(app.fullscreen_script_input(1)), entry);
+            let input = app.fullscreen_script_input(1);
+            app.collect_fs_script_slot(&mut frame, Some(input), entry);
             assert_eq!(app.fs_zoom, zoom);
             assert_eq!(app.fullscreen_idx, Some(0));
             let mut action = FsKeyAction::default();
@@ -718,11 +716,8 @@ fn operation_script_owner_same_list_home_invalidates_earlier_request() {
     let destination = app.page_turn_destination();
     ctx.run_pass(input(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Key,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
         assert_eq!(
             app.dispatch_viewer_middle_short_click(ctx)
                 .0
@@ -765,11 +760,8 @@ fn operation_script_owner_shift_reset_changes_unit_identity_without_moving_ancho
         assert_eq!(pages(&mut app), vec![1, 2]);
         let before = app.operation_script_page_identity();
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Key,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
         let (_, rejected, delegated) =
             app.execute_fullscreen_script_action(ctx, KeyAction::FsReadingDirectionToggle);
         assert!(!rejected && !delegated);
@@ -939,11 +931,8 @@ fn operation_script_owner_discard_conditions_do_not_run_or_retain_requests() {
         }
         ctx.run_pass(input(vec![]), |ctx| {
             let mut frame = FsScriptFrame::default();
-            app.collect_fs_script_slot(
-                &mut frame,
-                Some(app.fullscreen_script_input(1)),
-                FsScriptEntry::Key,
-            );
+            let input = app.fullscreen_script_input(1);
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
             match reason {
                 0 => app.items_generation += 1,
                 1 => app.fullscreen_page_slice = crate::page_split::PageSlice::Left,
@@ -981,16 +970,10 @@ fn operation_script_owner_duplicates_keep_first_and_notify_second() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, r#"#{run:[],notice:"done"}"#);
     let mut frame = FsScriptFrame::default();
-    app.collect_fs_script_slot(
-        &mut frame,
-        Some(app.fullscreen_script_input(1)),
-        FsScriptEntry::Key,
-    );
-    app.collect_fs_script_slot(
-        &mut frame,
-        Some(app.fullscreen_script_input(9)),
-        FsScriptEntry::ContextMenu,
-    );
+    let input = app.fullscreen_script_input(1);
+    app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
+    let input = app.fullscreen_script_input(9);
+    app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::ContextMenu);
     assert!(
         matches!(&frame.request, FsScriptRequestState::Pending(request) if request.slot == FsScriptInput::Script(1))
     );
@@ -1028,16 +1011,10 @@ fn operation_script_owner_duplicate_notice_survives_navigation_destination_toast
         .insert(1, crate::adjustment::AdjustParams::default());
     ctx.run_pass(input(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Key,
-        );
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(9)),
-            FsScriptEntry::ContextMenu,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
+        let input = app.fullscreen_script_input(9);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::ContextMenu);
         let mut action = FsKeyAction::default();
         finish(&mut app, ctx, &mut frame, &mut action);
         app.finish_fullscreen_key_action(ctx, 0, action);
@@ -1069,11 +1046,8 @@ fn operation_script_owner_discard_and_rejected_notices_survive_existing_navigati
             .insert(1, crate::adjustment::AdjustParams::default());
         ctx.run_pass(input(vec![]), |ctx| {
             let mut frame = FsScriptFrame::default();
-            app.collect_fs_script_slot(
-                &mut frame,
-                Some(app.fullscreen_script_input(1)),
-                FsScriptEntry::Key,
-            );
+            let input = app.fullscreen_script_input(1);
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
             if !rejected {
                 app.fullscreen_idx = Some(2);
             }
@@ -1109,11 +1083,8 @@ fn operation_script_owner_rebased_interruption_warning_survives_existing_navigat
             .insert(destination, crate::adjustment::AdjustParams::default());
         ctx.run_pass(input(vec![]), |ctx| {
             let mut frame = FsScriptFrame::default();
-            app.collect_fs_script_slot(
-                &mut frame,
-                Some(app.fullscreen_script_input(1)),
-                FsScriptEntry::ContextMenu,
-            );
+            let input = app.fullscreen_script_input(1);
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::ContextMenu);
             let mut action = FsKeyAction {
                 page_nav: accepted_nav.into(),
                 ..Default::default()
@@ -1157,11 +1128,8 @@ fn operation_script_owner_success_notice_keeps_info_kind_after_navigation() {
         .insert(1, crate::adjustment::AdjustParams::default());
     ctx.run_pass(input(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::ContextMenu,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::ContextMenu);
         let mut action = FsKeyAction::default();
         finish(&mut app, ctx, &mut frame, &mut action);
         assert!(
@@ -1197,11 +1165,8 @@ fn operation_script_owner_conflicting_navigation_rejects_whole_bc_but_allows_a()
             ctx.run_pass(input(vec![]), |ctx| {
                 let mut action = FsKeyAction::default();
                 let mut frame = FsScriptFrame::default();
-                app.collect_fs_script_slot(
-                    &mut frame,
-                    Some(app.fullscreen_script_input(1)),
-                    FsScriptEntry::Key,
-                );
+                let input = app.fullscreen_script_input(1);
+                app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
                 match kind {
                     0 => action.close = true,
                     1 => action.close_to_page_list = true,
@@ -1280,11 +1245,8 @@ fn operation_script_owner_rebased_result_is_returned_without_preparing_again() {
     let mut app = ready(&ctx, r#"["FsSpreadRtl","FsZoomIn"]"#);
     ctx.run_pass(input(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Key,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
         let zoom = app.fs_zoom;
         let mut action = FsKeyAction::default();
         finish(&mut app, ctx, &mut frame, &mut action);
@@ -1317,11 +1279,8 @@ fn operation_script_owner_closed_is_terminal_and_keeps_rating_undo() {
     });
     assert_eq!(app.meta_undo.undo_len(), 1);
     let mut frame = FsScriptFrame::default();
-    app.collect_fs_script_slot(
-        &mut frame,
-        Some(app.fullscreen_script_input(1)),
-        FsScriptEntry::Key,
-    );
+    let input = app.fullscreen_script_input(1);
+    app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Key);
     app.fullscreen_idx = None;
     let mut action = FsKeyAction {
         page_transition: FsKeyPageTransition::Closed,
@@ -1445,11 +1404,8 @@ fn operation_script_owner_text_and_ime_are_checked_at_tail_after_collection() {
         crate::ime_focus::install_ime_input_policy(&ctx);
         let mut app = ready(&ctx, r#"["FsZoomIn"]"#);
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Pointer,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
         let events = if ime {
             vec![
                 egui::Event::Ime(egui::ImeEvent::Enabled),
@@ -1495,11 +1451,8 @@ fn operation_script_owner_child_text_gate_uses_child_pass_instead_of_root() {
     }
     app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
     let mut frame = FsScriptFrame::default();
-    app.collect_fs_script_slot(
-        &mut frame,
-        Some(app.fullscreen_script_input(1)),
-        FsScriptEntry::Pointer,
-    );
+    let input = app.fullscreen_script_input(1);
+    app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
     let child = app.fullscreen_viewport_id();
     let mut raw = input(vec![]);
     raw.viewport_id = child;
@@ -1609,11 +1562,8 @@ fn operation_script_owner_detached_and_transition_are_rejected_by_common_eligibi
             app.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
         }
         let mut frame = FsScriptFrame::default();
-        app.collect_fs_script_slot(
-            &mut frame,
-            Some(app.fullscreen_script_input(1)),
-            FsScriptEntry::Pointer,
-        );
+        let input = app.fullscreen_script_input(1);
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
         let zoom = app.fs_zoom;
         finish(&mut app, &ctx, &mut frame, &mut FsKeyAction::default());
         assert_eq!(app.fs_zoom, zoom);
