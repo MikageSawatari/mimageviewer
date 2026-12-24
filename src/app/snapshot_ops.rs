@@ -3752,25 +3752,12 @@ impl App {
                 .and_then(|index| snapshot.items.get(index))
                 .is_some_and(|entry| is_still(entry.kind))
         {
-            let visible = self
-                .current_folder
-                .as_ref()
-                .filter(|path| {
-                    snapshot_key_from_path(path) == snapshot_key_from_path(&snapshot.origin)
-                })
-                .map(|_| {
-                    self.visible_indices
-                        .iter()
-                        .filter_map(|&idx| self.items.get(idx))
-                        .filter_map(snapshot_key_from_grid_item)
-                        .collect::<std::collections::HashSet<_>>()
-                });
-            return snapshot.items.iter().rposition(|entry| {
-                is_still(entry.kind)
-                    && visible
-                        .as_ref()
-                        .is_none_or(|visible| visible.contains(&entry.key))
-            });
+            // Pinned outer order ignores later filter changes, as in list order. Starting
+            // after every still also keeps a filtered-out leaf from being reopened here.
+            return snapshot
+                .items
+                .iter()
+                .rposition(|entry| is_still(entry.kind));
         }
         owner
     }
@@ -4104,41 +4091,52 @@ mod tests {
     }
 
     #[test]
-    fn random_snapshot_filtered_root_exits_after_last_visible_still() {
-        let mut app = test_app_with_items(Vec::new());
-        let root = app.tmp.path().join("filtered-snapshot");
-        let child = root.join("Folder1");
-        std::fs::create_dir_all(&child).unwrap();
-        let a = root.join("A.png");
-        let b = root.join("B.png");
-        let page = child.join("page.png");
-        for path in [&a, &b, &page] {
-            image::RgbImage::new(2, 3).save(path).unwrap();
+    fn random_snapshot_filtered_root_never_reopens_a_hidden_still() {
+        // B is pinned but filtered out later: with or without a folder around it, the
+        // slideshow must not land on B.
+        for (rows, lands) in [("AB", false), ("ADB", false), ("ABD", true)] {
+            let mut app = test_app_with_items(Vec::new());
+            let root = app.tmp.path().join(rows);
+            let child = root.join("D");
+            std::fs::create_dir_all(&child).unwrap();
+            let page = child.join("page.png");
+            image::RgbImage::new(2, 3).save(&page).unwrap();
+            app.items = rows
+                .chars()
+                .map(|row| {
+                    if row == 'D' {
+                        return GridItem::Folder(child.clone());
+                    }
+                    let path = root.join(format!("{row}.png"));
+                    image::RgbImage::new(2, 3).save(&path).unwrap();
+                    GridItem::Image(path)
+                })
+                .collect();
+            let count = app.items.len();
+            app.visible_indices = (0..count).collect();
+            app.thumbnails = vec![ThumbnailState::Pending; count];
+            app.current_folder = Some(root.clone());
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            app.visible_indices = (0..count)
+                .filter(|&idx| rows.as_bytes()[idx] != b'B')
+                .collect();
+            app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+            app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+            app.fullscreen_idx = Some(0);
+            app.begin_slideshow_playback(0);
+            app.advance_slideshow(&egui::Context::default(), 0);
+            if lands {
+                app.finish_snapshot_entry_scan_for_test();
+                assert_eq!(app.snapshot_current_fullscreen_path(), Some(page), "{rows}");
+            } else {
+                assert!(!app.slideshow_playing, "{rows}");
+                assert_eq!(app.fullscreen_idx, Some(0), "{rows}");
+                assert_eq!(app.current_folder, Some(root), "{rows}");
+                assert!(!app.fs_nav_is_locked(), "{rows}");
+            }
         }
-        app.items = vec![
-            GridItem::Image(a),
-            GridItem::Folder(child.clone()),
-            GridItem::Image(b),
-        ];
-        app.visible_indices = vec![0, 1, 2];
-        app.thumbnails = vec![ThumbnailState::Pending; 3];
-        app.current_folder = Some(root);
-        app.activate_snapshot(SnapshotSourceLabel::Mixed);
-        drain_snapshot_identity_preparation(&mut app);
-        // The retained rows include B, while the current root's filter exposes A/Folder1.
-        app.visible_indices = vec![0, 1];
-        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
-        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
-        app.fullscreen_idx = Some(0);
-        app.begin_slideshow_playback(0);
-        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(0));
-        app.advance_slideshow(&egui::Context::default(), 0);
-        app.finish_snapshot_entry_scan_for_test();
-        assert_eq!(app.current_folder.as_ref(), Some(&child));
-        assert!(
-            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
-            Some(GridItem::Image(path)) if path == &page)
-        );
     }
 
     #[test]

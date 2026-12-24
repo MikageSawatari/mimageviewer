@@ -2713,10 +2713,13 @@ impl App {
         request: &mut CollectionNavigationRequest,
         prepared: &CollectionPreparedSnapshot,
     ) {
+        let visible = request
+            .slideshow_visible_entries
+            .as_ref()
+            .map(|entries| entries.iter().collect::<std::collections::HashSet<_>>());
         if self.slideshow_shuffle_active()
             && let Some(entry) = prepared.entries.iter().rev().find(|entry| {
-                request
-                    .slideshow_visible_entries
+                visible
                     .as_ref()
                     .is_none_or(|visible| visible.contains(&entry.entry_id))
                     && matches!(
