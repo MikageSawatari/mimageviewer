@@ -1396,6 +1396,25 @@ impl Default for PageTurnPresentation {
 }
 
 impl PageTurnPresentation {
+    /// Page destinations retired with the current animation or its accepted continuation.
+    pub(crate) fn owns_cancelled_page_target(&self, idx: usize) -> bool {
+        match &self.state {
+            PresentationState::Offered { offer, .. } => offer.ready_sources.1.layout.anchor == idx,
+            PresentationState::Turning { incoming, .. } => incoming.binding.layout.anchor == idx,
+            PresentationState::Completing {
+                incoming,
+                continuation,
+                ..
+            } => {
+                incoming.binding.layout.anchor == idx
+                    || continuation
+                        .as_ref()
+                        .is_some_and(|command| command.target_idx == idx)
+            }
+            PresentationState::Inactive | PresentationState::Flat(_) => false,
+        }
+    }
+
     pub(crate) fn has_flat_completion(&self) -> bool {
         matches!(self.state, PresentationState::Completing { .. })
     }
@@ -2615,7 +2634,7 @@ impl App {
             );
             return;
         }
-        if self.spread_mode.is_split()
+        if self.viewer_unit_mode().is_split()
             || self.fullscreen_page_slice != crate::page_split::PageSlice::Full
         {
             emit(
@@ -2655,12 +2674,12 @@ impl App {
             return;
         }
         let composition = self.spread_display_composition_for_anchor(target);
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         // Composition permission belongs to the ordinary presentation owner.
         // A turn cannot select or pin a cached Hidden/Checking companion, or
         // reinterpret a partially permitted unit as the full incoming paper.
-        let demand =
-            composition.presentation_demand(self.spread_mode, crate::page_split::PageSlice::Full);
+        let demand = composition
+            .presentation_demand(self.viewer_unit_mode(), crate::page_split::PageSlice::Full);
         if !matches!(
             self.book_presentation_target_allowed(&demand),
             crate::book_composition::PresentationDecision::Allowed(allowed)
@@ -2676,7 +2695,7 @@ impl App {
             return;
         }
         if let Some(reason) = stage_one_shape_reason(
-            self.spread_mode,
+            self.viewer_unit_mode(),
             occurrences.iter().copied(),
             composition.singleton_placement.has_white_companion(),
         ) {
@@ -4337,6 +4356,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shuffled_single_page_paint_binding_allows_turn_and_next_final_prepare() {
+        use crate::ui_fullscreen::page_turn_submission_tests::{frame, ready_app};
+        for mode in [SpreadMode::LtrCover, SpreadMode::SplitLtr] {
+            let ctx = egui::Context::default();
+            install(&ctx);
+            let mut app = ready_app(&ctx, mode);
+            app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+            app.settings.page_turn_animation_enabled = true;
+            app.settings.page_turn_animation_style = PageTurnAnimationStyle::Curl;
+            app.settings.page_turn_animation_duration_ms = 200;
+            app.settings.slideshow_interval_secs = 3.0;
+            app.begin_slideshow_playback(0);
+            let next = app.viewer_sequence_order()[1];
+            let mut outgoing = None;
+            frame(&ctx, |ui, ctx| {
+                outgoing = Some(draw_single_with_current_fit(&mut app, ui, ctx));
+                app.prepare_final_demand_topologies();
+            });
+            assert!(outgoing.unwrap().was_accepted());
+            assert!(app.page_turn_unit_binding(0).unwrap().matches_current(&app));
+            assert!(app.page_turn_current_unit_presented());
+            assert!(!app.page_turn_presentation.owns_cancelled_page_target(0));
+            let prepared = app
+                .next_final_prepare_occurrences(0)
+                .expect("next single unit");
+            assert_eq!(prepared, vec![SpreadPageOccurrence::navigation(next, next)]);
+            let mut incoming = None;
+            frame(&ctx, |ui, ctx| {
+                app.advance_slideshow(ctx, 0);
+                assert_eq!(app.fullscreen_idx, Some(next));
+                let receipt = draw_single_with_current_fit(&mut app, ui, ctx);
+                assert!(receipt.curl, "mode={mode:?}");
+                incoming = Some(receipt);
+            });
+            assert!(incoming.unwrap().was_accepted());
+            assert!(matches!(
+                app.page_turn_presentation.state,
+                PresentationState::Turning { .. }
+            ));
+            assert!(app.page_turn_presentation.owns_cancelled_page_target(next));
+            assert!(!app.page_turn_presentation.owns_cancelled_page_target(0));
+            assert_eq!(app.spread_mode, mode);
+        }
+    }
+
+    #[test]
     fn depth_native_only_material_rehydrates_through_the_ordinary_original_worker() {
         use crate::depth_parallax::{DepthSourceMaterial, DepthSourceWait};
         let ctx = egui::Context::default();
@@ -4844,7 +4909,7 @@ mod tests {
             owner.pending_fs_page_turn_ready = Some(PendingFsPageTurnReady {
                 items_generation: owner.items_generation,
                 binding: owner.page_turn_unit_binding(0).unwrap().for_pending(&ctx),
-                mode: owner.spread_mode,
+                mode: owner.viewer_unit_mode(),
                 slice: owner.fullscreen_page_slice,
                 composition: SpreadDisplayComposition::from_navigation_pages(0, &[0]).unwrap(),
                 layout: owner.fullscreen_page_layout.clone(),
@@ -5712,7 +5777,7 @@ mod tests {
         let idx = app.fullscreen_idx.unwrap();
         let decision = app.fs_page_turn_decision_for_frame(ctx, idx);
         let composition = app.spread_display_composition_for_anchor(idx);
-        let pages = composition.pages_in_screen_order(app.spread_mode);
+        let pages = composition.pages_in_screen_order(app.viewer_unit_mode());
         assert_eq!(pages.len(), 1);
         let selected = app.resolve_fs_processed_material(ctx, idx, false);
         let payload = app.fullscreen_paint_payload_for_page(idx, selected, false);

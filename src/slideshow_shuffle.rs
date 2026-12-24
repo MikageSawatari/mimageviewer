@@ -190,6 +190,28 @@ mod tests {
         }
     }
     #[test]
+    fn slideshow_shuffle_round_tails_can_change_across_rounds() {
+        let items: Vec<_> = (0..5)
+            .map(|idx| GridItem::Image(format!("{idx}.png").into()))
+            .collect();
+        let keyed = keyed_items(&items, &[0, 1, 2, 3, 4]);
+        let mut order = rank_keyed(&keyed, 1, None, None);
+        let mut tails = std::collections::BTreeSet::new();
+        for seed in 2..64 {
+            let previous = order
+                .last()
+                .and_then(|idx| key_for_index(&items, &[0, 1, 2, 3, 4], *idx));
+            let (_, next) = next_round_keyed_with_order(&keyed, seed - 1, seed, previous);
+            assert_ne!(order.last(), next.first());
+            tails.insert(*next.last().unwrap());
+            order = next;
+        }
+        assert!(
+            tails.len() > 1,
+            "a previous tail must not become a permanent tail"
+        );
+    }
+    #[test]
     fn slideshow_shuffle_pins_duplicates_and_survivors_are_stable() {
         let items = vec![
             GridItem::Image("same.png".into()),

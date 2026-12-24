@@ -1285,6 +1285,7 @@ fn preflight_candidates(
     cancel: &Arc<crate::pdf_loader::NavigationPreflightCancel>,
     collection_id: CollectionId,
     request_sequence: u64,
+    round_boundary: Option<(crate::slideshow_shuffle::Key, CollectionEntryId)>,
 ) -> Result<Option<CollectionNavigationPreflightReady>, CollectionPrepareError> {
     let perf_start = crate::perf::is_enabled().then(std::time::Instant::now);
     let candidates_count = candidates.len();
@@ -1292,12 +1293,18 @@ fn preflight_candidates(
     let result = (|| {
         let mut accepted = 0usize;
         let mut rejected = Vec::new();
-        for candidate in candidates {
+        let mut deferred_boundary: Option<CollectionNavigationPreflightReady> = None;
+        for mut candidate in candidates {
             if cancel.load(Ordering::Acquire) {
                 return Err(CollectionPrepareError::Cancelled);
             }
             if rejected.contains(&candidate.target.entry_id) {
                 continue;
+            }
+            if let Some(deferred) = &deferred_boundary
+                && let Some(round) = &mut candidate.target.shuffle_round
+            {
+                round.last = deferred.target.shuffle_round.and_then(|round| round.last);
             }
             inspected += 1;
             let path = &candidate.target.source_path;
@@ -1467,6 +1474,21 @@ fn preflight_candidates(
                 rejected.push(candidate.target.entry_id);
                 continue;
             };
+            if accepted == 0
+                && let Some((key, entry_id)) = round_boundary
+                && candidate.target.entry_id == entry_id
+                && let Some(round) = &mut candidate.target.shuffle_round
+                && round.last.is_none()
+            {
+                round.last = Some(key);
+                deferred_boundary = Some(CollectionNavigationPreflightReady {
+                    target: candidate.target,
+                    owner: candidate_owner,
+                    payload,
+                    rejected: Vec::new(),
+                });
+                continue;
+            }
             accepted += 1;
             if accepted >= required_matches {
                 return Ok(Some(CollectionNavigationPreflightReady {
@@ -1477,7 +1499,10 @@ fn preflight_candidates(
                 }));
             }
         }
-        Ok(None)
+        Ok(deferred_boundary.map(|mut ready| {
+            ready.rejected = rejected;
+            ready
+        }))
     })();
     if let Some(start) = perf_start {
         crate::perf::event(
@@ -1999,45 +2024,41 @@ impl App {
         transferred && self.cancel_archive_convert_for_navigation(reason)
     }
 
-    /// Random playback owns manual repeats as well as timer navigation. Retire
-    /// the entire accepted intent before the playback order is discarded.
-    pub(crate) fn cancel_collection_shuffle_navigation(&mut self) {
-        let relevant = |action: &CollectionNavigationAction| {
-            matches!(
-                action,
-                CollectionNavigationAction::Manual { .. }
-                    | CollectionNavigationAction::Slideshow { .. }
-            )
-        };
-        let context = self.collection_grid_context_id();
-        let transferred = self.archive_convert.as_ref().is_some_and(|state| {
-            matches!(&state.completion,
-                crate::ui_dialogs::archive_convert::ArchiveConvertCompletionPolicy::CollectionNavigation(owner)
-                    if owner.context() == context && relevant(&owner.request.action))
-        }) || matches!(self.top_level_grid_view.history_navigation_transition(),
-            Some(super::HistoryNavigationTransition::Physical(request))
-                if matches!(&request.intent, super::PhysicalHistoryIntent::CollectionNavigation { owner }
-                    if owner.context() == context && relevant(&owner.request.action)));
-        let pending_relevant = self
+    /// Cancel only accepted page moves in this Collection; outer transfers retain ownership.
+    pub(crate) fn cancel_collection_manual_shuffle_navigation(&mut self) -> Option<usize> {
+        let Some(pending) = self
             .top_level_grid_view
             .take_collection_navigation_pending()
-            .is_some_and(|pending| {
-                let relevant = pending.action().is_some_and(relevant)
-                    || matches!(
-                        &pending,
-                        CollectionNavigationPending::AwaitingManualContinuation { .. }
-                            | CollectionNavigationPending::AwaitingOuterContinuation {
-                                resume_slideshow: true,
-                                ..
-                            }
-                    );
-                self.top_level_grid_view
-                    .set_collection_navigation_pending(Some(pending));
-                relevant
-            });
-        if transferred || pending_relevant {
-            self.cancel_collection_navigation_intent();
-            self.release_fs_nav_lock();
+        else {
+            return None;
+        };
+        let context = self.collection_grid_context_id();
+        let manual_here = match &pending {
+            CollectionNavigationPending::AwaitingManualContinuation { stamp, .. } => {
+                stamp.context_id == context
+            }
+            _ => pending.request().is_some_and(|request| {
+                request.origin.context_id == context
+                    && matches!(request.action, CollectionNavigationAction::Manual { .. })
+            }),
+        };
+        if manual_here {
+            let target = match &pending {
+                CollectionNavigationPending::AwaitingManualContinuation { stamp, .. }
+                    if stamp.items_generation == self.items_generation =>
+                {
+                    Some(stamp.target_idx)
+                }
+                _ => None,
+            };
+            pending.cancel();
+            self.top_level_grid_view
+                .advance_collection_navigation_sequence();
+            target
+        } else {
+            self.top_level_grid_view
+                .set_collection_navigation_pending(Some(pending));
+            None
         }
     }
 
@@ -2717,8 +2738,9 @@ impl App {
         if *outer {
             return;
         }
-        self.retire_slideshow_playback();
         self.capture_fs_nav_holdover(*fs_idx);
+        self.retire_slideshow_playback();
+        request.slideshow_visible_entries = None;
         *outer = true;
     }
 
@@ -3592,7 +3614,11 @@ impl App {
                         .collect::<Vec<_>>();
                     owner.publish_page_edits(Some(((*snapshot).clone(), snapshot.project(&items))));
                 }
+                let mut round_boundary = None;
                 if let Some((keyed, from_seed, previous)) = next_round {
+                    round_boundary = previous.and_then(|key| keyed.iter().find(|(_, candidate)| *candidate == key)
+                        .and_then(|(index, _)| prepared_for_shuffle.entries.get(*index))
+                        .map(|entry| (key, entry.entry_id)));
                     let (round, next) = crate::slideshow_shuffle::next_round_keyed_with_order(&keyed, from_seed,
                         super::slideshow_playback::fresh_seed(), previous);
                     candidates.extend(next.into_iter().filter_map(|index| {
@@ -3613,6 +3639,7 @@ impl App {
                     &worker_cancel,
                     collection_id,
                     request_sequence,
+                    round_boundary,
                 );
                 let _ = sender.send(result);
             });
@@ -3664,6 +3691,13 @@ impl App {
             && !self.collection_navigation_visible_population_is_current(request)
         {
             pending.cancel();
+            if matches!(
+                request.action,
+                CollectionNavigationAction::Slideshow { outer: false, .. }
+            ) && self.collection_navigation_request_owner_is_current(request)
+            {
+                self.schedule_next_slideshow_from_now();
+            }
             self.finish_collection_navigation_rejected_request(ctx, request);
             return;
         }
@@ -6247,6 +6281,60 @@ mod tests {
     }
 
     #[test]
+    fn shuffled_collection_preflight_defers_actual_boundary_but_allows_single_survivor() {
+        for single in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let items: Vec<_> = (0..3)
+                .map(|idx| GridItem::Image(temp.path().join(format!("{idx}.jpg"))))
+                .collect();
+            let keyed = crate::slideshow_shuffle::keyed_entries(items.iter().enumerate());
+            let seed = (0..1000)
+                .find(|&seed| {
+                    crate::slideshow_shuffle::rank_keyed(&keyed, seed, None, None) == vec![0, 1, 2]
+                })
+                .unwrap();
+            let (round, order) = crate::slideshow_shuffle::next_round_keyed_with_order(
+                &keyed,
+                10,
+                seed,
+                Some(keyed[1].1),
+            );
+            assert!(round.last.is_none());
+            let mut candidates: Vec<_> = order
+                .iter()
+                .map(|&idx| {
+                    let path = temp.path().join(format!("{idx}.jpg"));
+                    if idx == 1 || (!single && idx == 2) {
+                        std::fs::write(&path, b"fixture").unwrap();
+                    }
+                    let mut candidate = candidate(path, CollectionResolvedKind::Image);
+                    candidate.target.shuffle_round = Some(round);
+                    candidate
+                })
+                .collect();
+            let previous = candidates[1].target.entry_id;
+            let expected = candidates[if single { 1 } else { 2 }].target.entry_id;
+            let cancel = Arc::new(crate::pdf_loader::NavigationPreflightCancel::new());
+            let worker = std::thread::spawn(move || {
+                preflight_candidates(
+                    std::mem::take(&mut candidates),
+                    1,
+                    true,
+                    crate::folder_tree::FolderTreeOptions::default(),
+                    false,
+                    &cancel,
+                    CollectionId::new(),
+                    1,
+                    Some((keyed[1].1, previous)),
+                )
+            });
+            let ready = worker.join().unwrap().unwrap().unwrap();
+            assert_eq!(ready.target.entry_id, expected);
+            assert!(ready.target.shuffle_round.unwrap().last.is_some());
+        }
+    }
+
+    #[test]
     fn shuffled_collection_cache_reuses_rank_and_outer_promotion_keeps_display_cursor() {
         let _epoch = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
@@ -6276,6 +6364,14 @@ mod tests {
         assert!(
             app.fs_nav_is_locked(),
             "the new outer request owns its holdover after playback retires"
+        );
+        assert!(request.slideshow_visible_entries.is_none());
+        let holdover = app.fs_holdover_tex.as_deref().unwrap() as *const _;
+        app.close_fullscreen_content();
+        assert!(app.fs_nav_is_locked());
+        assert_eq!(
+            app.fs_holdover_tex.as_deref().unwrap() as *const _,
+            holdover
         );
         app.shutdown_collection_runtime_for_exit();
     }
@@ -6498,14 +6594,17 @@ mod tests {
             }
             app.fs_nav_locked_gen = Some(app.items_generation);
             let sequence = app.top_level_grid_view.collection_navigation_sequence();
-            app.stop_slideshow_playback();
+            app.stop_slideshow_by_user();
             assert!(!app.slideshow_playing, "{phase}");
             assert!(app.slideshow_shuffle.is_none(), "{phase}");
             assert!(
                 !app.top_level_grid_view.collection_navigation_pending(),
                 "{phase}"
             );
-            assert!(!app.fs_nav_is_locked(), "{phase}");
+            assert!(
+                app.fs_nav_is_locked(),
+                "{phase}: unrelated folder hold is retained"
+            );
             assert_ne!(
                 app.top_level_grid_view.collection_navigation_sequence(),
                 sequence,
@@ -6562,8 +6661,14 @@ mod tests {
                     CollectionNavigationTargetKind::StillImage,
                 );
             }
+            app.slideshow_next_at = std::time::Instant::now() - Duration::from_secs(1);
             app.visible_indices.retain(|&index| index != hidden);
             app.fs_nav_locked_gen = Some(app.items_generation);
+            app.poll_collection_navigation(&ctx);
+            assert!(
+                app.slideshow_next_at > std::time::Instant::now(),
+                "{phase}: next interval must be in the future"
+            );
             app.poll_collection_navigation(&ctx);
             assert_eq!(app.fullscreen_idx, Some(0), "{phase}");
             assert!(
@@ -11482,6 +11587,7 @@ mod tests {
                 &worker_cancel,
                 CollectionId::new(),
                 1,
+                None,
             )
         });
         let first_job = first_pool.take();
@@ -11553,6 +11659,7 @@ mod tests {
                     &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
                     CollectionId::new(),
                     1,
+                    None,
                 )
             });
             pool.take().fail(failure.clone());
@@ -11700,6 +11807,7 @@ mod tests {
             &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
             CollectionId::new(),
             1,
+            None,
         )
         .unwrap()
         .expect("typed EPUB failure must remain an open candidate");
@@ -11754,6 +11862,7 @@ mod tests {
             &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
             CollectionId::new(),
             1,
+            None,
         )
         .unwrap()
         .expect("second existing candidate");
@@ -11781,6 +11890,7 @@ mod tests {
             &cancel,
             CollectionId::new(),
             1,
+            None,
         );
         assert!(matches!(result, Err(CollectionPrepareError::Cancelled)));
     }

@@ -18,7 +18,7 @@ fn sequence_items(app: &App) -> Vec<GridItem> {
 }
 
 #[test]
-fn slideshow_shuffle_stop_discards_folder_repeats_but_list_stop_keeps_them() {
+fn slideshow_shuffle_retire_and_user_stop_preserve_folder_repeats() {
     for order in [SlideshowOrder::Random, SlideshowOrder::List] {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx);
@@ -28,14 +28,11 @@ fn slideshow_shuffle_stop_discards_folder_repeats_but_list_stop_keeps_them() {
         app.pending_folder_nav_steps = 3;
         app.retire_slideshow_playback();
         assert_eq!(app.fullscreen_idx, Some(start));
-        assert_eq!(
-            app.pending_folder_nav_steps,
-            if order == SlideshowOrder::Random {
-                0
-            } else {
-                3
-            }
-        );
+        assert_eq!(app.pending_folder_nav_steps, 3);
+        app.begin_slideshow_playback(start);
+        app.toggle_fullscreen_slideshow(start);
+        assert_eq!(app.pending_folder_nav_steps, 3);
+        assert_eq!(app.fullscreen_idx, Some(start));
     }
 }
 
@@ -77,6 +74,92 @@ fn ready_pages(ctx: &egui::Context, count: usize) -> AppTestEnvForTest {
         app.record_page_dims_for_spread(idx, (80, 120));
     }
     app
+}
+
+#[test]
+fn slideshow_shuffle_folder_handoff_keeps_single_painted_holdover_through_close() {
+    for automatic in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready_pages(&ctx, 4);
+        let root = app.tmp.path().join("folder-handoff");
+        std::fs::create_dir_all(&root).unwrap();
+        app.current_folder = Some(root);
+        app.spread_mode = SpreadMode::LtrCover;
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.fullscreen_idx = Some(0);
+        app.begin_slideshow_playback(0);
+        if automatic {
+            assert!(app.try_start_slideshow_next_folder(&ctx, 0));
+        } else {
+            app.handle_fullscreen_ctrl_nav_context_at(
+                &ctx,
+                0,
+                true,
+                false,
+                FolderNavLanding::Configured,
+            );
+        }
+        assert!(!app.slideshow_playing);
+        assert!(app.fs_nav_is_locked());
+        let holdover = app.fs_holdover_tex.as_deref().unwrap();
+        let previous = match holdover {
+            FsHoldover::FolderNavigation(previous, _) => previous.as_ref(),
+            FsHoldover::NavigationSequence(sequence) => sequence.previous.as_ref(),
+            _ => panic!("folder navigation owns the painted page"),
+        }
+        .expect("painted singleton");
+        assert_eq!(previous.pages.len(), 1);
+        let owner = holdover as *const FsHoldover;
+        app.close_fullscreen_content();
+        assert!(app.fs_nav_is_locked());
+        assert_eq!(
+            app.fs_holdover_tex.as_deref().unwrap() as *const FsHoldover,
+            owner
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn slideshow_shuffle_space_stop_keeps_other_folder_owner() {
+    let _input = crate::key_input::lock_test_input();
+    crate::key_input::clear_test_frame();
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 4);
+    app.begin_slideshow_playback(0);
+    app.begin_fs_folder_navigation_sequence(&ctx, 0);
+    let owner = app.fs_holdover_tex.as_deref().unwrap() as *const FsHoldover;
+    ctx.run_pass(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| {
+            crate::keyboard_input::cache_keyboard_owner(
+                ctx,
+                crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                    scope: crate::keyboard_input::ShortcutScope::new(
+                        ctx.viewport_id(),
+                        crate::keyboard_input::ShortcutSurface::Fullscreen,
+                    ),
+                },
+            );
+            app.handle_fs_key_input(ctx, 0, false);
+        },
+    )
+    .drop_without_applying_deltas();
+    assert!(!app.slideshow_playing);
+    assert!(app.fs_nav_is_locked());
+    assert_eq!(
+        app.fs_holdover_tex.as_deref().unwrap() as *const FsHoldover,
+        owner
+    );
 }
 
 fn current_displayed_pages(app: &mut App) -> Vec<usize> {

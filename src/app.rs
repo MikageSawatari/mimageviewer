@@ -14264,7 +14264,7 @@ impl App {
         };
         Some(VisibleSpreadEditPages {
             pair: (left.idx, right.idx),
-            reading_start: AdjustSpreadTarget::reading_start(self.spread_mode, &pages),
+            reading_start: AdjustSpreadTarget::reading_start(self.viewer_unit_mode(), &pages),
         })
     }
 
@@ -14273,7 +14273,7 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Vec<crate::ui_fullscreen::SpreadPageOccurrence> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some(pages) = self.fullscreen_page_layout.spread_occurrences()
             && pages.iter().any(|page| {
                 page.role == crate::ui_fullscreen::SpreadPageRole::Navigation && page.idx == idx
@@ -14282,7 +14282,7 @@ impl App {
             pages.to_vec()
         } else {
             self.spread_display_composition_for_anchor(idx)
-                .pages_in_screen_order(self.spread_mode)
+                .pages_in_screen_order(self.viewer_unit_mode())
         }
     }
 
@@ -71450,10 +71450,14 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        let indices = crate::ui_helpers::still_image_display_indices(
-            &self.items,
-            self.current_reader_order(),
-        );
+        let indices = if self.slideshow_shuffle_active() {
+            Arc::new(crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.current_reader_order(),
+            ))
+        } else {
+            self.get_still_image_indices()
+        };
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
                 crate::book_resume_db::ReadingMeterValue::new(ordinal, indices.len())
@@ -93782,7 +93786,8 @@ impl App {
     pub(crate) fn page_turn_prefetch_policy_enabled(&self) -> bool {
         self.settings.page_turn_animation_enabled
             && self.reading_flow.is_paged()
-            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_none()
             && !self.remote_session_blocks_local_control()
     }
 
@@ -93907,8 +93912,9 @@ impl App {
     fn ai_spread_prefetch_without_animation_enabled(&self) -> bool {
         !self.settings.page_turn_animation_enabled
             && self.reading_flow.is_paged()
-            && self.spread_mode.is_spread()
-            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && self.viewer_unit_mode().is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_none()
             && !self.remote_session_blocks_local_control()
     }
 
@@ -99330,7 +99336,7 @@ impl App {
 
     /// `current` と一緒に画面へ出ている相方。単ページなら `None`。
     pub(crate) fn displayed_spread_partner(&mut self, current: usize) -> Option<usize> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
             && (left == current || right == current)
         {

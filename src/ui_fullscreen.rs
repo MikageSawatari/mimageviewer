@@ -13713,7 +13713,9 @@ impl App {
         composition: &SpreadDisplayComposition,
     ) -> bool {
         let anchor_idx = composition.navigation_anchor_idx();
-        let demand = composition.clone().into_navigation_demand(self.spread_mode);
+        let demand = composition
+            .clone()
+            .into_navigation_demand(self.viewer_unit_mode());
         self.rebind_fs_navigation_sequence_to_demand(anchor_idx, demand)
     }
 
@@ -13848,7 +13850,7 @@ impl App {
                     });
                 if supplement_side.is_some() {
                     pages.sort_by_key(|page| page.role != SpreadPageRole::Navigation);
-                } else if self.spread_mode.is_rtl() {
+                } else if self.viewer_unit_mode().is_rtl() {
                     pages.reverse();
                 }
                 SpreadDisplayComposition::from_presentation_pages(navigation_anchor_idx, pages).map(
@@ -13872,7 +13874,7 @@ impl App {
         else {
             return;
         };
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         if unit.pages.len() != occurrences.len()
             || unit
                 .pages
@@ -13921,10 +13923,10 @@ impl App {
                 )
             },
         );
-        let pair = composition.spread_pair(self.spread_mode);
+        let pair = composition.spread_pair(self.viewer_unit_mode());
         let mut unit =
             self.capture_fs_display_unit_with_rendition_for_pair(rendition_ctx, idx, pair)?;
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         if unit.pages.len() != occurrences.len()
             || unit
                 .pages
@@ -23719,6 +23721,11 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Vec<crate::book_composition::PresentationOccurrence> {
+        if self.slideshow_shuffle_active() {
+            return SpreadDisplayComposition::from_navigation_pages(idx, &[idx])
+                .unwrap()
+                .presentation_demand(SpreadMode::Single, crate::page_split::PageSlice::Full);
+        }
         self.spread_display_composition_for_anchor(idx)
             .presentation_demand(self.viewer_unit_mode(), crate::page_split::PageSlice::Full)
     }
@@ -23728,7 +23735,7 @@ impl App {
         anchor_idx: usize,
     ) -> crate::app::FsNavigationDisplayDemand {
         self.spread_display_composition_for_anchor(anchor_idx)
-            .into_navigation_demand(self.spread_mode)
+            .into_navigation_demand(self.viewer_unit_mode())
     }
     /// 分割を織り込んだ表示ステップ列。分割モードでなければ `None`。
     ///
@@ -23857,7 +23864,7 @@ impl App {
             "[split] idx={fs_idx} decision={} dims={dims} rotation={:?} mode={:?}",
             decision.reason(),
             self.get_rotation(fs_idx),
-            self.spread_mode
+            self.viewer_unit_mode()
         ));
     }
 
@@ -23958,7 +23965,7 @@ impl App {
     pub(crate) fn spread_display_unit_pages_for_test(&mut self, nav: &[usize]) -> Vec<Vec<usize>> {
         self.build_spread_display_units_for_nav(nav)
             .iter()
-            .map(|unit| unit.screen_pages(self.spread_mode))
+            .map(|unit| unit.screen_pages(self.viewer_unit_mode()))
             .collect()
     }
 
@@ -23970,7 +23977,7 @@ impl App {
         let rotations = self.get_rotations_for_indices(nav);
         build_spread_display_units_with_overrides(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             crate::settings::PageAloneSettings::default(),
@@ -23987,7 +23994,7 @@ impl App {
             |idx| is_spread_pairable_item(self.items.get(idx)),
         )
         .into_iter()
-        .map(|unit| unit.screen_pages(self.spread_mode))
+        .map(|unit| unit.screen_pages(self.viewer_unit_mode()))
         .collect()
     }
 
@@ -29805,7 +29812,7 @@ impl App {
                 DetachedBackstopStillDraw::CurrentContinuous { idx }
             } else {
                 let composition = self.spread_display_composition_for_anchor(idx);
-                let pair = composition.spread_pair(self.spread_mode);
+                let pair = composition.spread_pair(self.viewer_unit_mode());
                 let current_unit = self.capture_fs_display_unit_with_rendition(Some(ctx), idx);
                 match detached_backstop_paged_source(
                     pair,
@@ -30618,7 +30625,7 @@ impl App {
                                 .map(GridItem::perf_key)
                                 .unwrap_or_default(),
                             crate::test_script::pointer_input::FullscreenModeProof {
-                                spread_mode: format!("{:?}", self.spread_mode),
+                                spread_mode: format!("{:?}", self.viewer_unit_mode()),
                                 reading_flow: format!("{:?}", self.reading_flow),
                                 strip_rtl: directions.strip_rtl,
                                 seek_bar_rtl: directions.bar_rtl,
@@ -31535,8 +31542,8 @@ impl App {
                                 ContinuousPresentationResult::Display(sources) => {
                                     navigator_texture_sources = sources;
                                     let current = self.spread_display_composition_for_anchor(fs_idx);
-                                    if let crate::book_composition::PresentationDecision::Allowed(allowed) = self.book_presentation_allowed(&current.presentation_demand(self.spread_mode, self.fullscreen_page_slice))
-                                        && let Some(permitted) = current.permitted_projection(self.spread_mode, &allowed)
+                                    if let crate::book_composition::PresentationDecision::Allowed(allowed) = self.book_presentation_allowed(&current.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice))
+                                        && let Some(permitted) = current.permitted_projection(self.viewer_unit_mode(), &allowed)
                                     {
                                         self.revalidate_fs_page_turn_decision_for_display_composition(ctx, fs_idx, &permitted);
                                         display_composition = permitted;
@@ -31823,7 +31830,7 @@ impl App {
                             && !self.continuous_reading_active_for_idx(paint_idx)
                         {
                             let occurrences =
-                                display_composition.pages_in_screen_order(self.spread_mode);
+                                display_composition.pages_in_screen_order(self.viewer_unit_mode());
                             let layout_rebound =
                                 self.fullscreen_page_layout.rebind_occurrences(&occurrences);
                             let sources_rebound =
@@ -34340,7 +34347,7 @@ impl App {
         composition: &SpreadDisplayComposition,
         sources: &FsNavigatorTextureSources,
     ) -> Option<Vec<FsDisplayUnitTracePage>> {
-        let expected = composition.pages_in_screen_order(self.spread_mode);
+        let expected = composition.pages_in_screen_order(self.viewer_unit_mode());
         let pages = expected
             .iter()
             .filter_map(|occurrence| {
@@ -34748,7 +34755,7 @@ impl App {
             return None;
         }
         if pending.items_generation != self.items_generation
-            || pending.mode != self.spread_mode
+            || pending.mode != self.viewer_unit_mode()
             || pending.slice != self.fullscreen_page_slice
             || !pending.binding.matches_current(self)
             || !pending.binding.matches_prepare_policy(self)
@@ -34913,7 +34920,7 @@ impl App {
                             Some(binding) => binding.for_pending(ctx),
                             None => return,
                         },
-                        mode: self.spread_mode,
+                        mode: self.viewer_unit_mode(),
                         slice: self.fullscreen_page_slice,
                         composition: composition.clone(),
                         layout: self.fullscreen_page_layout.clone(),
@@ -36472,7 +36479,7 @@ impl App {
     /// This only peeks installed topology; it never reads the rotation DB.
     pub(crate) fn peek_display_spread_pair(&self, idx: usize) -> Option<SpreadPair> {
         self.peek_spread_display_composition_for_anchor(idx)
-            .map(|composition| composition.spread_pair(self.spread_mode))
+            .map(|composition| composition.spread_pair(self.viewer_unit_mode()))
     }
 
     /// Sticky-note admission reads only the displayed layout or validated,
@@ -36889,7 +36896,7 @@ impl App {
         idx: usize,
     ) -> Option<crate::view_trim::ViewTrimSpreadSide> {
         use crate::book_composition::{PageOverride, PageSide};
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return None;
         }
         let layout = self.composed_book_layout()?;
@@ -37002,7 +37009,7 @@ impl App {
         };
         let nav = self.get_nav_indices();
         let units = self.build_spread_display_units_for_nav(&nav);
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((_, unit)) = find_spread_display_unit(&units, idx)
         {
             let new_idx = unit.anchor_idx();
@@ -37020,7 +37027,7 @@ impl App {
     }
 
     pub(crate) fn normalize_spread_position(&mut self, ctx: &egui::Context) {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return;
         }
         let Some(idx) = self.fullscreen_idx else {
@@ -38053,7 +38060,7 @@ impl App {
         // to None; bind stored crops explicitly in this fixture so the regression cannot
         // pass without ever painting a crop frame. This does not change product propagation.
         let composition = self.spread_display_composition_for_anchor(self.fullscreen_idx.unwrap());
-        let screen = composition.pages_in_screen_order(self.spread_mode);
+        let screen = composition.pages_in_screen_order(self.viewer_unit_mode());
         assert_eq!(screen.len(), 2);
         let mut pages = Vec::new();
         let mut image_textures = Vec::new();
@@ -38345,7 +38352,7 @@ impl App {
                 .map(|folder| folder.name.clone())
                 .unwrap_or_default(),
             pending_thumbs: i64::try_from(pending_thumbs).unwrap_or(i64::MAX),
-            spread_mode: format!("{:?}", self.spread_mode),
+            spread_mode: format!("{:?}", self.viewer_unit_mode()),
             continuous_reading,
             current_is_still_image,
             music_view_active,
@@ -38418,7 +38425,7 @@ impl App {
         let page_turn_decision = self.fs_page_turn_decision_for_frame(ctx, fs_idx);
         let initial_demand = self
             .spread_display_composition_for_anchor(fs_idx)
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         let target_load_allowed = self.paged_viewer_materialization_allowed(
             matches!(self.book_presentation_target_allowed(&initial_demand),
                 crate::book_composition::PresentationDecision::Allowed(ref allowed)
@@ -38489,7 +38496,9 @@ impl App {
             }
             self.advance_animation(ctx, paint_idx);
         }
-        let spread_pair = presentation.composition.spread_pair(self.spread_mode);
+        let spread_pair = presentation
+            .composition
+            .spread_pair(self.viewer_unit_mode());
         if target_allowed
             && let Some(rebound_decision) = self
                 .revalidate_fs_page_turn_decision_for_display_composition(
@@ -42088,7 +42097,7 @@ impl App {
         // (ZipImage / PdfPage は静止画扱いのため従来通りチェック可能。)
         if key_space {
             if self.slideshow_playing {
-                self.stop_slideshow_playback();
+                self.stop_slideshow_by_user();
             } else {
                 match self.items.get(fs_idx) {
                     Some(GridItem::Image(_))
@@ -47616,7 +47625,7 @@ impl App {
                     .map(crate::plane_view::PlaneCoverInput::Spread);
             }
         };
-        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let pages = composition.pages_in_screen_order(self.viewer_unit_mode());
         let [page] = pages.as_slice() else {
             return None;
         };
@@ -47773,7 +47782,7 @@ impl App {
     ) -> Option<crate::displayed_image_transform::PlaneCoverRecord> {
         let idx = self.fullscreen_idx?;
         let composition = self.current_permitted_paged_composition(idx)?;
-        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let pages = composition.pages_in_screen_order(self.viewer_unit_mode());
         if !matches!(pages.as_slice(), [page] if page.idx == page_idx) || input.page_idx != page_idx
         {
             return None;
@@ -48856,19 +48865,37 @@ impl App {
 
     /// 投影中の viewer に属する自動ナビゲーションとタイマーを止める。
     /// App 全体の popup 状態は変更しない。
-    pub(crate) fn finish_fullscreen_navigation_for_shuffle_stop(&mut self) {
-        self.pending_fs_page_turn_ready = None;
-        self.page_turn_presentation.deactivate("shuffle_stopped");
-        self.finish_fs_navigation_sequence(crate::app::FsNavigationSequenceFinish::Superseded);
-    }
-
     pub(crate) fn stop_projected_slideshow_playback(&mut self) -> bool {
         self.cancel_collection_slideshow_navigation_intent();
         self.stop_projected_slideshow_for_presentation_close()
     }
 
-    /// End presentation timing. List playback preserves an accepted Collection
-    /// open; active shuffle playback retires its unlanded navigation owners.
+    /// Stop playback in place, cancelling only page moves owned by this viewer.
+    pub(crate) fn stop_slideshow_by_user(&mut self) -> bool {
+        if self.slideshow_shuffle_active() {
+            let manual = self.cancel_collection_manual_shuffle_navigation();
+            let permission = self.cancel_shuffle_page_permission();
+            let sidecar = self.cancel_shuffle_sidecar_page_open();
+            let cancelled_display = self.fs_holdover_tex.as_deref()
+                .and_then(FsHoldover::navigation_sequence)
+                .is_some_and(|sequence| matches!(&sequence.target,
+                    FsNavigationSequenceTarget::Display(target)
+                        if target.items_generation == self.items_generation
+                            && ([manual, permission, sidecar].contains(&Some(target.anchor_idx))
+                                || self.page_turn_presentation.owns_cancelled_page_target(target.anchor_idx))));
+            self.pending_fs_page_turn_ready = None;
+            self.page_turn_presentation.deactivate("shuffle_stopped");
+            if cancelled_display {
+                self.finish_fs_navigation_sequence(
+                    crate::app::FsNavigationSequenceFinish::Superseded,
+                );
+            }
+        }
+        self.stop_projected_slideshow_playback()
+    }
+
+    /// End presentation timing without cancelling an accepted collection open
+    /// that has already transferred to the archive-conversion owner.
     pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
@@ -48889,7 +48916,7 @@ impl App {
             return;
         }
         if self.slideshow_playing {
-            self.stop_slideshow_playback();
+            self.stop_slideshow_by_user();
         } else if matches!(
             self.items.get(fs_idx),
             Some(GridItem::Image(_))
@@ -49084,8 +49111,8 @@ impl App {
             return false;
         };
         self.discard_depth_slideshow_prefetch();
-        self.retire_slideshow_playback();
         self.capture_fs_nav_holdover(fs_idx);
+        self.retire_slideshow_playback();
         self.start_folder_nav_with_admission(
             folder,
             true,
@@ -50151,25 +50178,33 @@ impl App {
             .end_gesture_with_reason("navigation_or_close");
         self.page_turn_excluded_navigation_with_operation(ctx, "list_order_navigation", operation);
         self.discard_depth_slideshow_prefetch();
-        self.retire_slideshow_playback();
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
-        let Some(current) = self.effective_folder() else {
-            return;
-        };
-        self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-        self.start_folder_nav(
-            current,
-            forward,
-            crate::app::FolderNavMode::ListOrder {
-                snapshot,
-                from_index,
-                fullscreen: true,
-                position,
-            },
-        );
+        (|| {
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+            let Some(current) = self.effective_folder() else {
+                return;
+            };
+            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+            self.start_folder_nav(
+                current,
+                forward,
+                crate::app::FolderNavMode::ListOrder {
+                    snapshot,
+                    from_index,
+                    fullscreen: true,
+                    position,
+                },
+            );
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
+        }
     }
 
     /// Whether Ctrl+Down would join or reject an existing context navigation.
@@ -50365,119 +50400,35 @@ impl App {
         // SlideshowNext 自動送りはこの関数を経由せず start_folder_nav を直接呼ぶので
         // ここでは止まらない。
         self.discard_depth_slideshow_prefetch();
-        self.retire_slideshow_playback();
-        // Cross-scope ナビ (Ctrl+↑↓: 通常のフォルダ移動、Favsearch、Ctrl+G drilled into) が
-        // 始まる時点で、video swap 由来の deferred nav delta は別フォルダ / 別検索スコープ
-        // / 非動画アイテムで誤発火しうるので破棄する。`capture_fs_nav_holdover` を経由しない
-        // 経路 (Ctrl+G DrilledInto の global_search_ctrl_nav_fullscreen など) も含めて
-        // 確実にカバーするため、Ctrl+↑↓ ハンドラの入口で一括で消す
-        // (Codex 第 8/9 P2 指摘)。
-        let detached_collection_origin = self.has_detached_collection_navigation_origin();
-        if detached_collection_origin
-            && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(
-                Some(ctx),
-                fs_idx,
-                forward,
-                admission,
-                landing,
-            )
-        {
-            return;
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
-        if last
-            && detached_collection_origin
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-        if !last
-            && detached_collection_origin
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-        #[cfg(windows)]
-        if self.detached_physical_folder_nav_available() {
-            // Independent detached still viewers deliberately ignore main-window
-            // search, snapshot, smart-folder and filter state. Their request is
-            // owned by the mounted ViewerContextBundle and follows filesystem DFS.
-            if let Some(cur) = self.effective_folder() {
-                self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav_with_admission(
-                    cur,
+        (|| {
+            // Cross-scope ナビ (Ctrl+↑↓: 通常のフォルダ移動、Favsearch、Ctrl+G drilled into) が
+            // 始まる時点で、video swap 由来の deferred nav delta は別フォルダ / 別検索スコープ
+            // / 非動画アイテムで誤発火しうるので破棄する。`capture_fs_nav_holdover` を経由しない
+            // 経路 (Ctrl+G DrilledInto の global_search_ctrl_nav_fullscreen など) も含めて
+            // 確実にカバーするため、Ctrl+↑↓ ハンドラの入口で一括で消す
+            // (Codex 第 8/9 P2 指摘)。
+            let detached_collection_origin = self.has_detached_collection_navigation_origin();
+            if detached_collection_origin
+                && self.zip_nav.is_some()
+                && self.zip_nav_dfs_fullscreen_with_admission(
+                    Some(ctx),
+                    fs_idx,
                     forward,
-                    crate::app::FolderNavMode::Fullscreen { landing },
                     admission,
-                );
+                    landing,
+                )
+            {
+                return;
             }
-            return;
-        }
-
-        #[cfg(windows)]
-        if last
-            && matches!(
-                self.navigation_scope,
-                crate::app::ViewerNavigationScope::CollectionRoot
-            )
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-
-        #[cfg(windows)]
-        if !last
-            && matches!(
-                self.navigation_scope,
-                crate::app::ViewerNavigationScope::CollectionRoot
-            )
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
-        }
-
-        #[cfg(windows)]
-        if self.detached_independent_session_blocks_folder_nav() {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::DetachedIndependent, native_toast);
-            return;
-        }
-
-        // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
-        // Folder/Image/Video 混合 entry 全部対象。
-        if self.is_snapshot_active() {
-            if last {
+            if last
+                && detached_collection_origin
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
                 self.show_fullscreen_nav_noop(
                     ctx,
                     FsNavNoOpReason::PreviousBookLastUnavailable,
@@ -50485,18 +50436,90 @@ impl App {
                 );
                 return;
             }
-            let _ = self.snapshot_navigate(
-                ctx,
-                forward,
-                /*page_only=*/ false,
-                /*resume_slideshow=*/ false,
-                crate::app::HistoryTrigger::UserChosen,
-            );
-            return;
-        }
+            if !last
+                && detached_collection_origin
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
+                return;
+            }
+            #[cfg(windows)]
+            if self.detached_physical_folder_nav_available() {
+                // Independent detached still viewers deliberately ignore main-window
+                // search, snapshot, smart-folder and filter state. Their request is
+                // owned by the mounted ViewerContextBundle and follows filesystem DFS.
+                if let Some(cur) = self.effective_folder() {
+                    self.capture_fs_nav_holdover(fs_idx);
+                    self.start_folder_nav_with_admission(
+                        cur,
+                        forward,
+                        crate::app::FolderNavMode::Fullscreen { landing },
+                        admission,
+                    );
+                }
+                return;
+            }
 
-        if self.global_search.active {
-            if self.global_search.drill.is_some() {
+            #[cfg(windows)]
+            if last
+                && matches!(
+                    self.navigation_scope,
+                    crate::app::ViewerNavigationScope::CollectionRoot
+                )
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
+
+            #[cfg(windows)]
+            if !last
+                && matches!(
+                    self.navigation_scope,
+                    crate::app::ViewerNavigationScope::CollectionRoot
+                )
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
+                return;
+            }
+
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+
+            #[cfg(windows)]
+            if self.detached_independent_session_blocks_folder_nav() {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::DetachedIndependent,
+                    native_toast,
+                );
+                return;
+            }
+
+            // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
+            // Folder/Image/Video 混合 entry 全部対象。
+            if self.is_snapshot_active() {
                 if last {
                     self.show_fullscreen_nav_noop(
                         ctx,
@@ -50505,26 +50528,146 @@ impl App {
                     );
                     return;
                 }
-                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-                if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
-                    self.bind_fs_navigation_sequence_to_current_target();
-                } else {
-                    self.release_fs_nav_lock();
-                }
-            } else {
-                // 一覧ビューはグリッドに実画像が並ぶので通常のフルスクリーン前後移動が
-                // 使える。フォルダ横断 (Ctrl+↑↓) の概念は無いので no-op ヒントを出す。
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
-            }
-            return;
-        }
-
-        if self.favsearch.active {
-            let Some(root) = self.favsearch.nav_stack.first().cloned() else {
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
+                let _ = self.snapshot_navigate(
+                    ctx,
+                    forward,
+                    /*page_only=*/ false,
+                    /*resume_slideshow=*/ false,
+                    crate::app::HistoryTrigger::UserChosen,
+                );
                 return;
-            };
-            if last {
+            }
+
+            if self.global_search.active {
+                if self.global_search.drill.is_some() {
+                    if last {
+                        self.show_fullscreen_nav_noop(
+                            ctx,
+                            FsNavNoOpReason::PreviousBookLastUnavailable,
+                            native_toast,
+                        );
+                        return;
+                    }
+                    self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                    if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
+                        self.bind_fs_navigation_sequence_to_current_target();
+                    } else {
+                        self.release_fs_nav_lock();
+                    }
+                } else {
+                    // 一覧ビューはグリッドに実画像が並ぶので通常のフルスクリーン前後移動が
+                    // 使える。フォルダ横断 (Ctrl+↑↓) の概念は無いので no-op ヒントを出す。
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                }
+                return;
+            }
+
+            if self.favsearch.active {
+                let Some(root) = self.favsearch.nav_stack.first().cloned() else {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                    return;
+                };
+                if last {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::PreviousBookLastUnavailable,
+                        native_toast,
+                    );
+                    return;
+                }
+                let Some(current) = self.favsearch.nav_stack.last().cloned() else {
+                    return;
+                };
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                self.start_folder_nav_with_admission(
+                    current,
+                    forward,
+                    crate::app::FolderNavMode::Favsearch {
+                        root,
+                        fullscreen: true,
+                    },
+                    admission,
+                );
+                return;
+            }
+
+            if self.tag_view.active {
+                if self.tag_view.nav_stack.is_empty() {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                } else {
+                    if last {
+                        self.handle_fullscreen_list_order_nav_context_with_position(
+                            ctx,
+                            fs_idx,
+                            forward,
+                            native_toast,
+                            None,
+                            crate::app::BookOpenPosition::Last,
+                        );
+                    } else {
+                        self.handle_fullscreen_list_order_nav_context(
+                            ctx,
+                            fs_idx,
+                            forward,
+                            native_toast,
+                        );
+                    }
+                }
+                return;
+            }
+
+            if self.show_search_bar {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::LocalFilterActive,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.items_are_subfolder_expansion_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SubfolderExpansion,
+                    native_toast,
+                );
+                return;
+            }
+            // ネスト ZIP 内: Ctrl+↑↓ は ZIP 内ツリーの DFS で前後の本へ移り、その先頭画像を
+            // 開く (#4 改: ルートの直下画像からも最初の本へ降りる)。ツリーの端では false が
+            // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
+            // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
+            // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
+            if self.zip_nav.is_some()
+                && self.zip_nav_dfs_fullscreen_with_admission(
+                    Some(ctx),
+                    fs_idx,
+                    forward,
+                    admission,
+                    landing,
+                )
+            {
+                return;
+            }
+
+            if last
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
                 self.show_fullscreen_nav_noop(
                     ctx,
                     FsNavNoOpReason::PreviousBookLastUnavailable,
@@ -50532,110 +50675,34 @@ impl App {
                 );
                 return;
             }
-            let Some(current) = self.favsearch.nav_stack.last().cloned() else {
+            if !last
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
                 return;
-            };
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav_with_admission(
-                current,
-                forward,
-                crate::app::FolderNavMode::Favsearch {
-                    root,
-                    fullscreen: true,
-                },
-                admission,
-            );
-            return;
-        }
-
-        if self.tag_view.active {
-            if self.tag_view.nav_stack.is_empty() {
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
-            } else {
-                if last {
-                    self.handle_fullscreen_list_order_nav_context_with_position(
-                        ctx,
-                        fs_idx,
-                        forward,
-                        native_toast,
-                        None,
-                        crate::app::BookOpenPosition::Last,
-                    );
-                } else {
-                    self.handle_fullscreen_list_order_nav_context(
-                        ctx,
-                        fs_idx,
-                        forward,
-                        native_toast,
-                    );
-                }
             }
-            return;
-        }
 
-        if self.show_search_bar {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
-            return;
-        }
-
-        if self.items_are_subfolder_expansion_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
-            return;
-        }
-        // ネスト ZIP 内: Ctrl+↑↓ は ZIP 内ツリーの DFS で前後の本へ移り、その先頭画像を
-        // 開く (#4 改: ルートの直下画像からも最初の本へ降りる)。ツリーの端では false が
-        // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
-        // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
-        // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
-        if self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(
-                Some(ctx),
-                fs_idx,
-                forward,
-                admission,
-                landing,
-            )
-        {
-            return;
-        }
-
-        if last
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-        if !last
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-
-        // 変換キャッシュ閲覧中は current_folder がキャッシュ ZIP を指すため、
-        // effective_folder() を起点にする (グリッド側と同じ。Codex P2: さもないと
-        // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
-        if let Some(cur) = self.effective_folder() {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav_with_admission(
-                cur,
-                forward,
-                crate::app::FolderNavMode::Fullscreen { landing },
-                admission,
-            );
+            // 変換キャッシュ閲覧中は current_folder がキャッシュ ZIP を指すため、
+            // effective_folder() を起点にする (グリッド側と同じ。Codex P2: さもないと
+            // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
+            if let Some(cur) = self.effective_folder() {
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                self.start_folder_nav_with_admission(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::Fullscreen { landing },
+                    admission,
+                );
+            }
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
     }
 
@@ -50688,140 +50755,160 @@ impl App {
             return;
         }
         self.discard_depth_slideshow_prefetch();
-        self.retire_slideshow_playback();
-        // Only an independent collection owner precedes physical viewer routing and
-        // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
-        if self.independent_collection_sibling_navigation_available() {
-            if position.is_last() {
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
+        }
+        (|| {
+            // Only an independent collection owner precedes physical viewer routing and
+            // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
+            if self.independent_collection_sibling_navigation_available() {
+                if position.is_last() {
+                    self.show_feedback_warning("この場所では末尾から開けません".into());
+                    return;
+                }
+                if self.start_list_origin_fullscreen_navigation(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    true,
+                ) {
+                    return;
+                }
+            }
+            #[cfg(windows)]
+            if self.detached_physical_folder_nav_available() {
+                if let Some(cur) = self.effective_folder() {
+                    self.capture_fs_nav_holdover(fs_idx);
+                    self.start_folder_nav(
+                        cur,
+                        forward,
+                        crate::app::FolderNavMode::SiblingFullscreen { position },
+                    );
+                }
+                return;
+            }
+
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+
+            #[cfg(windows)]
+            if self.detached_independent_session_blocks_folder_nav() {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::DetachedIndependent,
+                    native_toast,
+                );
+                return;
+            }
+
+            // ★固定 中は snapshot 内の playable image-like entry のみを巡回 (= §4.6)。
+            // Ctrl+PageUp/Down は Folder entry を skip して直接 image/video へ。
+            if self.is_snapshot_active() {
+                if position.is_last() {
+                    self.show_feedback_warning("この場所では末尾から開けません".into());
+                    return;
+                }
+                let _ = self.snapshot_navigate(
+                    ctx,
+                    forward,
+                    /*page_only=*/ true,
+                    /*resume_slideshow=*/ false,
+                    crate::app::HistoryTrigger::UserChosen,
+                );
+                let _ = native_toast;
+                return;
+            }
+
+            if self.global_search.active || self.favsearch.active {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SearchSiblingUnsupported,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.tag_view.active {
+                if self.tag_view.nav_stack.is_empty() {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchSiblingUnsupported,
+                        native_toast,
+                    );
+                } else {
+                    self.handle_fullscreen_list_order_nav_context_with_position(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                        None,
+                        position,
+                    );
+                }
+                return;
+            }
+
+            if self.show_search_bar {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::LocalFilterActive,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.items_are_subfolder_expansion_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SubfolderExpansion,
+                    native_toast,
+                );
+                return;
+            }
+            if position.is_last()
+                && (self.collection_sibling_navigation_origin_available()
+                    || self.smart_folder_book_navigation_available())
+            {
                 self.show_feedback_warning("この場所では末尾から開けません".into());
                 return;
             }
-            if self.start_list_origin_fullscreen_navigation(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                true,
-            ) {
+            if !position.is_last()
+                && self.start_list_origin_fullscreen_navigation(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    true,
+                )
+            {
                 return;
             }
-        }
-        #[cfg(windows)]
-        if self.detached_physical_folder_nav_available() {
+            if self.items_are_smart_folder_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SmartFolder, native_toast);
+                return;
+            }
+
+            // 変換キャッシュ閲覧中の起点はユーザー視点の元アーカイブ (Codex P2、上と同様)。
             if let Some(cur) = self.effective_folder() {
-                self.capture_fs_nav_holdover(fs_idx);
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
                 self.start_folder_nav(
                     cur,
                     forward,
                     crate::app::FolderNavMode::SiblingFullscreen { position },
                 );
             }
-            return;
-        }
-
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
-        }
-
-        #[cfg(windows)]
-        if self.detached_independent_session_blocks_folder_nav() {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::DetachedIndependent, native_toast);
-            return;
-        }
-
-        // ★固定 中は snapshot 内の playable image-like entry のみを巡回 (= §4.6)。
-        // Ctrl+PageUp/Down は Folder entry を skip して直接 image/video へ。
-        if self.is_snapshot_active() {
-            if position.is_last() {
-                self.show_feedback_warning("この場所では末尾から開けません".into());
-                return;
-            }
-            let _ = self.snapshot_navigate(
-                ctx,
-                forward,
-                /*page_only=*/ true,
-                /*resume_slideshow=*/ false,
-                crate::app::HistoryTrigger::UserChosen,
-            );
-            let _ = native_toast;
-            return;
-        }
-
-        if self.global_search.active || self.favsearch.active {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::SearchSiblingUnsupported,
-                native_toast,
-            );
-            return;
-        }
-
-        if self.tag_view.active {
-            if self.tag_view.nav_stack.is_empty() {
-                self.show_fullscreen_nav_noop(
-                    ctx,
-                    FsNavNoOpReason::SearchSiblingUnsupported,
-                    native_toast,
-                );
-            } else {
-                self.handle_fullscreen_list_order_nav_context_with_position(
-                    ctx,
-                    fs_idx,
-                    forward,
-                    native_toast,
-                    None,
-                    position,
-                );
-            }
-            return;
-        }
-
-        if self.show_search_bar {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
-            return;
-        }
-
-        if self.items_are_subfolder_expansion_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
-            return;
-        }
-        if position.is_last()
-            && (self.collection_sibling_navigation_origin_available()
-                || self.smart_folder_book_navigation_available())
-        {
-            self.show_feedback_warning("この場所では末尾から開けません".into());
-            return;
-        }
-        if !position.is_last()
-            && self.start_list_origin_fullscreen_navigation(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                true,
-            )
-        {
-            return;
-        }
-        if self.items_are_smart_folder_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SmartFolder, native_toast);
-            return;
-        }
-
-        // 変換キャッシュ閲覧中の起点はユーザー視点の元アーカイブ (Codex P2、上と同様)。
-        if let Some(cur) = self.effective_folder() {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(
-                cur,
-                forward,
-                crate::app::FolderNavMode::SiblingFullscreen { position },
-            );
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
     }
 
@@ -53920,7 +54007,8 @@ impl App {
         let composed = self.composed_layout_token();
         let nav = self.get_nav_indices();
         let composition = self.spread_display_composition_for_anchor(anchor_idx);
-        let demand = composition.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand =
+            composition.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         if !matches!(self.book_presentation_allowed(&demand), crate::book_composition::PresentationDecision::Allowed(ref allowed) if allowed.iter().all(|allowed| *allowed))
         {
             return None;
@@ -53989,7 +54077,7 @@ impl App {
         }
         permitted
             .unwrap()
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice)
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice)
     }
 
     /// Current topology and its permission projection, without acquiring, retaining or
@@ -54007,10 +54095,10 @@ impl App {
         &self,
         base: &SpreadDisplayComposition,
     ) -> Option<SpreadDisplayComposition> {
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand = base.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         match self.current_book_presentation_target_allowed(&demand) {
             crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                base.permitted_projection(self.spread_mode, &allowed)
+                base.permitted_projection(self.viewer_unit_mode(), &allowed)
             }
             crate::book_composition::PresentationDecision::Checking
             | crate::book_composition::PresentationDecision::Hidden => None,
@@ -54020,7 +54108,7 @@ impl App {
     fn resolve_book_fullscreen_presentation(&mut self, anchor_idx: usize) -> FsBookPresentation {
         let base = self.spread_display_composition_for_anchor(anchor_idx);
         let continuous = self.continuous_reading_active_for_idx(anchor_idx);
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand = base.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         let checking_mode_surface = if continuous {
             None
         } else {
@@ -55166,7 +55254,7 @@ impl App {
         let demand = unit.presentation_demand();
         if !cache.iter().any(|entry| {
             entry.items_generation == self.items_generation
-                && entry.mode == self.spread_mode
+                && entry.mode == self.viewer_unit_mode()
                 && entry.specified_scale
                     == (self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale)
                 && entry.identities.len() == demand.len()
@@ -55252,7 +55340,7 @@ impl App {
             .iter()
             .filter(|entry| {
                 entry.items_generation == self.items_generation
-                    && entry.mode == self.spread_mode
+                    && entry.mode == self.viewer_unit_mode()
                     && entry.composed == composed
                     && entry.specified_scale == specified_scale
             })
@@ -55953,7 +56041,7 @@ impl App {
         self.bind_book_presentation_demand();
         let binding = ContinuousAdmissionBinding {
             items_generation: self.items_generation,
-            mode: self.spread_mode,
+            mode: self.viewer_unit_mode(),
             composed: self.composed_layout_token(),
             origin: base_units.get(base_current_pos)?.clone(),
             unit_count: base_units.len(),
@@ -56224,7 +56312,7 @@ impl App {
     ) -> ContinuousPresentationResult {
         let new_demand = self
             .spread_display_composition_for_anchor(fs_idx)
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         if let Some(previous) = self.pending_book_mode_surface(&new_demand) {
             return ContinuousPresentationResult::Display(
                 self.draw_book_mode_surface(ui, ctx, image_rect, &previous),

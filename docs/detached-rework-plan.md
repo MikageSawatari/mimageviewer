@@ -1588,7 +1588,7 @@ F12 の別ウィンドウでは、固定したままのシークで欄と映像�
 
 ### 2026-12-23: §1.1198 ランダム再生の context 所有
 
-- `SlideshowShuffle` と再生列 revision は全 viewer 共通の再生状態として bundle の swap・fork・park に従う。detached 専用 flag・pending は追加しない。停止時は投影中 context の要求・lock だけを取り消す。
+- `SlideshowShuffle` と再生列 revision は全 viewer 共通の再生状態として bundle の swap・fork・park に従う。detached 専用 flag・pending は追加しない。退役は再生状態だけを片付け、利用者停止だけが投影中 context の全画面内のページ移動を取り消す。別フォルダ移動・DFS・外側の保持とlockは残す。
 - active viewer の mount 直後、先読み・ゲームパッドより前に列を更新する。`Resume::Context` は `begin_retained_shift_readoption` の先頭で更新される。通常の fullscreen 準備・retained shift poll では重ねて比較しない。
 - 開始入口は開始画像 idx を渡す。シャッフル列の間だけ単ページの組を派生し、保存された見開き・表紙・ずらしの設定を変更しない。viewport の述語・生成・配置・focus・host 判定は変更しない。全 viewer 共通の構造変更であり症状パッチではない。
 

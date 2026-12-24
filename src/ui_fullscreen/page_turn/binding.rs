@@ -160,7 +160,7 @@ impl PageTurnUnitBinding {
     pub(super) fn matches_layout(&self, app: &App) -> bool {
         self.destination == app.page_turn_destination()
             && self.items == app.items_generation
-            && self.mode == app.spread_mode
+            && self.mode == app.viewer_unit_mode()
             && self.reading_flow == app.reading_flow
             && self.reading_rtl == app.input_advances_right_to_left()
             && self.slice == app.fullscreen_page_slice

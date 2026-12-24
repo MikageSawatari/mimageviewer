@@ -1446,3 +1446,100 @@ fn section1069_hidden_first_in_book_never_routes_for_all_settings() {
         owner.shutdown_and_join();
     }
 }
+
+#[test]
+fn random_hidden_manual_edge_keeps_fullscreen_and_wraps_once() {
+    for (wrap, hidden, expected) in [
+        (false, &[3][..], 2),
+        (true, &[3][..], 0),
+        (true, &[0, 1, 2, 3][..], 2),
+    ] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::LtrCover, hidden, None);
+        env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        env.settings.fullscreen_manual_nav_wrap = wrap;
+        env.fullscreen_idx = Some(0);
+        env.begin_slideshow_playback(0);
+        let keyed = crate::slideshow_shuffle::keyed_items(&env.items, env.current_reader_order());
+        let first = env.slideshow_shuffle.as_ref().unwrap().first;
+        let seed = (0..10000)
+            .find(|&seed| {
+                crate::slideshow_shuffle::rank_keyed(&keyed, seed, first, None) == vec![0, 1, 2, 3]
+            })
+            .unwrap();
+        env.slideshow_shuffle.as_mut().unwrap().seed = seed;
+        env.items_generation += 1;
+        env.refresh_slideshow_sequence();
+        env.fullscreen_idx = Some(2);
+        navigate(&mut env, &ctx, 2, 1);
+        for _ in 0..16 {
+            if matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Checking { .. }
+            ) {
+                complete_current(&mut env, &ctx);
+            } else {
+                break;
+            }
+        }
+        assert_eq!(env.fullscreen_idx, Some(expected));
+        assert!(!env.book_composition_permission.open_pending());
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn random_hidden_round_defers_previous_visible_page_only_at_first_landing() {
+    for only_previous in [false, true] {
+        let (mut env, ctx, owner) = fixture(
+            SpreadMode::LtrCover,
+            if only_previous {
+                &[0, 1, 3][..]
+            } else {
+                &[3][..]
+            },
+            None,
+        );
+        env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        env.settings.slideshow_end_action = crate::settings::SlideshowEndAction::LoopFolder;
+        env.fullscreen_idx = Some(2);
+        env.begin_slideshow_playback(2);
+        let keyed = crate::slideshow_shuffle::keyed_items(&env.items, env.current_reader_order());
+        let seed = (0..10000)
+            .find(|&seed| {
+                let order = crate::slideshow_shuffle::rank_keyed(&keyed, seed, None, None);
+                order[0] == 3 && order[1] == 2
+            })
+            .unwrap();
+        let round = crate::slideshow_shuffle::ShuffleRound {
+            from_seed: env.slideshow_shuffle.as_ref().unwrap().seed,
+            seed,
+            last: None,
+        };
+        run_pass(&ctx, |ctx| {
+            env.complete_book_slideshow_target(
+                ctx,
+                3,
+                None,
+                BookTargetPurpose::FirstInBook(Some(round)),
+            )
+        });
+        for _ in 0..16 {
+            if matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Checking { .. }
+            ) {
+                complete_current(&mut env, &ctx);
+            } else {
+                break;
+            }
+        }
+        if only_previous {
+            assert_eq!(env.fullscreen_idx, Some(2));
+        } else {
+            assert_ne!(env.fullscreen_idx, Some(2));
+        }
+        assert_eq!(env.slideshow_shuffle.as_ref().unwrap().seed, seed);
+        assert_eq!(env.viewer_sequence_order().last(), Some(&2));
+        owner.shutdown_and_join();
+    }
+}

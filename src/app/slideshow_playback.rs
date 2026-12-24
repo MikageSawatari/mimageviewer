@@ -151,14 +151,6 @@ impl App {
     }
     pub(crate) fn retire_slideshow_playback(&mut self) {
         let previous_mode = self.viewer_unit_mode();
-        if self.slideshow_shuffle_active() {
-            self.cancel_collection_shuffle_navigation();
-            self.retire_shuffle_navigation_requests();
-            self.cancel_pending_folder_nav();
-            self.fs_nav_after_pdf_enumerate = None;
-            self.cancel_media_navigation_pending_for_current_context("shuffle_stopped");
-            self.finish_fullscreen_navigation_for_shuffle_stop();
-        }
         let previous = self
             .slideshow_shuffle_active()
             .then(|| self.viewer_sequence_order().to_vec());

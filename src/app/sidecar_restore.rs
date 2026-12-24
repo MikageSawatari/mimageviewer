@@ -1310,6 +1310,24 @@ impl App {
         })
     }
 
+    /// A user playback stop consumes only this context's exact page request.
+    pub(crate) fn cancel_shuffle_sidecar_page_open(&mut self) -> Option<usize> {
+        let current = self
+            .sidecar_restore
+            .as_ref()
+            .is_some_and(|state| self.sidecar_restore_context_current(&state.common));
+        if !current {
+            return None;
+        }
+        self.sidecar_restore
+            .as_mut()
+            .unwrap()
+            .common
+            .deferred_fullscreen
+            .take()
+            .map(|open| open.idx)
+    }
+
     /// A true viewer close consumes only its reopen intent; accepted list hydration and its
     /// metadata/first-display maintenance still finish on the owning context.
     pub(super) fn cancel_sidecar_restore_fullscreen_reopen(&mut self) {
@@ -3415,8 +3433,15 @@ impl App {
                 }
             }
         }
-        if !keep && !self.slideshow_shuffle_active() {
-            let nav = self.get_nav_indices();
+        if !keep {
+            let nav = if self.slideshow_shuffle_active() {
+                Arc::new(crate::ui_helpers::still_image_display_indices(
+                    &self.items,
+                    self.current_reader_order(),
+                ))
+            } else {
+                self.get_nav_indices()
+            };
             self.spread_shift.resolve(&self.page_identity_index, &nav);
         }
 
@@ -6225,7 +6250,7 @@ mod tests {
                     )
                 );
                 app.fs_nav_locked_gen = Some(app.items_generation);
-                app.stop_slideshow_playback();
+                app.stop_slideshow_by_user();
                 assert!(
                     app.sidecar_restore
                         .as_ref()
@@ -6234,7 +6259,7 @@ mod tests {
                         .deferred_fullscreen
                         .is_none()
                 );
-                assert!(app.fs_nav_locked_gen.is_none());
+                assert_eq!(app.fs_nav_locked_gen, Some(app.items_generation));
                 app.begin_slideshow_playback(0);
                 app.finish_page_identity_preparation_for_test();
                 assert_eq!(app.fullscreen_idx, Some(0));

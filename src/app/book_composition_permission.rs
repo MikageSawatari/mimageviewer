@@ -1141,10 +1141,30 @@ impl App {
         matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::Slideshow { .. }))
     }
 
-    pub(crate) fn retire_shuffle_navigation_requests(&mut self) {
-        self.book_composition_permission.open = OpenPermission::Idle;
-        self.cancel_sidecar_restore_fullscreen_reopen();
-        self.release_fs_nav_lock();
+    pub(crate) fn cancel_shuffle_page_permission(&mut self) -> Option<usize> {
+        let context = self.spread_shift_context_id().serial();
+        let target = match &self.book_composition_permission.open {
+            OpenPermission::Checking { intent, .. }
+            | OpenPermission::Ready { intent, .. }
+            | OpenPermission::Resuming { intent, .. }
+                if intent.context_id == context
+                    && matches!(
+                        intent.route,
+                        BookTargetRoute::FullscreenNavigation { .. }
+                            | BookTargetRoute::ContinuousSeek { .. }
+                            | BookTargetRoute::Slideshow { .. }
+                    ) =>
+            {
+                Some((intent.idx, intent.items_generation))
+            }
+            _ => None,
+        };
+        if target.is_some() {
+            self.book_composition_permission.open = OpenPermission::Idle;
+        }
+        target
+            .filter(|(_, generation)| *generation == self.items_generation)
+            .map(|(idx, _)| idx)
     }
 
     /// Carry the prospective round through an ordinary or sidecar-deferred open.
@@ -2165,19 +2185,35 @@ impl App {
         } else {
             1
         };
-        let target = nav
+        let mut target = nav
             .iter()
             .position(|idx| *idx == intent.idx)
             .and_then(|position| position.checked_add_signed(dir))
             .and_then(|position| nav.get(position))
             .copied();
+        let manual = matches!(
+            intent.route,
+            BookTargetRoute::FullscreenNavigation { .. } | BookTargetRoute::ContinuousSeek { .. }
+        );
+        if target.is_none()
+            && manual
+            && self.manual_nav_wrap_enabled()
+            && intent.navigation_origin.is_empty()
+        {
+            intent.navigation_origin = self.capture_book_navigation_origin();
+            target = if dir > 0 { nav.first() } else { nav.last() }.copied();
+        }
         if let Some(target) = target {
             intent.clear_skipped_source_slice();
             intent.idx = target;
+            if self.finish_book_navigation_at_origin(ctx, &intent) {
+                return;
+            }
             if self.presentation_candidate(target).is_none() {
-                if !self.finish_book_navigation_at_origin(ctx, &intent) {
-                    self.resume_qualified_book_target(ctx, &intent);
+                if self.defer_repeated_shuffle_round_start(ctx, intent.clone()) {
+                    return;
                 }
+                self.resume_qualified_book_target(ctx, &intent);
             } else {
                 let demand = self.book_target_presentation_demand(intent.idx);
                 self.begin_qualified_book_unit(intent, demand);
@@ -2188,24 +2224,48 @@ impl App {
             } else if let Some(current) = self.fullscreen_idx {
                 self.finish_slideshow_at_end(ctx, current);
             }
-        } else if matches!(
-            intent.purpose,
-            BookTargetPurpose::Next | BookTargetPurpose::Previous
-        ) && self
-            .settings
-            .fullscreen_manual_nav_end_action()
-            .moves_folder_at(intent.purpose == BookTargetPurpose::Next)
-            && let Some(current) = self.fullscreen_idx
-        {
-            self.finish_manual_page_navigation_at_edge(
-                ctx,
-                current,
-                intent.purpose == BookTargetPurpose::Next,
-                false,
-            );
-        } else {
-            self.close_fullscreen();
+        } else if let Some(current) = self.fullscreen_idx {
+            self.finish_manual_page_navigation_at_edge(ctx, current, dir > 0, false);
         }
+    }
+
+    fn defer_repeated_shuffle_round_start(
+        &mut self,
+        ctx: &egui::Context,
+        mut intent: OpenIntent,
+    ) -> bool {
+        let BookTargetPurpose::FirstInBook(Some(mut round)) = intent.purpose else {
+            return false;
+        };
+        if self.fullscreen_idx != Some(intent.idx) {
+            return false;
+        }
+        let key = crate::slideshow_shuffle::key_for_index(
+            &self.items,
+            self.current_reader_order(),
+            intent.idx,
+        );
+        if key.is_none() || round.last == key {
+            return false;
+        }
+        round.last = key;
+        let order = self.slideshow_order_for_round(round);
+        let Some(target) = order
+            .first()
+            .copied()
+            .filter(|&target| target != intent.idx)
+        else {
+            return false;
+        };
+        intent.purpose = BookTargetPurpose::FirstInBook(Some(round));
+        intent.idx = target;
+        if self.presentation_candidate(target).is_none() {
+            self.resume_qualified_book_target(ctx, &intent);
+        } else {
+            let demand = self.book_target_presentation_demand(target);
+            self.begin_qualified_book_unit(intent, demand);
+        }
+        true
     }
 
     fn begin_qualified_book_unit(
@@ -2772,6 +2832,11 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        if self.slideshow_shuffle_active()
+            && self.defer_repeated_shuffle_round_start(ctx, intent.clone())
+        {
+            return;
+        }
         // Checked candidates must be Allowed before testing the origin. A
         // Hidden origin still follows the existing finite search/close above.
         if self.finish_book_navigation_at_origin(ctx, &intent) {
@@ -2955,7 +3020,7 @@ mod shuffle_round_handoff_tests {
     use super::*;
 
     #[test]
-    fn random_stop_retires_unlanded_permission_navigation_and_locks() {
+    fn random_stop_retires_page_permission_and_preserves_foreign_lock() {
         for phase in 0..3 {
             for route in [
                 BookTargetRoute::FullscreenNavigation { slice: None },
@@ -3003,12 +3068,12 @@ mod shuffle_round_handoff_tests {
                     },
                 };
                 app.fs_nav_locked_gen = Some(app.items_generation);
-                app.stop_slideshow_playback();
+                app.stop_slideshow_by_user();
                 assert!(matches!(
                     app.book_composition_permission.open,
                     OpenPermission::Idle
                 ));
-                assert!(app.fs_nav_locked_gen.is_none());
+                assert_eq!(app.fs_nav_locked_gen, Some(app.items_generation));
                 assert_eq!(app.fullscreen_idx, Some(0));
                 app.begin_slideshow_playback(0);
                 assert!(!app.book_composition_permission.open_pending());

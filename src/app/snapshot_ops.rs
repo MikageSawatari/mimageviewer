@@ -259,6 +259,9 @@ impl App {
         if let Some(presentation) = presentation {
             self.begin_snapshot_entry_navigation_sequence(&presentation);
         }
+        if resume_slideshow && self.slideshow_shuffle_active() {
+            self.retire_slideshow_playback();
+        }
         true
     }
 
@@ -302,7 +305,9 @@ impl App {
                 resume_slideshow,
                 history_trigger,
             } => {
-                let resume_slideshow = resume_slideshow && self.slideshow_playing;
+                let resume_slideshow = resume_slideshow
+                    && (self.settings.slideshow_order == crate::settings::SlideshowOrder::Random
+                        || self.slideshow_playing);
                 self.adopt_snapshot_entry_navigation_sequence(request_id);
                 self.snapshot_load_and_open_with_scan(
                     path,
@@ -2493,6 +2498,9 @@ impl App {
                 search_origin,
             );
             if accepted {
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
                 self.accept_snapshot_navigation(ctx, true);
             }
             return accepted;
@@ -2509,6 +2517,9 @@ impl App {
             super::MainListRequestStage::Admission,
         ) {
             super::OpenAdmission::Accepted => {
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
                 self.accept_snapshot_navigation(ctx, true);
                 true
             }
@@ -3437,7 +3448,11 @@ impl App {
                 }
             }
             SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
-            SnapshotEntryOpen::HandedOff => {}
+            SnapshotEntryOpen::HandedOff => {
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
+            }
         }
         opened.accepted()
     }
@@ -3919,6 +3934,14 @@ mod tests {
             displayed.push(app.snapshot_current_fullscreen_path().expect("landed page"));
             let current = app.fullscreen_idx.unwrap();
             app.advance_slideshow(&ctx, current);
+            if displayed.len() == 2 {
+                assert!(
+                    !app.slideshow_playing,
+                    "accepted outer scan owns resumption"
+                );
+                assert!(app.fs_nav_is_locked());
+                assert!(app.fs_holdover_tex.is_some());
+            }
             app.finish_snapshot_entry_scan_for_test();
             drain_snapshot_identity_preparation(&mut app);
         }
