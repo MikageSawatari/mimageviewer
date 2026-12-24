@@ -73,6 +73,10 @@ fn open_book_video_append(app: &mut App, ctx: &egui::Context, long_name: bool) {
     let root = data_dir.join("dialog-stability-video-books");
     assert!(!root.exists(), "the disposable bookshelf must not exist");
     assert!(app.book_op_pending.is_none());
+    assert!(
+        app.items.is_empty(),
+        "the harness starts with an empty grid"
+    );
     app.settings.book_root = Some(root.clone());
     app.items = vec![crate::grid_item::GridItem::Video(
         data_dir.join("dialog-stability-not-statted.mp4"),
@@ -106,6 +110,15 @@ fn open_book_video_append(app: &mut App, ctx: &egui::Context, long_name: bool) {
         !root.exists(),
         "opening confirmation must not create a book"
     );
+    // The request owns every value the modal draws. Leaving the row in the grid would start the
+    // details-metadata worker (app/metadata_ops.rs probe_media_details), which opens the missing
+    // file with FFmpeg while the dialog is being measured. Return to the harness's empty grid.
+    app.items.clear();
+    app.thumbnails.clear();
+    app.image_metas.clear();
+    app.visible_indices.clear();
+    app.selected = None;
+    app.rebuild_details_order();
 }
 
 fn book_video_append_case(name: &'static str, open: fn(&mut App, &egui::Context)) -> Case {
