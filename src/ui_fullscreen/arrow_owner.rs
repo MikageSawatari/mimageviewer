@@ -74,7 +74,7 @@ impl App {
             | FsPageScrollOrTurnNext
             | FsPageScrollOrTurnPrev => image && self.fs_in_page_scroll_surface(),
             FsPageOverviewToggle => image && self.arrow_page_overview_available(idx),
-            FsSeekStripToggle => self.fullscreen_seek_overlay_allowed(idx, !image),
+            FsSeekStripToggle => self.fullscreen_seek_overlay_state_allowed(idx, !image),
             FsSpaceCheck | FsClose => route == ArrowRoute::Image,
             FsScrubZoomHold => self.scrub_zoom_canvas_allowed(idx),
             VideoPlayPause => route != ArrowRoute::Image,
@@ -192,6 +192,13 @@ impl App {
             return self.edit_history_key_permit(ctx).is_some();
         }
         if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
+            return false;
+        }
+        if matches!(
+            key,
+            KeyAction::FsPageOverviewToggle | KeyAction::FsSeekStripToggle
+        ) && self.any_dialog_open()
+        {
             return false;
         }
         if key == KeyAction::FsPageOverviewToggle
@@ -380,7 +387,7 @@ impl App {
         if self.fs_navigation_sequence_blocks_new_target()
             || self.page_turn_barrier_active()
             || self.page_overview_unavailable_before_seek(false).is_some()
-            || !self.fullscreen_seek_overlay_allowed(idx, false)
+            || !self.fullscreen_seek_overlay_state_allowed(idx, false)
         {
             return false;
         }
@@ -2130,6 +2137,140 @@ mod tests {
                     },
                 )
                 .drop_without_applying_deltas();
+            }
+        }
+    }
+    crate::test_parts::in_parts!(arrow_owner_1212_all_state_actions_ignore_open_help => help_state_part [image animation egui native audio audio_mode]);
+    fn help_state_part(part: usize, parts: usize) {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
+        for mode in crate::test_parts::rows_of(0..6, part, parts) {
+            let route = [
+                ArrowRoute::Image,
+                ArrowRoute::Animation,
+                ArrowRoute::EguiVideo,
+                ArrowRoute::NativeVideo,
+                ArrowRoute::Music,
+                ArrowRoute::Music,
+            ][mode];
+            let (ctx, mut app) = route_fixture(if mode == 5 {
+                ArrowRoute::EguiVideo
+            } else {
+                route
+            });
+            if mode == 5 {
+                app.video_audio_mode = Some(1);
+            }
+            assert!(!app.show_context_shortcuts_help);
+            let before: Vec<_> = KeyAction::all()
+                .iter()
+                .map(|&key| (key, app.arrow_action_state_allowed(1, route, key)))
+                .collect();
+            app.show_context_shortcuts_help = true;
+            crate::test_ui::run_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.show_context_shortcuts_dialog(ctx),
+            )
+            .drop_without_applying_deltas();
+            assert!(app.show_context_shortcuts_help && app.any_dialog_open());
+            let differences: Vec<_> = before
+                .iter()
+                .filter(|(key, allowed)| app.arrow_action_state_allowed(1, route, *key) != *allowed)
+                .collect();
+            assert!(differences.is_empty(), "{mode}: {differences:?}");
+            let picker = app.build_ring_picker_state(
+                crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
+            );
+            app.ring_picker = Some(Box::new(picker));
+            assert!(app.page_overview_unavailable_before_seek(true).is_some());
+            // Menus/pickers are input owners too; they must not alter the state-only inventory.
+            app.fs_context_menu_idx = Some(1);
+            let menu = app.capture_grid_context_menu_owner(1);
+            app.context_menu_idx = Some(menu);
+            let differences: Vec<_> = before
+                .iter()
+                .filter(|(key, allowed)| app.arrow_action_state_allowed(1, route, *key) != *allowed)
+                .collect();
+            assert!(differences.is_empty(), "menus/{mode}: {differences:?}");
+        }
+    }
+
+    #[test]
+    fn arrow_owner_1212_help_keeps_overview_and_seek_assignments_while_open() {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
+        for action in [
+            KeyAction::FsPageOverviewToggle,
+            KeyAction::FsSeekStripToggle,
+        ] {
+            let (ctx, mut app) = route_fixture(ArrowRoute::Image);
+            app.keymap = map(action, KeyName::Right);
+            assert!(app.arrow_action_state_allowed(1, ArrowRoute::Image, action));
+            assert!(app.fullscreen_seek_overlay_allowed(1, false));
+            app.show_context_shortcuts_help = true;
+            crate::test_ui::run_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.show_context_shortcuts_dialog(ctx),
+            )
+            .drop_without_applying_deltas();
+            assert!(app.show_context_shortcuts_help && app.any_dialog_open());
+            let rows = app.arrow_help_for_viewer(
+                "\u{2190} / \u{2192}",
+                "fixed movement",
+                ArrowRoute::Image,
+            );
+            assert!(
+                rows.contains(&("\u{2192}".into(), action.description().into())),
+                "{action:?}: {rows:?}"
+            );
+            assert!(app.arrow_state_owner(1, ArrowRoute::Image, KeyName::Right));
+            assert!(!app.arrow_action_owner_allowed(&ctx, 1, ArrowRoute::Image, action));
+            assert!(!app.fullscreen_seek_overlay_allowed(1, false));
+        }
+    }
+
+    #[test]
+    fn arrow_owner_1212_seek_state_split_preserves_existing_admission() {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
+        let (_ctx, mut app) = route_fixture(ArrowRoute::Image);
+        assert!(!app.any_dialog_open());
+        for video in [false, true] {
+            for idx in [1, usize::MAX] {
+                for edit in [false, true] {
+                    for analysis in [false, true] {
+                        for dialog in [false, true] {
+                            app.erase_mode = edit;
+                            app.analysis_mode = analysis;
+                            app.show_preferences = dialog;
+                            let state = !video && idx == 1 && !edit && !analysis;
+                            assert_eq!(
+                                app.fullscreen_seek_overlay_state_allowed(idx, video),
+                                state
+                            );
+                            assert_eq!(
+                                app.fullscreen_seek_overlay_allowed(idx, video),
+                                state && !dialog
+                            );
+                        }
+                    }
+                }
             }
         }
     }

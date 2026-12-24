@@ -1194,4 +1194,50 @@ mod arrow_owner_1212_default_help_tests {
             vec![("\u{2191} / \u{2193}".to_owned(), "fixed".to_owned())]
         );
     }
+    #[test]
+    fn arrow_owner_1212_actual_help_rows_keep_overview_and_seek_assignments() {
+        let _serial = crate::key_input::lock_test_input();
+        for action in [
+            KeyAction::FsPageOverviewToggle,
+            KeyAction::FsSeekStripToggle,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(&ctx, action);
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[{}]\n{} = Right\n",
+                action.context().ini_name(),
+                action.ini_name()
+            ));
+            app.show_context_shortcuts_help = true;
+            crate::test_ui::run_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.show_context_shortcuts_dialog(ctx),
+            )
+            .drop_without_applying_deltas();
+            assert!(app.show_context_shortcuts_help && app.any_dialog_open());
+            let row = &FS_IMAGE_FIXED_SHORTCUT_ROWS[2];
+            let rows = app.fixed_help_row(
+                crate::keymap::OperationScreenId::Image,
+                row.keys,
+                row.description,
+            );
+            assert!(
+                rows.contains(&("\u{2192}".into(), action.description().into())),
+                "{action:?}: {rows:?}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|(keys, description)| !keys.contains('\u{2192}')
+                        || description != row.description)
+            );
+            crate::key_input::clear_test_frame();
+        }
+    }
 }

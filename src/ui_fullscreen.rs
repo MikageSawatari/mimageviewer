@@ -27578,12 +27578,20 @@ impl App {
         self.sync_detached_native_input_targets(ctx);
     }
 
-    pub(crate) fn fullscreen_seek_overlay_allowed(&self, fs_idx: usize, is_video: bool) -> bool {
+    /// Canvas eligibility, independent of the current keyboard/dialog owner.
+    pub(crate) fn fullscreen_seek_overlay_state_allowed(
+        &self,
+        fs_idx: usize,
+        is_video: bool,
+    ) -> bool {
         !is_video
             && self.items.get(fs_idx).is_some_and(GridItem::has_page_data)
-            && !self.any_dialog_open()
             && !self.is_overlay_edit_mode_active()
             && !self.analysis_mode
+    }
+
+    pub(crate) fn fullscreen_seek_overlay_allowed(&self, fs_idx: usize, is_video: bool) -> bool {
+        self.fullscreen_seek_overlay_state_allowed(fs_idx, is_video) && !self.any_dialog_open()
     }
 
     fn still_seek_geometry_for_idx(

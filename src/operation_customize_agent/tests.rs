@@ -806,10 +806,14 @@ fn operations_conflict_preview_replaces_three_keys_and_filters_action_and_candid
             chords: vec!["F13".into(), "F16".into()],
         },
     ];
-    for key in ["F16", "F13", "Left"] {
+    for (action, key) in [
+        ("FsCopyImage", "F16"),
+        ("FsCopyImage", "F13"),
+        ("GridCopyImage", "Left"),
+    ] {
         let page = get_operations(
             &before,
-            &query(json!({"view":"conflicts", "actions":["FsCopyImage"], "key":key})),
+            &query(json!({"view":"conflicts", "actions":[action], "key":key})),
         )
         .unwrap();
         assert!(!page.items.is_empty(), "{key}");
@@ -818,12 +822,18 @@ fn operations_conflict_preview_replaces_three_keys_and_filters_action_and_candid
                 panic!("conflict row");
             };
             assert_eq!(row.key, key);
-            assert!(row.action == "FsCopyImage" || row.other == "FsCopyImage");
+            assert!(row.action == action || row.other == action);
             if key == "Left" {
                 assert_eq!(row.kind, "reserved");
             }
         }
     }
+    let image_left = get_operations(
+        &before,
+        &query(json!({"view":"conflicts", "actions":["FsCopyImage"], "key":"Left"})),
+    )
+    .unwrap();
+    assert!(image_left.items.is_empty());
     assert!(
         get_operations(
             &before,

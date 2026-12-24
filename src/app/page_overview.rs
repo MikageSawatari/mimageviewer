@@ -212,10 +212,11 @@ impl App {
         ) {
             return Some("動画・音声ではページ一覧を開けません");
         }
-        if self.ring_picker.is_some()
-            || self.gamepad_favorite_picker.is_some()
-            || self.gamepad_location_picker.is_some()
-            || self.gamepad_video_marker_picker.is_some()
+        if input_owners
+            && (self.ring_picker.is_some()
+                || self.gamepad_favorite_picker.is_some()
+                || self.gamepad_location_picker.is_some()
+                || self.gamepad_video_marker_picker.is_some())
         {
             return Some("選択画面を閉じてからページ一覧を開いてください");
         }

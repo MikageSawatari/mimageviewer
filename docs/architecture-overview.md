@@ -296,6 +296,8 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 `app/agent_operations` は設定と共有する許可・受付を検査して `apply_operation_customize_bundle` へ渡す。
 キーとリングの対応表は `ring_shortcut::ring_bindings_for_key_action` を窓と共有する。
 画面名・表示名・同時に効く scope は keymap の `OPERATION_SCREENS` 一表で所有し、重なり判定と画面の投影が同じ表を読む。
+矢印のヘルプ・保持用の `arrow_action_state_allowed` は表示状態だけを読み、ダイアログ・選択ピッカー・フォーカスの拒否は実入力の所有者側で行う。
+シーク一覧の媒体・編集・分析の条件は `fullscreen_seek_overlay_state_allowed` に共有し、通常の受付はこれにダイアログの拒否を加える。
 操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
 `agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
 `agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
