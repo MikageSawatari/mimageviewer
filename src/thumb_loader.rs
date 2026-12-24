@@ -1223,6 +1223,7 @@ pub(crate) fn prepare_load_request_stamp(
 #[derive(Clone, Debug)]
 pub(crate) enum ReadLocation {
     File(std::path::PathBuf),
+    Video(std::path::PathBuf),
     ArchiveEntry {
         archive: std::path::PathBuf,
         entry: String,
@@ -1235,6 +1236,36 @@ pub(crate) enum ReadLocation {
     Unreadable {
         cancelled: bool,
     },
+}
+
+#[cfg(test)]
+thread_local! {
+    static VIDEO_BOOK_COVER_READER: std::cell::RefCell<Option<Box<dyn FnMut(&Path, u32) -> Option<image::DynamicImage>>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn read_video_cover_raster(path: &Path, size: u32) -> Option<image::DynamicImage> {
+    #[cfg(test)]
+    if let Some(result) = VIDEO_BOOK_COVER_READER.with(|reader| {
+        reader
+            .borrow_mut()
+            .as_mut()
+            .map(|reader| reader(path, size))
+    }) {
+        return result;
+    }
+    let (image, _) = crate::video_thumb::get_video_thumbnail_bounded(
+        path,
+        size.min(i32::MAX as u32) as i32,
+        MAX_DECODED_BYTES as u64,
+    );
+    let image = image?;
+    let rgba = image
+        .pixels
+        .iter()
+        .flat_map(|pixel| pixel.to_array())
+        .collect();
+    image::RgbaImage::from_raw(image.size[0] as u32, image.size[1] as u32, rgba)
+        .map(image::DynamicImage::ImageRgba8)
 }
 
 /// Worker-only source identity. Resolve the default books directory here, never at UI admission.
@@ -1359,6 +1390,7 @@ pub(crate) fn resolve_read_after_cache_miss(
     // pin-aware: 再帰中に見つけたサブフォルダに pin があれば cascade 解決して
     // leaf 画像、またはその子用に既に生成済みの pin WebP を採用する。
     let mut folder_composite = None;
+    let mut folder_video = None;
     let (
         resolved_folder_image,
         folder_cover_crop,
@@ -1379,6 +1411,7 @@ pub(crate) fn resolve_read_after_cache_miss(
             &req.cover_auto_crop_scope,
             req.auto_cover_crop,
             req.folder_grid,
+            req.books_root.as_deref(),
         );
         let resolve_ms = t_resolve.elapsed().as_secs_f64() * 1000.0;
         if resolve_ms > 10.0 {
@@ -1425,6 +1458,10 @@ pub(crate) fn resolve_read_after_cache_miss(
             }
             Some(FolderThumbResolution::CachedPinned(cached)) => {
                 (None, None, Some(cached), proof, None)
+            }
+            Some(FolderThumbResolution::Video(path)) => {
+                folder_video = Some(path);
+                (None, None, None, proof, None)
             }
             None => {
                 return ResolvedRead::unreadable(
@@ -1542,6 +1579,8 @@ pub(crate) fn resolve_read_after_cache_miss(
 
     let location = if cached_pinned_folder_thumb.is_some() {
         ReadLocation::ChildCached
+    } else if let Some(path) = folder_video {
+        ReadLocation::Video(path)
     } else if let Some(entry) = zip_entry_ref {
         ReadLocation::ArchiveEntry {
             archive: load_path.to_path_buf(),
@@ -1591,6 +1630,9 @@ fn resolve_auto_cover_input(
     is_folder_thumb: bool,
     folder_pages: Option<Arc<[std::path::PathBuf]>>,
 ) -> Result<ResolvedAutoCover, AutoCoverSkip> {
+    if matches!(location, ReadLocation::Video(_)) {
+        return Err(AutoCoverSkip::Unsupported);
+    }
     let folder = is_folder_thumb
         || req
             .cache_key_override
@@ -1625,7 +1667,10 @@ fn automatic_container_location(location: &ReadLocation) -> Result<(), AutoCover
         ReadLocation::ArchiveEntry { archive, entry } => {
             automatic_container_source(archive, Some(entry), None)
         }
-        _ => Err(AutoCoverSkip::Unsupported),
+        ReadLocation::File(_)
+        | ReadLocation::Video(_)
+        | ReadLocation::ChildCached
+        | ReadLocation::Unreadable { .. } => Err(AutoCoverSkip::Unsupported),
     }
 }
 
@@ -2180,6 +2225,7 @@ pub enum LoadRequestSource {
     /// Prepared by the same heavy-I/O request, then finalized by the ordinary
     /// single-raster display/cache lifecycle. Never queued as a second request.
     FolderComposite(folder_grid::CompositeRaster),
+    ReadyRaster(image::DynamicImage),
     AudioArtPrune {
         parent: std::path::PathBuf,
         inventory: Arc<std::collections::HashSet<String>>,
@@ -2356,7 +2402,9 @@ pub(crate) fn remote_raw_thumbnail_requirement(
                 path = cached.source_path;
                 cached_pin_source = true;
             }
-            None => return RemoteRawThumbRequirement::NotRaw,
+            Some(FolderThumbResolution::Video(_)) | None => {
+                return RemoteRawThumbRequirement::NotRaw;
+            }
         }
     }
 
@@ -3314,6 +3362,47 @@ fn send_cached_cover(
     gen_done.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Source selection and video representative failures share the empty-folder tail.
+fn finish_unreadable_cover(
+    req: &LoadRequest,
+    cancelled: bool,
+    legacy_fallback: Option<crate::catalog::CacheEntry>,
+    adjustment: Option<&crate::adjustment::AdjustParams>,
+    tx: &mpsc::Sender<ThumbMsg>,
+    gen_done: &Arc<AtomicUsize>,
+) {
+    if !cancelled && let Some(entry) = legacy_fallback {
+        send_cached_cover(
+            req.idx,
+            req.input_seq,
+            req.items_gen,
+            req.request_id,
+            entry,
+            adjustment,
+            tx,
+            gen_done,
+        );
+        return;
+    }
+    let _ = tx.send(
+        ThumbMsg::from_legacy_parts(
+            req.idx,
+            None,
+            ThumbLoadOrigin::SourceIntrinsic,
+            false,
+            None,
+            None,
+            None,
+            cancelled,
+            false,
+            req.input_seq,
+            req.items_gen,
+        )
+        .with_request_id(req.request_id),
+    );
+    gen_done.fetch_add(1, Ordering::Relaxed);
+}
+
 fn send_pinned_child_miss(
     req: &LoadRequest,
     tx: &mpsc::Sender<ThumbMsg>,
@@ -4037,7 +4126,8 @@ fn process_load_request_with_provider(
                 folder_selection_proof,
                 ..
             } => folder_selection_proof.clone(),
-            LoadRequestSource::FolderComposite(_)
+            LoadRequestSource::ReadyRaster(_)
+            | LoadRequestSource::FolderComposite(_)
             | LoadRequestSource::Original
             | LoadRequestSource::AudioThumbnail(_)
             | LoadRequestSource::AudioArtPrune { .. } => unreachable!(),
@@ -4632,38 +4722,17 @@ fn process_load_request_with_provider(
         ReadLocation::File(path) => (path.as_path(), None),
         ReadLocation::ArchiveEntry { archive, entry } => (archive.as_path(), Some(entry.as_str())),
         ReadLocation::PdfPage { pdf, .. } => (pdf.as_path(), None),
+        ReadLocation::Video(path) => (path.as_path(), None),
         ReadLocation::ChildCached => (req.path.as_path(), None),
         ReadLocation::Unreadable { cancelled } => {
-            if !cancelled && let Some(entry) = legacy_fallback {
-                send_cached_cover(
-                    req.idx,
-                    req.input_seq,
-                    req.items_gen,
-                    req.request_id,
-                    entry,
-                    pinned_page_adjustment.as_ref(),
-                    tx,
-                    gen_done,
-                );
-                return;
-            }
-            let _ = tx.send(
-                ThumbMsg::from_legacy_parts(
-                    req.idx,
-                    None,
-                    ThumbLoadOrigin::SourceIntrinsic,
-                    false,
-                    None,
-                    None,
-                    None,
-                    *cancelled,
-                    false,
-                    req.input_seq,
-                    req.items_gen,
-                )
-                .with_request_id(req.request_id),
+            finish_unreadable_cover(
+                req,
+                *cancelled,
+                legacy_fallback,
+                pinned_page_adjustment.as_ref(),
+                tx,
+                gen_done,
             );
-            gen_done.fetch_add(1, Ordering::Relaxed);
             return;
         }
     };
@@ -4728,7 +4797,50 @@ fn process_load_request_with_provider(
         }
     }
 
-    let composite_raster = if let Some(input) = folder_composite {
+    let composite_raster = if let ReadLocation::Video(path) = &resolved.location {
+        cover = CoverIdentity::Unrotatable;
+        if cancel.load(Ordering::Relaxed) {
+            finish_unreadable_cover(
+                req,
+                true,
+                legacy_fallback,
+                pinned_page_adjustment.as_ref(),
+                tx,
+                gen_done,
+            );
+            return;
+        }
+        let raster = read_video_cover_raster(path, display_px.max(thumb_px));
+        if cancel.load(Ordering::Relaxed) {
+            finish_unreadable_cover(
+                req,
+                true,
+                legacy_fallback,
+                pinned_page_adjustment.as_ref(),
+                tx,
+                gen_done,
+            );
+            return;
+        }
+        match raster {
+            Some(image) => Some(LoadRequestSource::ReadyRaster(image)),
+            None => {
+                crate::logger::log(format!(
+                    "video-only book cover unavailable: {}",
+                    path.display()
+                ));
+                finish_unreadable_cover(
+                    req,
+                    cancel.load(Ordering::Relaxed),
+                    legacy_fallback,
+                    pinned_page_adjustment.as_ref(),
+                    tx,
+                    gen_done,
+                );
+                return;
+            }
+        }
+    } else if let Some(input) = folder_composite {
         let result = folder_selection_proof
             .as_mut()
             .ok_or(false)
@@ -4738,7 +4850,7 @@ fn process_load_request_with_provider(
         match result {
             Ok(raster) => {
                 cover = CoverIdentity::Unrotatable;
-                Some(raster)
+                Some(LoadRequestSource::FolderComposite(raster))
             }
             Err(cancelled) => {
                 if !cancelled {
@@ -4987,9 +5099,7 @@ fn process_load_request_with_provider(
     };
 
     let deferred_req = matches!(req.raw_source, LoadRequestSource::Original).then(|| req.clone());
-    let raw_source = composite_raster
-        .map(LoadRequestSource::FolderComposite)
-        .unwrap_or_else(|| req.raw_source.clone());
+    let raw_source = composite_raster.unwrap_or_else(|| req.raw_source.clone());
     load_one_cached(
         req.virtual_folder_parent.as_deref(),
         load_path,
@@ -5751,6 +5861,7 @@ enum FolderThumbResolution {
         FolderImageOrigin,
     ),
     CachedPinned(CachedPinnedFolderThumb),
+    Video(std::path::PathBuf),
 }
 
 /// A directory listing belongs to the directory that actually selected this
@@ -6367,6 +6478,7 @@ fn select_folder_thumb_image_with_policy(
         &crate::cover_auto_crop::CoverAutoCropScope::default(),
         None,
         false,
+        None,
     )
 }
 
@@ -6395,6 +6507,7 @@ fn select_folder_thumb_image_with_policy_and_auto(
         &crate::cover_auto_crop::CoverAutoCropScope::for_identity(auto_cover_crop),
         auto_cover_crop,
         false,
+        None,
     )
 }
 
@@ -6409,6 +6522,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
     cover_auto_crop_scope: &crate::cover_auto_crop::CoverAutoCropScope,
     direct_image_auto_crop: Option<crate::cover_auto_crop::AutoCropIdentity>,
     folder_grid: bool,
+    books_root: Option<&Path>,
 ) -> (
     Option<FolderThumbResolution>,
     Option<crate::catalog::FolderSelectionProof>,
@@ -6425,7 +6539,7 @@ fn select_folder_thumb_image_with_policy_and_scope(
         dependencies: Vec::new(),
         pin_store: None,
     };
-    let result = resolve_folder_thumb_image_inner(
+    let mut result = resolve_folder_thumb_image_inner(
         folder,
         sort,
         remaining_depth,
@@ -6433,9 +6547,50 @@ fn select_folder_thumb_image_with_policy_and_scope(
         pin_db,
         &mut context,
     );
+    if result.is_none() && !context.cancelled() {
+        let default_root;
+        let root = match books_root {
+            Some(root) => root,
+            None => {
+                default_root = crate::books::default_books_root();
+                &default_root
+            }
+        };
+        if crate::books::is_direct_book_folder(root, folder) {
+            match crate::books::enumerate_book_page_paths_numeric(folder) {
+                Ok(pages) => {
+                    if context.cancelled() {
+                        return (None, None);
+                    }
+                    // Hidden images still prevent selecting a video-only cover.
+                    let has_image = pages
+                        .iter()
+                        .any(|path| crate::folder_tree::is_recognized_image_ext(&ext_lower(path)));
+                    if !has_image {
+                        result = pages
+                            .into_iter()
+                            .find(|path| {
+                                policy.allows_physical_file(path)
+                                    && matches!(
+                                        crate::file_type_visibility::category_for_extension(
+                                            &ext_lower(path)
+                                        ),
+                                        Some(crate::file_type_visibility::FileTypeCategory::Video)
+                                    )
+                            })
+                            .map(FolderThumbResolution::Video);
+                    }
+                }
+                Err(error) => {
+                    crate::logger::log(format!("video-only book cover enumeration failed: {error}"))
+                }
+            }
+        }
+    }
     // pin 経路の切り分け用診断ログ (= 最上位 entry 点のみ。再帰ステップ内側は出さない)
     let result_label = match result.as_ref() {
-        Some(FolderThumbResolution::Image(path, _, _)) => path.display().to_string(),
+        Some(FolderThumbResolution::Image(path, _, _))
+        | Some(FolderThumbResolution::Video(path)) => path.display().to_string(),
         Some(FolderThumbResolution::CachedPinned(cached)) => {
             format!("<cached-pin:{}>", cached.cache_key)
         }
@@ -6451,7 +6606,9 @@ fn select_folder_thumb_image_with_policy_and_scope(
     ));
     let proof = result.as_ref().and_then(|resolution| {
         let (path, archive_row_key, epub_stamp) = match resolution {
-            FolderThumbResolution::Image(path, _, _) => (path.as_path(), None, None),
+            FolderThumbResolution::Image(path, _, _) | FolderThumbResolution::Video(path) => {
+                (path.as_path(), None, None)
+            }
             FolderThumbResolution::CachedPinned(cached) => (
                 cached.source_path.as_path(),
                 Some(cached.cache_key.clone()),
@@ -7219,7 +7376,14 @@ pub(crate) fn load_one_cached(
         _ => None,
     };
     let mut resolved_password = None;
-    let img_result = if let LoadRequestSource::FolderComposite(raster) = raw_source {
+    let completed_raster = matches!(
+        &raw_source,
+        LoadRequestSource::ReadyRaster(_) | LoadRequestSource::FolderComposite(_)
+    );
+    let img_result = if let LoadRequestSource::ReadyRaster(image) = raw_source {
+        decoded_orientation = crate::image_decode::Orientation::Applied;
+        Ok(image)
+    } else if let LoadRequestSource::FolderComposite(raster) = raw_source {
         decoded_orientation = crate::image_decode::Orientation::Applied;
         raw_decode_ms = Some(raster.decode_ms + raster.compose_ms);
         Ok(raster.image)
@@ -7852,7 +8016,7 @@ pub(crate) fn load_one_cached(
     // 索引側が実寸を見て正準サイズ未満の raster を拒否するため、ここで decode target を
     // 引き上げてはならない。背景索引が全件を保証し、prefill は既存 decode の再利用だけ行う。
     let offer_started = crate::perf::stall::Span::start();
-    let prefill_db = if composite_info.is_some() {
+    let prefill_db = if completed_raster {
         crate::perf::stall::Timing::default()
     } else {
         crate::similar_index::offer_thumbnail_raster(
@@ -11644,7 +11808,9 @@ mod tests {
     fn resolved_image_path(result: Option<FolderThumbResolution>) -> Option<PathBuf> {
         match result {
             Some(FolderThumbResolution::Image(path, _, _)) => Some(path),
-            Some(FolderThumbResolution::CachedPinned(_)) | None => None,
+            Some(FolderThumbResolution::Video(_))
+            | Some(FolderThumbResolution::CachedPinned(_))
+            | None => None,
         }
     }
 
@@ -12555,6 +12721,7 @@ mod tests {
                 &scope,
                 scope.identity_for(&parent),
                 false,
+                None,
             );
             let Some(FolderThumbResolution::CachedPinned(cached)) = selected else {
                 panic!("parent must read the nested favorite's completed child row");
@@ -12627,6 +12794,7 @@ mod tests {
                 scope,
                 scope.identity_for(&parent),
                 false,
+                None,
             )
         };
         let (selected, proof) = select(&original_scope);
@@ -14571,6 +14739,9 @@ mod tests {
         );
 
         match result {
+            Some(FolderThumbResolution::Video(path)) => {
+                panic!("expected cached PDF pin, got video {}", path.display())
+            }
             Some(FolderThumbResolution::CachedPinned(cached)) => {
                 assert_eq!(cached.cache_key, expected_key);
                 assert_eq!(cached.source_path, fixture.pdf);

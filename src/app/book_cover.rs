@@ -594,7 +594,11 @@ impl CoverResolver<'_> {
                 ReadLocation::File(path) => path,
                 ReadLocation::ArchiveEntry { archive, .. } => archive,
                 ReadLocation::PdfPage { pdf, .. } => pdf,
-                _ => return Err(BookCoverFailure::ReadFailed.into()),
+                ReadLocation::Video(_)
+                | ReadLocation::ChildCached
+                | ReadLocation::Unreadable { .. } => {
+                    return Err(BookCoverFailure::ReadFailed.into());
+                }
             };
             let logical_path = logical_paths
                 .iter()
@@ -746,10 +750,16 @@ fn source_for_location(
             pdf_rel: rel,
             page: *page,
         },
-        _ => FolderPinSource::File {
+        ReadLocation::Video(_) => FolderPinSource::File {
             rel,
-            kind: FileKind::Image,
+            kind: FileKind::Video,
         },
+        ReadLocation::File(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            FolderPinSource::File {
+                rel,
+                kind: FileKind::Image,
+            }
+        }
     }
 }
 
@@ -784,7 +794,10 @@ fn location_ref(book: &Path, logical_source: &Path, location: &ReadLocation) -> 
     match location {
         ReadLocation::ArchiveEntry { entry, .. } => format!("{relative}#entry={entry}"),
         ReadLocation::PdfPage { page, .. } => format!("{relative}#page={page}"),
-        _ => relative,
+        ReadLocation::Video(_)
+        | ReadLocation::File(_)
+        | ReadLocation::ChildCached
+        | ReadLocation::Unreadable { .. } => relative,
     }
 }
 
@@ -794,6 +807,37 @@ mod tests {
     use std::cell::RefCell;
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    fn video_only_book_cover_image_readers_keep_no_image_result_and_no_rotation() {
+        let _data = crate::data_dir::TestDataDirGuard::new();
+        let temp = TempDir::new().unwrap();
+        let book = temp.path().join("book");
+        std::fs::create_dir(&book).unwrap();
+        let env = BookCoverEnv {
+            books_root: Some(temp.path().to_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve_book_cover(&book, BookKind::Folder, &env),
+            BookCover::Unreadable(BookCoverFailure::ReadFailed)
+        ));
+        let video = book.join("0001.mp4");
+        std::fs::write(&video, b"video fixture").unwrap();
+        assert!(matches!(
+            resolve_book_cover(&book, BookKind::Folder, &env),
+            BookCover::Unreadable(BookCoverFailure::ReadFailed)
+        ));
+        let location = ReadLocation::Video(video);
+        assert!(
+            crate::edit_source::caption_rotation_key(&location, env.books_root.as_deref())
+                .is_none()
+        );
+        assert!(matches!(
+            crate::thumb_loader::cover_identity_for_location(&location, env.books_root.as_deref()),
+            crate::cover_identity::CoverIdentity::Unrotatable
+        ));
+    }
 
     #[test]
     fn book_cover_logical_zipdir_returns_persistent_leaf_and_effective_crop() {

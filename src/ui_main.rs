@@ -7755,6 +7755,16 @@ fn draw_book_reorder_insert_indicator(ui: &egui::Ui, x: f32, rect: egui::Rect) {
     painter.line_segment([egui::pos2(x - cap, y1), egui::pos2(x + cap, y1)], stroke);
 }
 
+fn book_reorder_path_is_video(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                .iter()
+                .any(|video| ext.eq_ignore_ascii_case(video))
+        })
+}
+
 fn details_text_is_right_aligned(align: egui::Align2) -> bool {
     matches!(
         align,
@@ -13871,6 +13881,17 @@ impl App {
                                                         ui.visuals().weak_text_color(),
                                                     );
                                                 }
+                                                if book_reorder_path_is_video(&entry.path) {
+                                                    crate::ui_helpers::draw_play_icon(
+                                                        ui.painter(),
+                                                        image_rect.center(),
+                                                        (image_rect
+                                                            .width()
+                                                            .min(image_rect.height())
+                                                            * 0.18)
+                                                            .max(10.0),
+                                                    );
+                                                }
                                                 ui.painter().text(
                                                     rect.left_bottom() + egui::vec2(6.0, -5.0),
                                                     egui::Align2::LEFT_BOTTOM,
@@ -14067,14 +14088,7 @@ impl App {
                         .spawn(move || {
                             let image =
                                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    let is_video = path
-                                        .extension()
-                                        .and_then(|ext| ext.to_str())
-                                        .is_some_and(|ext| {
-                                            crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
-                                                .iter()
-                                                .any(|video| ext.eq_ignore_ascii_case(video))
-                                        });
+                                    let is_video = book_reorder_path_is_video(&path);
                                     if is_video {
                                         Ok(crate::video_thumb::get_video_thumbnail(
                                             &path,
@@ -30084,6 +30098,75 @@ mod book_reorder_drag_tests {
         );
         assert!(state.thumb_rx.is_none());
         drop(crate::test_ui::headless_paint_output(output));
+    }
+
+    #[test]
+    fn video_only_book_cover_reorder_paints_existing_play_mark_only_on_video_pages() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let video = app.tmp.path().join("0001_clip.MP4");
+        let image = app.tmp.path().join("0002_still.png");
+        let texture = ctx.load_texture(
+            "book-reorder-video-mark-fixture",
+            egui::ColorImage::filled([2, 2], egui::Color32::BLUE),
+            Default::default(),
+        );
+        let mut state = reorder_state(&[], &[]);
+        state.entries = vec![
+            crate::books::BookPageEntry {
+                path: video.clone(),
+                display_name: "0001_clip.MP4".into(),
+            },
+            crate::books::BookPageEntry {
+                path: image.clone(),
+                display_name: "0002_still.png".into(),
+            },
+        ];
+        for path in [&video, &image] {
+            state.thumb_textures.insert(
+                crate::search_index_db::normalize_path(path),
+                texture.clone(),
+            );
+        }
+        app.book_reorder = Some(Box::new(state));
+        for _ in 0..3 {
+            let output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.draw_book_reorder(ctx),
+            );
+            for index in 0..2usize {
+                let rect = ctx.data(|data| {
+                    data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", index)))
+                        .unwrap()
+                });
+                let inner = rect.shrink2(egui::vec2(6.0, 18.0));
+                let radius = (inner.width().min(inner.height()) * 0.18).max(10.0);
+                let marks = output
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        matches!(&shape.shape, egui::Shape::Circle(circle)
+                        if circle.center == inner.center() && circle.radius == radius)
+                    })
+                    .count();
+                assert_eq!(marks, if index == 0 { 1 } else { 0 });
+            }
+            assert!(
+                app.book_reorder
+                    .as_ref()
+                    .unwrap()
+                    .thumb_pending_keys
+                    .is_empty()
+            );
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

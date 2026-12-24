@@ -514,7 +514,9 @@ fn prepare_cover_inner(
         ReadLocation::File(path) => path.as_path(),
         ReadLocation::ArchiveEntry { entry, .. } => Path::new(entry),
         ReadLocation::PdfPage { .. } => Path::new("page.png"),
-        _ => return Err("画像ではないため範囲を指定できません".into()),
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            return Err("画像ではないため範囲を指定できません".into());
+        }
     };
     if crate::raw_format::is_raw_path(hint) {
         return Err("RAW 画像は範囲を指定できません".into());
@@ -584,7 +586,7 @@ fn prepare_cover_inner(
             .map_err(|error| error.to_string())?
             .image
         }
-        _ => {
+        ReadLocation::File(_) | ReadLocation::ArchiveEntry { .. } => {
             let source = match &cover.location {
                 ReadLocation::File(path) => crate::image_decode::Source::Path(path),
                 ReadLocation::ArchiveEntry { entry, .. } => crate::image_decode::Source::Bytes {
@@ -594,7 +596,10 @@ fn prepare_cover_inner(
                         .ok_or("書庫の画像を読み込めませんでした")?,
                     hint: entry,
                 },
-                _ => unreachable!(),
+                ReadLocation::Video(_) => return Err("画像ではないため範囲を指定できません".into()),
+                ReadLocation::PdfPage { .. }
+                | ReadLocation::ChildCached
+                | ReadLocation::Unreadable { .. } => unreachable!(),
             };
             crate::image_decode::decode(
                 source,
@@ -604,6 +609,9 @@ fn prepare_cover_inner(
             )
             .map_err(|error| error.to_string())?
             .oriented(source)
+        }
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            return Err("画像ではないため範囲を指定できません".into());
         }
     };
     let auto_crop = cover
@@ -644,7 +652,9 @@ fn prepare_cover_inner(
                         cover.signature.size as i64,
                         target_px,
                     ),
-                    _ => None,
+                    ReadLocation::Video(_)
+                    | ReadLocation::ChildCached
+                    | ReadLocation::Unreadable { .. } => None,
                 }
                 .is_some()
             });
@@ -711,10 +721,11 @@ fn prepare_cover_inner(
                     )
                 })
             }
-            _ => Ok(crate::cover_auto_sample::page_aspect_from_sizes_report(
-                &[],
-                0,
-            )),
+            ReadLocation::Video(_)
+            | ReadLocation::ChildCached
+            | ReadLocation::Unreadable { .. } => Ok(
+                crate::cover_auto_sample::page_aspect_from_sizes_report(&[], 0),
+            ),
         };
         if let Ok(Err(reason)) = &sample {
             crate::logger::log(format!(
@@ -765,7 +776,10 @@ fn prepare_cover_inner(
                             Some(cancel),
                         )
                     }
-                    _ => unreachable!(),
+                    ReadLocation::Video(_) => {
+                        return Err("画像ではないため範囲を指定できません".into());
+                    }
+                    ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => unreachable!(),
                 }
             };
             Ok(match analysis {

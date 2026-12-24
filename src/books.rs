@@ -2572,14 +2572,16 @@ fn validate_book_entry_names(names: &[std::ffi::OsString]) -> Result<(), String>
     Ok(())
 }
 
-/// Merge on the structural worker before planning any filesystem changes.
-/// Hidden pages keep their slots in the book's Numeric order; visible pages
-/// fill the other slots in the caller's order. Reject stale caller paths
-/// before preparing a journal or changing the filesystem.
-fn merge_and_validate_book_pages(
+/// Enumerate the same recognized page inventory used by structural operations.
+/// Automatic covers do not require the structural operation's name-ambiguity check.
+pub(crate) fn enumerate_book_page_paths_numeric(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    enumerate_book_page_paths_numeric_with_names(folder, |_| Ok(()))
+}
+
+fn enumerate_book_page_paths_numeric_with_names(
     folder: &Path,
-    ordered_paths: Vec<PathBuf>,
-) -> Result<(Vec<PathBuf>, HashSet<String>), String> {
+    validate_names: impl FnOnce(&[std::ffi::OsString]) -> Result<(), String>,
+) -> Result<Vec<PathBuf>, String> {
     let read_error = |error| format!("本のページを列挙できません: {}: {error}", folder.display());
     let sort = crate::settings::SortOrder::Numeric;
     let mut pages = Vec::new();
@@ -2604,12 +2606,24 @@ fn merge_and_validate_book_pages(
         );
         pages.push((path, key));
     }
-    validate_book_entry_names(&entry_names)?;
+    validate_names(&entry_names)?;
     let meta = crate::settings::ListingSortMetadata::new(0, None);
     pages.sort_by(|(_, left), (_, right)| sort.compare_listing_keys(left, meta, right, meta));
+    Ok(pages.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Merge on the structural worker before planning any filesystem changes.
+/// Hidden pages keep their slots in the book's Numeric order; visible pages
+/// fill the other slots in the caller's order. Reject stale caller paths
+/// before preparing a journal or changing the filesystem.
+fn merge_and_validate_book_pages(
+    folder: &Path,
+    ordered_paths: Vec<PathBuf>,
+) -> Result<(Vec<PathBuf>, HashSet<String>), String> {
+    let pages = enumerate_book_page_paths_numeric_with_names(folder, validate_book_entry_names)?;
     let enumerated_keys = pages
         .iter()
-        .map(|(path, _)| crate::search_index_db::normalize_path(path))
+        .map(|path| crate::search_index_db::normalize_path(path))
         .collect::<HashSet<_>>();
     for path in &ordered_paths {
         if !enumerated_keys.contains(&crate::search_index_db::normalize_path(path))
@@ -2628,7 +2642,7 @@ fn merge_and_validate_book_pages(
         .collect::<HashSet<_>>();
     let hidden_keys = pages
         .iter()
-        .map(|(path, _)| crate::search_index_db::normalize_path(path))
+        .map(|path| crate::search_index_db::normalize_path(path))
         .filter(|key| !visible_keys.contains(key))
         .collect::<HashSet<_>>();
     if hidden_keys.is_empty() {
@@ -2636,7 +2650,7 @@ fn merge_and_validate_book_pages(
     }
     let mut visible = ordered_paths.into_iter();
     let mut merged = Vec::with_capacity(visible.len() + hidden_keys.len());
-    for (path, _) in pages {
+    for path in pages {
         if hidden_keys.contains(&crate::search_index_db::normalize_path(&path)) {
             merged.push(path);
         } else if let Some(path) = visible.next() {
@@ -4493,6 +4507,85 @@ fn sanitize_filename(input: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_only_book_cover_inventory_shares_numeric_order_with_reorder() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        for name in [
+            "0010_late.mp4",
+            "0002_early.MP4",
+            "take10.MOV",
+            "take2.mp4",
+            "still.PNG",
+            "notes.txt",
+        ] {
+            fs::write(folder.join(name), b"page fixture").unwrap();
+        }
+        fs::create_dir(folder.join("child.jpg")).unwrap();
+        let pages = enumerate_book_page_paths_numeric(folder).unwrap();
+        let names = pages
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "0002_early.MP4",
+                "0010_late.mp4",
+                "still.PNG",
+                "take2.mp4",
+                "take10.MOV"
+            ]
+        );
+        let (merged, hidden) = merge_and_validate_book_pages(
+            folder,
+            vec![folder.join("take10.MOV"), folder.join("0002_early.MP4")],
+        )
+        .unwrap();
+        assert_eq!(
+            merged,
+            vec![
+                folder.join("take10.MOV"),
+                folder.join("0010_late.mp4"),
+                folder.join("still.PNG"),
+                folder.join("take2.mp4"),
+                folder.join("0002_early.MP4"),
+            ]
+        );
+        assert_eq!(hidden.len(), 3);
+        assert_eq!(
+            merge_and_validate_book_pages(folder, vec![folder.join("notes.txt")]).unwrap_err(),
+            "一覧と本の中身が変わっています。並べ替えをやめて、本を開き直してからやり直してください: notes.txt",
+        );
+    }
+
+    #[test]
+    fn video_only_book_cover_inventory_keeps_name_validation_and_enumeration_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join("page.mp4"), b"video").unwrap();
+        fs::write(folder.join("notes.txt"), b"notes").unwrap();
+        fs::create_dir(folder.join("child")).unwrap();
+        fs::create_dir(folder.join(crate::fs_entry::PORTABLE_METADATA_BUNDLE_DIRNAME)).unwrap();
+        let error = enumerate_book_page_paths_numeric_with_names(folder, |names| {
+            assert!(names.iter().any(|name| name.to_str() == Some("notes.txt")));
+            assert!(names.iter().any(|name| name.to_str() == Some("child")));
+            assert!(!names.iter().any(
+                |name| name.to_str() == Some(crate::fs_entry::PORTABLE_METADATA_BUNDLE_DIRNAME)
+            ));
+            Err("name validation refused".to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(error, "name validation refused");
+        let missing = folder.join("missing");
+        let error = enumerate_book_page_paths_numeric(&missing).unwrap_err();
+        assert!(error.starts_with("本のページを列挙できません: "));
+        assert_eq!(
+            error,
+            merge_and_validate_book_pages(&missing, Vec::new()).unwrap_err()
+        );
+    }
+
     #[test]
     fn bookshelf_destination_compares_lexical_components_without_io() {
         let root = Path::new("workspace/Books");

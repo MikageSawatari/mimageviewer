@@ -170,7 +170,9 @@ fn evaluate_one(
             crate::pdf_loader::PdfRenderValidity::Unscoped,
             crate::pdf_loader::CancelWaitPolicy::AbortOnCancel,
         ),
-        _ => return Err("cover has no readable raster".into()),
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            return Err("cover has no readable raster".into());
+        }
     }
     .map_err(|error| format!("cover decode: {error}"))?;
     let sample = match (&cover.location, &cover.auto_cover_crop) {
@@ -214,7 +216,16 @@ fn evaluate_one(
                 ),
             )
         }
-        _ => Ok(Err(crate::cover_auto_sample::PageAspectDecline::TooFew)),
+        (
+            ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. },
+            _,
+        )
+        | (
+            ReadLocation::File(_)
+            | ReadLocation::ArchiveEntry { .. }
+            | ReadLocation::PdfPage { .. },
+            Err(_),
+        ) => Ok(Err(crate::cover_auto_sample::PageAspectDecline::TooFew)),
     }
     .map_err(|error| format!("page sample: {error}"))?;
     let outcomes = cover.auto_cover_crop.as_ref().ok().map(|_| {
