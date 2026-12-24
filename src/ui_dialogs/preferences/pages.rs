@@ -5592,7 +5592,7 @@ fn preview_command_editor_conflicts(
     } else {
         settings.set_override_chords(action, chords);
     }
-    Keymap::from_settings(&settings).binding_conflicts()
+    Keymap::from_settings(&settings).presented_binding_conflicts()
 }
 
 fn command_slot_conflict_label(
@@ -5624,7 +5624,9 @@ fn command_slot_conflict_label(
         }
     }
     if peers.is_empty() {
-        None
+        (Keymap::plain_arrow_notice(action, chord)
+            == crate::keymap::PlainArrowNotice::ReplacesNavigation)
+            .then(|| "矢印の移動の代わりに働きます".to_owned())
     } else {
         Some(format!("「{}」と競合", peers.join("、")))
     }
@@ -15959,7 +15961,7 @@ mod tests {
         let keymap = crate::keymap::Keymap::from_ini_str(
             "[Global]\nScriptSlot1 = F16\n[Grid]\nGridScriptSlot1 = F16\n[FsImage]\nFsImageScriptSlot1 = F16\n[FsVideo]\nFsVideoScriptSlot1 = F16\n",
         );
-        let conflicts = keymap.binding_conflicts();
+        let conflicts = keymap.presented_binding_conflicts();
         let label =
             super::command_slot_conflict_label(&conflicts, KeyAction::ScriptSlot1, "F16").unwrap();
         for (action, place) in [
@@ -17573,7 +17575,7 @@ mod tests {
                 );
             }
             assert_eq!(cache.keymap.warnings(), fresh.warnings());
-            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
             assert!(Arc::ptr_eq(&cache, &state.command_keymap()));
             cache
         }
@@ -17644,7 +17646,7 @@ mod tests {
                 cache.keymap.chord_labels(KeyAction::GridCopyFiles),
                 fresh.chord_labels(KeyAction::GridCopyFiles)
             );
-            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
             fn has_monospace_chord(shape: &egui::epaint::Shape, value: &str) -> bool {
                 match shape {
                     egui::epaint::Shape::Text(text) => {

@@ -1086,6 +1086,7 @@ pub(crate) fn take_video_audio_enter_requests_for_test() -> Vec<(usize, VideoAud
 enum NativeVideoKeyBlockReason {
     MusicVstShell,
     NormalizeModal,
+    AssignedArrowRepeat,
 }
 
 #[cfg(windows)]
@@ -1094,6 +1095,7 @@ impl NativeVideoKeyBlockReason {
         match self {
             Self::MusicVstShell => "music_vst_shell",
             Self::NormalizeModal => "normalize_modal",
+            Self::AssignedArrowRepeat => "assigned_arrow_repeat",
         }
     }
 }
@@ -9747,7 +9749,24 @@ impl App {
                 } else {
                     (*keys).to_string()
                 },
-                description: (*description).to_string(),
+                description: if keys.contains("\u{2190}") {
+                    let labels = [crate::keymap::KeyName::Left, crate::keymap::KeyName::Right]
+                        .into_iter()
+                        .filter_map(|key| {
+                            self.keymap
+                                .arrow_assignment_help(crate::keymap::OperationScreenId::Video, key)
+                                .map(|label| format!("{}: {label}", key.display_name()))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ");
+                    if labels.is_empty() {
+                        (*description).to_string()
+                    } else {
+                        labels
+                    }
+                } else {
+                    (*description).to_string()
+                },
             })
             .collect();
 
@@ -13762,6 +13781,13 @@ impl App {
         rating_key_matches: bool,
         video_audio_vst_active: bool,
     ) -> Option<KeyAction> {
+        let plain_arrow =
+            !key.ctrl && !key.shift && !key.alt && matches!(key.virtual_key, 0x25..=0x28);
+        let mut initial = *key;
+        if plain_arrow {
+            initial.repeat = false;
+        }
+        let key = if plain_arrow { &initial } else { key };
         if video_audio_vst_active {
             if key.virtual_key == 0x1B && !key.repeat && !key.shift && !key.ctrl && !key.alt {
                 return None;
@@ -13786,7 +13812,15 @@ impl App {
         if rating_key_matches {
             return None;
         }
-        let matches = |action| self.keymap.matches_vk_action(action, key);
+        let matches = |action| {
+            self.keymap.matches_vk_action(action, key)
+                && (!plain_arrow
+                    || self.arrow_action_state_allowed(
+                        fs_idx,
+                        crate::ui_fullscreen::arrow_owner::ArrowRoute::NativeVideo,
+                        action,
+                    ))
+        };
         if !key.repeat && !self.video_audio_mode_hides_native_presenter_for(fs_idx) {
             for action in VIDEO_ADJUST_SLOT_ACTIONS {
                 if matches(action) {
@@ -13863,9 +13897,6 @@ impl App {
                 return Some(action);
             }
         }
-        if matches!(key.virtual_key, 0x25 | 0x27) && !key.ctrl && !key.shift && !key.alt {
-            return None;
-        }
         for action in [
             KeyAction::FsCtrlNavPrev,
             KeyAction::FsCtrlNavNext,
@@ -13889,6 +13920,50 @@ impl App {
         for action in [KeyAction::FsJumpFirst, KeyAction::FsJumpLast] {
             if !key.repeat && matches(action) {
                 return Some(action);
+            }
+        }
+        if plain_arrow {
+            for action in [
+                KeyAction::VideoVolumeUp,
+                KeyAction::VideoVolumeDown,
+                KeyAction::VideoAudioEffectsToggle,
+                KeyAction::VideoMute,
+                KeyAction::VideoSpeedUp,
+                KeyAction::VideoSpeedDown,
+                KeyAction::VideoSpeedReset,
+                KeyAction::VideoSpeedCycle,
+                KeyAction::VideoAbRepeat,
+                KeyAction::VideoAbRepeatSetStart,
+                KeyAction::VideoAbRepeatSetEnd,
+                KeyAction::VideoAbRepeatClear,
+                KeyAction::VideoLoop,
+                KeyAction::VideoMarkerPrev,
+                KeyAction::VideoMarkerNext,
+                KeyAction::VideoPlayPause,
+                KeyAction::VideoPin,
+                KeyAction::VideoPerfOverlay,
+                KeyAction::VideoCapture,
+                KeyAction::VideoAddToActiveBook,
+                KeyAction::VideoAddToCollectionTarget,
+                KeyAction::VideoCompareToggle,
+                KeyAction::VideoCompareCycle,
+                KeyAction::VideoCompareWipe,
+                KeyAction::VideoCompareDiff,
+                KeyAction::VideoAnime4kRemeasure,
+                KeyAction::VideoScaleFilterNext,
+                KeyAction::VideoTileMode,
+                KeyAction::VideoSeekStripCycle,
+                KeyAction::VideoSeekStripToggle,
+                KeyAction::VideoSeekStripNone,
+                KeyAction::VideoSeekStripThumbnails,
+                KeyAction::VideoSeekStripWaveform,
+                KeyAction::VideoBookmark,
+                KeyAction::VideoToggleAudioMode,
+                KeyAction::VideoNextAudioTrack,
+            ] {
+                if matches(action) {
+                    return Some(action);
+                }
             }
         }
         None
@@ -13969,6 +14044,16 @@ impl App {
             && !resolved_action.is_some_and(Self::native_video_normalize_allows_action)
         {
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal);
+        }
+        if key.repeat
+            && !key.ctrl
+            && !key.shift
+            && !key.alt
+            && matches!(key.virtual_key, 0x25..=0x28)
+            && resolved_action
+                .is_some_and(|action| !Self::native_video_assigned_repeat_allowed(action, true))
+        {
+            return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::AssignedArrowRepeat);
         }
         // The VST host handles Escape and its audio-mode toggle before ordinary video keys.
         // Both retain their pre-modal behavior through the gate above.
@@ -14356,14 +14441,14 @@ impl App {
                 .outcome
             }
             // Left / Right: same seek granularity as the egui fullscreen path.
-            0x25 if !key.ctrl && !key.shift && !key.alt => {
+            0x25 if !key.ctrl && !key.shift && !key.alt && resolved_action.is_none() => {
                 let seconds = self
                     .settings
                     .video_seek_seconds(crate::settings::VideoSeekStep::Medium);
                 self.native_video_seek_relative_with_hint(fs_idx, -seconds);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::SeekBackMedium)
             }
-            0x27 if !key.ctrl && !key.shift && !key.alt => {
+            0x27 if !key.ctrl && !key.shift && !key.alt && resolved_action.is_none() => {
                 let seconds = self
                     .settings
                     .video_seek_seconds(crate::settings::VideoSeekStep::Medium);
@@ -26828,6 +26913,57 @@ mod shown_output_chrome_1165_tests {
                 app.native_video_main_chrome_restore_at.is_some(),
                 standalone
             );
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod arrow_owner_1212_native_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_native_volume_and_repeat_priority_do_not_fall_into_seek() {
+        let _serial = crate::key_input::lock_test_input();
+        for overlap in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = super::section1463_close_route_tests::fixture();
+            app.keymap = crate::keymap::Keymap::from_ini_str(if overlap {
+                "[FsVideo]\nVideoPlayPause = Right\nVideoVolumeUp = Right\n"
+            } else {
+                "[FsVideo]\nVideoVolumeUp = Right\n"
+            });
+            let player = app.fs_video_player(0).unwrap();
+            player.configure_native_timing_for_test(100., 300., false, false);
+            player.set_volume(0.5);
+            let key = crate::video::native_window::NativeVideoKeyEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1212),
+                virtual_key: 0x27,
+                scan_code: 0,
+                extended: false,
+                shift: false,
+                ctrl: false,
+                alt: false,
+                repeat: false,
+            };
+            let mut close = None;
+            app.dispatch_native_video_key_event_owned(&ctx, 0, key, &mut close);
+            let volume = app.fs_video_player(0).unwrap().volume();
+            if overlap {
+                assert_eq!(volume, 0.5);
+            } else {
+                assert!(volume > 0.5);
+            }
+            let mut repeat = key;
+            repeat.repeat = true;
+            let result = app.dispatch_native_video_key_event_owned(&ctx, 0, repeat, &mut close);
+            if overlap {
+                assert_eq!(
+                    result,
+                    NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::AssignedArrowRepeat)
+                );
+                assert_eq!(app.fs_video_player(0).unwrap().volume(), volume);
+            }
+            assert!(close.is_none());
+            assert_eq!(app.fs_video_player(0).unwrap().position(), 100.);
         }
     }
 }

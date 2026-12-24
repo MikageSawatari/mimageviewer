@@ -8398,10 +8398,17 @@ impl KeyAction {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Keymap {
     overrides: HashMap<KeyAction, Vec<Chord>>,
     warnings: Vec<String>,
+    plain_arrow_candidates: [Vec<KeyAction>; 4],
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::with_arrow_candidates(HashMap::new(), Vec::new())
+    }
 }
 
 /// The limited inputs accepted by the edit-history ownership exception.
@@ -9056,6 +9063,13 @@ pub enum ReservedBindingKind {
     GridRangeSelection,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlainArrowNotice {
+    None,
+    Conflict,
+    ReplacesNavigation,
+}
+
 impl ReservedBindingKind {
     /// 操作カスタマイズ画面と警告ログに出す表示名。
     /// 固定側は keymap から解除できないので、その事実を名前自体に含める。
@@ -9190,6 +9204,54 @@ pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
 }
 
 impl Keymap {
+    fn with_arrow_candidates(
+        overrides: HashMap<KeyAction, Vec<Chord>>,
+        warnings: Vec<String>,
+    ) -> Self {
+        let mut result = Self {
+            overrides,
+            warnings,
+            plain_arrow_candidates: Default::default(),
+        };
+        for action in KeyAction::all().iter().copied() {
+            for chord in result.effective_chords(action) {
+                for (index, key) in [KeyName::Left, KeyName::Right, KeyName::Up, KeyName::Down]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if chord == Chord::key(key)
+                        && !result.plain_arrow_candidates[index].contains(&action)
+                    {
+                        result.plain_arrow_candidates[index].push(action);
+                    }
+                }
+            }
+        }
+        result
+    }
+    pub(crate) fn plain_arrow_candidates(&self, key: KeyName) -> &[KeyAction] {
+        let index = match key {
+            KeyName::Left => 0,
+            KeyName::Right => 1,
+            KeyName::Up => 2,
+            KeyName::Down => 3,
+            _ => return &[],
+        };
+        &self.plain_arrow_candidates[index]
+    }
+    pub(crate) fn arrow_assignment_help(
+        &self,
+        screen: OperationScreenId,
+        key: KeyName,
+    ) -> Option<String> {
+        let labels: Vec<_> = self
+            .plain_arrow_candidates(key)
+            .iter()
+            .filter(|action| crate::assigned_route::action_screens(**action).contains(&screen))
+            .map(|action| action.description())
+            .collect();
+        (!labels.is_empty()).then(|| labels.join(" / "))
+    }
     pub fn empty() -> Self {
         Self::default()
     }
@@ -9207,10 +9269,7 @@ impl Keymap {
                 overrides.insert(action, chords);
             }
         }
-        Self {
-            overrides,
-            warnings,
-        }
+        Self::with_arrow_candidates(overrides, warnings)
     }
 
     pub fn from_settings(settings: &KeymapSettings) -> Self {
@@ -9233,10 +9292,7 @@ impl Keymap {
                 ));
             }
         }
-        let mut keymap = Self {
-            overrides,
-            warnings,
-        };
+        let mut keymap = Self::with_arrow_candidates(overrides, warnings);
         keymap.append_binding_conflict_warnings();
         keymap
     }
@@ -9384,10 +9440,7 @@ impl Keymap {
             overrides.insert(action, chords);
         }
 
-        let mut keymap = Self {
-            overrides,
-            warnings,
-        };
+        let mut keymap = Self::with_arrow_candidates(overrides, warnings);
         keymap.append_binding_conflict_warnings();
         keymap
     }
@@ -9884,6 +9937,44 @@ impl Keymap {
         self.binding_conflicts_for_effective_bindings()
     }
 
+    /// Presentation only. Dispatch and exit-phase arbitration use binding_conflicts.
+    pub fn presented_binding_conflicts(&self) -> Vec<BindingConflict> {
+        self.binding_conflicts()
+            .into_iter()
+            .filter(|conflict| {
+                conflict.reserved_kind != Some(ReservedBindingKind::PlainArrowNavigation)
+                    || Self::plain_arrow_notice(conflict.action, conflict.chord)
+                        == PlainArrowNotice::Conflict
+            })
+            .collect()
+    }
+
+    pub fn plain_arrow_notice(action: KeyAction, chord: Chord) -> PlainArrowNotice {
+        use OperationScreenId::*;
+        if ![KeyName::Left, KeyName::Right, KeyName::Up, KeyName::Down]
+            .into_iter()
+            .any(|key| chord == Chord::key(key))
+        {
+            return PlainArrowNotice::None;
+        }
+        let horizontal = [KeyName::Left, KeyName::Right]
+            .into_iter()
+            .any(|key| chord == Chord::key(key));
+        let screens = crate::assigned_route::action_screens(action);
+        if screens
+            .iter()
+            .any(|screen| matches!(screen, Grid | Erase | Conceal | LocalAdjust))
+        {
+            PlainArrowNotice::Conflict
+        } else if screens.iter().any(|screen| {
+            matches!(screen, Image | PageOverview) || (*screen == Video && horizontal)
+        }) {
+            PlainArrowNotice::ReplacesNavigation
+        } else {
+            PlainArrowNotice::None
+        }
+    }
+
     fn binding_conflicts_for_effective_bindings(&self) -> Vec<BindingConflict> {
         let bindings = self.effective_bindings();
         let mut conflicts = Vec::new();
@@ -9948,7 +10039,7 @@ impl Keymap {
     }
 
     fn append_binding_conflict_warnings(&mut self) {
-        for conflict in self.binding_conflicts() {
+        for conflict in self.presented_binding_conflicts() {
             self.warnings.push(conflict.warning());
         }
     }
@@ -10976,9 +11067,9 @@ impl Keymap {
         out.push_str("# - その直後の「AI のタグ付けの作成状況」(ToolsShowAutoTagProgress) もメニューだけの操作で、キー割り当てはありません。\n");
         out.push_str("# - 同時に有効になり得る Action へ同じキーを割り当てると起動時に警告ログを出します。\n");
         out.push_str(
-            "# - Esc / 修飾なし矢印キー、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。\n",
+            "# - Esc、一覧・図形編集の矢印、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。\n",
         );
-        out.push_str("#   割り当てても警告ログを出します。\n");
+        out.push_str("#   これらへの割り当ては警告します。閲覧中の矢印は、受け取れる割り当てを優先します。\n");
         out.push_str("# - 行末の ; 以降は説明コメントです。コメント解除後も残してかまいません。\n");
         out.push_str("# - 競合は拒否しません。競合時は先に判定された操作が有効になります。\n");
         out.push_str("# - 通常の押下操作は Ctrl/Shift/Alt + 通常キーを指定できます。\n");
@@ -11007,7 +11098,9 @@ impl Keymap {
         );
         out.push_str("#   OS が予約しているショートカットは keymap.ini では上書きできません。\n");
         out.push_str("# - マウス、ゲームパッド、ドラッグ&ドロップ、OS/egui の貼り付け、\n");
-        out.push_str("#   IME 確定、右クリックメニュー、Escape ナビゲーション、修飾なし矢印ナビゲーション、\n");
+        out.push_str(
+            "#   IME 確定、右クリックメニュー、Escape ナビゲーション、一覧・図形編集の矢印、\n",
+        );
         out.push_str("#   サムネイル一覧の Shift+矢印範囲選択は固定です。\n");
         out.push_str("#\n");
         out.push_str("# 例:\n");
@@ -21369,5 +21462,58 @@ mod help_manual_tests {
             [MenuCommandId::HelpAbout, MenuCommandId::HelpOpenManual]
         );
         assert!(help.commands.contains(&MenuCommandId::HelpAskManual));
+    }
+}
+
+#[cfg(test)]
+mod arrow_owner_1212_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_candidates_rebuild_on_apply_and_cancel() {
+        let base = Keymap::default();
+        let mut settings = KeymapSettings::default();
+        settings.set_override_chords(KeyAction::FsRotateCw, vec![Chord::key(KeyName::Right)]);
+        let changed = Keymap::from_settings(&settings);
+        assert!(
+            changed
+                .plain_arrow_candidates(KeyName::Right)
+                .contains(&KeyAction::FsRotateCw)
+        );
+        assert_eq!(
+            base.plain_arrow_candidates(KeyName::Right),
+            Keymap::from_settings(&KeymapSettings::default())
+                .plain_arrow_candidates(KeyName::Right)
+        );
+        assert!(
+            !base
+                .plain_arrow_candidates(KeyName::Right)
+                .contains(&KeyAction::FsRotateCw)
+        );
+    }
+    #[test]
+    fn arrow_owner_1212_presentation_keeps_raw_exit_conflicts() {
+        let map = Keymap::from_ini_str("[FsImage]\nFsClose = Right\n[FsVideo]\nVideoMute = Up\n");
+        assert!(
+            map.binding_conflicts()
+                .iter()
+                .any(|c| c.action == KeyAction::FsClose)
+        );
+        assert!(
+            !map.presented_binding_conflicts()
+                .iter()
+                .any(|c| c.reserved_kind == Some(ReservedBindingKind::PlainArrowNavigation))
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::FsClose, Chord::key(KeyName::Right)),
+            PlainArrowNotice::ReplacesNavigation
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::VideoMute, Chord::key(KeyName::Up)),
+            PlainArrowNotice::None
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::GridSelectAll, Chord::key(KeyName::Right)),
+            PlainArrowNotice::Conflict
+        );
     }
 }

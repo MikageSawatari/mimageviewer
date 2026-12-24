@@ -459,6 +459,15 @@ impl App {
         if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
         }
+        self.image_action_context_allowed(ctx, idx, key, surface)
+    }
+    pub(super) fn image_action_context_allowed(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+        surface: crate::app::assigned_action::AssignedSurface,
+    ) -> bool {
         use KeyAction::*;
         if matches!(
             key,

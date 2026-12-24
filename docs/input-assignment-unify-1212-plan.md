@@ -564,8 +564,11 @@
   | `FsPageScrollUp/Down/Left/Right`、`FsPageNScrollNext/Prev`、`FsPageScrollOrTurnNext/Prev` | `fs_in_page_scroll_surface()` |
   | `FsPageOverviewToggle` | `page_overview_available()` |
   | `FsSeekStripToggle` | `fullscreen_seek_overlay_allowed()` |
-  | `FsSpaceCheck`・`FsClose` | アニメーション画像でない (閉じるは今の受付の条件も) |
-  | `FsScrubZoomHold` | スクラブズームを受け付ける状態 |
+  | `FsSpaceCheck` | キー側の `animated_playback_active` が偽（現在は `media.animated`＝`fs_entry_is_animated` から計算） |
+  | `FsClose` | アニメーション画像でない (閉じるは今の受付の条件も) |
+  | `FsScrubZoomHold` | `scrub_canvas`。左ボタンの状態・位置・パネル・既存ドラッグ等の `can_start` は見ない |
+  | `FsToggleMetadata` | `fs_side_panel_key_owner` が受付経路と一致 |
+  | `VideoExternalPlayer` | native の動画の経路だけ |
 
   実装のとき、画像・動画・音楽のキー処理にある条件つきの受け取りを全部数え直し、この表を関数の中の 1 つの `match` にする。
 - **受け取った後で何もしない操作** (比較する相手が無い、`FsZoomMode` が使えない表示で理由を出す等) は持ち主のまま。固定へは流さない。
@@ -580,6 +583,7 @@
    (`33560`)。後の読み込みを遅らせるためのもので、修飾なしの矢印は同じ持ち主の判定を使う。
    設定できるページ送りの操作自身の押し続けと、受け付けたページ送りの記録は今のまま。
    サムネイルの先読みに使う `detect_scroll_input_intent()` (`runtime_ops.rs:191`) は一覧のためのもので、変えない。
+   この2つは画面・操作の状態条件だけを見る。所有者（FocusedUi・TextInput・モーダル）の判定は実キー処理だけで行い、先読みとの食い違いは許す。別viewportの当passの所有者をROOTから推測しない。
 3. native の動画の解決。連打のときも、**初回の押下と同じ優先順で操作を 1 つ選び、その操作が連打を受けないなら、受けて終わる**
    (固定のシークにも、後ろの別の操作にも進めない)。押した記録は持たず、解決の順番だけで決まる。4 つの矢印に同じ決まりを使う。
    - 終わり方は「実行した」でも「該当なし」でもなく、`NativeVideoKeyOutcome::Blocked` に専用の理由を足す。HUD を出さず、閉じる所有者も変えない。
@@ -643,6 +647,18 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 - 変わらないことの固定: 右から左の本の ←→、Shift+矢印、ページ内スクロールの設定、タイル表示、ページ一覧 (通常と別表示の両方)、
   消しゴム・隠蔽加工・補正レイヤーの微調整、一覧の矢印と警告、動画だけに割り当てたときの画像の矢印。
 - 警告: §15.3 の表の 1 行ずつと、2 行に当たる操作。設定の画面の件数・ログ・AI 連携の一致。ヘルプの案内。
+
+### 実装の記録 — D1
+
+- `ui_fullscreen/arrow_owner.rs` に5経路の状態判定と実入力の所有者判定を分離した。
+- Keymap構築時に全操作を1回走査し、実効chordを4つの矢印候補へ振り分ける。設定確定・取消で新しいKeymapを構築する既存経路を使用。
+- 固定矢印の画像consumer、動画/音楽の固定シーク、固定/設定可能なページ送りのhold判定へ接続。操作の問い合わせ順・本体・Shift/RTL・タイルは維持する。
+- nativeのplain矢印は初回の順序で解決し、連打不可なら専用Blockedで終了。HUD・閉じる所有者を変更しない。
+- `scrub_canvas` と画像の操作別context判定を共有。ページ一覧のseek前拒否条件を読み取り専用の下位関数に分離した。
+- raw `binding_conflicts` は維持し、設定画面・読込ログ・AIは `presented_binding_conflicts` を使う。矢印の置換案内は `plain_arrow_notice`。
+- ヘルプは矢印の実効操作名を表示し、既定INIの固定キー説明を更新した。
+- `arrow_owner_1212_*` の候補/経路行列、再構築、表示、生の競合維持、画像実handler、部品フォーカス、native優先/連打の試験を追加。未実行。
+- cargoは最後のfmt1回のみ。コンパイル・試験・製品起動・commit・他モデルへの依頼は行わない。
 
 ## 16. 右クリックメニューの操作を足す (単位 D2)
 

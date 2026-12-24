@@ -106,6 +106,31 @@ impl App {
             && matches!(key, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
     }
 
+    pub(super) fn egui_video_only_key(key: KeyAction) -> bool {
+        use KeyAction::*;
+        matches!(
+            key,
+            VideoRotateCw
+                | VideoRotateCcw
+                | VideoFrameStepBack
+                | VideoFrameStepForward
+                | VideoPerfOverlay
+                | VideoSeekStripCycle
+                | VideoSeekStripToggle
+                | VideoSeekStripNone
+                | VideoSeekStripThumbnails
+                | VideoSeekStripWaveform
+                | VideoScaleFilterNext
+                | VideoAnime4kRemeasure
+                | VideoCompareToggle
+                | VideoCompareCycle
+                | VideoCompareWipe
+                | VideoCompareDiff
+                | FsDisplayMirrorToggle
+                | FsPanorama
+                | FsPanoramaProjection
+        ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
+    }
     pub(super) fn assigned_egui_video_owner_allowed(
         &self,
         ctx: &egui::Context,
@@ -146,30 +171,7 @@ impl App {
             }
             return self.music_normalize_file_nav_allowed(ctx, idx, key);
         }
-        if music
-            && (matches!(
-                key,
-                VideoRotateCw
-                    | VideoRotateCcw
-                    | VideoFrameStepBack
-                    | VideoFrameStepForward
-                    | VideoPerfOverlay
-                    | VideoSeekStripCycle
-                    | VideoSeekStripToggle
-                    | VideoSeekStripNone
-                    | VideoSeekStripThumbnails
-                    | VideoSeekStripWaveform
-                    | VideoScaleFilterNext
-                    | VideoAnime4kRemeasure
-                    | VideoCompareToggle
-                    | VideoCompareCycle
-                    | VideoCompareWipe
-                    | VideoCompareDiff
-                    | FsDisplayMirrorToggle
-                    | FsPanorama
-                    | FsPanoramaProjection
-            ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key))
-        {
+        if music && Self::egui_video_only_key(key) {
             return false;
         }
         if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)

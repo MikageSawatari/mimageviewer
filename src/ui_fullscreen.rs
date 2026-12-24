@@ -60,6 +60,7 @@ mod ai_colorize_draw_tests;
 mod ai_colorize_frozen_tests;
 #[cfg(test)]
 mod anim_stream_1082_tests;
+pub(crate) mod arrow_owner;
 mod assigned_image_action;
 #[cfg(test)]
 pub(crate) mod assigned_image_action_tests;
@@ -33874,6 +33875,29 @@ impl App {
 
     #[cfg(windows)]
     fn fs_page_turn_chord_is_unambiguous(&self, chord: Chord) -> bool {
+        if let Some(key) = chord.key_name() {
+            if chord == Chord::key(key)
+                && matches!(
+                    key,
+                    KeyName::Left | KeyName::Right | KeyName::Up | KeyName::Down
+                )
+            {
+                return self.fullscreen_idx.is_none_or(|idx| {
+                    !self
+                        .keymap
+                        .plain_arrow_candidates(key)
+                        .iter()
+                        .any(|action| {
+                            !FS_PAGE_TURN_COALESCE_ACTIONS.contains(action)
+                                && self.arrow_action_state_allowed(
+                                    idx,
+                                    self.arrow_route(idx),
+                                    *action,
+                                )
+                        })
+                });
+            }
+        }
         !KeyAction::all().iter().copied().any(|action| {
             FS_IMAGE_ACTIVE_SCOPES.contains(&action.context())
                 && action.trigger() == KeyTrigger::Press
@@ -33972,6 +33996,12 @@ impl App {
                     .chain((!self.stack_showing_flat).then_some(Chord::shift(KeyName::Down)))
                     .any(|chord| {
                         self.keymap.key_held_chord_via_os(level_permit, chord)
+                            && chord.key_name().is_none_or(|key| {
+                                chord != Chord::key(key)
+                                    || self.fullscreen_idx.is_none_or(|idx| {
+                                        !self.arrow_state_owner(idx, self.arrow_route(idx), key)
+                                    })
+                            })
                             && self.fs_page_turn_chord_is_unambiguous(chord)
                     });
                 configurable || fixed
@@ -40510,6 +40540,12 @@ impl App {
                 && !medium_right
                 && !ctrl_left
                 && !ctrl_right
+                && !self.arrow_has_owner(
+                    ctx,
+                    fs_idx,
+                    arrow_owner::ArrowRoute::Music,
+                    KeyName::Left,
+                )
                 && self
                     .keymap
                     .consume_fixed_chord(ctx, Chord::key(KeyName::Left));
@@ -40519,6 +40555,12 @@ impl App {
                 && !medium_right
                 && !ctrl_left
                 && !ctrl_right
+                && !self.arrow_has_owner(
+                    ctx,
+                    fs_idx,
+                    arrow_owner::ArrowRoute::Music,
+                    KeyName::Right,
+                )
                 && self
                     .keymap
                     .consume_fixed_chord(ctx, Chord::key(KeyName::Right));
@@ -40791,17 +40833,27 @@ impl App {
         // 流さないよう明示的に除外する (残留 ←→ が前後ファイル移動を誤発火するのを防ぐ)。
         // Preserve the identity selected by the consumer, whose initial press
         // takes precedence over a repeat; do not re-search immutable ingress.
+        let arrow_route = self.arrow_route(fs_idx);
+        let arrow_owners = [KeyName::Left, KeyName::Right, KeyName::Up, KeyName::Down]
+            .map(|key| (key, self.arrow_has_owner(ctx, fs_idx, arrow_route, key)));
         let consume_arrow = |key: KeyName, enabled: bool, allow_shift: bool| {
             let Some(permit) = fullscreen_raw_key_permit.filter(|_| navigation_allowed && enabled)
             else {
                 return crate::keymap::PageTurnConsumeResult::NoMatch;
             };
-            let plain = self.keymap.consume_fixed_page_turn_chord(
-                ctx,
-                permit,
-                input_permits.current_level,
-                Chord::key(key),
-            );
+            let plain = if arrow_owners
+                .iter()
+                .any(|(candidate, owns)| *candidate == key && *owns)
+            {
+                crate::keymap::PageTurnConsumeResult::NoMatch
+            } else {
+                self.keymap.consume_fixed_page_turn_chord(
+                    ctx,
+                    permit,
+                    input_permits.current_level,
+                    Chord::key(key),
+                )
+            };
             if plain.should_navigate() || !allow_shift {
                 plain
             } else {
@@ -45657,18 +45709,7 @@ impl App {
                 self.keymap
                     .key_held_action(ctx, permit, KeyAction::FsScrubZoomHold)
             });
-        let scrub_canvas = !self.analysis_mode
-            && !state.is_video
-            && !music_view_active
-            && self.page_overview.session().is_none()
-            && !self.is_overlay_edit_mode_active()
-            && !self.view_trim_mode
-            && panel_fs_idx.is_some_and(|idx| {
-                matches!(
-                    self.items.get(idx),
-                    Some(GridItem::Image(_) | GridItem::ZipImage { .. } | GridItem::PdfPage { .. })
-                )
-            });
+        let scrub_canvas = panel_fs_idx.is_some_and(|idx| self.scrub_zoom_canvas_allowed(idx));
         if scrub_active || (scrub_canvas && scrub_held) {
             // Fold physical primary streams, not aggregate pressed/released
             // flags: a release followed by a new press belongs to two flows.
@@ -67486,6 +67527,12 @@ impl App {
             && !medium_right
             && !ctrl_left
             && !ctrl_right
+            && !self.arrow_has_owner(
+                ctx,
+                fs_idx,
+                arrow_owner::ArrowRoute::EguiVideo,
+                KeyName::Left,
+            )
             && self
                 .keymap
                 .consume_fixed_chord(ctx, Chord::key(KeyName::Left));
@@ -67496,6 +67543,12 @@ impl App {
             && !medium_right
             && !ctrl_left
             && !ctrl_right
+            && !self.arrow_has_owner(
+                ctx,
+                fs_idx,
+                arrow_owner::ArrowRoute::EguiVideo,
+                KeyName::Right,
+            )
             && self
                 .keymap
                 .consume_fixed_chord(ctx, Chord::key(KeyName::Right));

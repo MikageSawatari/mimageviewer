@@ -196,7 +196,10 @@ impl App {
 
     /// All entry points preserve the existing exclusive mode/picker owner.
     /// A refusal never commits a preview, drops a picker, or changes presentation.
-    pub(crate) fn page_overview_unavailable_reason(&mut self) -> Option<&'static str> {
+    pub(crate) fn page_overview_unavailable_before_seek(
+        &self,
+        input_owners: bool,
+    ) -> Option<&'static str> {
         if self.remote_session_blocks_local_control() {
             return Some("Remote の操作中はページ一覧を操作できません");
         }
@@ -234,13 +237,22 @@ impl App {
         {
             return Some("分析・比較・パノラマ表示を終了してからページ一覧を開いてください");
         }
-        if self.document_open_modal_admission_blocked()
-            || self.any_dialog_open()
-            || self.fs_context_menu_idx.is_some()
-            || self.context_menu_idx.is_some()
+        if input_owners
+            && (self.document_open_modal_admission_blocked()
+                || self.any_dialog_open()
+                || self.fs_context_menu_idx.is_some()
+                || self.context_menu_idx.is_some())
         {
             return Some("開いている操作画面を閉じてからページ一覧を開いてください");
         }
+        None
+    }
+
+    pub(crate) fn page_overview_unavailable_reason(&mut self) -> Option<&'static str> {
+        if let Some(reason) = self.page_overview_unavailable_before_seek(true) {
+            return Some(reason);
+        }
+        let idx = self.fullscreen_idx?;
         if !self.fullscreen_seek_overlay_allowed(idx, false)
             || !self
                 .fullscreen_seek_info_cached(idx)

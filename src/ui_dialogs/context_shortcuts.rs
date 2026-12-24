@@ -43,7 +43,7 @@ const FS_IMAGE_FIXED_SHORTCUT_ROWS: &[FixedShortcutRow] = &[
     },
     FixedShortcutRow {
         keys: "← / → / Shift+↑ / Shift+↓",
-        description: "前または次の項目へ移動する",
+        description: "受け取れる割り当てがないとき、前または次の項目へ移動する",
     },
     FixedShortcutRow {
         keys: "Ctrl+Alt+Shift+D",
@@ -452,9 +452,9 @@ fn fs_image_input_fixed_rows(
             description: if surface
                 && up_down.normalized() == crate::settings::FullscreenUpDownKeyAction::InPageScroll
             {
-                "ページ内を上下にスクロールする。端で止まり、ページは送らない"
+                "受け取れる割り当てがないとき、ページ内を上下にスクロールする。端で止まり、ページは送らない"
             } else {
-                "前または次の項目へ移動する（連結読みでは連結方向にスクロール）"
+                "受け取れる割り当てがないとき、前または次の項目へ移動する（連結読みでは連結方向にスクロール）"
             },
         },
     );
@@ -565,7 +565,23 @@ impl App {
                                 video_touch_available,
                             ),
                         );
-                        draw_fixed_rows(ui, &self.keymap, &fixed_rows);
+                        draw_fixed_rows(
+                            ui,
+                            &self.keymap,
+                            &fixed_rows,
+                            match help_context {
+                                ShortcutHelpContext::FsImage => {
+                                    Some(crate::keymap::OperationScreenId::Image)
+                                }
+                                ShortcutHelpContext::FsVideo => {
+                                    Some(crate::keymap::OperationScreenId::Video)
+                                }
+                                ShortcutHelpContext::FsPageOverview => {
+                                    Some(crate::keymap::OperationScreenId::PageOverview)
+                                }
+                                _ => None,
+                            },
+                        );
                     });
 
                 ui.add_space(8.0);
@@ -674,7 +690,12 @@ fn draw_command_scope_rows(ui: &mut egui::Ui, scope: CommandScope, rows: &[Comma
         });
 }
 
-fn draw_fixed_rows(ui: &mut egui::Ui, keymap: &crate::keymap::Keymap, rows: &[FixedShortcutRow]) {
+fn draw_fixed_rows(
+    ui: &mut egui::Ui,
+    keymap: &crate::keymap::Keymap,
+    rows: &[FixedShortcutRow],
+    screen: Option<crate::keymap::OperationScreenId>,
+) {
     ui.add_space(10.0);
     ui.label(egui::RichText::new("固定キー").strong());
     ui.add_space(2.0);
@@ -690,7 +711,29 @@ fn draw_fixed_rows(ui: &mut egui::Ui, keymap: &crate::keymap::Keymap, rows: &[Fi
                     row.keys.to_string()
                 };
                 ui.monospace(keys);
-                ui.label(row.description);
+                let assigned: Vec<_> = screen
+                    .into_iter()
+                    .flat_map(|screen| {
+                        [
+                            (crate::keymap::KeyName::Left, "\u{2190}"),
+                            (crate::keymap::KeyName::Right, "\u{2192}"),
+                            (crate::keymap::KeyName::Up, "\u{2191}"),
+                            (crate::keymap::KeyName::Down, "\u{2193}"),
+                        ]
+                        .into_iter()
+                        .filter(move |(_, symbol)| row.keys.contains(*symbol))
+                        .filter_map(move |(key, symbol)| {
+                            keymap
+                                .arrow_assignment_help(screen, key)
+                                .map(|label| format!("{symbol}: {label}"))
+                        })
+                    })
+                    .collect();
+                ui.label(if assigned.is_empty() {
+                    row.description.to_owned()
+                } else {
+                    assigned.join(" / ")
+                });
                 ui.end_row();
             }
         });

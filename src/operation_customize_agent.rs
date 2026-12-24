@@ -977,7 +977,7 @@ fn prepare_edits_with_screens(
             before_keys.apply(&mut candidate.keymap, &key_changes, &changed_actions);
         result.conflicts = candidate_keys
             .keymap(&candidate.keymap)
-            .binding_conflicts()
+            .presented_binding_conflicts()
             .into_iter()
             .filter(|conflict| related(conflict, &changed_actions))
             .map(conflict_row)
@@ -1300,7 +1300,7 @@ fn get_operations_with_screens(
             }
             overrides
                 .keymap(&candidate.keymap)
-                .binding_conflicts()
+                .presented_binding_conflicts()
                 .into_iter()
                 .filter(|conflict| {
                     actions
