@@ -16,6 +16,17 @@ pub(crate) struct FolderOrderResetConfirmation {
     folder_key: String,
 }
 
+#[cfg(test)]
+impl App {
+    /// Construct the confirmation without reading or writing the folder-order actor.
+    pub(crate) fn dialog_stability_folder_order_reset(&mut self) {
+        self.folder_order_reset_confirmation = Some(Box::new(FolderOrderResetConfirmation {
+            context: self.projected_viewer_context_id(),
+            folder_key: "dialog-fixture".into(),
+        }));
+    }
+}
+
 pub(super) fn start_service() -> Option<Box<FolderOrderService>> {
     match FolderOrderService::start() {
         Ok(service) => Some(Box::new(service)),

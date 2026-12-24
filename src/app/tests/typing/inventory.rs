@@ -588,7 +588,7 @@ fn collect_sources(dir: &Path, files: &mut Vec<PathBuf>) {
 
 /// Blank comments and string literals without moving byte/line positions. In
 /// particular, code examples in raw strings must not become real call sites.
-fn code_only(source: &str) -> String {
+pub(super) fn code_only(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut result = bytes.to_vec();
     let mut i = 0;

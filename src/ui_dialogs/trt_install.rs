@@ -731,3 +731,14 @@ mod confirmation_input_tests {
         }
     }
 }
+
+#[cfg(test)]
+impl TrtInstallState {
+    pub(crate) fn dialog_stability_fixture(running: bool) -> Self {
+        let mut state = Self::new(Some(86));
+        if running {
+            state.phase = TrtInstallPhase::Running;
+        }
+        state
+    }
+}

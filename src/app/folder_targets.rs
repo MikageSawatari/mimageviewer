@@ -55,6 +55,40 @@ pub(crate) struct FolderTargetRequest {
     state: FolderTargetState,
 }
 
+#[cfg(test)]
+impl FolderTargetRequest {
+    /// Synthetic modal states only: never starts traversal or an AI job.
+    pub(crate) fn dialog_stability_fixture(ctx: &egui::Context, confirm: bool) -> Self {
+        let summary = FolderCountSummary {
+            images: 3,
+            dirs: 2,
+            ..Default::default()
+        };
+        let state = if confirm {
+            FolderTargetState::Confirm {
+                targets: vec![PathBuf::from("dialog-stability-image.png")].into(),
+                summary,
+            }
+        } else {
+            let (tx, rx) = mpsc::channel::<FolderCountEvent>();
+            // Retain the idle sender for exactly this headless context's lifetime.
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique("dialog_stability_folder_count"), tx);
+            });
+            FolderTargetState::Counting {
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx,
+                progress: summary,
+            }
+        };
+        Self {
+            purpose: FolderTargetPurpose::AutoTag,
+            image_folder_books: false,
+            state,
+        }
+    }
+}
+
 impl Drop for FolderTargetRequest {
     fn drop(&mut self) {
         if let FolderTargetState::Counting { cancel, .. } = &self.state {

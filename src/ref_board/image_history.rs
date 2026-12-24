@@ -60,14 +60,40 @@ fn resolution() -> &'static Arc<crate::clipboard_capture::DestinationResolution>
     DEFAULT.get_or_init(Default::default)
 }
 pub(crate) fn default_destination() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = crate::capture::output_dir_override_for_test() {
+        return Some(path.join("付箋"));
+    }
     resolution().resolved()
 }
 pub(crate) fn start_default_destination_resolution(ctx: &eframe::egui::Context) {
+    #[cfg(test)]
+    if crate::capture::output_dir_override_for_test().is_some() {
+        return;
+    }
     let ctx = ctx.clone();
     resolution().start(
         || crate::capture::default_output_dir().join("付箋"),
         move || ctx.request_repaint(),
     );
+}
+
+#[cfg(test)]
+#[test]
+fn default_destination_fixture_guard_does_not_change_global_resolution() {
+    resolution().assert_state_unchanged_for_test(|| {
+        let previous = crate::capture::output_dir_override_for_test();
+        {
+            let _guard =
+                crate::capture::override_output_dir_for_test(PathBuf::from("fixture-capture"));
+            start_default_destination_resolution(&eframe::egui::Context::default());
+            assert_eq!(
+                default_destination(),
+                Some(PathBuf::from("fixture-capture").join("付箋"))
+            );
+        }
+        assert_eq!(crate::capture::output_dir_override_for_test(), previous);
+    });
 }
 fn destination(spec: &Destination) -> Result<PathBuf, String> {
     match spec {

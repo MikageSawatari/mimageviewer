@@ -9975,3 +9975,78 @@ mod auto_cover_reorder_pixel_limit_tests {
         }
     }
 }
+
+#[cfg(test)]
+impl App {
+    // Synthetic IDs and states; no runtime or actor is started.
+    pub(crate) fn dialog_stability_collection(&mut self, kind: usize) {
+        let id = CollectionId::new();
+        match kind {
+            0 => self.collection_ui.show_manager = true,
+            1 => {
+                self.collection_ui.operation = CollectionDialogOperation::Name {
+                    action: NameAction::Create,
+                    draft: "fixture".into(),
+                }
+            }
+            2 => {
+                self.collection_ui.operation = CollectionDialogOperation::ConfirmDelete {
+                    collection_id: id,
+                    expected_revision: 1,
+                    name: "fixture".into(),
+                }
+            }
+            3 => {
+                self.collection_ui.operation = CollectionDialogOperation::ConfirmRemove {
+                    collection_id: id,
+                    expected_revision: 1,
+                    entry_ids: vec![CollectionEntryId::new()],
+                    origin: CollectionOperationOrigin::Manager,
+                    kind: CollectionRemoveConfirmKind::Selection,
+                }
+            }
+            _ => {
+                self.collection_ui.reorder = Some(CollectionReorderState {
+                    collection_id: id,
+                    collection_name: "fixture".into(),
+                    base_revision: 1,
+                    full_entries: vec![],
+                    visible_ids: Default::default(),
+                    visibility: Default::default(),
+                    entries: vec![],
+                    selected: None,
+                    selected_ids: Default::default(),
+                    selection_anchor: None,
+                    dragging: None,
+                    drag_auto_scroll_enabled: false,
+                    drag_insert_index: None,
+                    scroll_offset_y: 0.0,
+                    thumb_tile_px: COLLECTION_REORDER_DEFAULT_TILE_PX,
+                    dirty: false,
+                    phase: CollectionReorderPhase::Ready,
+                })
+            }
+        }
+    }
+    pub(crate) fn dialog_stability_collection_import(&mut self) {
+        self.collection_ui.operation = CollectionDialogOperation::PreviewImport {
+            collection_id: CollectionId::new(),
+            expected_revision: 1,
+            known_entry_count: Some(0),
+            source_path: crate::data_dir::get().join("fixture.txt"),
+            preview: CollectionImportPreview::default(),
+            origin: CollectionAddOrigin::Manager,
+        };
+    }
+    pub(crate) fn dialog_stability_collection_status(&mut self, ctx: &egui::Context) {
+        let (tx, receiver) = crossbeam_channel::unbounded();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_collection_status"), tx));
+        self.collection_ui.operation = CollectionDialogOperation::ExportAllSnapshot {
+            parent: crate::data_dir::get(),
+            display_order: self.settings.grid_display_order.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new((AtomicUsize::new(1), AtomicUsize::new(2))),
+            receiver,
+        };
+    }
+}

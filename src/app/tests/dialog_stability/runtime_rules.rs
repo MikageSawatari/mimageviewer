@@ -1,0 +1,206 @@
+//! Shared checks used by every actual App pass.
+use super::*;
+pub(super) fn combo_display<'a>(case: &Case, name: &str, item: &'a str) -> &'a str {
+    case.combo_displays
+        .iter()
+        .find(|(control, sample, _)| *control == name && *sample == item)
+        .map_or(item, |(_, _, expected)| match expected {
+            ComboExpected::Value(value) | ComboExpected::WithControl(value, _, _) => *value,
+        })
+}
+pub(super) fn record_combo_sample(
+    case: &Case,
+    name: &str,
+    item: &str,
+    actual: Option<&str>,
+    snapshot: &probe::Snapshot,
+    samples: &mut HashSet<(String, String)>,
+) -> Result<(), String> {
+    let expected = combo_display(case, name, item);
+    if actual != Some(expected) {
+        return Err(format!(
+            "combo selected wrong value {name}: sample={item:?} expected={expected:?} actual={actual:?}"
+        ));
+    }
+    // Equal labels need the custom input present, or absent for the plain preset.
+    for &(control, sample, expectation) in &case.combo_displays {
+        if control != name {
+            continue;
+        }
+        if let ComboExpected::WithControl(value, role, text) = expectation {
+            if value != expected {
+                continue;
+            }
+            let present = snapshot
+                .widgets
+                .iter()
+                .chain(&snapshot.invisible)
+                .any(|widget| widget.role == role && widget.text == text);
+            if present != (sample == item) {
+                return Err(format!(
+                    "combo witness mismatch {name}: sample={item:?} {role:?}:{text} present={present}"
+                ));
+            }
+        }
+    }
+    samples.insert((name.to_owned(), item.to_owned()));
+    Ok(())
+}
+pub(super) fn combo_display_errors(case: &Case) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut errors: Vec<_> = case
+        .combo_displays
+        .iter()
+        .filter_map(|&(name, item, display)| {
+            let choice = case.choices.iter().find(|choice| choice.name() == name);
+            let valid = choice.is_some_and(|choice| {
+                choice.role == accesskit::Role::ComboBox
+                    && match choice.action {
+                        ChoiceAction::Combo(items) => items.contains(&item),
+                        ChoiceAction::Skip(_) => true,
+                        _ => false,
+                    }
+            });
+            let empty = match display {
+                ComboExpected::Value(value) => value.is_empty() || item == value,
+                ComboExpected::WithControl(value, _, text) => value.is_empty() || text.is_empty(),
+            };
+            (!valid || empty || !seen.insert((name, item))).then(|| {
+                format!("invalid combo display declaration {name}: {item:?} -> {display:?}")
+            })
+        })
+        .collect();
+    for choice in &case.choices {
+        let ChoiceAction::Combo(items) = choice.action else {
+            continue;
+        };
+        let name = choice.name();
+        let mut displays = HashSet::new();
+        for item in items {
+            let expected = case
+                .combo_displays
+                .iter()
+                .find(|(control, sample, _)| *control == name && sample == item)
+                .map_or(ComboExpected::Value(*item), |(_, _, expected)| *expected);
+            // A WithControl has the opposite presence requirement to Value.
+            let key = match expected {
+                ComboExpected::Value(value) => (value, false),
+                ComboExpected::WithControl(value, _, _) => (value, true),
+            };
+            if !displays.insert(key) {
+                errors.push(format!(
+                    "overlapping combo display {name}: {item:?} -> {expected:?}"
+                ));
+            }
+        }
+    }
+    errors
+}
+pub(super) fn set_frame_time(input: &mut egui::RawInput, frame: u64) {
+    let time = Some(frame as f64 / 60.0);
+    input.time = time;
+    input.input_clock = time;
+}
+pub(super) fn phase_evidence(phase: &Phase, app: &App, snapshot: &probe::Snapshot) -> bool {
+    phase.condition.map_or_else(
+        || snapshot.marker(phase.marker),
+        |condition| condition(app, snapshot),
+    )
+}
+pub(super) fn phase_marker_changed(
+    before: &probe::Snapshot,
+    after: &probe::Snapshot,
+    marker: &str,
+) -> bool {
+    !before.marker(marker) && after.marker(marker)
+}
+pub(super) fn anchor_widget<'a>(
+    snapshot: &'a probe::Snapshot,
+    role: accesskit::Role,
+    text: &str,
+) -> Option<&'a probe::Widget> {
+    snapshot
+        .widgets
+        .iter()
+        .find(|widget| widget.role == role && widget.text == text)
+}
+pub(super) fn audit_choices(
+    case: &Case,
+    snapshot: &probe::Snapshot,
+    seen: &mut HashSet<String>,
+    report: &mut probe::Report,
+    screen: &str,
+    frame: u64,
+    operation: &str,
+) {
+    for widget in snapshot.widgets.iter().chain(&snapshot.invisible) {
+        if widget.selection
+            && !case.choices.iter().any(|choice| widget.matches(choice))
+            && seen.insert(widget.name())
+        {
+            report.issue(
+                case.name,
+                screen,
+                "choices",
+                &format!("unclassified {}", widget.name()),
+                frame,
+                operation,
+            );
+        }
+    }
+}
+impl ChoiceCoverage {
+    pub(super) fn validate_on_screen(
+        &self,
+        case: &str,
+        screen: &str,
+        choices: &[Choice],
+        report: &mut probe::Report,
+    ) {
+        let start = report.findings.len();
+        self.validate(case, choices, report);
+        for finding in &mut report.findings[start..] {
+            finding.screen = screen.into();
+        }
+        for choice in choices {
+            if let ChoiceAction::Combo(items) = &choice.action {
+                for item in *items {
+                    if !self.samples.contains(&(choice.name(), item.to_string())) {
+                        report.issue(
+                            case,
+                            screen,
+                            "choices",
+                            &choice.name(),
+                            0,
+                            &format!("combo sample never selected: {item}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn choice_reason_errors(choices: &[Choice]) -> Vec<String> {
+    choices
+        .iter()
+        .filter_map(|choice| match &choice.action {
+            ChoiceAction::Skip(reason) | ChoiceAction::NotShown(reason)
+                if reason.trim().is_empty() =>
+            {
+                Some(format!("empty reason: {}", choice.name()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn position_owner_error(case: &Case, origins: &[(&str, &str)]) -> Option<String> {
+    case.position_owner
+        .filter(|owner| {
+            !origins
+                .iter()
+                .any(|&(name, origin)| name == *owner && origin == case.origin)
+        })
+        .map(|owner| format!("unrelated position owner {owner}"))
+}

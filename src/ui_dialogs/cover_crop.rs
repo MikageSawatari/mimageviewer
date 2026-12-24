@@ -107,6 +107,24 @@ impl Drop for CoverCropDialog {
 
 #[cfg(test)]
 impl CoverCropDialog {
+    pub(crate) fn dialog_stability_fixture(ctx: &egui::Context, failed: bool) -> Self {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_cover_crop_sender"), tx));
+        Self {
+            generation: 1249,
+            container: crate::data_dir::get().join("book"),
+            cancel: Arc::new(AtomicBool::new(false)),
+            placement: WindowPlacement::Initial,
+            phase: if failed {
+                Phase::Failed("固定の検査エラー".into())
+            } else {
+                Phase::Loading(rx)
+            },
+        }
+    }
+    pub(crate) fn dialog_stability_fail(&mut self) {
+        self.phase = Phase::Failed("固定の検査エラー".into());
+    }
     pub(crate) fn finish_worker_for_test(&self) {
         if let Phase::Loading(rx) = &self.phase {
             let _ = rx

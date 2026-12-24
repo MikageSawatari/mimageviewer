@@ -33,6 +33,24 @@ pub(crate) struct EpubBatchPending {
 
 #[cfg(test)]
 impl EpubBatchPending {
+    pub(crate) fn dialog_stability_running(ctx: &egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("late_epub_batch_sender"),
+                std::sync::Arc::new(std::sync::Mutex::new(tx)),
+            )
+        });
+        Self {
+            rx,
+            cancel_after_current: Arc::new(AtomicBool::new(false)),
+            total: 12,
+            current_name: "検証用.epub".into(),
+            results: vec![],
+            finished: false,
+            refreshed: false,
+        }
+    }
     pub(crate) fn completed_for_test(
         source: PathBuf,
         result: Result<epub_convert::SavedPdf, EpubConvertError>,

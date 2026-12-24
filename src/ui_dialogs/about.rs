@@ -1070,3 +1070,100 @@ mod tests {
         }
     }
 }
+
+// Source-backed inventory: the product currently has individual draw calls,
+// not a shared license registry. Keep release code and draw order untouched.
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_license_inventory() -> (Vec<String>, Vec<String>, Vec<String>) {
+        let mut errors = Vec::new();
+        let Some((source, _)) = include_str!("about.rs").split_once("mod tests {") else {
+            return (
+                Vec::new(),
+                Vec::new(),
+                vec!["license inventory cannot locate the product/test source boundary".to_owned()],
+            );
+        };
+        let mut all = Vec::new();
+        for (offset, _) in source.match_indices("draw_license_text(") {
+            if source[..offset].ends_with("fn ") {
+                continue;
+            }
+            let args = &source[offset + "draw_license_text(".len()..];
+            let Some((_, title)) = args.split_once(',') else {
+                errors.push(format!(
+                    "license call at byte {offset} has no ui argument separator"
+                ));
+                continue;
+            };
+            let title = title.trim_start();
+            let name = if let Some(title) = title.strip_prefix('"') {
+                let Some((title, _)) = title.split_once('"') else {
+                    errors.push(format!(
+                        "license call at byte {offset} has no closing title quote"
+                    ));
+                    continue;
+                };
+                title.to_owned()
+            } else {
+                if !title.starts_with("&format!(")
+                    || !title
+                        .split_once("),")
+                        .is_some_and(|(expression, _)| expression.contains("HARMNET_NOTICE.0"))
+                {
+                    errors.push(format!(
+                        "unhandled license title expression at byte {offset}"
+                    ));
+                    continue;
+                }
+                format!("{} — MIT License 全文", HARMNET_NOTICE.0)
+            };
+            if all.contains(&name) {
+                errors.push(format!("duplicate license call {name}"));
+            }
+            all.push(name);
+        }
+        // show_about_dialog_window draws DirectML before the three credit helpers.
+        if let Some(first) = all
+            .iter()
+            .position(|name| name == "DirectML ライセンス 全文")
+        {
+            let first = all.remove(first);
+            all.insert(0, first);
+        } else {
+            errors.push("license inventory is missing DirectML first notice".to_owned());
+        }
+        all.extend(
+            EFFETUNE_NOTICES
+                .iter()
+                .map(|(title, _, _)| title.to_string()),
+        );
+        let mut selected = Vec::new();
+        if let (Some(first), Some(last)) = (all.first(), all.last()) {
+            selected.extend([first.clone(), last.clone()]);
+        } else {
+            errors.push("license inventory has no first/last notice".to_owned());
+        }
+        if let Some(longest) = all.iter().max_by_key(|name| name.chars().count()) {
+            selected.push(longest.clone());
+        } else {
+            errors.push("license inventory has no longest notice".to_owned());
+        }
+        // Common helper: long embedded notice and its nested scrolling; separate
+        // EFFETUNE loop: tuple IDs instead of helper string IDs (about.rs:83/462).
+        selected.push("PDFium と内部部品のライセンス・著作権表記 全文".to_owned());
+        if let Some((title, _, _)) = EFFETUNE_NOTICES.first() {
+            selected.push((*title).to_owned());
+        } else {
+            errors.push("license inventory has no EFFETUNE notice".to_owned());
+        }
+        selected.sort();
+        selected.dedup();
+        for name in &selected {
+            if !all.contains(name) {
+                errors.push(format!("selected license is missing from census: {name}"));
+            }
+        }
+        (all, selected, errors)
+    }
+}

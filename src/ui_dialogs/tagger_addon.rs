@@ -45,6 +45,11 @@ pub(crate) struct TaggerPreferencesView {
 
 impl TaggerSetup {
     #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare(&mut self) {
+        // addon.rs::request_scan returns immediately once scanned is true.
+        self.addon.set_status_for_test(AddonStatus::Missing);
+    }
+    #[cfg(test)]
     pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
         self.dialog = Some(if remove {
             Dialog::RemoveConfirm
@@ -1260,4 +1265,19 @@ pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
         AddonOperation::None,
         std::path::Path::new("model"),
     );
+}
+
+#[cfg(test)]
+impl TaggerSetup {
+    // Inert model-dialog state; all download/removal action buttons remain untouched.
+    pub(crate) fn dialog_stability_fixture(&mut self, phase: usize) {
+        self.dialog = Some(match phase {
+            0 => Dialog::Confirm,
+            1 => Dialog::RemoveConfirm,
+            2 => Dialog::Running,
+            3 => Dialog::Done,
+            4 => Dialog::Error("fixture".into()),
+            _ => Dialog::Cancelled,
+        });
+    }
 }

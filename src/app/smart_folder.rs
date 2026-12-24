@@ -142,6 +142,84 @@ pub(crate) struct SmartFolderPending {
     rx: mpsc::Receiver<SmartFolderScanEvent>,
 }
 
+#[cfg(test)]
+impl App {
+    /// Fixed worker snapshots for geometry tests; never submit filesystem or metadata work.
+    pub(crate) fn dialog_stability_smart(&mut self, ctx: &egui::Context, kind: u8) {
+        fn receiver<T: Send + 'static>(
+            ctx: &egui::Context,
+            salt: &'static str,
+        ) -> mpsc::Receiver<T> {
+            let (tx, rx) = mpsc::channel();
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique(salt), Arc::new(std::sync::Mutex::new(tx)))
+            });
+            rx
+        }
+        let definition = crate::settings::SmartFolderDefinition::new("安定性テスト");
+        let id = definition.id;
+        self.settings.smart_folders = vec![definition.clone()];
+        self.current_folder = Some(crate::data_dir::get());
+        let scan = SmartFolderPending {
+            definition_id: id,
+            generation: self.smart_folder_generation,
+            refresh: false,
+            tombstones_at_start: Default::default(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: receiver(ctx, "late_smart_scan"),
+        };
+        let confirm = SmartFolderConfirmPending {
+            snapshot: SmartFolderSnapshot {
+                file_type_visibility: Default::default(),
+                definition,
+                entries: Arc::new(vec![]),
+                video_thumb_overrides: Default::default(),
+                diag: Default::default(),
+            },
+            result_count: 120_000,
+            membership: None,
+            membership_revision: None,
+            generation: self.smart_folder_generation,
+            refresh: false,
+            tombstones_at_start: Default::default(),
+        };
+        self.smart_folder_progress = Some(SmartFolderProgress::default());
+        match kind {
+            0 => self.smart_folder_pending = Some(scan),
+            1 => {
+                self.smart_folder_prepare_pending = Some(SmartFolderPreparePending {
+                    definition_id: id,
+                    generation: self.smart_folder_generation,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    rx: receiver(ctx, "late_smart_prepare"),
+                })
+            }
+            2 => self.smart_folder_confirm_pending = Some(Box::new(confirm)),
+            3 | 4 => {
+                let navigation = self
+                    .capture_smart_list_navigation(&SmartTransitionIntent::Refresh)
+                    .expect("fixture source lease");
+                self.smart_folder_transition = Some(Box::new(SmartFolderTransition {
+                    restore_intent: super::StartupListIntent::ExplicitList,
+                    request_id: self.smart_folder_transition_sequence,
+                    navigation,
+                    intent: SmartTransitionIntent::Refresh,
+                    target: SmartFolderTransitionTarget::Root(
+                        super::top_level_grid_view::SmartFolderViewState::root(id, vec![]),
+                    ),
+                    progress: SmartFolderProgress::default(),
+                    phase: if kind == 3 {
+                        SmartFolderTransitionPhase::RootScan(scan)
+                    } else {
+                        SmartFolderTransitionPhase::RootConfirm(confirm)
+                    },
+                }));
+            }
+            _ => panic!("unknown inert smart state"),
+        }
+    }
+}
+
 impl SmartFolderPending {
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);

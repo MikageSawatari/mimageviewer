@@ -326,6 +326,106 @@ pub(crate) struct BulkPageEditPending {
     phase: BulkPageEditPhase,
 }
 
+#[cfg(test)]
+impl BulkPageEditPending {
+    fn dialog_stability_target() -> BulkPageEditTarget {
+        let path = crate::data_dir::get().join("bulk-target.png");
+        BulkPageEditTarget {
+            idx: 0,
+            page_key: path.display().to_string(),
+            display_label: "固定の対象".into(),
+            item: GridItem::Image(path),
+            sidecar_coords: None,
+            known_size: Some([32, 32]),
+            kept_runtime_overrides: Default::default(),
+        }
+    }
+
+    /// Fixed confirmations and connected empty receivers; no edit producer or database writer is started.
+    pub(crate) fn dialog_stability_other(ctx: &egui::Context, kind: u8) -> Self {
+        let owner = crate::app::ViewerContextId::for_test(0);
+        let op = BulkPageEditOp::Paste {
+            source_label: "固定のコピー元".into(),
+            bundle: PageEditBundle {
+                source_size: [32, 32],
+                adjust: Some(Default::default()),
+                ..Default::default()
+            },
+        };
+        let phase = match kind {
+            0 => BulkPageEditPhase::PasteConfirm(BulkPasteConfirm {
+                owner_context_id: owner,
+                targets: vec![Self::dialog_stability_target()],
+                dropped_non_targets: 0,
+                overwrite_count: 1,
+                op,
+            }),
+            1 => {
+                let (tx, rx) = crossbeam_channel::unbounded::<()>();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("bulk_inert_fence"),
+                        Arc::new(std::sync::Mutex::new(tx)),
+                    )
+                });
+                BulkPageEditPhase::WaitingForLocalAdjust(LocalAdjustFenceWait {
+                    stage: LocalAdjustDrainStage::Writes { rx },
+                    next: AfterLocalAdjustFence::Bulk {
+                        owner_context_id: owner,
+                        targets: vec![Self::dialog_stability_target()],
+                        dropped_non_targets: 0,
+                        op,
+                    },
+                })
+            }
+            2 => {
+                let (tx, rx) = mpsc::channel();
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique("bulk_inert_worker"),
+                        Arc::new(std::sync::Mutex::new(tx)),
+                    )
+                });
+                BulkPageEditPhase::Running(BulkPageEditRun {
+                    owner_context_id: owner,
+                    driver: BulkRunDriver::Worker { rx, thread: None },
+                    effect: BulkRunEffect::Paste,
+                    source_label: Some("固定のコピー元".into()),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    total: 12,
+                    completed: 3,
+                    succeeded: 3,
+                    failed: 0,
+                    dropped_non_targets: 0,
+                    first_failure: None,
+                })
+            }
+            _ => panic!("unknown bulk-dialog fixture"),
+        };
+        Self { phase }
+    }
+    /// Fixed counts expose every draft checkbox without collecting targets or starting I/O.
+    pub(crate) fn dialog_stability_reset() -> Self {
+        Self {
+            phase: BulkPageEditPhase::ResetConfirm(BulkResetConfirm {
+                owner_context_id: crate::app::ViewerContextId::for_test(0),
+                targets: vec![Self::dialog_stability_target()],
+                dropped_non_targets: 0,
+                counts: ResetKindCounts {
+                    adjustment: 1,
+                    mask: 1,
+                    conceal: 1,
+                    local_adjust: 1,
+                    comic: 1,
+                    export_crop: 1,
+                    rotation: 1,
+                },
+                kinds: ResetKinds::all(),
+            }),
+        }
+    }
+}
+
 enum BulkWorkerEvent {
     Item {
         target: BulkPageEditTarget,
