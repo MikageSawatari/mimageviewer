@@ -3384,8 +3384,9 @@ mod tests {
         assert!(replay.commands().is_empty());
         assert_eq!(replay.owner(), frame.owner());
         assert_eq!(replay.is_active(), frame.is_active());
+        let viewport = ctx.viewport_id();
         assert_eq!(
-            ctx.data(|data| data.get_temp::<DrivenSurface>(driven_surface_id(ctx.viewport_id()))),
+            ctx.data(|data| data.get_temp::<DrivenSurface>(driven_surface_id(viewport))),
             Some(DrivenSurface {
                 frame: FrameIdentity::App(ctx.cumulative_frame_nr()),
                 outcome: FrameDrive::GridDriven(CommandScope::MainGrid(scope)),
