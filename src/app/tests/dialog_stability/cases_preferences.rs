@@ -654,13 +654,19 @@ fn preferences_slideshow_case() -> Case {
         preferences_slideshow,
     );
     case.choices = navigation();
-    // preferences/pages.rs:2298: enum label, draft only.
+    // preferences/pages.rs:2255: slideshow/order enum label, draft only.
+    case.choices
+        .push(Choice::click(Role::RadioButton, "一覧順"));
+    // preferences/pages.rs:2258: slideshow/order enum label, draft only.
+    case.choices
+        .push(Choice::click(Role::RadioButton, "ランダム"));
+    // preferences/pages.rs:2320: enum label, draft only.
     case.choices
         .push(Choice::click(Role::RadioButton, "フォルダ内でループ"));
-    // preferences/pages.rs:2303: enum label, draft only.
+    // preferences/pages.rs:2325: enum label, draft only.
     case.choices
         .push(Choice::click(Role::RadioButton, "次のフォルダへ進む"));
-    // preferences/pages.rs:2308: enum label, draft only.
+    // preferences/pages.rs:2330: enum label, draft only.
     case.choices
         .push(Choice::click(Role::RadioButton, "最後で停止"));
     case.choices

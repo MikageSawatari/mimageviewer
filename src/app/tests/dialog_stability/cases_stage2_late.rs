@@ -68,6 +68,75 @@ pub(super) fn phase(
     }
 }
 
+fn open_book_video_append(app: &mut App, ctx: &egui::Context, long_name: bool) {
+    let data_dir = crate::data_dir::get();
+    let root = data_dir.join("dialog-stability-video-books");
+    assert!(!root.exists(), "the disposable bookshelf must not exist");
+    assert!(app.book_op_pending.is_none());
+    app.settings.book_root = Some(root.clone());
+    app.items = vec![crate::grid_item::GridItem::Video(
+        data_dir.join("dialog-stability-not-statted.mp4"),
+    )];
+    // ui_main.rs:21920 indexes thumbnails with items; Failed never queues a decode.
+    app.thumbnails = vec![crate::grid_item::ThumbnailState::Failed];
+    app.image_metas = vec![Some((0, 1_000_000_001))];
+    app.visible_indices = vec![0];
+    app.checked.clear();
+    app.selected = Some(0);
+    app.rebuild_details_order();
+    let book_name = if long_name {
+        "長い本の名前".repeat(100)
+    } else {
+        "旅行の写真".to_owned()
+    };
+    // ui_fullscreen.rs:66524: Grid Video becomes a raw File source without stat/decode.
+    // ui_fullscreen.rs:66020: cached bytes above 1 GB store confirmation and return before append.
+    app.add_grid_selection_to_named_book(ctx, book_name.clone());
+    let request = app
+        .book_video_append_confirmation
+        .as_ref()
+        .expect("the real grid entry must stop at confirmation");
+    assert_eq!(request.book_name, book_name);
+    assert_eq!(
+        (request.video_count, request.video_bytes),
+        (1, 1_000_000_001)
+    );
+    assert!(app.book_op_pending.is_none(), "no book worker may start");
+    assert!(
+        !root.exists(),
+        "opening confirmation must not create a book"
+    );
+}
+
+fn book_video_append_case(name: &'static str, open: fn(&mut App, &egui::Context)) -> Case {
+    let mut confirmation = case(
+        name,
+        "動画を本へ追加",
+        || egui::Id::unique("book_video_append_confirm"),
+        open,
+        vec![
+            // ui_dialogs/book_video_append.rs:76 / ui_fullscreen.rs:66048: accept starts append/copy.
+            Choice::skip(
+                Role::Button,
+                "追加",
+                "Starts a real book append/copy worker",
+            ),
+            // ui_dialogs/book_video_append.rs:74 / ui_fullscreen.rs:66044: cancel drops this measured modal.
+            Choice::skip(
+                Role::Button,
+                "キャンセル",
+                "Closes the confirmation being measured",
+            ),
+        ],
+    );
+    confirmation.reason = Some("book_video_append_confirm");
+    confirmation.ready = |app| {
+        assert!(app.book_op_pending.is_none(), "no book worker may start");
+        app.book_video_append_confirmation.is_some()
+    };
+    confirmation
+}
+
 pub(super) fn cases() -> Vec<Case> {
     let mut cache = case(
         "cache_creator",
@@ -141,6 +210,12 @@ pub(super) fn cases() -> Vec<Case> {
             |app, _| app.show_reading_history_clear_confirm = true,
             vec![],
         ),
+        book_video_append_case("book_video_append_confirm", |app, ctx| {
+            open_book_video_append(app, ctx, false)
+        }),
+        book_video_append_case("book_video_append_confirm_long_name", |app, ctx| {
+            open_book_video_append(app, ctx, true)
+        }),
         case(
             "pdf_password",
             "このPDFファイルを開くにはパスワードが必要です:",
@@ -372,6 +447,13 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
         "reading_history_clear_confirm",
         &["reading_history_clear_confirm"],
     ),
+    (
+        "book_video_append_confirm",
+        &[
+            "book_video_append_confirm",
+            "book_video_append_confirm_long_name",
+        ],
+    ),
     ("pdf_password", &["pdf_password"]),
     ("update", &["update"]),
     ("tray_enabled_notice", &["tray_enabled_notice"]),
@@ -403,7 +485,11 @@ pub(super) const UNAVAILABLE: &[(&str, &str)] = &[];
 
 macro_rules! tests { ($($name:ident),* $(,)?) => { $(#[test] fn $name() { super::run(stringify!($name).strip_prefix("dialog_stability_").unwrap()); })* }; }
 tests! { dialog_stability_cache_creator, dialog_stability_rotation_reset_confirm,
-dialog_stability_reading_history_clear_confirm, dialog_stability_pdf_password, dialog_stability_update,
+dialog_stability_reading_history_clear_confirm,
+
+dialog_stability_book_video_append_confirm, dialog_stability_book_video_append_confirm_long_name,
+
+dialog_stability_pdf_password, dialog_stability_update,
 dialog_stability_tray_enabled_notice, dialog_stability_favorite_default_clear_confirm,
 dialog_stability_edit_bundle_paste_pending, dialog_stability_edit_bundle_apply_pending,
 dialog_stability_delete_pending, dialog_stability_batch_convert, dialog_stability_export_pending,

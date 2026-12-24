@@ -1,6 +1,15 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
-## 最後の結果 (2026-12-25、4a8052766)
+## master取り込み598a81c76後（修正後は未実行）
+
+target/ds/base.txtの400件中395成功・5失敗を反映。全文のconstruction失敗のleft/right辞書を機械比較すると、sourceは149場所/173呼出し、一覧は148場所/172呼出し。追加は(src/ui_dialogs/book_video_append.rs, draw_confirmation)=1のみで、削除と既存件数変更は0だった。
+理由母集合を115へ更新し、動画追加確認に普通名/長名2ケース・COVERAGE・Site・wrapperを追加。ui_fullscreen.rs:65930の通常入口を使い、66020の超1GB分岐が確認状態だけを置いてreturnすることを確認。追加/キャンセルは押さず、book_op_pending未開始をassertする。
+flipbook_export/同_gifに「本」と2冊のCombo選択を追加。既存BookShelfSnapshot::from(Vec<BookInfo>)へ一覧を先に固定し、book_shelf.rs:182の非同期読取を始めない条件にする。製品側への追加入口は不要だった。上書き等を先に調べて本を最後に選び、古い元フォルダRadioのKNOWN2件を削除した。
+preferences_slideshowへ一覧順/ランダムを追加（pages.rs:2255/2258）。ExportDialogはui_loop_anim.rs:127-131/166-172のEditingがGPU資源を所有するため引き続き開けない。loop_anim_modal_for_testはLoading(Failed)のSessionを作るだけで、ExportDialogを作れない。該当するSiteとCONTENT_FILESの根拠を現行行番号へ更新した。
+未実測の動き候補は、長名確認の中央ModalでScrollAreaが初回に制約される際の外形変化と、フリップブックの本選択で本文の行数/scroll末尾が変わる際の移動。selectorは本文scroll外に固定されており、操作したRadio自体は不動の見込み。KNOWNの先行登録や製品側修正はしていない。
+cargo・テスト・fmt・commit・製品起動は未実施。新ケースの到達、全samples、スクロール、実測の動きとコンパイルは未確認。
+
+## master取り込み前の結果 (2026-12-25、4a8052766)
 
 以下の各節の「未実行」は、その節を書いた時点の状態。最後の版では、メイン PC で全 400 件が成功した (464.5 秒、いちばん遅い件 57.2 秒)。
 
