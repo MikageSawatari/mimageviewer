@@ -25,6 +25,20 @@ pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
 pub(crate) struct LoopAnimTail(Box<Session>);
 
+/// Modal lifecycle fixture without textures, GPU resources, or source workers.
+#[cfg(test)]
+pub(crate) fn loop_anim_modal_for_test() -> LoopAnimSession {
+    LoopAnimSession(Box::new(Session {
+        phase: LoopAnimPhase::Loading(Loading::Failed(String::new())),
+        ui: tests::state(),
+        underlay: [0; 3],
+        uploaded_frame: None,
+        autosave: None,
+        origin: LoopAnimOrigin::New,
+        export_options: Default::default(),
+    }))
+}
+
 struct Session {
     phase: LoopAnimPhase,
     ui: LoopAnimUiState,

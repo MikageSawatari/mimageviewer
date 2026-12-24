@@ -277,10 +277,9 @@ impl App {
         session: &mut Session,
         ctx: &egui::Context,
     ) {
-        let choices = self.loop_anim_book_choices();
         let action = match &mut session.phase {
             LoopAnimPhase::ExportDialog { dialog, .. } => {
-                dialog.set_book_choices(choices);
+                dialog.set_book_choices(self.loop_anim_book_choices());
                 dialog.draw(ctx, &self.keymap)
             }
             _ => return,
@@ -354,7 +353,7 @@ impl App {
             self.wgpu_render_state
                 .as_ref()
                 .ok_or("GPU の描画を利用できません")?;
-            let book = self.reserve_loop_anim_export_destination(&submission.naming.destination)?;
+            let book = self.reserve_loop_anim_export_destination(&submission.output)?;
             let workers = self
                 .depth_export_workers
                 .as_ref()
@@ -371,9 +370,8 @@ impl App {
                 doc: edit.doc.clone(),
                 gpu: edit.gpu.clone(),
                 options: options.clone(),
-                naming: submission.naming,
+                output: submission.output,
                 source: submission.source,
-                replace_origin: submission.replace_origin,
                 data_dir: crate::data_dir::get(),
                 device: render.device.clone(),
                 queue: render.queue.clone(),

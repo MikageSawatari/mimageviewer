@@ -186,7 +186,7 @@ mod gpu_tests {
     fn c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame() {
         use crate::app::main_drop::take_books_root_resolutions_for_test;
         let mut app = super::super::tests::app();
-        app.settings.book_root = None;
+        app.settings.book_root = Some(app.tmp.path().join("isolated-shelf"));
         let render = render_state();
         let ctx = egui::Context::default();
         let edit = ready(&app, &render, &ctx);
@@ -972,22 +972,33 @@ mod gpu_tests {
         let folder = app.tmp.path().join("exports");
         let submission = export_dialog::Submission {
             options: options.clone(),
-            naming: crate::anim_export_ui::Naming {
-                destination: crate::anim_export_ui::Destination::Folder {
-                    path: folder.clone(),
+            output: crate::loop_anim::export::LoopAnimOutput::New {
+                naming: crate::anim_export_ui::Naming {
+                    destination: crate::anim_export_ui::Destination::Folder {
+                        path: folder.clone(),
+                    },
+                    template: "out".into(),
+                    overwrite: crate::export_batch::OverwritePolicy::Rename,
                 },
-                template: "out".into(),
-                overwrite: crate::export_batch::OverwritePolicy::Rename,
             },
             source: crate::anim_export_ui::SourceNaming::from_path(
                 app.tmp.path().join("source.png"),
             ),
-            replace_origin: None,
         };
+        let owner = |app: &App| {
+            app.book_op_pending.as_ref().map(|pending| {
+                (
+                    std::mem::discriminant(&pending.intent),
+                    pending.shelf_scope.as_ref().map(|scope| scope.root.clone()),
+                )
+            })
+        };
+        let before_owner = owner(&app);
         app.start_loop_anim_export(&mut s, &ctx, submission);
-        assert!(
-            app.book_op_pending.is_none(),
-            "ordinary folder export has no book owner"
+        assert_eq!(
+            owner(&app),
+            before_owner,
+            "ordinary export cannot replace the shelf list owner"
         );
         assert!(
             matches!(s.phase, LoopAnimPhase::Exporting { frozen_phase, .. } if frozen_phase == frozen)

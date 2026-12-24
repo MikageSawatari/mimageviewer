@@ -47,12 +47,21 @@ pub(crate) struct LoopAnimExportRequest {
     pub doc: Arc<LoopAnimDoc>,
     pub gpu: Arc<LoopAnimGpuSet>,
     pub options: LoopAnimExportOptions,
-    pub naming: crate::anim_export_ui::Naming,
+    pub output: LoopAnimOutput,
     pub source: crate::anim_export_ui::SourceNaming,
-    pub replace_origin: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum LoopAnimOutput {
+    ReplaceOrigin {
+        path: PathBuf,
+    },
+    New {
+        naming: crate::anim_export_ui::Naming,
+    },
 }
 
 pub(crate) struct BookExportTarget {
@@ -82,7 +91,9 @@ pub(crate) fn start(
                 .options
                 .validate(&request.doc)
                 .map_err(|e| e.to_string())?;
-            let destination = if book.is_none() {
+            let book_output = matches!(&request.output, LoopAnimOutput::New { naming }
+                if matches!(naming.destination, crate::anim_export_ui::Destination::Book { .. }));
+            let destination = if !book_output {
                 let (output, overwrite) = request_output(&request)?;
                 let output = prepare_output(&output, &request.options, &request.doc, overwrite)?;
                 if overwrite == OverwritePolicy::Replace {
@@ -114,9 +125,17 @@ pub(crate) fn start(
                 check_cancel(child_cancel).map_err(|_| "書き出しを取り消しました".to_owned())?;
                 renderer.render(step)
             };
-            if let Some(target) = &book {
-                let datetime = request_datetime(&request)?;
-                let filename = request.naming.output_filename(
+            if let LoopAnimOutput::New { naming } = &request.output
+                && matches!(
+                    naming.destination,
+                    crate::anim_export_ui::Destination::Book { .. }
+                )
+            {
+                let target = book
+                    .as_ref()
+                    .ok_or_else(|| "本への書き出し先が予約されていません".to_owned())?;
+                let datetime = request_datetime(&request, naming)?;
+                let filename = naming.output_filename(
                     &request.source,
                     encoding_format(request.options.format),
                     datetime.as_ref(),
@@ -169,7 +188,10 @@ pub(crate) fn start(
             log_export(&request, &terminal.1, started);
             terminal
         };
-        let outcome = if let Some(target) = &book {
+        let outcome = if let Some(target) = &book
+            && matches!(&request.output, LoopAnimOutput::New { naming }
+                if matches!(naming.destination, crate::anim_export_ui::Destination::Book { .. }))
+        {
             finish_book_export(target, run)
         } else {
             run().1
@@ -185,29 +207,30 @@ pub(crate) fn start(
 fn request_output(
     request: &LoopAnimExportRequest,
 ) -> Result<(PathBuf, OverwritePolicy), ExportFailure> {
-    if let Some(output) = &request.replace_origin {
-        return Ok((output.clone(), OverwritePolicy::Replace));
-    }
-    let datetime = request_datetime(request)?;
+    let naming = match &request.output {
+        LoopAnimOutput::ReplaceOrigin { path } => {
+            return Ok((path.clone(), OverwritePolicy::Replace));
+        }
+        LoopAnimOutput::New { naming } => naming,
+    };
+    let datetime = request_datetime(request, naming)?;
     Ok((
-        request
-            .naming
+        naming
             .output_path(
                 &request.source,
                 encoding_format(request.options.format),
                 datetime.as_ref(),
             )
             .ok_or_else(|| "本への書き出し先が予約されていません".to_owned())?,
-        request.naming.overwrite,
+        naming.overwrite,
     ))
 }
 
 fn request_datetime(
     request: &LoopAnimExportRequest,
+    naming: &crate::anim_export_ui::Naming,
 ) -> Result<Option<(String, String)>, ExportFailure> {
-    let datetime = if request.naming.template.contains("<date>")
-        || request.naming.template.contains("<time>")
-    {
+    let datetime = if naming.template.contains("<date>") || naming.template.contains("<time>") {
         let modified = std::fs::metadata(&request.source.visible_source_path)
             .and_then(|metadata| metadata.modified())
             .map_err(|error| format!("元の更新日時を取得できません: {error}"))?;
@@ -222,7 +245,10 @@ fn request_datetime(
 /// can strand a pending operation when the worker terminates abnormally.
 fn finish_book_export(
     target: &BookExportTarget,
-    run: impl FnOnce() -> (Option<crate::books::BookOpResult>, LoopAnimExportOutcome),
+    run: impl FnOnce() -> (
+        Option<Box<crate::books::BookAppendSummary>>,
+        LoopAnimExportOutcome,
+    ),
 ) -> LoopAnimExportOutcome {
     let (append, outcome) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
         .unwrap_or_else(|_| {
@@ -237,7 +263,7 @@ fn finish_book_export(
     let _ = target
         .tx
         .send(Ok(crate::books::BookOpResult::LoopAnimExport {
-            append: append.map(Box::new),
+            append,
             outcome,
             applied,
         }));
@@ -247,7 +273,23 @@ fn finish_book_export(
 struct ExportTempDir(PathBuf);
 impl Drop for ExportTempDir {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+        // Encoder partials are owned by mvexport::PartialOutput (TempPath),
+        // which removes them on failure/unwind. Never enumerate and delete here.
+        if let Err(error) = std::fs::remove_dir(&self.0) {
+            crate::logger::log(format!(
+                "[LoopAnimExport] 一時フォルダが残っています: {}: {error}",
+                self.0.display()
+            ));
+        }
+    }
+}
+
+struct ExportTempFile(PathBuf);
+impl Drop for ExportTempFile {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
             crate::logger::log(format!(
                 "[LoopAnimExport] 一時ファイルを削除できません: {}: {error}",
                 self.0.display()
@@ -265,18 +307,23 @@ fn encode_to_book(
     recipe: &LoopAnimRecipe,
     cancel: &AtomicBool,
     encode: impl FnOnce(&Path) -> Result<(PathBuf, bool), ExportFailure>,
-) -> (Option<crate::books::BookOpResult>, LoopAnimExportOutcome) {
+) -> (
+    Option<Box<crate::books::BookAppendSummary>>,
+    LoopAnimExportOutcome,
+) {
     let run = || -> Result<_, ExportFailure> {
         check_cancel(cancel)?;
         let directory = data.join(format!("loop-anim-export-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        let _cleanup = ExportTempDir(directory.clone());
+        std::fs::create_dir_all(data).map_err(|error| error.to_string())?;
+        std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
         // Use a constant staging name; template text can never escape the temp owner.
         let temporary = directory.join(format!(
             "output.{}",
             encoding_format(recipe.export.format).extension()
         ));
+        let _directory_cleanup = ExportTempDir(directory);
         let (encoded, _) = encode(&temporary)?;
+        let _output_cleanup = ExportTempFile(encoded.clone());
         check_cancel(cancel)?;
         let append = match crate::books::append_exported_file(
             data.to_owned(),
@@ -292,16 +339,13 @@ fn encode_to_book(
             }
             Err(error) => return Err(error.into()),
         };
-        let crate::books::BookOpResult::Append(summary) = &append else {
-            unreachable!()
-        };
-        let path = summary
+        let path = append
             .first_path
             .clone()
             .expect("single file append produced a path");
         // No cancellation after the final rename: recipe publication must complete.
         let outcome = save_published_recipe(data, path, recipe);
-        Ok((Some(append), outcome))
+        Ok((Some(Box::new(append)), outcome))
     };
     match run() {
         Ok(result) => result,
@@ -542,6 +586,24 @@ mod tests;
 #[cfg(test)]
 mod book_export_tests {
     use super::*;
+
+    #[test]
+    fn book_export_cleanup_preserves_unknown_files_and_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("exclusive-export");
+        std::fs::create_dir(&directory).unwrap();
+        let output = directory.join("output_001.gif");
+        let unknown = directory.join("output.gif");
+        std::fs::write(&output, b"encoded").unwrap();
+        std::fs::write(&unknown, b"user image").unwrap();
+        std::fs::create_dir(directory.join("user-folder")).unwrap();
+        drop(ExportTempFile(output.clone()));
+        drop(ExportTempDir(directory.clone()));
+        assert!(!output.exists());
+        assert_eq!(std::fs::read(unknown).unwrap(), b"user image");
+        assert!(directory.join("user-folder").is_dir());
+        assert!(std::fs::create_dir(&directory).is_err());
+    }
     use crate::loop_anim::model::{AspectRatio, LoopAnimSource, SourceBasis};
     use std::sync::atomic::Ordering;
 
@@ -623,7 +685,7 @@ mod book_export_tests {
         assert!(matches!(outcome, LoopAnimExportOutcome::Published {
             ref path, recipe: RecipeSave::Saved { .. }, ..
         } if path == &final_path));
-        let Some(crate::books::BookOpResult::Append(summary)) = append else {
+        let Some(summary) = append else {
             panic!("append missing")
         };
         assert!(summary.edit_copies.is_empty());
@@ -657,8 +719,8 @@ mod book_export_tests {
             let cancel = AtomicBool::new(false);
             let (append, outcome) =
                 encode_to_book(&data, &target, "export.gif", &recipe, &cancel, |path| {
-                    std::fs::write(path, b"encoded").unwrap();
                     if cancelled {
+                        std::fs::write(path, b"encoded").unwrap();
                         cancel.store(true, Ordering::Relaxed);
                         Ok((path.to_owned(), false))
                     } else {
@@ -773,8 +835,7 @@ mod book_export_tests {
                 "export.gif",
                 &recipe,
                 &AtomicBool::new(false),
-                |path| {
-                    std::fs::write(path, b"partial").unwrap();
+                |_path| {
                     panic!("injected encoder panic");
                 },
             )
@@ -841,7 +902,7 @@ mod book_export_tests {
                 ..
             }
         ));
-        let Some(crate::books::BookOpResult::Append(summary)) = append else {
+        let Some(summary) = append else {
             panic!("append missing")
         };
         assert!(

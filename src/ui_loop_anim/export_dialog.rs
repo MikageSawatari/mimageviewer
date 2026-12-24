@@ -13,9 +13,8 @@ mod tests;
 #[derive(Clone, Debug)]
 pub(super) struct Submission {
     pub options: LoopAnimExportOptions,
-    pub naming: Naming,
+    pub output: crate::loop_anim::export::LoopAnimOutput,
     pub source: SourceNaming,
-    pub replace_origin: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -48,7 +47,7 @@ mod book_destination_tests {
             PathBuf::from("C:/books"),
         );
         dialog.set_book_choices(BookDestinationChoices {
-            names: vec!["追加先の本".into()],
+            names: Some(vec!["追加先の本".into()]),
             selected: Some("追加先の本".into()),
         });
         let mut h = crate::test_ui::builder()
@@ -76,15 +75,16 @@ mod book_destination_tests {
             );
         }
         assert!(h.query_by_label("同じ名前があるとき").is_none());
-        h.state_mut()
-            .0
-            .set_book_choices(BookDestinationChoices::default());
+        h.state_mut().0.set_book_choices(BookDestinationChoices {
+            names: Some(Vec::new()),
+            selected: None,
+        });
         h.run_steps(3);
         h.get_by_label("選んだ本が見つかりません。別の本を選んでください");
         assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
         assert!(h.state().1.is_empty());
         h.state_mut().0.set_book_choices(BookDestinationChoices {
-            names: vec!["追加先の本".into()],
+            names: Some(vec!["追加先の本".into()]),
             selected: None,
         });
         h.run_steps(3);
@@ -93,7 +93,7 @@ mod book_destination_tests {
         h.run_steps(3);
         assert!(h.state().1.iter().any(|action| matches!(
             action,
-            Action::Submit(Submission { naming: Naming { destination: Destination::Book { name }, .. }, .. })
+            Action::Submit(Submission { output: crate::loop_anim::export::LoopAnimOutput::New { naming: Naming { destination: Destination::Book { name }, .. } }, .. })
                 if name == "追加先の本"
         )));
     }
@@ -199,6 +199,11 @@ impl Dialog {
     }
 
     pub(super) fn set_book_choices(&mut self, choices: BookDestinationChoices) {
+        if let Destination::Book { name } = &mut self.naming.destination {
+            if name.is_empty() {
+                *name = choices.initial_name();
+            }
+        }
         self.book_choices = choices;
     }
 
@@ -280,7 +285,7 @@ impl Dialog {
         if let Some(path) = self.replacement_path() {
             let parent = path.parent().unwrap_or(Path::new(""));
             if crate::books::is_bookshelf_destination(parent, &self.books_root) {
-                return Some("本棚の中には書き出せません".into());
+                return Some("本の中のファイルは置き換えられません。チェックを外すと、新しいページとして本に追加できます".into());
             }
             None
         } else {
@@ -293,9 +298,15 @@ impl Dialog {
     fn submission(&self) -> Submission {
         Submission {
             options: self.options.clone(),
-            naming: self.naming.clone(),
+            output: self.replacement_path().map_or_else(
+                || crate::loop_anim::export::LoopAnimOutput::New {
+                    naming: self.naming.clone(),
+                },
+                |path| crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin {
+                    path: path.to_owned(),
+                },
+            ),
             source: self.source.clone(),
-            replace_origin: self.replacement_path().map(Path::to_owned),
         }
     }
 

@@ -62327,15 +62327,12 @@ impl App {
                 outcome,
                 applied,
             }) => {
-                let mut effects = Default::default();
-                if let Some(append) = append {
-                    let crate::books::BookOpResult::Append(summary) = *append else {
-                        unreachable!("book export owns a single Append terminal")
-                    };
-                    effects = summary.metadata_copy.store_mutations.clone();
-                    self.finish_book_append_terminal_delivery(ctx, summary, None, true);
-                } else {
-                    // Append can clear stale destination recipes before failure.
+                let mut append = append;
+                let effects = append
+                    .as_mut()
+                    .map(|summary| std::mem::take(&mut summary.metadata_copy.store_mutations))
+                    .unwrap_or_default();
+                if append.is_none() {
                     self.loop_anim_index_stale = true;
                 }
                 let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
@@ -62349,6 +62346,14 @@ impl App {
                         notice: result.notice,
                     },
                 );
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
+                }
             }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {
                 // Legacy operation consumers invalidate their list. Keep its last

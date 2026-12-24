@@ -251,26 +251,12 @@ impl App {
     pub(super) fn finish_book_append_terminal(
         &mut self,
         ctx: &egui::Context,
-        summary: crate::books::BookAppendSummary,
-        scan: Option<(
-            ScannedDir,
-            crate::book_append_undo::BookCompositionStamp,
-            BookAppendRefresh,
-        )>,
-    ) -> bool {
-        self.finish_book_append_terminal_delivery(ctx, summary, scan, false)
-    }
-
-    pub(super) fn finish_book_append_terminal_delivery(
-        &mut self,
-        ctx: &egui::Context,
         mut summary: crate::books::BookAppendSummary,
         scan: Option<(
             ScannedDir,
             crate::book_append_undo::BookCompositionStamp,
             BookAppendRefresh,
         )>,
-        defer_delivery: bool,
     ) -> bool {
         let Some(crate::books::BookOpIntent::Append {
             operation_id,
@@ -311,7 +297,6 @@ impl App {
         }
 
         if current_target
-            && !defer_delivery
             && self.fullscreen_idx.is_none()
             && !self.viewer_session_blocks_main_window()
             && scan.is_none()
@@ -458,7 +443,7 @@ impl App {
         if summary.undo_files.is_none() {
             message.push_str("\nこの追加は取り消せません");
         }
-        if !defer_delivery {
+        if !export {
             self.show_feedback_warning_with_duration(message, 4.5);
         }
         false

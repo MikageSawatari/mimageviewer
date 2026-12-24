@@ -421,7 +421,7 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
 
 2026-12-24。対象はループアニメーションの本への書き出しと、動画追加の確認画面の画像テスト定義。
 パラパラ再生の本への書き出し (3b)・設定の保存形式・キー操作・detached の述語と viewport は対象外。
-この差分の cargo check/test/fmt、PNG 生成・目視、独立レビュー、検証用ビルド、実機確認は未実施。
+初回実装 `6733e6007` は Astra の独立レビューで REVISE。下記の直し1回目は cargo check/test/fmt、PNG 生成・目視、再レビュー、検証用ビルド、実機確認とも未実施。
 利用者の指示により cargo・git add/commit/ブランチ切替・製品 exe 起動は行わない。
 
 ### 所有と確定点
@@ -439,8 +439,10 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
 - 本の最終名への改名を確定点とする。前のキャンセルは一時ファイルを消す。
   後のキャンセルは成功として構成保存まで行う。構成保存だけの失敗でもページを残す。
 - 製本の結果と構成保存の効果・通知は製本側の一か所で App へ適用し、書き出し画面と tail は適用済みの結果を受け取る。
-  画面が閉じた後・Remote・トレイでも回収し、失敗や worker の切断で双方の所有を終了する。
+  画面が閉じた後・Remote でも回収し、失敗や worker の切断で所有を終了する。
   書き出し中に拒否される一覧再読込は既存の `retain_folder_refresh` で閉じた後へ渡す。
+- トレイ中の表示側 Operation は通常フォルダへの書き出しと既存と同じで、復帰時に回収する。
+- 利用者のキャンセルには、既存と同じく知らせを出さない。
 
 ### 画像テストと引き継ぎ
 
@@ -451,7 +453,7 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
 画像テストは確認画面の見た目を対象とし、書き出しの worker やファイル操作の証拠にはしない。
 既存のループアニメーションの書き出し snapshot は「本」の選択肢で配置が変わるため、設計担当による画像更新・目視も必要。
 
-追加テスト名 20 件 (いずれも定義のみ、未実行):
+初回実装の追加テスト名 20 件 (初回引き継ぎ時点の記録。直し1回目の変更は後述):
 
 - `book_video_append_confirmation_dark`
 - `book_destination_capability_keeps_default_and_uses_selected_append_target`
@@ -476,7 +478,7 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
 
 GPU・実エンコードを新しい回帰テストに要求しないため、tail/Remote の実 session 全体を構築するテストは追加していない。
 表示中・tail が共有する Operation の受信 (両完了順・両切断) と、書き出し画面が無いときの App 適用を分けて検査する。
-画面を閉じる操作・Remote 取得・トレイを含む実 session の通し確認と、閉じた後の新しいページの可視化は検証担当へ引き継ぐ。
+画面を閉じる操作・Remote 取得・トレイを含む実 session の通し確認は検証担当へ引き継ぐ。直し1回目では、閉じた後の再読込開始までの非対話テストも定義する。
 
 ### 依頼の「守ること」と実装箇所
 
@@ -508,3 +510,50 @@ GPU・実エンコードを新しい回帰テストに要求しないため、ta
 | 16・17 | キー操作・keymap・detached の述語と viewport の差分は加えない。エンコードと適用済み結果の回収は既存 Operation 内の型で区別する |
 
 更新履歴の文案: 「ループアニメーションの保存先に本を選べるようにしました。書き出した MP4・GIF を新しいページとして追加し、そのページから構成を開き直せます。」
+
+### 直し1回目 (基点 `6733e6007`)
+
+Astra の REVISE と設計担当の指示を対象にした実装。今回の修正のコンパイル・テスト実行・整形・再レビュー・実機確認は未実施。
+
+| 指示番号 | 修正内容 |
+| --- | --- |
+| 1 | data dir を準備した後に一時フォルダを排他的に作る。書き出しが所有する既知ファイルだけを消し、空のフォルダだけを `remove_dir` する。未知のファイルは残してログへ出す |
+| 2 | 元ファイル置換と新規 Naming を要求 enum で排他化し、受付と worker が同じ要求だけを見る |
+| 3 | 書き出しの追加では本フォルダを作成しない。通常追加の「無ければ作る」は維持する |
+| 4 | snapshot 行の `BookInfo.path` と正規化後の本のパスが違う選択はエンコード前に拒否する |
+| 5 | 書き出し由来の製本 poll だけを Remote 取得の後に移す |
+| 6 | トレイ中の表示側 Operation は既存の通常フォルダ出力と同じ。変更しない |
+| 7・15 | 書き出し結果の反映と applied 配送を先に済ませ、追加結果は通常の Append 枝へ渡す。専用の `defer_delivery` は廃止。Undo と追加成功通知の抑止だけを由来から決める。編集キー集合・一覧の再読込・枚数を共有する |
+| 8 | ダイアログを開くテストへ一時本棚を渡し、通常出力の検査では List の所有と Append の予約を区別する |
+| 9・10 | 本一覧の未読込と読込済み空を型で区別する。空の選択名だけを読込後に初期化し、消えた選択は勝手に替えない。名前の複製は書き出し画面だけで行う |
+| 11・12 | `Id::unique`、製品側未使用関数の整理、books のテスト配置を既存の並びへ揃える |
+| 13 | テストビルドの既定本棚は一時領域の存在しない専用場所。App の `shelf_scope` はテストで本棚を明示し忘れると UI 側で panic する。製品の既定値は維持する |
+| 14 | 本の動画の置換を拒否する理由を、チェックを外して新しいページへ書き出す案内へ変更する。マニュアルの既存の説明と同じ操作を案内する |
+
+キャンセル無通知とトレイ中の表示側の回収時点は設計担当の判断に従って維持する。まれな失敗への再試行・回復機構は追加しない。
+
+直し1回目の追加テスト定義 (未コンパイル・未実行):
+
+- `book_export_cleanup_preserves_unknown_files_and_directories`
+- `exported_file_does_not_recreate_book_removed_before_copy`
+- `loop_anim_replace_book_replace_roundtrip_has_no_book_reservation_or_undo_effect`
+- `loop_anim_book_list_loading_empty_ready_and_removed_keep_selection_contract`
+- `loop_anim_book_reopen_replacement_explains_new_page_alternative`
+- `export_rejects_a_snapshot_row_that_normalizes_to_another_book`
+- `remote_acquisition_in_the_export_completion_frame_keeps_the_export_notice`
+- `export_append_clears_cached_edits_and_refreshes_after_modal_close`
+- `shelf_scope_rejects_an_unconfigured_test_root_on_the_calling_thread`
+
+途中ファイルは GIF・MP4 とも既存の `mvexport::PartialOutput` (`TempPath`) が失敗・巻き戻りで削除する。
+外側では成功して返された生成パスだけを消す。フォルダは空のときだけ削除し、未知のファイルは残す。
+
+変更した既存テストは `default_books_root_is_the_capture_output_books_directory`、
+`c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame`、`actual_app_export_roundtrip`、
+共有 Naming・置換・Book 選択・owner 成功・要求構築・キャンセル・エンコード失敗・panic の関連テスト。
+本棚場所を `None` にする既存テストは全件読んだ。ダイアログを開くテスト以外は設定・分類・表示等を検査し、
+`shelf_scope` を呼ばない用途なので維持した。ダイアログを開くテストは一時本棚を明示する。
+
+`shelf_scope` を通らない既存経路として、`app/book_cover.rs` の表紙解決 worker と、folder scan・materialization・
+通常分類の本棚ルート参照が残る。これらの既定値の参照にも、テストビルド用の安全な `default_books_root` が効く。
+root を引数で取る books の下位関数も App の入口は通らず、テストでは引数へ一時パスを渡す必要がある。
+今回のテスト保護は `cfg(test)` に限定し、製品の既定保存先は変更していない。

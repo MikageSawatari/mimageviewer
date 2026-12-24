@@ -31,16 +31,20 @@ impl Destination {
 /// In-memory shelf snapshot supplied by callers that support book export.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BookDestinationChoices {
-    pub names: Vec<String>,
+    pub names: Option<Vec<String>>,
     pub selected: Option<String>,
 }
 
 impl BookDestinationChoices {
-    fn initial_name(&self) -> String {
+    pub(crate) fn initial_name(&self) -> String {
         self.selected
             .as_ref()
-            .filter(|name| self.names.contains(name))
-            .or_else(|| self.names.first())
+            .filter(|name| {
+                self.names
+                    .as_ref()
+                    .is_some_and(|names| names.contains(name))
+            })
+            .or_else(|| self.names.as_ref().and_then(|names| names.first()))
             .cloned()
             .unwrap_or_default()
     }
@@ -143,8 +147,14 @@ impl Naming {
         if let Destination::Book { name } = &self.destination {
             return match book_choices {
                 None => Some("本への書き出しには対応していません"),
+                Some(choices) if choices.names.is_none() => Some("本の一覧を読み込んでいます"),
                 Some(_) if name.is_empty() => Some("保存先の本を選んでください"),
-                Some(choices) if !choices.names.contains(name) => {
+                Some(choices)
+                    if !choices
+                        .names
+                        .as_ref()
+                        .is_some_and(|names| names.contains(name)) =>
+                {
                     Some("選んだ本が見つかりません。別の本を選んでください")
                 }
                 Some(_) => None,
@@ -228,6 +238,9 @@ pub(crate) fn draw_naming(
             };
         }
         if let Destination::Book { name } = &mut options.destination {
+            if name.is_empty() {
+                *name = choices.initial_name();
+            }
             egui::ComboBox::from_id_salt(ids.directory.with("book"))
                 .selected_text(if name.is_empty() {
                     "本を選んでください"
@@ -235,11 +248,13 @@ pub(crate) fn draw_naming(
                     name.as_str()
                 })
                 .show_ui(ui, |ui| {
-                    for candidate in &choices.names {
+                    for candidate in choices.names.iter().flatten() {
                         ui.selectable_value(name, candidate.clone(), candidate);
                     }
                 });
-            if choices.names.is_empty() {
+            if choices.names.is_none() {
+                ui.small("本の一覧を読み込んでいます");
+            } else if choices.names.as_ref().is_some_and(Vec::is_empty) {
                 ui.small("本棚に本がありません。先に本を作成してください");
             }
         }
@@ -348,7 +363,7 @@ mod book_destination_tests {
 
     fn choices() -> BookDestinationChoices {
         BookDestinationChoices {
-            names: vec!["最初の本".into(), "追加先の本".into()],
+            names: Some(vec!["最初の本".into(), "追加先の本".into()]),
             selected: Some("追加先の本".into()),
         }
     }
@@ -366,9 +381,9 @@ mod book_destination_tests {
                         &source(),
                         ExportFormat::Mp4,
                         FieldIds {
-                            directory: egui::Id::new("directory"),
-                            subfolder: egui::Id::new("subfolder"),
-                            template: egui::Id::new("template"),
+                            directory: egui::Id::unique("directory"),
+                            subfolder: egui::Id::unique("subfolder"),
+                            template: egui::Id::unique("template"),
                             template_open: None,
                         },
                         state.1.as_ref(),
@@ -421,7 +436,10 @@ mod book_destination_tests {
             naming.output_filename(&source, ExportFormat::Mp4, None),
             "source_loop.mp4"
         );
-        let removed = BookDestinationChoices::default();
+        let removed = BookDestinationChoices {
+            names: Some(Vec::new()),
+            selected: None,
+        };
         assert_eq!(
             naming.validation_error(&source, root, Some(&removed)),
             Some("選んだ本が見つかりません。別の本を選んでください")

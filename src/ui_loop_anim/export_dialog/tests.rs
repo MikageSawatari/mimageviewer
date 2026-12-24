@@ -260,7 +260,10 @@ fn loop_anim_export_replacement_owns_original_format_path_and_off_uses_rename() 
     assert_eq!(state.options.format, ExportFormat::Gif);
     let submission = state.submission();
     assert_eq!(
-        submission.replace_origin,
+        match submission.output {
+            crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin { path } => Some(path),
+            _ => None,
+        },
         Some(PathBuf::from("C:/loop-animation-fixture/result.gif"))
     );
     assert_eq!(submission.options.repeats, 1);
@@ -274,11 +277,116 @@ fn loop_anim_export_replacement_owns_original_format_path_and_off_uses_rename() 
         *replace = false;
     }
     let submission = state.submission();
-    assert_eq!(submission.replace_origin, None);
-    assert_eq!(submission.naming.overwrite, OverwritePolicy::Rename);
+    assert!(
+        matches!(submission.output, crate::loop_anim::export::LoopAnimOutput::New { naming } if naming.overwrite == OverwritePolicy::Rename)
+    );
     assert_eq!(
         state.directory(),
         PathBuf::from("C:/loop-animation-fixture/images")
+    );
+}
+
+#[test]
+fn loop_anim_replace_book_replace_roundtrip_has_no_book_reservation_or_undo_effect() {
+    let mut h = harness(egui::vec2(1093., 614.), ExportFormat::Gif, true);
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Some(vec!["旅行".into()]),
+            selected: Some("旅行".into()),
+        });
+    h.get_by_label("元のファイルを置き換える").click();
+    h.run_steps(3);
+    h.get_by_label("本").click();
+    h.run_steps(3);
+    assert!(matches!(
+        h.state().dialog.submission().output,
+        crate::loop_anim::export::LoopAnimOutput::New {
+            naming: Naming {
+                destination: Destination::Book { .. },
+                ..
+            }
+        }
+    ));
+    h.get_by_label("元のファイルを置き換える").click();
+    h.run_steps(3);
+    let submission = h.state().dialog.submission();
+    assert!(
+        matches!(&submission.output, crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin { path }
+        if path == &PathBuf::from("C:/loop-animation-fixture/result.gif"))
+    );
+    let mut app = crate::app::setup_app_for_test();
+    let revision = app.book_append_undo_revision;
+    assert!(
+        app.reserve_loop_anim_export_destination(&submission.output)
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.book_op_pending.is_none());
+    assert_eq!(app.book_append_undo_revision, revision);
+}
+
+#[test]
+fn loop_anim_book_list_loading_empty_ready_and_removed_keep_selection_contract() {
+    let mut h = harness(egui::vec2(1093., 614.), ExportFormat::Mp4, false);
+    h.get_by_label("本").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().dialog.validation_error().as_deref(),
+        Some("本の一覧を読み込んでいます")
+    );
+    assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Some(Vec::new()),
+            selected: None,
+        });
+    h.run_steps(3);
+    assert_eq!(
+        h.state().dialog.validation_error().as_deref(),
+        Some("保存先の本を選んでください")
+    );
+    h.get_by_label("本棚に本がありません。先に本を作成してください");
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Some(vec!["最初".into(), "追加先".into()]),
+            selected: Some("追加先".into()),
+        });
+    h.run_steps(3);
+    assert_eq!(
+        h.state().dialog.naming.destination,
+        Destination::Book {
+            name: "追加先".into()
+        }
+    );
+    assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Some(vec!["別の本".into()]),
+            selected: Some("別の本".into()),
+        });
+    h.run_steps(3);
+    assert_eq!(
+        h.state().dialog.naming.destination,
+        Destination::Book {
+            name: "追加先".into()
+        }
+    );
+    assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+}
+
+#[test]
+fn loop_anim_book_reopen_replacement_explains_new_page_alternative() {
+    let mut state = dialog(ExportFormat::Gif, true);
+    state.books_root = PathBuf::from("C:/loop-animation-fixture");
+    assert_eq!(
+        state.validation_error().as_deref(),
+        Some(
+            "本の中のファイルは置き換えられません。チェックを外すと、新しいページとして本に追加できます"
+        )
     );
 }
 

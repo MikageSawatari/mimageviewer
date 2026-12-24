@@ -16,86 +16,7 @@ pub const DEFAULT_BOOK_NAME: &str = "名前なし";
 pub const MAX_BOOK_PAGES: usize = 9999;
 
 #[cfg(test)]
-mod export_append_tests {
-    use super::*;
-
-    #[test]
-    fn exported_file_cancellation_before_and_after_final_rename() {
-        for boundary in [
-            AppendPageBoundary::BeforeFileCreate,
-            AppendPageBoundary::AfterFileCreate,
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let source = temp.path().join("source.gif");
-            fs::write(&source, b"encoded").unwrap();
-            let cancel = AtomicBool::new(false);
-            let root = temp.path().join("books");
-            let result = append_pages_controlled(
-                temp.path().join("data"),
-                root.clone(),
-                "out".into(),
-                vec![BookPageSource::File {
-                    src: source,
-                    original_name: "export.gif".into(),
-                }],
-                Default::default(),
-                None,
-                |at, _| {
-                    if at == boundary {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                },
-                Some(&cancel),
-            );
-            let final_path = book_folder(&root, "out").join("0001_export.gif");
-            if boundary == AppendPageBoundary::BeforeFileCreate {
-                assert_eq!(result.unwrap_err(), EXPORT_APPEND_CANCELLED);
-                assert!(!final_path.exists());
-            } else {
-                assert!(matches!(result.unwrap(), BookOpResult::Append(_)));
-                assert_eq!(fs::read(final_path).unwrap(), b"encoded");
-            }
-            assert!(
-                fs::read_dir(book_folder(&root, "out"))
-                    .unwrap()
-                    .all(|entry| !entry
-                        .unwrap()
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".miv-book-op-"))
-            );
-        }
-    }
-
-    #[test]
-    fn exported_file_checks_cancellation_after_copy_and_flush_before_publish() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source.gif");
-        let dest = temp.path().join("0001_export.gif");
-        fs::write(&source, b"encoded").unwrap();
-        let copied = std::cell::Cell::new(false);
-        let result = copy_file_snapshot_controlled(
-            &source,
-            &dest,
-            |input, output| {
-                let bytes = std::io::copy(input, output)?;
-                copied.set(true);
-                Ok(bytes)
-            },
-            &|| {
-                assert!(copied.get());
-                assert!(!dest.exists());
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    EXPORT_APPEND_CANCELLED,
-                ))
-            },
-        );
-        assert!(result.is_err());
-        assert!(!dest.exists());
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
-    }
-}
+mod export_append_tests;
 
 #[cfg(test)]
 mod structural_tests;
@@ -214,7 +135,7 @@ pub(crate) enum BookOpResult {
         shelf: crate::book_order::BookShelfCompletion,
     },
     LoopAnimExport {
-        append: Option<Box<BookOpResult>>,
+        append: Option<Box<BookAppendSummary>>,
         outcome: crate::loop_anim::export::LoopAnimExportOutcome,
         applied: std::sync::mpsc::Sender<crate::loop_anim::export::LoopAnimExportOutcome>,
     },
@@ -1140,7 +1061,20 @@ fn params_have_display_only_effect(params: &crate::adjustment::AdjustParams) -> 
 }
 
 pub fn default_books_root() -> PathBuf {
-    crate::capture::default_output_dir().join("books")
+    #[cfg(test)]
+    {
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| {
+            std::env::temp_dir().join(format!("miv-unconfigured-books-{}", uuid::Uuid::new_v4()))
+        })
+        .clone()
+    }
+    #[cfg(not(test))]
+    books_root_from_capture_output(&crate::capture::default_output_dir())
+}
+
+fn books_root_from_capture_output(capture: &Path) -> PathBuf {
+    capture.join("books")
 }
 
 pub fn settings_books_root(settings: &crate::settings::Settings) -> PathBuf {
@@ -1719,7 +1653,7 @@ pub(crate) fn append_exported_file(
     source: PathBuf,
     filename: String,
     cancel: &AtomicBool,
-) -> Result<BookOpResult, String> {
+) -> Result<BookAppendSummary, String> {
     // Export selects an existing shelf entry. Do not turn a book removed while
     // encoding into a new book through ordinary Append's create-on-add path.
     let folder = book_folder(&root, &book_name);
@@ -1737,7 +1671,7 @@ pub(crate) fn append_exported_file(
         }
     }
     let stores = crate::book_append_undo::AppendMetadataStores::existing_at(&data_dir);
-    append_pages_with_control(
+    match append_pages_with_control(
         data_dir,
         root,
         book_name,
@@ -1748,7 +1682,10 @@ pub(crate) fn append_exported_file(
         stores,
         None,
         Some(cancel),
-    )
+    )? {
+        BookOpResult::Append(summary) => Ok(summary),
+        _ => Err("本への追加結果を取得できませんでした".into()),
+    }
 }
 
 fn append_pages_with_control(
@@ -1821,6 +1758,7 @@ pub(crate) fn append_pages_at(
     append_pages_at_with_raw(data_dir, root, book_name, sources, stores, None)
 }
 
+#[cfg(test)]
 pub(crate) fn append_pages_at_with_raw(
     data_dir: PathBuf,
     root: PathBuf,
@@ -1839,6 +1777,7 @@ enum AppendPageBoundary {
     AfterFileCreate,
 }
 
+#[cfg(test)]
 fn append_pages_at_with_raw_observed(
     data_dir: PathBuf,
     root: PathBuf,
@@ -1895,8 +1834,10 @@ fn append_pages_controlled(
     let added = sources.len();
     let book_name = normalize_book_name(&book_name);
     let folder = book_folder(&root, &book_name);
-    fs::create_dir_all(&folder)
-        .map_err(|e| format!("本フォルダを作成できません: {}: {e}", folder.display()))?;
+    if export_cancel.is_none() {
+        fs::create_dir_all(&folder)
+            .map_err(|e| format!("本フォルダを作成できません: {}: {e}", folder.display()))?;
+    }
     ensure_direct_book_target(&root, &folder)?;
 
     let mut receipt_builder = if export_cancel.is_none() {
@@ -4182,6 +4123,11 @@ fn copy_file_snapshot_with(
     dest: &Path,
     write: impl FnOnce(&mut fs::File, &mut fs::File) -> std::io::Result<u64>,
 ) -> Result<(), String> {
+    let Some(parent) = dest.parent() else {
+        return Err(format!("保存先が不正です: {}", dest.display()));
+    };
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("本フォルダを作成できません: {}: {e}", parent.display()))?;
     copy_file_snapshot_controlled(src, dest, write, &|| Ok(()))
 }
 
@@ -4194,8 +4140,6 @@ fn copy_file_snapshot_controlled(
     let Some(parent) = dest.parent() else {
         return Err(format!("保存先が不正です: {}", dest.display()));
     };
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("本フォルダを作成できません: {}: {e}", parent.display()))?;
     let mut input =
         fs::File::open(src).map_err(|e| format!("ページを開けません: {}: {e}", src.display()))?;
     let staging = parent.join(format!(".miv-book-op-{}.tmp", uuid::Uuid::new_v4()));
@@ -5332,10 +5276,13 @@ mod tests {
 
     #[test]
     fn default_books_root_is_the_capture_output_books_directory() {
+        let capture = Path::new("capture-output");
         assert_eq!(
-            default_books_root(),
-            crate::capture::default_output_dir().join("books")
+            books_root_from_capture_output(capture),
+            capture.join("books")
         );
+        assert!(default_books_root().starts_with(std::env::temp_dir()));
+        assert!(!default_books_root().exists());
     }
 
     fn empty_baked_edits() -> BakedEditSnapshot {

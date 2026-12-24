@@ -6,14 +6,18 @@ pub(super) const BOOK_EXPORT_SUCCESS_NOTICE: &str = "書き出して本に追加
 impl App {
     pub(crate) fn reserve_loop_anim_export_destination(
         &mut self,
-        destination: &crate::anim_export_ui::Destination,
+        output: &crate::loop_anim::export::LoopAnimOutput,
     ) -> Result<Option<crate::loop_anim::export::BookExportTarget>, String> {
-        match destination {
-            crate::anim_export_ui::Destination::Book { name } => {
-                self.reserve_loop_anim_book_export(name.clone()).map(Some)
-            }
-            crate::anim_export_ui::Destination::Folder { .. }
-            | crate::anim_export_ui::Destination::SameAsSource { .. } => Ok(None),
+        match output {
+            crate::loop_anim::export::LoopAnimOutput::New {
+                naming:
+                    crate::anim_export_ui::Naming {
+                        destination: crate::anim_export_ui::Destination::Book { name },
+                        ..
+                    },
+            } => self.reserve_loop_anim_book_export(name.clone()).map(Some),
+            crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin { .. }
+            | crate::loop_anim::export::LoopAnimOutput::New { .. } => Ok(None),
         }
     }
 
@@ -35,8 +39,7 @@ impl App {
                 .book_shelf
                 .snapshot
                 .as_ref()
-                .map(|snapshot| snapshot.rows.iter().map(|row| row.name.clone()).collect())
-                .unwrap_or_default(),
+                .map(|snapshot| snapshot.rows.iter().map(|row| row.name.clone()).collect()),
             selected: Some(self.active_book_name()),
         }
     }
@@ -60,8 +63,17 @@ impl App {
         if self.remote_session_blocks_local_control() {
             return Err("mIV Remote の使用中は本を変更できません".into());
         }
-        if !self.loop_anim_book_choices().names.contains(&name) {
-            return Err("追加先の本がありません。本棚を確認してください".into());
+        let row = self
+            .book_shelf
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.rows.iter().find(|row| row.name == name))
+            .ok_or("追加先の本がありません。本棚を確認してください")?;
+        if !crate::folder_tree::path_eq(
+            &row.path,
+            &crate::books::book_folder(&self.book_root_path(), &name),
+        ) {
+            return Err("この本には書き出せません。別の本を選んでください".into());
         }
         if !self.admit_book_append_followup_mutation() {
             // Admission already displayed its refusal.
@@ -93,6 +105,110 @@ impl App {
 mod tests {
     use super::*;
     use crate::loop_anim::export::{LoopAnimExportOutcome, RecipeSave};
+
+    fn drain(app: &mut App, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.book_op_pending.is_some() {
+            app.poll_book_op_pending(ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn export_rejects_a_snapshot_row_that_normalizes_to_another_book() {
+        let mut app = shelf();
+        let root = app.book_root_path();
+        app.book_shelf
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .rows
+            .push(crate::books::BookInfo {
+                name: ".旅行".into(),
+                path: root.join(".旅行"),
+                page_count: 0,
+            });
+        let revision = app.book_append_undo_revision;
+        assert_eq!(
+            app.reserve_loop_anim_book_export(".旅行".into())
+                .err()
+                .unwrap(),
+            "この本には書き出せません。別の本を選んでください"
+        );
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(app.book_append_undo_revision, revision);
+    }
+
+    #[test]
+    fn shelf_scope_rejects_an_unconfigured_test_root_on_the_calling_thread() {
+        let mut app = shelf();
+        app.settings.book_root = None;
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.shelf_scope())).is_err()
+        );
+    }
+
+    #[test]
+    fn export_append_clears_cached_edits_and_refreshes_after_modal_close() {
+        let mut app = shelf();
+        let root = app.book_root_path();
+        let folder = root.join("target");
+        app.current_folder = Some(folder.clone());
+        let path = folder.join("0001_animation.gif");
+        let key = crate::adjustment_db::normalize_path(&path);
+        app.adjustment_db
+            .as_ref()
+            .unwrap()
+            .set_page_params(&key, &crate::adjustment::AdjustParams::default())
+            .unwrap();
+        app.adjusted_page_keys.insert(key.clone());
+        let target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+        let temporary = app.tmp.path().join("encoded.gif");
+        std::fs::write(&temporary, b"encoded").unwrap();
+        let summary = crate::books::append_exported_file(
+            crate::data_dir::get(),
+            root,
+            "target".into(),
+            temporary,
+            "animation.gif".into(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(summary.metadata_copy.adjusted.contains(&key));
+        app.loop_anim = Some(crate::ui_loop_anim::loop_anim_modal_for_test());
+        let (applied, rx) = mpsc::channel();
+        target
+            .tx
+            .send(Ok(crate::books::BookOpResult::LoopAnimExport {
+                append: Some(Box::new(summary)),
+                outcome: LoopAnimExportOutcome::Published {
+                    path,
+                    bytes: Some(7),
+                    recipe: RecipeSave::Saved {
+                        effects: Default::default(),
+                    },
+                },
+                applied,
+            }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        drain(&mut app, &ctx);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            LoopAnimExportOutcome::BookApplied { .. }
+        ));
+        assert!(!app.adjusted_page_keys.contains(&key));
+        assert!(app.book_append_undo_receipt.is_none());
+        assert!(app.folder_refresh_pending.is_some());
+        app.consume_folder_refresh_pending(&ctx);
+        assert!(app.folder_refresh_pending.is_some());
+        assert!(app.external_rescan_pending.is_none());
+        app.close_loop_anim(crate::ui_loop_anim::LoopAnimCloseReason::User);
+        app.consume_folder_refresh_pending(&ctx);
+        assert!(app.folder_refresh_pending.is_none());
+        assert!(app.external_rescan_pending.is_some());
+    }
 
     fn shelf() -> AppTestEnvForTest {
         let mut app = setup_app_for_test();
@@ -158,16 +274,32 @@ mod tests {
             },
         ] {
             assert!(
-                app.reserve_loop_anim_export_destination(&destination)
-                    .unwrap()
-                    .is_none()
+                app.reserve_loop_anim_export_destination(
+                    &crate::loop_anim::export::LoopAnimOutput::New {
+                        naming: crate::anim_export_ui::Naming {
+                            destination,
+                            template: "out".into(),
+                            overwrite: crate::export_batch::OverwritePolicy::Rename
+                        }
+                    }
+                )
+                .unwrap()
+                .is_none()
             );
             assert!(app.book_op_pending.is_none());
             assert_eq!(app.book_append_undo_revision, revision);
         }
         let _target = app.reserve_loop_anim_book_export("target".into()).unwrap();
         let operation = app.book_append_operation_sequence;
-        assert!(app.reserve_loop_anim_export_destination(&crate::anim_export_ui::Destination::default()).unwrap().is_none());
+        assert!(
+            app.reserve_loop_anim_export_destination(
+                &crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin {
+                    path: app.tmp.path().join("original.gif")
+                }
+            )
+            .unwrap()
+            .is_none()
+        );
         assert!(app.book_export_service_pending());
         assert_eq!(app.book_append_operation_sequence, operation);
     }
@@ -192,10 +324,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let crate::books::BookOpResult::Append(summary) = &append else {
-            unreachable!()
-        };
-        let path = summary.first_path.clone().unwrap();
+        let path = append.first_path.clone().unwrap();
         assert_eq!(path.file_name().unwrap(), "0002_animation.mp4");
         let mut effects = crate::rename_key_migration::StoreMutationEffects::default();
         effects.record_rows_changed(
@@ -220,7 +349,8 @@ mod tests {
             .unwrap();
         app.loop_anim_index_stale = false;
         let ctx = egui::Context::default();
-        app.poll_book_op_pending(&ctx);
+        app.loop_anim = Some(crate::ui_loop_anim::loop_anim_modal_for_test());
+        drain(&mut app, &ctx);
         assert!(app.book_op_pending.is_none());
         assert!(app.book_append_undo_receipt.is_none());
         assert!(app.loop_anim_index_stale);
@@ -246,6 +376,60 @@ mod tests {
         assert!(!app.loop_anim_index_stale);
         assert_eq!(before, BOOK_EXPORT_SUCCESS_NOTICE);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn remote_acquisition_in_the_export_completion_frame_keeps_the_export_notice() {
+        let service = include_str!("logic_service.rs");
+        assert!(
+            service.find("self.service_remote_session(ctx)").unwrap()
+                < service
+                    .find("if self.book_export_service_pending()")
+                    .unwrap()
+        );
+        for book_ready_first in [false, true] {
+            let mut app = shelf();
+            let target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+            app.loop_anim = Some(crate::ui_loop_anim::loop_anim_modal_for_test());
+            let handle = crate::remote_ipc::session::SessionHandle::new();
+            app.set_remote_session_handle(handle.clone());
+            let (applied, _rx) = mpsc::channel();
+            let terminal = Ok(crate::books::BookOpResult::LoopAnimExport {
+                append: None,
+                outcome: LoopAnimExportOutcome::Published {
+                    path: app.tmp.path().join("result.gif"),
+                    bytes: Some(3),
+                    recipe: RecipeSave::Failed {
+                        reason: "fake recipe failure".into(),
+                    },
+                },
+                applied,
+            });
+            let acquire = || {
+                handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+                    client_id: "same-frame-export".into(),
+                    peer: mimageviewer_ipc::SessionPeerInfo {
+                        connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                        device_name: None,
+                    },
+                })
+            };
+            if book_ready_first {
+                target.tx.send(terminal).unwrap();
+                acquire();
+            } else {
+                acquire();
+                target.tx.send(terminal).unwrap();
+            }
+            let ctx = egui::Context::default();
+            app.service_remote_session(&ctx);
+            app.poll_book_op_pending(&ctx);
+            assert!(app.loop_anim.is_none());
+            assert_eq!(
+                app.fs_feedback_toast.as_ref().unwrap().0,
+                "書き出しました。構成を保存できなかったため、このファイルからは開き直せません"
+            );
+        }
     }
 
     #[test]
