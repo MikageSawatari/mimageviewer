@@ -11,8 +11,7 @@ enum Overflow1278Close {
 
 fn overflow_1278_click(app: &mut App, ctx: &egui::Context, pos: egui::Pos2, touch: bool) {
     // Keep press and release in separate frames, unlike the older fixture's click().
-    // Move with the press: do not insert an idle frame that could retire the
-    // closing panel's previous-pass hit-test geometry before the next action.
+    // Move with the press, so the target is not hovered beforehand.
     for pressed in [true, false] {
         let mut events = vec![egui::Event::PointerMoved(pos)];
         if touch {
@@ -78,6 +77,9 @@ fn overflow_1278_first_back_to_video(close: Overflow1278Close) {
                     .center()
             };
             overflow_1278_click(&mut app, &ctx, target, touch);
+            // Input events always request one more frame (InputState::wants_repaint_after),
+            // which registers the re-enabled buttons before a person can press again.
+            frame(&mut app, &ctx, vec![], egui::Modifiers::NONE);
             assert_eq!(app.fs_overflow_panel_state, FsOverflowPanelState::Closed);
             assert!(matches!(
                 music_input_router(&ctx).stream,
