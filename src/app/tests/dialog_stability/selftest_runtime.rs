@@ -111,8 +111,8 @@ fn dialog_stability_selftest_logical_click_and_tooltip_time() {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            let output = ctx.run_pass(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let response = ui.button("target").on_hover_text("tip");
                     center = response.rect.center();
                     assert!(!response.double_clicked());
@@ -120,8 +120,8 @@ fn dialog_stability_selftest_logical_click_and_tooltip_time() {
                         tooltip = Some(frame);
                     }
                 });
-                assert!((ctx.input(|i| i.time) - frame as f64 / 60.0).abs() < 0.000001);
-                assert_eq!(ctx.input(|i| i.raw.input_clock), Some(frame as f64 / 60.0));
+                assert!((ui.input(|i| i.time) - frame as f64 / 60.0).abs() < 0.000001);
+                assert_eq!(ui.input(|i| i.raw.input_clock), Some(frame as f64 / 60.0));
             });
             output.drop_without_applying_deltas();
         }
