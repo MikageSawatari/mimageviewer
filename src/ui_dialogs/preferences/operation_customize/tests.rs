@@ -3799,9 +3799,9 @@ fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
 
 #[test]
 fn closed_screens_preserve_legacy_candidates_and_draft() {
-    let state = state();
+    let mut state = state();
+    state.assignment_screens = &[];
     let before = serde_json::to_value(&state.settings).unwrap();
-    assert!(state.assignment_screens.is_empty());
     assert_eq!(model::screens(&[]), model::PRIMARY);
     for &c in RingShortcutContext::all() {
         let s = route::screen_for_context(c);
@@ -3829,13 +3829,18 @@ fn closed_screens_preserve_legacy_candidates_and_draft() {
     assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
 }
 #[test]
-fn unedited_ok_with_closed_screens_keeps_saved_operation_values() {
+fn unedited_ok_keeps_saved_operation_values_with_closed_and_released_screens() {
+    for screens in [&[][..], route::NEW_ASSIGNMENT_SCREENS] {
+        unedited_ok_keeps_saved_operation_values(screens);
+    }
+}
+fn unedited_ok_keeps_saved_operation_values(screens: &'static [Screen]) {
     let mut app = crate::app::setup_app_for_test();
     app.settings.ring_shortcuts=serde_json::from_str(r#"{"mouse_buttons_grid":{"back":"copy_files","forward":"none","middle":"none"},"mouse_gestures_image":{"bindings":[{"pattern":["up","right"],"action":"copy_files"}]}}"#).unwrap();
     let before =
         crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings);
-    let draft = super::super::tests::preferences_state_for_test(&app.settings);
-    assert!(draft.assignment_screens.is_empty());
+    let mut draft = super::super::tests::preferences_state_for_test(&app.settings);
+    draft.assignment_screens = screens;
     app.apply_operation_customize_state(Box::new(draft));
     assert_eq!(before.ring_shortcuts, app.settings.ring_shortcuts);
     assert_eq!(before.keymap, app.settings.keymap);
@@ -5534,12 +5539,13 @@ fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
                 let mut ring = RingShortcutSettings::default();
                 model::write(&mut ring, screen, &input, Some(action.clone()));
                 ring.sanitize();
-                let retained = model::resolved(&ring, screen, &input, &[]).action;
+                let retained =
+                    model::resolved(&ring, screen, &input, route::NEW_ASSIGNMENT_SCREENS).action;
                 if retained == RingActionId::None {
                     continue;
                 }
                 checked += 1;
-                if candidates::inventory(screen, input.kind(), &[])
+                if candidates::inventory(screen, input.kind(), route::NEW_ASSIGNMENT_SCREENS)
                     .iter()
                     .any(|(a, r)| *a == retained && r.is_ok())
                 {
@@ -5548,15 +5554,26 @@ fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
                 retained_non_candidates += 1;
                 let mut app = crate::app::setup_app_for_test();
                 app.settings.ring_shortcuts = ring;
-                let before =
-                    model::resolved(&app.settings.ring_shortcuts, screen, &input, &[]).action;
+                let before = model::resolved(
+                    &app.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    route::NEW_ASSIGNMENT_SCREENS,
+                )
+                .action;
                 let mut draft = super::super::tests::preferences_state_for_test(&app.settings);
                 draft.settings.gamepad_enabled = !draft.settings.gamepad_enabled;
                 app.apply_operation_customize_state(Box::new(draft));
                 let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
                 let loaded = db.load_into_settings().unwrap();
                 assert_eq!(
-                    model::resolved(&loaded.ring_shortcuts, screen, &input, &[]).action,
+                    model::resolved(
+                        &loaded.ring_shortcuts,
+                        screen,
+                        &input,
+                        route::NEW_ASSIGNMENT_SCREENS
+                    )
+                    .action,
                     before
                 );
             }

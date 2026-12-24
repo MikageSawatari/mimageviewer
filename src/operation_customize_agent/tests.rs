@@ -201,10 +201,12 @@ fn operations_slots_choices_match_ui_validators_and_reject_wrong_addresses() {
     for slot in slots {
         assert_eq!(Slot::parse(&slot.name()).unwrap().name(), slot.name());
         for choice in slot.choices() {
-            let value = if matches!(
-                slot,
-                Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
-            ) {
+            // "inherit" names the whole slot, never the action of one gesture row.
+            let value = if choice.value != json!("inherit")
+                && matches!(
+                    slot,
+                    Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
+                ) {
                 json!([{"pattern":"DR", "action":choice.value}])
             } else {
                 choice.value

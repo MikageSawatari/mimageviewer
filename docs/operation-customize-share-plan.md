@@ -6,6 +6,17 @@
 > [key-command-catalog-plan.md](key-command-catalog-plan.md) (メニュー構成 `MenuLayoutSettings`)、
 > `src/settings_restore.rs` / `src/ui_dialogs/settings_restore.rs` (既存の設定復元)。
 
+## §1.1212 の共有と互換性
+
+`RingShortcutSettings` 内の `screens` と `key:<KeyAction ini名>` を同じ `.mivkeys.json` に含める。
+形式の版は変えず、既存IDを持つ同義操作はcanonical化して既存の綴りを維持する。
+候補・正規化・AI連携と同じ `assigned_route` に従う。ページ一覧・編集画面の継承と明示的ななしも保存する。
+「動きの設定」→「共有ファイルの読み書き・比較」は未確定変更がある間は使えず、OKまたはキャンセル後に開く。
+旧共有ファイルは読める。旧版で新しい共有ファイルを読むと、知らない操作・画面の項目だけが除かれる。
+旧版を起動して保存すると `key:` や追加画面の設定などが消え、新しい版へ戻しても復元されない。
+5〜8動作のジェスチャも旧版ではその行だけが除かれる。詳細は [統合設計 §3](input-assignment-unify-1212-plan.md#3-保存の形)。
+これはソースの照合記録であり、この作業で共有ファイルの実行試験をしたものではない。
+
 ## 0. 目的と背景
 
 操作カスタマイズ (キー割り当て・右ドラッグ/リング/マウス/ゲームパッド・メニュー構成) は、
