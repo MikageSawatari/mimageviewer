@@ -1,5 +1,15 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## メイン PC 代表81件後（8b086bd47上、未実行）
+
+出どころは「メイン PC の出力 (8b086bd47 の代表81件)」。77成功・4失敗。
+[menu原因と9件の操作順](dialog-stability-sample-menu.md)、
+[注釈KNOWNの実測と不足](dialog-stability-sample-known.md)、
+[二乗処理の除去・画面別担当・時間見込み](dialog-stability-sample-timing.md) を参照。
+既知は実測6identityだけ追加し、実測の4軸差が省略されていた26identityは失敗のまま残す。
+次回はunregistered-peakで省略せず数値を出す。commands小画面のopening幅差は原因未確定のため未登録。
+コンパイル・実際の押下・性能改善量・60秒以内は未確認。製品コードとscripts/.configは変更していない。
+
 ## t1249j の宣言修正（5e48c7983上、未実行）
 
 サブ PC の出力 t1249j は515件中303件が補完区切り線の宣言assertで停止した。

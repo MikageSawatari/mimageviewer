@@ -365,3 +365,73 @@ fn dialog_stability_operation_customize_gamepad() {
 fn dialog_stability_operation_customize_discard() {
     super::super::run("operation_customize_discard");
 }
+
+#[test]
+fn dialog_stability_operation_customize_commands_large_hover() {
+    super::super::run("operation_customize_commands_large_hover");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_large_actions() {
+    super::super::run("operation_customize_commands_large_actions");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_small_idle() {
+    super::super::run("operation_customize_commands_small_idle");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_small_hover() {
+    super::super::run("operation_customize_commands_small_hover");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_small_actions() {
+    super::super::run("operation_customize_commands_small_actions");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_large_hover() {
+    super::super::run("operation_customize_keyboard_large_hover");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_large_actions() {
+    super::super::run("operation_customize_keyboard_large_actions");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_small_idle() {
+    super::super::run("operation_customize_keyboard_small_idle");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_small_hover() {
+    super::super::run("operation_customize_keyboard_small_hover");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_small_actions() {
+    super::super::run("operation_customize_keyboard_small_actions");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_large_survey() {
+    super::super::run("operation_customize_commands_large_survey");
+}
+
+#[test]
+fn dialog_stability_operation_customize_commands_small_survey() {
+    super::super::run("operation_customize_commands_small_survey");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_large_survey() {
+    super::super::run("operation_customize_keyboard_large_survey");
+}
+
+#[test]
+fn dialog_stability_operation_customize_keyboard_small_survey() {
+    super::super::run("operation_customize_keyboard_small_survey");
+}

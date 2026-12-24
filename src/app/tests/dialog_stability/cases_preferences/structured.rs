@@ -93,6 +93,20 @@ pub(super) fn menu_choices(group: TopMenuId) -> Vec<Choice> {
     result
 }
 
+pub(super) fn order_menu_choices(case: &mut Case) {
+    // pages.rs:6003-6023: row visibility changes only its command. Finish every
+    // row while the fixture's selected group is still expanded and measured.
+    // Aggregate flags (5976/6659) then change group visibility; disclosure
+    // (5988/6066) comes last because it removes the entire row subtree.
+    let mut parents: Vec<_> = TopMenuId::ALL.iter().map(|top| top.label()).collect();
+    parents.extend(
+        TopMenuId::ALL
+            .iter()
+            .map(|top| leak(format!("{} の項目", top.label()))),
+    );
+    dependency_order(case, &["表示"], &parents);
+}
+
 pub(super) fn context_choices(group: ContextMenuParentId) -> Vec<Choice> {
     let mut result = Vec::new();
     let mut layout = ContextMenuLayoutSettings::default();

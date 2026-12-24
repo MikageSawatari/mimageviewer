@@ -1,0 +1,113 @@
+//! Explicit screen and work ownership for the two expensive operation pages.
+use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Idle,
+    Hover,
+    Survey,
+    Actions,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Execution {
+    pub owner: &'static str,
+    pub small: bool,
+    pub stage: Stage,
+}
+pub(super) fn split(case: Case) -> Vec<Case> {
+    let names: &[&'static str] = match case.name {
+        "operation_customize_commands" => &[
+            "operation_customize_commands",
+            "operation_customize_commands_large_hover",
+            "operation_customize_commands_large_survey",
+            "operation_customize_commands_large_actions",
+            "operation_customize_commands_small_idle",
+            "operation_customize_commands_small_hover",
+            "operation_customize_commands_small_survey",
+            "operation_customize_commands_small_actions",
+        ],
+        "operation_customize_keyboard" => &[
+            "operation_customize_keyboard",
+            "operation_customize_keyboard_large_hover",
+            "operation_customize_keyboard_large_survey",
+            "operation_customize_keyboard_large_actions",
+            "operation_customize_keyboard_small_idle",
+            "operation_customize_keyboard_small_hover",
+            "operation_customize_keyboard_small_survey",
+            "operation_customize_keyboard_small_actions",
+        ],
+        _ => return vec![case],
+    };
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, &name)| {
+            let mut part = case.clone();
+            let stage = [Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions][index % 4];
+            part.name = name;
+            part.execution = Some(Execution {
+                owner: case.name,
+                small: index >= 4,
+                stage,
+            });
+            part.position_owner = Some(case.name);
+            part.position_checks = matches!(stage, Stage::Idle | Stage::Hover);
+            part
+        })
+        .collect()
+}
+pub(super) fn validate(cases: &mut [Case]) {
+    let parts: Vec<_> = cases.iter().filter_map(|case| case.execution).collect();
+    let signatures: Vec<_> = cases
+        .iter()
+        .filter_map(|case| {
+            case.execution.map(|part| {
+                let choices = case
+                    .choices
+                    .iter()
+                    .map(|choice| {
+                        let action = match &choice.action {
+                            ChoiceAction::Click => "click".to_owned(),
+                            ChoiceAction::ClickWitness(text) => format!("witness:{text}"),
+                            ChoiceAction::Combo(items) => format!("combo:{items:?}"),
+                            ChoiceAction::Skip(reason) => format!("skip:{reason}"),
+                            ChoiceAction::NotShown(reason) => format!("notshown:{reason}"),
+                        };
+                        format!("{}:{action}", choice.name())
+                    })
+                    .collect::<Vec<_>>();
+                (part.owner, choices)
+            })
+        })
+        .collect();
+    for case in cases {
+        let Some(part) = case.execution else {
+            continue;
+        };
+        if case.position_checks != matches!(part.stage, Stage::Idle | Stage::Hover) {
+            case.declaration_errors
+                .push("work stage has inconsistent position checks".into());
+        }
+        let group: Vec<_> = signatures
+            .iter()
+            .filter(|(owner, _)| *owner == part.owner)
+            .collect();
+        if group.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+            case.declaration_errors
+                .push("work partitions changed the choice declarations".into());
+        }
+        for small in [false, true] {
+            for stage in [Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions] {
+                let count = parts
+                    .iter()
+                    .filter(|p| p.owner == part.owner && p.small == small && p.stage == stage)
+                    .count();
+                if count != 1 {
+                    case.declaration_errors.push(format!(
+                        "work owner {} small={small} stage={stage:?}: count {count}",
+                        part.owner
+                    ));
+                }
+            }
+        }
+    }
+}

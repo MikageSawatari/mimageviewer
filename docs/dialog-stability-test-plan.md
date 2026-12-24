@@ -100,6 +100,10 @@ thumbnail/spread_modeのpart3とvideoはさらに操作を分担し、分割前�
 
 ### 3.2 ケース (窓 1 つ・状態 1 つ) の定義
 
+commands/keyboardの重いページは例外として、画面別・idle/hover/survey/actionsの担当へ分割する。
+両画面と従来の検査項目は担当全体に残し、実行担当は宣言専用テストで一意性を検査する。
+見込み時間と担当の範囲は [代表81件後の時間表](dialog-stability-sample-timing.md) を参照。
+
 宣言の違反は `Case.declaration_errors` に蓄積し、`dialog_stability_case_declarations` で全件を報告する。
 個別の `run(name)` も同じ検査を描画前に通す。1ケースの宣言の間違いで全ケースの一覧構築を止めない。
 区切り線の到達判定は全対象・全場面の状態を併記する。[t1249jの修正と根拠表](dialog-stability-j-separators.md)を参照。

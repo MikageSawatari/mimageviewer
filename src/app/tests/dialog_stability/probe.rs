@@ -1,8 +1,103 @@
 //! Last-pass geometry and the common, baseline-relative rules.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+// Ephemeral indexes: Snapshot vectors can be edited by scroll filtering and
+// fixtures, so no cached index may outlive an immutable comparison.
+pub(super) struct WidgetIndex<'a> {
+    identity: HashMap<(egui::Id, accesskit::Role, &'a str), &'a Widget>,
+    name: HashMap<(accesskit::Role, &'a str, usize), &'a Widget>,
+    id_role: HashMap<(egui::Id, accesskit::Role), &'a Widget>,
+    by_id: HashMap<egui::Id, Vec<&'a Widget>>,
+}
+impl<'a> WidgetIndex<'a> {
+    pub fn new(widgets: impl Iterator<Item = &'a Widget>) -> Self {
+        let mut result = Self {
+            identity: HashMap::new(),
+            name: HashMap::new(),
+            id_role: HashMap::new(),
+            by_id: HashMap::new(),
+        };
+        for widget in widgets {
+            result
+                .identity
+                .entry((widget.id, widget.role, widget.text.as_str()))
+                .or_insert(widget);
+            result
+                .name
+                .entry((widget.role, widget.text.as_str(), widget.occurrence))
+                .or_insert(widget);
+            result
+                .id_role
+                .entry((widget.id, widget.role))
+                .or_insert(widget);
+            result.by_id.entry(widget.id).or_default().push(widget);
+        }
+        result
+    }
+    pub fn same_part(&self, previous: &Widget) -> Option<&'a Widget> {
+        self.identity
+            .get(&(previous.id, previous.role, previous.text.as_str()))
+            .copied()
+            .or_else(|| {
+                self.name
+                    .get(&(previous.role, previous.text.as_str(), previous.occurrence))
+                    .copied()
+            })
+    }
+    pub fn with_id(&self, id: egui::Id) -> &[&'a Widget] {
+        self.by_id.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
+struct SnapshotLookup<'a> {
+    visible: WidgetIndex<'a>,
+    names: HashSet<(accesskit::Role, &'a str)>,
+}
+impl<'a> SnapshotLookup<'a> {
+    fn new(snapshot: &'a Snapshot) -> Self {
+        Self {
+            visible: WidgetIndex::new(snapshot.widgets.iter()),
+            names: snapshot
+                .widgets
+                .iter()
+                .chain(&snapshot.invisible)
+                .map(|w| (w.role, w.text.as_str()))
+                .collect(),
+        }
+    }
+    fn find(&self, previous: &Widget) -> Option<&'a Widget> {
+        self.visible.same_part(previous).or_else(|| {
+            if self
+                .names
+                .contains(&(previous.role, previous.text.as_str()))
+            {
+                None
+            } else {
+                self.visible
+                    .id_role
+                    .get(&(previous.id, previous.role))
+                    .copied()
+            }
+        })
+    }
+}
 
 pub(super) const EPSILON: f32 = 0.5;
+
+fn rect_delta(before: egui::Rect, after: egui::Rect) -> [f32; 4] {
+    [
+        after.left() - before.left(),
+        after.top() - before.top(),
+        after.width() - before.width(),
+        after.height() - before.height(),
+    ]
+}
+fn exceeds(delta: &[f32; 4], position_only: bool) -> bool {
+    delta[..if position_only { 2 } else { 4 }]
+        .iter()
+        .any(|d| !d.is_finite() || d.abs() > EPSILON)
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Widget {
@@ -85,14 +180,12 @@ impl Snapshot {
         let area_rect = ctx
             .memory(|m| m.area_rect(layer.id))
             .map(|r| transform.map_or(r, |t| t * r));
+        let content_rect = ctx.content_rect();
+        let content_rect = transform.map_or(content_rect, |t| t * content_rect);
         for raw in rects {
-            let raw = ctx
-                .layer_transform_to_global(layer)
-                .map_or(raw, |t| raw.transform(t));
+            let raw = transform.map_or(raw, |t| raw.transform(t));
             // Modal's screen-sized backdrop shares the body's layer.
-            if area_rect.is_some_and(|r| !r.contains_rect(raw.rect))
-                && raw.rect == transform.map_or(ctx.content_rect(), |t| t * ctx.content_rect())
-            {
+            if area_rect.is_some_and(|r| !r.contains_rect(raw.rect)) && raw.rect == content_rect {
                 continue;
             }
             // Ui::is_visible excludes sizing passes. Clipping does not: AccessKit
@@ -112,12 +205,11 @@ impl Snapshot {
                     }
                     let mut labels = Vec::new();
                     let mut stack = n.labelled_by().to_vec();
-                    let mut seen = Vec::new();
+                    let mut seen = HashSet::new();
                     while let Some(id) = stack.pop() {
-                        if seen.contains(&id) {
+                        if !seen.insert(id) {
                             continue;
                         }
-                        seen.push(id);
                         if let Some(target) = nodes.get(&id) {
                             if let Some(label) = target.label().or(target.value()) {
                                 labels.push(label);
@@ -186,10 +278,9 @@ impl Snapshot {
                 }),
                 ancestors: {
                     let mut ancestors = Vec::new();
-                    let mut seen = Vec::new();
+                    let mut seen = HashSet::new();
                     let mut id = raw.id;
-                    while !seen.contains(&id) {
-                        seen.push(id);
+                    while seen.insert(id) {
                         ancestors.push(id);
                         match parents.get(&id) {
                             Some(parent) => id = *parent,
@@ -267,15 +358,25 @@ impl Snapshot {
     }
 
     fn clipped_containers(&self) -> impl Iterator<Item = &Widget> {
+        let parents: HashSet<_> = self
+            .widgets
+            .iter()
+            .chain(&self.invisible)
+            .flat_map(|child| {
+                child
+                    .ancestors
+                    .iter()
+                    .copied()
+                    .filter(move |id| *id != child.id)
+            })
+            .collect();
         self.widgets
             .iter()
             .chain(&self.invisible)
-            .filter(|container| {
+            .filter(move |container| {
                 container.clipped
                     && container.role == accesskit::Role::GenericContainer
-                    && self.widgets.iter().chain(&self.invisible).any(|child| {
-                        child.id != container.id && child.ancestors.contains(&container.id)
-                    })
+                    && parents.contains(&container.id)
             })
     }
 
@@ -303,14 +404,14 @@ impl Snapshot {
     /// Only moving, clipped entries on the requested widget's raw chain
     /// may be excluded from exterior comparisons.
     pub fn moving_roots(&self, after: &Self, target: &Widget) -> Vec<egui::Id> {
+        let after_index = WidgetIndex::new(after.widgets.iter().chain(&after.invisible));
         self.widgets
             .iter()
             .chain(&self.invisible)
             .filter(|container| target.ancestors.contains(&container.id))
             .filter(|container| {
-                after.widgets.iter().chain(&after.invisible).any(|now| {
-                    now.id == container.id
-                        && (container.clipped || now.clipped)
+                after_index.with_id(container.id).iter().any(|now| {
+                    (container.clipped || now.clipped)
                         && ((now.rect.min.x - container.rect.min.x).abs() > EPSILON
                             || (now.rect.min.y - container.rect.min.y).abs() > EPSILON)
                 })
@@ -448,16 +549,8 @@ impl Report {
         frame: u64,
         operation: &str,
     ) {
-        let delta = [
-            current.left() - baseline.left(),
-            current.top() - baseline.top(),
-            current.width() - baseline.width(),
-            current.height() - baseline.height(),
-        ];
-        if delta[..if position_only { 2 } else { 4 }]
-            .iter()
-            .any(|d| !d.is_finite() || d.abs() > EPSILON)
-        {
+        let delta = rect_delta(baseline, current);
+        if exceeds(&delta, position_only) {
             self.findings.push(Finding {
                 case: case.into(),
                 screen: screen.into(),
@@ -486,8 +579,15 @@ impl Report {
             }
             _ => self.issue(case, screen, rule, "missing window", frame, operation),
         }
+        let current_index = SnapshotLookup::new(current);
+        let baseline_index = SnapshotLookup::new(baseline);
         for widget in &baseline.widgets {
-            if let Some(now) = current.find(widget) {
+            if let Some(now) = current_index.find(widget) {
+                // Stable frames need no component-name allocation. The exact
+                // compare predicate also preserves nonfinite-geometry failures.
+                if !exceeds(&rect_delta(widget.rect, now.rect), false) {
+                    continue;
+                }
                 self.compare(
                     case,
                     screen,
@@ -511,7 +611,7 @@ impl Report {
             }
         }
         for widget in &current.widgets {
-            if baseline.find(widget).is_none() {
+            if baseline_index.find(widget).is_none() {
                 self.issue(
                     case,
                     screen,
@@ -631,5 +731,77 @@ impl Report {
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod indexed_tests {
+    use super::*;
+    fn widget(id: u64, text: &str, occurrence: usize) -> Widget {
+        Widget {
+            id: egui::Id::unique(id),
+            layer: egui::LayerId::background(),
+            rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(20.0, 20.0)),
+            interact: egui::Rect::NOTHING,
+            enabled: true,
+            clickable: true,
+            role: accesskit::Role::Button,
+            text: text.into(),
+            value: String::new(),
+            occurrence,
+            state: String::new(),
+            selection: false,
+            selected: false,
+            ancestors: Vec::new(),
+            clipped: false,
+        }
+    }
+    #[test]
+    fn dialog_stability_index_preserves_find_priority_and_first_match() {
+        let snapshot = Snapshot {
+            rect: None,
+            widgets: vec![
+                widget(1, "replacement", 0),
+                widget(2, "same", 0),
+                widget(3, "same", 1),
+                widget(2, "same", 0),
+            ],
+            invisible: vec![widget(4, "offscreen original", 0)],
+            hidden: 1,
+        };
+        let index = SnapshotLookup::new(&snapshot);
+        for previous in [
+            widget(1, "offscreen original", 0),
+            widget(1, "missing", 0),
+            widget(9, "same", 1),
+            widget(2, "same", 0),
+            widget(4, "offscreen original", 0),
+            widget(9, "absent", 0),
+        ] {
+            let expected = snapshot.find(&previous).map(std::ptr::from_ref);
+            let actual = index.find(&previous).map(std::ptr::from_ref);
+            assert_eq!(actual, expected, "lookup mismatch: {}", previous.name());
+        }
+    }
+    #[test]
+    fn dialog_stability_stable_fast_path_keeps_nonfinite_failures() {
+        let mut invalid = widget(1, "nonfinite", 0);
+        invalid.rect.min.x = f32::INFINITY;
+        invalid.rect.max.x = f32::INFINITY;
+        let snapshot = Snapshot {
+            rect: Some(egui::Rect::EVERYTHING),
+            widgets: vec![invalid],
+            invisible: Vec::new(),
+            hidden: 0,
+        };
+        let mut report = Report::default();
+        report.stable("fixture", "screen", "1", &snapshot, &snapshot, 1, "idle");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.component == "Button:nonfinite#0"
+                    && f.delta.iter().any(|d| !d.is_finite()))
+        );
     }
 }

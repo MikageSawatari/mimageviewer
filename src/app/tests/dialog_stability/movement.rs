@@ -1,5 +1,5 @@
 //! Explain a pressed control's movement from the same raw geometry as the probe.
-use super::probe::{EPSILON, Snapshot, Widget};
+use super::probe::{EPSILON, Snapshot, Widget, WidgetIndex};
 use egui::accesskit;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,16 +26,11 @@ fn all(snapshot: &Snapshot) -> impl Iterator<Item = &Widget> {
     snapshot.widgets.iter().chain(&snapshot.invisible)
 }
 
-fn same_part<'a>(snapshot: &'a Snapshot, previous: &Widget) -> Option<&'a Widget> {
-    all(snapshot)
-        .find(|w| w.id == previous.id && w.role == previous.role && w.text == previous.text)
-        .or_else(|| {
-            all(snapshot).find(|w| {
-                w.role == previous.role
-                    && w.text == previous.text
-                    && w.occurrence == previous.occurrence
-            })
-        })
+fn record_change(changed: &mut Vec<String>, count: &mut usize, text: impl FnOnce() -> String) {
+    *count += 1;
+    if changed.len() < 5 {
+        changed.push(text());
+    }
 }
 
 pub(super) fn explain(
@@ -45,17 +40,20 @@ pub(super) fn explain(
     now: &Widget,
 ) -> (bool, String) {
     let shift = now.rect.min - old.rect.min;
+    let before_index = WidgetIndex::new(all(before));
+    let after_index = WidgetIndex::new(all(after));
+    let ancestors: std::collections::HashSet<_> = old.ancestors.iter().copied().collect();
     // scroll_area.rs: content_ui is clipped by the viewport. Use only ancestors
     // of this control, never an unrelated scroll area's moving content.
     let candidates: Vec<_> = all(before)
         .filter(|body| {
             body.role == accesskit::Role::GenericContainer
-                && old.ancestors.contains(&body.id)
+                && ancestors.contains(&body.id)
                 && body.rect.height() - body.interact.height() > EPSILON
                 && body.interact.is_positive()
         })
         .filter_map(|body| {
-            let next = all(after).find(|next| next.id == body.id)?;
+            let next = *after_index.with_id(body.id).first()?;
             next.interact.is_positive().then_some(ScrollFacts {
                 shift: next.rect.min - body.rect.min,
                 old_height: body.rect.height(),
@@ -74,6 +72,7 @@ pub(super) fn explain(
         .max_by(|a, b| a.old_height.total_cmp(&b.old_height));
     let scroll_end = facts.is_some_and(|facts| facts.scroll_end(shift));
     let mut changed = Vec::new();
+    let mut count = 0;
     let named_part = |w: &Widget| {
         !matches!(
             w.role,
@@ -81,29 +80,30 @@ pub(super) fn explain(
         )
     };
     for previous in all(before).filter(|w| named_part(w) && w.rect.top() < old.rect.top()) {
-        match same_part(after, previous) {
-            Some(next) if (next.rect.height() - previous.rect.height()).abs() > EPSILON => changed
-                .push(format!(
-                    "{}:{:.2}->{:.2}",
-                    previous.name(),
-                    previous.rect.height(),
-                    next.rect.height()
-                )),
-            None => changed.push(format!(
-                "{}:{:.2}->absent",
-                previous.name(),
-                previous.rect.height()
-            )),
+        match after_index.same_part(previous) {
+            Some(next) if (next.rect.height() - previous.rect.height()).abs() > EPSILON => {
+                record_change(&mut changed, &mut count, || {
+                    format!(
+                        "{}:{:.2}->{:.2}",
+                        previous.name(),
+                        previous.rect.height(),
+                        next.rect.height()
+                    )
+                })
+            }
+            None => record_change(&mut changed, &mut count, || {
+                format!("{}:{:.2}->absent", previous.name(), previous.rect.height())
+            }),
             _ => {}
         }
     }
     for next in all(after).filter(|w| named_part(w) && w.rect.top() < now.rect.top()) {
-        if same_part(before, next).is_none() {
-            changed.push(format!("{}:absent->{:.2}", next.name(), next.rect.height()));
+        if before_index.same_part(next).is_none() {
+            record_change(&mut changed, &mut count, || {
+                format!("{}:absent->{:.2}", next.name(), next.rect.height())
+            });
         }
     }
-    let count = changed.len();
-    changed.truncate(5);
     let content = facts.map_or_else(|| "content=none".into(), |facts| format!(
         "content_shift=({:.2},{:.2}) content_h={:.2}->{:.2} visible_h={:.2}->{:.2} end={}->{}",
         facts.shift.x, facts.shift.y, facts.old_height, facts.new_height,
@@ -124,6 +124,22 @@ pub(super) fn explain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_stability_movement_counts_all_changes_but_formats_first_five() {
+        let mut changed = Vec::new();
+        let mut count = 0;
+        let formatted = std::cell::Cell::new(0);
+        for i in 0..8 {
+            record_change(&mut changed, &mut count, || {
+                formatted.set(formatted.get() + 1);
+                format!("row {i}")
+            });
+        }
+        assert_eq!(count, 8);
+        assert_eq!(formatted.get(), 5);
+        assert_eq!(changed, ["row 0", "row 1", "row 2", "row 3", "row 4"]);
+    }
 
     fn facts() -> ScrollFacts {
         ScrollFacts {

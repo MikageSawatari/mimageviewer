@@ -201,6 +201,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 choices,
                 phases: case.phases.clone(),
                 declaration_errors: case.declaration_errors.clone(),
+                execution: case.execution,
                 before_frame: case.before_frame,
                 ordered_choices: case.ordered_choices,
                 position_checks: index == 0 && case.position_checks,

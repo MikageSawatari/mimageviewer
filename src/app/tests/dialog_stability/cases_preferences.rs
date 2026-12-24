@@ -22,6 +22,7 @@ fn make(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        execution: None,
         name,
         reason: Some(reason),
         area,
@@ -2179,6 +2180,24 @@ pub(super) fn cases() -> Vec<Case> {
     result.extend(backend::cases());
     result.extend(assignments::cases());
     result.extend(operation_controls::cases());
+    // Source-audited menu dependencies apply to these nine cases only. Keep
+    // the common Case factory and EXIF/context fixture ordering independent.
+    for case in &mut result {
+        if matches!(
+            case.name,
+            "preferences_menu_layout"
+                | "preferences_menu_favorites"
+                | "preferences_menu_smart"
+                | "preferences_menu_books"
+                | "preferences_menu_collections"
+                | "preferences_menu_tags"
+                | "preferences_menu_tools"
+                | "preferences_menu_settings"
+                | "preferences_menu_help"
+        ) {
+            structured::order_menu_choices(case);
+        }
+    }
     partition::cases(result)
 }
 pub(super) const PAGE_COVERAGE: &[(&str, &str)] = &[
@@ -2353,8 +2372,22 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_mouse_buttons",
             "operation_customize_gamepad_device",
             "operation_customize_commands",
+            "operation_customize_commands_large_hover",
+            "operation_customize_commands_large_survey",
+            "operation_customize_commands_large_actions",
+            "operation_customize_commands_small_idle",
+            "operation_customize_commands_small_hover",
+            "operation_customize_commands_small_survey",
+            "operation_customize_commands_small_actions",
             "operation_customize_ring",
             "operation_customize_keyboard",
+            "operation_customize_keyboard_large_hover",
+            "operation_customize_keyboard_large_survey",
+            "operation_customize_keyboard_large_actions",
+            "operation_customize_keyboard_small_idle",
+            "operation_customize_keyboard_small_hover",
+            "operation_customize_keyboard_small_survey",
+            "operation_customize_keyboard_small_actions",
             "operation_customize_mouse_gesture",
             "operation_customize_gamepad",
             "operation_customize_discard",

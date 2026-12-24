@@ -17,6 +17,7 @@ mod cases_stage2_late_more;
 mod cases_stage2_late_remaining;
 mod cases_stage2_late_viewer;
 mod construction;
+mod execution;
 mod growth;
 mod inventory;
 mod known;
@@ -47,6 +48,7 @@ struct Representative {
 
 #[derive(Clone)]
 struct Case {
+    execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
@@ -183,6 +185,7 @@ fn cases() -> Vec<Case> {
         .chain(cases_stage2_extra::cases())
         .chain(cases_stage2_late_animation::cases())
         .chain(cases_preferences::cases())
+        .flat_map(execution::split)
         .collect();
     let names: Vec<_> = registered.iter().map(|case| case.name).collect();
     for case in &mut registered {
@@ -211,7 +214,7 @@ fn cases() -> Vec<Case> {
             case.declaration_errors
                 .push("idle/hover checks have no declared owner".into());
         }
-        if let Some(owner) = case.position_owner {
+        if let Some(owner) = case.position_owner.filter(|_| case.execution.is_none()) {
             let active: Vec<_> = owners
                 .iter()
                 .filter(|(_, declared, active)| *declared == Some(owner) && *active)
@@ -222,6 +225,7 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+    execution::validate(&mut registered);
     registered
 }
 
@@ -509,7 +513,19 @@ impl Harness {
             .into_iter()
             .filter(|l| l.order == egui::Order::Foreground)
         {
-            let snapshot = probe::Snapshot::capture_layer(&self.ctx, &output, layer);
+            // Reuse an identical foreground layer already measured above.
+            let snapshot = if self
+                .snapshot
+                .widgets
+                .iter()
+                .chain(&self.snapshot.invisible)
+                .next()
+                .is_some_and(|widget| widget.layer == layer)
+            {
+                self.snapshot.clone()
+            } else {
+                probe::Snapshot::capture_layer(&self.ctx, &output, layer)
+            };
             self.popup_widgets.extend(snapshot.widgets.iter().cloned());
             self.popup_snapshots.push((layer, snapshot));
         }
@@ -552,28 +568,8 @@ impl Harness {
             self.frame,
             &self.operation,
         );
-        if rule == "2"
-            && baseline
-                .rect
-                .zip(self.snapshot.rect)
-                .is_some_and(|(a, b)| (a.height() - b.height()).abs() > probe::EPSILON)
-        {
-            let pointer = self.ctx.input(|i| i.pointer.hover_pos());
-            let hits: Vec<_> = self
-                .snapshot
-                .widgets
-                .iter()
-                .filter(|w| pointer.is_some_and(|point| w.interact.contains(point)))
-                .map(|w| format!("{} {:?} rect={:?}", w.name(), w.id, w.rect))
-                .collect();
-            eprintln!(
-                "hover-hit case={} screen={} frame={} pointer={pointer:?} hits={hits:?}",
-                case.name,
-                self.screen.label(),
-                self.frame
-            );
-        }
     }
+
     fn clicked_position(&mut self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
         if let Some(now) = self.snapshot.find_any(old).cloned() {
             let mut operation = self.operation.clone();
@@ -874,8 +870,19 @@ impl Harness {
         self.positions_checked += 1;
         let baseline = self.snapshot.clone();
         self.set_operation("idle".into());
-        for _ in 0..60 {
-            self.stable_tick(case, report, &baseline, "1", Vec::new());
+        if case
+            .execution
+            .is_none_or(|part| part.stage != execution::Stage::Hover)
+        {
+            for _ in 0..60 {
+                self.stable_tick(case, report, &baseline, "1", Vec::new());
+            }
+        }
+        if case
+            .execution
+            .is_some_and(|part| part.stage == execution::Stage::Idle)
+        {
+            return;
         }
         if let Some(rect) = baseline.rect {
             let clickable: Vec<_> = baseline
@@ -994,7 +1001,25 @@ impl Harness {
             names.push(declaration.all.first().unwrap().clone());
             names.push(declaration.all.last().unwrap().clone());
             let mut visited = HashSet::new();
-            for name in names {
+            for (index, name) in names.clone().into_iter().enumerate() {
+                if case.execution.is_some_and(|part| {
+                    matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
+                }) && self.positions_checked >= 3
+                {
+                    eprintln!(
+                        "delegated case={} kind=representative-navigation owner={}_{}_survey count={} names={:?}",
+                        case.name,
+                        case.execution.unwrap().owner,
+                        if self.screen.scale > 1.0 {
+                            "small"
+                        } else {
+                            "large"
+                        },
+                        names.len() - index,
+                        &names[index..]
+                    );
+                    break;
+                }
                 if !visited.insert(name.clone()) {
                     continue;
                 }
@@ -1017,6 +1042,15 @@ impl Harness {
                     })
                     .cloned();
                 if let Some(target) = target {
+                    // Operation lists scroll vertically. Fully visible rows do
+                    // not create a new position; survey still checks every send.
+                    if case.execution.is_some_and(|part| {
+                        matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
+                    }) && target.rect.top() >= target.interact.top() - probe::EPSILON
+                        && target.rect.bottom() <= target.interact.bottom() + probe::EPSILON
+                    {
+                        continue;
+                    }
                     self.scroll_to(case, report, &target);
                 } else {
                     self.issue(
@@ -1723,12 +1757,50 @@ impl Harness {
             self.tick(case, Vec::new(), report);
         }
         self.check_position(case, report);
-        if case.representative.is_some() {
+        if case.representative.is_some()
+            && case
+                .execution
+                .is_none_or(|part| part.stage != execution::Stage::Actions)
+        {
             self.scroll_remaining(case, report);
         }
-        self.choices(case, report);
-        self.scroll_remaining(case, report);
-        self.phases(case, report);
+        if case
+            .execution
+            .is_some_and(|part| part.stage == execution::Stage::Actions)
+        {
+            if let Some(make) = case.representative {
+                if let Some(name) = make(&mut self.env.app).all.last() {
+                    let target = self
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .chain(&self.snapshot.invisible)
+                        .find(|w| {
+                            w.role == accesskit::Role::Label
+                                && format!("{}#{}", w.text, w.occurrence) == *name
+                        })
+                        .cloned();
+                    if let Some(target) = target {
+                        self.scroll_to(case, report, &target);
+                    } else {
+                        self.issue(
+                            case,
+                            report,
+                            "representative",
+                            "missing final row before actions",
+                        );
+                    }
+                }
+            }
+        }
+        if case
+            .execution
+            .is_none_or(|part| part.stage == execution::Stage::Actions)
+        {
+            self.choices(case, report);
+            self.scroll_remaining(case, report);
+            self.phases(case, report);
+        }
     }
 }
 
@@ -1839,6 +1911,21 @@ fn run(name: &str) {
             scale: 1.5,
         },
     ] {
+        if case
+            .execution
+            .is_some_and(|part| (screen.scale > 1.0) != part.small)
+        {
+            continue;
+        }
+        if let Some(part) = case.execution {
+            eprintln!(
+                "work-owner case={} owner={} screen={} stage={:?}",
+                case.name,
+                part.owner,
+                screen.label(),
+                part.stage
+            );
+        }
         let mut harness = Harness::new(screen);
         if let Some(owner) = case.position_owner {
             eprintln!(
@@ -1891,7 +1978,12 @@ fn run(name: &str) {
             harness.opening
         );
     }
-    coverage.validate(case.name, &case.choices, &mut report);
+    if case
+        .execution
+        .is_none_or(|part| part.stage == execution::Stage::Actions)
+    {
+        coverage.validate(case.name, &case.choices, &mut report);
+    }
     known::finish(&report, &[case.name]);
 }
 macro_rules! case_tests {

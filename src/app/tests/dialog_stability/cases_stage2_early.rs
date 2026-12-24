@@ -10,6 +10,7 @@ fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        execution: None,
         name,
         reason: Some(reason),
         area,

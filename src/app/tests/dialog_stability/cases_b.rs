@@ -17,6 +17,7 @@ fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        execution: None,
         before_frame: None,
         ordered_choices: false,
         position_checks: true,
