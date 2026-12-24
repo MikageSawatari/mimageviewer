@@ -173,7 +173,7 @@
   閉じるのは今までどおり Esc・ヘルプのキー・画面の「閉じる」。同じ割り当てで閉じるための受け口は、状態を増やすので作らない。
 - **ページ送り**は 1 回の入力で 1 回。入力の識別 (`ViewerOperationId`) は、めくりのアニメーションを付けるかどうかに使われる。
   **今の「次のページ」と同じ `gamepad_operation_for_navigation(ctx)` を使う**。パッドの配送スコープ内だけその識別を渡し、それ以外（マウスのボタン・リング・ジェスチャ・Browser・parked）はNone。生イベントとの対応付けや新しい記録は作らない。今の「次のページ」と同じ見え方になり、対応付けの組み合わせが要らない。命令の型も変わらない。
-- 同じpassで先に `action.navigation_already_accepted()` が真になっていたら、操作の種類によらず後の `Key(..)` を実行せずログに残す。continuation等の既存の移動限定の条件は維持する。
+- 同じpassの先行移動は `fs_frame_navigation_accepted()`（action・frame で受け継いだ受付・continuation_committed）を割り当て全種に適用し、後の `Key(..)` を実行せずログに残す。画像・動画・音楽で共通。前面メニューの受付だけを操作種別で区別する。
 - **閉じる操作**は 1 つにまとめない。`FsClose` と「一覧に戻る」(`native_video.rs:14161`) は今の別々の終わり方のまま。
   戻る・進むが Browser キーで届く経路は、今 `navigation` しか返していない (`gamepad_input.rs:8552`)。
   `browse-nav-bundle` の側では既に閉じる結果を受け渡す形になっている。こちらを先に作るので (§9.1)、同じ `ViewerCloseResults` で返し、2 重に処理しない。
@@ -491,7 +491,7 @@
 - NoDiscreteKey の入口判定と、それ以降の状態だけの prefix 判定を分離し、後者をキーと割り当てで共有。モーダル・範囲選択・編集・ページ一覧・シーク Popup・スライドショーの入力所有を維持する。
 - 文字/IME/Popup は画像キーの所有者・述語を使う。Undo は共通禁止の後で既存 permit。3D/360 の制限・編集入場の小判定・単独ページ設定・AI巡回・フィルタ巡回・補正標準・チェック・スクロール量を共有する。
 - BeforeRender は既存 finisher、DrawOwned は既存 `FsScriptRequest` の slot を `FsScriptInput`、返す `script_slot` をその要求へ広げる。同じ field と既存の追加 slot 領域を同じ pass 内で消費し、App の待機状態や次の pass への持ち越しは足さない。
-- 認識時の軽い表示識別を実行直前に照合し、全項目は複製しない。スクリプトの識別は維持。先に移動・閉じる・ページ切替があれば後のKey全種を拒否し、追加スロットの1 pass制限はスクリプトだけに適用する。
+- 軽い表示識別は、表示単位を作る最大2ページのindex・鍵・左右の役割も純粋な `&self` 問い合わせで保持・照合し、全項目は複製しない。先行受付はframe/continuationだけのケースも全Keyに適用。動画・音楽は単一単位、スクリプトの識別と1 pass制限は維持する。
 - 入力識別は既存の `gamepad_operation_for_navigation` だけを使う。パッド配送スコープ外はNoneで、生イベントの対応付けを削除。連打不可の判定は識別の取得より前。
 - Browser の no-repeat はキーと同じ。スクロールは1回分で、scroll-or-turn の Browser repeat は既存 AutoRepeat の端の規則を使う。ほかの入口は初回押下1回分。
 - FsClose と一覧へ戻る終了は既存の `FsKeyAction` / `ViewerCloseResults` のまま。parked は既存の確認・mount 後に即時実行し、命令型・配送先・前面判定・時限・再試行を変更しない。
@@ -515,8 +515,8 @@
 - native の `OpenShortcutHelp` だけを指示に追加し、既存の `can_open_shortcut_help` で開く。割り当ては閉じず、キーの開閉は変更しない。
 - フォルダ・本の凍結した移動分岐、前面の判定、時間窓、repaint の条件を追加・変更しない。スクリプトの実行範囲は広げない。
 - native と egui の代表・全表・連打・入力所有の試験名は対象表の末尾。実行・コンパイル・ビルド・独立レビューは未実施。
-- 接続表は保留。A3 の既存試験が Video の未接続を明示要求する一方、A4 指示は接続と既存試験の期待維持の両方を要求するため、その例外の判断が必要。公開配送までの一致は未成立。
-- 前提差: egui 動画はキーから `handle_meta_undo_keys` へ到達するが、表の Undo は MusicOnly。割り当てはその面だけ拒否し、表・キーを勝手に広げない。音声ファイルの音声モード切替も VideoFile 条件で拒否する（キーは消費して no-op）。
+- 設計担当の決定によりVideoとそのlocation経路をConnectedへ変更し、A3の途中状態の試験も更新。公開のマウス・Browser・中クリック・リング・ジェスチャ・パッドの比較を追加（未実行）。ページ一覧・編集6種はKeyを引き継いでも未接続。
+- UndoはMusicOnlyと非音楽の拒否を正とする（設計担当決定）。nativeにキー本体がなく説明も動画対象外のため、egui動画の物理キーへの到達可否で広げない。音声ファイルの音声モード切替もVideoFile条件で拒否する（キーは消費してno-op）。
 - `NEW_ASSIGNMENT_SCREENS` は空。ページ一覧・編集への接続や候補・保存の開放はしない。`detached-rework-plan.md` は未変更（既存の実行所有者と閉じる結果の受け渡しだけを利用）。
 - 最後の cargo fmt 1回以外の cargo、exe 起動、git mutation は行わない。ここは検証成功の記録ではない。
 

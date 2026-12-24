@@ -14,7 +14,7 @@ mod drag_bound_input_tests;
 #[cfg(test)]
 mod drag_bound_tests;
 #[cfg(test)]
-mod handler_tests;
+pub(super) mod handler_tests;
 #[cfg(test)]
 mod interaction_tests;
 #[cfg(test)]

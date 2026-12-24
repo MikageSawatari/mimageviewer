@@ -423,3 +423,715 @@ fn assigned_native_tile_play_failure_is_rejected_without_a_second_execution() {
     ));
     assert_eq!(snapshot(&mut app), before);
 }
+
+fn public_keys() -> Vec<KeyAction> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.is_user_facing()
+                && a.trigger() == crate::keymap::KeyTrigger::Press
+                && crate::assigned_route::action_screens(*a)
+                    .contains(&crate::keymap::OperationScreenId::Video)
+                && matches!(
+                    crate::assigned_route::canonical(
+                        crate::ring_shortcut::RingActionId::Key(*a),
+                        crate::keymap::OperationScreenId::Video,
+                        crate::assigned_route::AssignmentInput::Ring
+                    ),
+                    crate::ring_shortcut::RingActionId::Key(_)
+                )
+        })
+        .collect()
+}
+fn public_ready(action: KeyAction, preparing: bool) -> crate::app::AppTestEnvForTest {
+    let mut app = ready(action);
+    app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+    app.settings.video_in_window_mode = true;
+    app.native_video_in_window_active = true;
+    if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+        player.configure_native_timing_for_test(100.0, 300.0, false, preparing);
+    }
+    let key = crate::ring_shortcut::RingActionId::Key(action);
+    let profile = &mut app.settings.ring_shortcuts.mouse_buttons_video;
+    profile.back = key.clone();
+    profile.forward = key.clone();
+    profile.middle = key.clone();
+    app.settings.ring_shortcuts.video.slots
+        [crate::ring_shortcut::RingDirection::Right.slot_index()] = key.clone();
+    app.settings.ring_shortcuts.video.slots[crate::ring_shortcut::RingDirection::Up.slot_index()] =
+        key.clone();
+    app.settings.ring_shortcuts.mouse_gestures_video.bindings =
+        vec![crate::ring_shortcut::MouseGestureBinding::new(
+            vec![crate::ring_shortcut::MouseGestureDirection::Right],
+            key,
+        )];
+    app
+}
+fn public_snapshot(app: &mut App) -> String {
+    let player = app.fs_video_player(0).map(|p| {
+        (
+            p.volume(),
+            p.is_muted(),
+            p.playback_speed(),
+            p.intent_playing(),
+            p.current_seek_serial(),
+        )
+    });
+    let rating = app.get_rating(0);
+    let rotation = app.get_rotation(0);
+    let ab = app.player_ab_repeat(0);
+    let fx = app.audio_effects_bypassed();
+    let loop_mode = app.settings.video_loop_mode;
+    format!(
+        "{player:?}|{rating}|{:?}|{:?}|{}|{}|{:?}|{ab:?}|{rotation:?}|{fx}|{loop_mode:?}",
+        app.fullscreen_idx,
+        app.video_audio_mode,
+        app.video_perf_overlay_visible,
+        app.display_mirror.is_enabled(),
+        app.settings.fullscreen_side_panel_mode
+    )
+}
+const PUBLIC_ENTRIES: [&str; 9] = [
+    "native-key",
+    "mouse-back",
+    "mouse-forward",
+    "Browser-back",
+    "Browser-forward",
+    "middle-click",
+    "mouse-ring",
+    "gesture",
+    "pad-X-direction",
+];
+fn native_window_input(
+    app: &mut App,
+    ctx: &egui::Context,
+    event: crate::video::native_window::NativeVideoWindowEvent,
+) -> Option<crate::app::DetachedCloseOwner> {
+    let epoch = app
+        .fs_video_player(0)
+        .and_then(|p| p.native_source_epoch())
+        .unwrap();
+    app.handle_native_video_output_event(
+        ctx,
+        0,
+        epoch,
+        crate::video::NativeVideoOutputEvent::Window(event),
+    )
+}
+fn mouse_input(
+    app: &mut App,
+    ctx: &egui::Context,
+    button: crate::video::native_window::NativeVideoMouseButton,
+    down: bool,
+    x: i32,
+    y: i32,
+) -> Option<crate::app::DetachedCloseOwner> {
+    let hwnd = app.fs_video_player(0).unwrap().native_presenter_hwnd();
+    native_window_input(
+        app,
+        ctx,
+        crate::video::native_window::NativeVideoWindowEvent::MouseButton(
+            crate::video::native_window::NativeVideoMouseButtonEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(121204),
+                owner: crate::video::native_window::NativeVideoMouseInputOwner {
+                    window_source: crate::video::native_window::NativeVideoWindowSource::Presenter,
+                    receiver_hwnd: hwnd,
+                    window_generation: 1,
+                },
+                button,
+                down,
+                double_click: false,
+                x,
+                y,
+                shift: false,
+                ctrl: false,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            },
+        ),
+    )
+}
+fn public_delivery(
+    app: &mut App,
+    ctx: &egui::Context,
+    entry: usize,
+    repeat: bool,
+) -> Vec<crate::app::DetachedCloseOwner> {
+    use crate::video::native_window::{NativeVideoMouseButton as B, NativeVideoWindowEvent as E};
+    let mut owners = Vec::new();
+    let owner = match entry {
+        0 | 3 | 4 => {
+            let mut key = native_key(repeat);
+            if entry != 0 {
+                key.virtual_key = if entry == 3 { 0xa6 } else { 0xa7 };
+            }
+            native_window_input(app, ctx, E::KeyDown(key))
+        }
+        1 | 2 => mouse_input(
+            app,
+            ctx,
+            if entry == 1 { B::Extra1 } else { B::Extra2 },
+            true,
+            120,
+            80,
+        ),
+        5 => {
+            mouse_input(app, ctx, B::Middle, true, 120, 80);
+            mouse_input(app, ctx, B::Middle, false, 120, 80)
+        }
+        6 | 7 => {
+            app.settings.ring_shortcuts.set_right_drag_mode(
+                crate::ring_shortcut::RightDragContext::VideoFullscreen,
+                if entry == 6 {
+                    crate::ring_shortcut::RightDragMode::RingShortcut
+                } else {
+                    crate::ring_shortcut::RightDragMode::MouseGesture
+                },
+            );
+            mouse_input(app, ctx, B::Right, true, 120, 80);
+            if let Some(state) = &mut app.mouse_ring_flick {
+                state.start_time = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            }
+            if let Some(state) = &mut app.mouse_gesture {
+                state.start_time = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            }
+            let moved = native_window_input(
+                app,
+                ctx,
+                E::MouseMove(crate::video::native_window::NativeVideoMouseEvent {
+                    x: 240,
+                    y: 80,
+                    shift: false,
+                    ctrl: false,
+                }),
+            );
+            if let Some(owner) = moved {
+                owners.push(owner);
+            }
+            if app.fullscreen_idx.is_some() {
+                mouse_input(app, ctx, B::Right, false, 240, 80)
+            } else {
+                None
+            }
+        }
+        8 => {
+            use crate::gamepad::{PadButton, PadEvent};
+            app.settings.gamepad_enabled = true;
+            app.detached_window_manager
+                .note_input_surface(crate::app::ActionSurface::Viewer);
+            // This route uses the flag as release phase, never as key repeat.
+            let events = if repeat {
+                vec![PadEvent::ButtonReleased(PadButton::West)]
+            } else {
+                vec![
+                    PadEvent::ButtonPressed(PadButton::West),
+                    PadEvent::ButtonPressed(PadButton::DPadUp),
+                ]
+            };
+            for event in events {
+                app.gamepad.push_for_test(event);
+            }
+            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+            owners.extend(
+                app.dispatch_gamepad_batch(ctx, batch)
+                    .close_results
+                    .detached,
+            );
+            None
+        }
+        _ => unreachable!(),
+    };
+    if let Some(owner) = owner {
+        owners.push(owner);
+    }
+    owners
+}
+fn public_pass(
+    app: &mut App,
+    ctx: &egui::Context,
+    entry: usize,
+    repeat: bool,
+) -> Vec<crate::app::DetachedCloseOwner> {
+    let mut result = Vec::new();
+    let phases = if entry == 8 {
+        vec![false, true]
+    } else {
+        vec![repeat]
+    };
+    for phase in phases {
+        ctx.run_pass(
+            egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 400.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                result.extend(public_delivery(app, ctx, entry, phase));
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    crate::key_input::clear_test_frame();
+    result
+}
+#[test]
+fn assigned_native_public_mouse_browser_middle_ring_gesture_pad_effects_match_keys() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for action in [
+        KeyAction::VideoVolumeUp,
+        KeyAction::VideoSpeedUp,
+        KeyAction::VideoMute,
+        KeyAction::VideoLoop,
+        KeyAction::VideoAbRepeatSetStart,
+        KeyAction::VideoPerfOverlay,
+        KeyAction::RatingItem3,
+    ] {
+        let mut expected = None;
+        for entry in 0..PUBLIC_ENTRIES.len() {
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ctx = egui::Context::default();
+                crate::key_input::install_operation_input_plugin(&ctx);
+                let mut app = public_ready(action, false);
+                let before = public_snapshot(&mut app);
+                let (owners, effects) =
+                    crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                        public_pass(&mut app, &ctx, entry, false)
+                    });
+                let after = public_snapshot(&mut app);
+                if after == before {
+                    failures.push(format!(
+                        "{action:?}: surface=native entry={}: no positive effect",
+                        PUBLIC_ENTRIES[entry]
+                    ));
+                }
+                (
+                    after,
+                    owners,
+                    crate::ui_fullscreen::root_key_effect_probe::normalize_fixture_effects(
+                        effects,
+                        app.tmp.path(),
+                    ),
+                )
+            }));
+            match attempt {
+                Ok(actual) => {
+                    if let Some(expected) = &expected {
+                        if &actual != expected {
+                            failures.push(format!(
+                                "{action:?}: surface=native entry={}: {actual:?} != {expected:?}",
+                                PUBLIC_ENTRIES[entry]
+                            ));
+                        }
+                    } else {
+                        expected = Some(actual);
+                    }
+                }
+                Err(_) => failures.push(format!(
+                    "{action:?}: surface=native entry={}: panic",
+                    PUBLIC_ENTRIES[entry]
+                )),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_native_public_browser_repeats_match_native_key_policy() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for action in [
+        KeyAction::VideoPlayPause,
+        KeyAction::VideoVolumeUp,
+        KeyAction::VideoSpeedUp,
+    ] {
+        let mut expected = None;
+        for entry in [0, 3, 4] {
+            let ctx = egui::Context::default();
+            let mut app = public_ready(action, false);
+            let before = public_snapshot(&mut app);
+            let mut states = Vec::new();
+            for repeat in [false, true] {
+                public_pass(&mut app, &ctx, entry, repeat);
+                states.push(public_snapshot(&mut app));
+            }
+            if states[0] == before {
+                failures.push(format!(
+                    "{action:?}: surface=native entry={}: no initial effect",
+                    PUBLIC_ENTRIES[entry]
+                ));
+            }
+            if let Some(expected) = &expected {
+                if &states != expected {
+                    failures.push(format!("{action:?}: surface=native entry={}: repeat differs {states:?} != {expected:?}",PUBLIC_ENTRIES[entry]));
+                }
+            } else {
+                expected = Some(states);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for action in public_keys() {
+        let mut expected = None;
+        for entry in 0..PUBLIC_ENTRIES.len() {
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ctx = egui::Context::default();
+                let mut app = public_ready(action, false);
+                let (owners, effects) =
+                    crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                        public_pass(&mut app, &ctx, entry, false)
+                    });
+                if app.native_video_mouse_seek_holds.back.is_some()
+                    || app.native_video_mouse_seek_holds.forward.is_some()
+                {
+                    failures.push(format!(
+                        "{action:?}: surface=native entry={}: Key created a seek hold",
+                        PUBLIC_ENTRIES[entry]
+                    ));
+                }
+                (
+                    public_snapshot(&mut app),
+                    owners,
+                    crate::ui_fullscreen::root_key_effect_probe::normalize_fixture_effects(
+                        effects,
+                        app.tmp.path(),
+                    ),
+                )
+            }));
+            match attempt {
+                Ok(actual) => {
+                    if let Some(expected) = &expected {
+                        if &actual != expected {
+                            failures.push(format!(
+                                "{action:?}: surface=native entry={}: {actual:?} != {expected:?}",
+                                PUBLIC_ENTRIES[entry]
+                            ));
+                        }
+                    } else {
+                        expected = Some(actual);
+                    }
+                }
+                Err(_) => failures.push(format!(
+                    "{action:?}: surface=native entry={}: panic",
+                    PUBLIC_ENTRIES[entry]
+                )),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_native_public_text_modal_tile_and_inherited_overview_do_not_leak() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for mode in ["text", "help-modal", "tile", "overview", "edit"] {
+        for entry in 1..PUBLIC_ENTRIES.len() {
+            let ctx = egui::Context::default();
+            let mut app = public_ready(KeyAction::VideoPlayPause, false);
+            if mode == "overview" {
+                let video = app.items[0].clone();
+                app.items[0] = GridItem::Image(app.tmp.path().join("before-video.png"));
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 400.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        assert!(app.open_page_overview_for_viewer(ctx));
+                    },
+                )
+                .drop_without_applying_deltas();
+                app.items[0] = video;
+            }
+            if mode == "edit" {
+                app.erase_mode = true;
+            }
+            if mode == "tile" {
+                app.video_tile_mode_active = true;
+                app.video_tile_state = None;
+            }
+            if mode == "text" || mode == "help-modal" {
+                let player = match app.fs_cache.get_mut(&0).unwrap() {
+                    FsCacheEntry::Video { player, .. } => player,
+                    _ => unreachable!(),
+                };
+                player.install_native_ui_probe_for_test();
+                player.set_native_overlay_input_routing_for_test(
+                    crate::video::native_presenter::NativeOverlayInputRouting {
+                        text_input_active: mode == "text",
+                        modal_dialog_active: mode == "help-modal",
+                        ..Default::default()
+                    },
+                );
+            }
+            let before = public_snapshot(&mut app);
+            public_pass(&mut app, &ctx, entry, false);
+            if public_snapshot(&mut app) != before {
+                failures.push(format!(
+                    "VideoPlayPause: surface=native entry={} mode={mode}: changed behind owner",
+                    PUBLIC_ENTRIES[entry]
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_public_browser_close_returns_the_mounted_owner_once() {
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for purpose in [
+        DetachedWindowPurpose::Normal,
+        DetachedWindowPurpose::BrowserView,
+    ] {
+        for entry in 1..PUBLIC_ENTRIES.len() {
+            let mut app =
+                super::super::section1463_close_route_tests::fixture_for(purpose, MainReturn::Keep);
+            let owner = app
+                .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+                .unwrap();
+            if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+                player.configure_native_timing_for_test(100., 300., false, false);
+            }
+            let key = crate::ring_shortcut::RingActionId::Key(KeyAction::VideoCloseFullscreen);
+            app.settings.ring_shortcuts.mouse_buttons_video.back = key.clone();
+            app.settings.ring_shortcuts.mouse_buttons_video.forward = key.clone();
+            app.settings.ring_shortcuts.mouse_buttons_video.middle = key.clone();
+            for d in [
+                crate::ring_shortcut::RingDirection::Right,
+                crate::ring_shortcut::RingDirection::Up,
+            ] {
+                app.settings.ring_shortcuts.video.slots[d.slot_index()] = key.clone();
+            }
+            app.settings.ring_shortcuts.mouse_gestures_video.bindings =
+                vec![crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Right],
+                    key,
+                )];
+            let ctx = egui::Context::default();
+            let sibling_path = app.tmp.path().join("unrelated-video.mp4");
+            let sibling = app.push_window_context_for_test(&ctx, 9121204, |other| {
+                other.items = vec![GridItem::Video(sibling_path)];
+                other.visible_indices = vec![0];
+                other.details_order = vec![0];
+                other.fullscreen_idx = Some(0);
+                other.video_perf_overlay_visible = true;
+            });
+            let sibling_before = app.with_window_context_for_test(sibling, |other| {
+                (
+                    other
+                        .items
+                        .iter()
+                        .map(|item| item.file_operation_path().map(std::path::Path::to_path_buf))
+                        .collect::<Vec<_>>(),
+                    other.items_generation,
+                    other.fullscreen_idx,
+                    other.video_perf_overlay_visible,
+                )
+            });
+            let actual = public_pass(&mut app, &ctx, entry, false);
+            let sibling_after = app.with_window_context_for_test(sibling, |other| {
+                (
+                    other
+                        .items
+                        .iter()
+                        .map(|item| item.file_operation_path().map(std::path::Path::to_path_buf))
+                        .collect::<Vec<_>>(),
+                    other.items_generation,
+                    other.fullscreen_idx,
+                    other.video_perf_overlay_visible,
+                )
+            });
+            if sibling_before != sibling_after {
+                failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: mutated sibling",PUBLIC_ENTRIES[entry]));
+            }
+            if actual != [owner] || app.fullscreen_idx.is_some() {
+                failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: owners={actual:?}, closed={}",PUBLIC_ENTRIES[entry],app.fullscreen_idx.is_none()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_native_public_preparation_transition_and_terminal_close_admission() {
+    use crate::app::presentation_transition::PresentationTransitionEvent;
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for mode in ["preparing", "transition", "terminal"] {
+        let mut expected = None;
+        for entry in 0..PUBLIC_ENTRIES.len() {
+            if mode == "terminal" && entry == 0 {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            let mut app = public_ready(KeyAction::VideoVolumeUp, mode == "preparing");
+            if mode != "preparing" {
+                app.video_presentation_transition.request_transition(
+                    crate::app::ViewerPresentation::Fullscreen,
+                    false,
+                    false,
+                    0,
+                    None,
+                    None,
+                );
+            }
+            if mode == "terminal" {
+                app.video_presentation_transition
+                    .dispatch(PresentationTransitionEvent::TerminalClose);
+                assert!(
+                    app.video_presentation_transition
+                        .has_pending_terminal_close()
+                );
+            }
+            let before = public_snapshot(&mut app);
+            public_pass(&mut app, &ctx, entry, false);
+            let after = public_snapshot(&mut app);
+            if mode == "terminal" && before != after {
+                failures.push(format!("VideoVolumeUp: surface=native entry={} mode={mode}: changed after terminal close",PUBLIC_ENTRIES[entry]));
+            }
+            if let Some(expected) = &expected {
+                if &after != expected {
+                    failures.push(format!(
+                        "VideoVolumeUp: surface=native entry={} mode={mode}: {after} != {expected}",
+                        PUBLIC_ENTRIES[entry]
+                    ));
+                }
+            } else {
+                expected = Some(after);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_source_swap_origin_events_do_not_mutate_replacement() {
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::video::native_window::{NativeVideoMouseButton as B, NativeVideoWindowEvent as E};
+    let mut failures = Vec::new();
+    for browser in [false, true] {
+        let mut app = super::super::section1463_close_route_tests::fixture_for(
+            DetachedWindowPurpose::Normal,
+            MainReturn::Keep,
+        );
+        super::super::section1463_close_route_tests::install_swap(&mut app, false);
+        let epoch = app
+            .native_video_source_swap_pending
+            .as_ref()
+            .unwrap()
+            .native_output
+            .source_epoch();
+        let before = (app.fullscreen_idx, app.video_perf_overlay_visible);
+        app.settings.ring_shortcuts.mouse_buttons_video.back =
+            crate::ring_shortcut::RingActionId::Key(KeyAction::VideoPerfOverlay);
+        let event = if browser {
+            let mut k = native_key(false);
+            k.virtual_key = 0xa6;
+            E::KeyDown(k)
+        } else {
+            E::MouseButton(crate::video::native_window::NativeVideoMouseButtonEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(121205),
+                owner: crate::video::native_window::NativeVideoMouseInputOwner {
+                    window_source: crate::video::native_window::NativeVideoWindowSource::Presenter,
+                    receiver_hwnd: 0x1234,
+                    window_generation: 1,
+                },
+                button: B::Extra1,
+                down: true,
+                double_click: false,
+                x: 120,
+                y: 80,
+                shift: false,
+                ctrl: false,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            })
+        };
+        app.handle_native_video_output_event(
+            &egui::Context::default(),
+            0,
+            epoch,
+            crate::video::NativeVideoOutputEvent::Window(event),
+        );
+        if (app.fullscreen_idx, app.video_perf_overlay_visible) != before {
+            failures.push(format!("VideoPerfOverlay: surface=native source-swap entry=Browser:{browser}: mutated replacement"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_public_music_vst_keeps_existing_pointer_and_browser_ingress_closed() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for entry in 1..8 {
+        let ctx = egui::Context::default();
+        let mut app = public_ready(KeyAction::VideoAudioEffectsToggle, false);
+        app.music_vst_shell = Some(crate::app::MusicVstShell {
+            fs_idx: 0,
+            phase: crate::app::MusicVstShellPhase::Active,
+        });
+        let before = public_snapshot(&mut app);
+        public_pass(&mut app, &ctx, entry, false);
+        if public_snapshot(&mut app) != before {
+            failures.push(format!("VideoAudioEffectsToggle: surface=native music-VST entry={}: existing ingress bypassed",PUBLIC_ENTRIES[entry]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_native_public_video_audio_vst_toggle_uses_existing_exception() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    let mut expected = None;
+    for entry in 0..PUBLIC_ENTRIES.len() {
+        let ctx = egui::Context::default();
+        let mut app = public_ready(KeyAction::VideoToggleAudioMode, false);
+        app.video_audio_mode = Some(0);
+        app.video_audio_vst = Some(crate::app::VideoAudioVstState {
+            fs_idx: 0,
+            phase: crate::app::VideoAudioVstPhase::Active,
+        });
+        public_pass(&mut app, &ctx, entry, false);
+        if app.video_audio_vst_active_for(0) || app.video_audio_mode != Some(0) {
+            failures.push(format!(
+                "VideoToggleAudioMode: surface=native audio-VST entry={}: did not exit only VST",
+                PUBLIC_ENTRIES[entry]
+            ));
+        }
+        let state = public_snapshot(&mut app);
+        if let Some(expected) = &expected {
+            if &state != expected {
+                failures.push(format!("VideoToggleAudioMode: surface=native audio-VST entry={}: {state} != {expected}",PUBLIC_ENTRIES[entry]));
+            }
+        } else {
+            expected = Some(state);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

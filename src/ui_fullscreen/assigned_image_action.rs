@@ -78,7 +78,16 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
+struct AssignedDisplayPage {
+    index: usize,
+    key: Option<String>,
+    side: SingletonSpreadPlacement,
+    role: SpreadPageRole,
+}
+
+#[derive(Debug, PartialEq)]
 pub(super) struct AssignedImageIdentity {
+    display_unit: Option<[Option<AssignedDisplayPage>; 2]>,
     #[cfg(windows)]
     video_audio_mode: Option<usize>,
     destination: PresentationDestination,
@@ -90,6 +99,7 @@ pub(super) struct AssignedImageIdentity {
 impl App {
     fn assigned_image_identity(&self) -> AssignedImageIdentity {
         AssignedImageIdentity {
+            display_unit: self.assigned_display_unit_identity(),
             #[cfg(windows)]
             video_audio_mode: self.video_audio_mode,
             destination: self.page_turn_destination(),
@@ -97,6 +107,45 @@ impl App {
             index: self.fullscreen_idx,
             page: self.operation_script_page_scalars(),
         }
+    }
+    /// Only the installed display topology is read: no rotation DB lookup,
+    /// cache rebuild or navigation mutation may occur at either boundary.
+    fn assigned_display_unit_identity(&self) -> Option<[Option<AssignedDisplayPage>; 2]> {
+        let idx = self.fullscreen_idx?;
+        if self.fullscreen_uses_video_ring_context(idx) {
+            return Some([
+                Some(AssignedDisplayPage {
+                    index: idx,
+                    key: self
+                        .page_path_key(idx)
+                        .or_else(|| self.rating_path_key(idx)),
+                    side: SingletonSpreadPlacement::Center,
+                    role: SpreadPageRole::Navigation,
+                }),
+                None,
+            ]);
+        }
+        let composition = self.peek_spread_display_composition_for_anchor(idx)?;
+        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let mut result = [None, None];
+        for (slot, page) in pages.iter().enumerate() {
+            let side = if pages.len() == 1 {
+                composition.singleton_placement()
+            } else if slot == 0 {
+                SingletonSpreadPlacement::Left
+            } else {
+                SingletonSpreadPlacement::Right
+            };
+            *result.get_mut(slot)? = Some(AssignedDisplayPage {
+                index: page.idx,
+                key: self
+                    .page_path_key(page.idx)
+                    .or_else(|| self.rating_path_key(page.idx)),
+                side,
+                role: page.role,
+            });
+        }
+        Some(result)
     }
     pub(crate) fn assigned_image_repeat_allowed(&self, action: KeyAction, repeat: bool) -> bool {
         !repeat || !image_action_rejects_repeat(action)
@@ -145,11 +194,9 @@ impl App {
             let FsInputDisplayIdentity::Assigned(identity) = &request.identity else {
                 unreachable!()
             };
-            if action.navigation_already_accepted()
+            if self.fs_frame_navigation_accepted(action, frame, continuation_committed)
                 || identity.destination != pass_destination
                 || *identity != self.assigned_image_identity()
-                || (assigned_image_action::image_action_is_navigation(press.action)
-                    && self.fs_frame_navigation_accepted(action, frame, continuation_committed))
             {
                 crate::logger::log(format!(
                     "Assigned image action discarded: {}: display replaced or earlier navigation",

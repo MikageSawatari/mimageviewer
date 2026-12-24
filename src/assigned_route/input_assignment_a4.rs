@@ -27,6 +27,26 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
             .collect();
         assert_eq!(actual, documented, "Video canonical input={input:?}");
         assert_eq!(actual.len(), 83);
+        for key in KeyAction::all().iter().copied().filter(|key| {
+            key.is_user_facing()
+                && key.trigger() == KeyTrigger::Press
+                && action_screens(*key).contains(&Screen::Video)
+        }) {
+            assert!(
+                runtime_action_allowed(&RingActionId::Key(key), Screen::Video, input),
+                "{key:?}: Video/{input:?}"
+            );
+        }
+        for kind in [
+            RouteKind::Video,
+            RouteKind::Legacy,
+            RouteKind::LegacyLocation,
+        ] {
+            assert_eq!(
+                connection(Screen::Video, input, kind),
+                Connection::Connected
+            );
+        }
     }
     assert!(NEW_ASSIGNMENT_SCREENS.is_empty());
 }

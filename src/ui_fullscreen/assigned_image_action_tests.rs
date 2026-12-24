@@ -585,13 +585,7 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
                 }
                 if key == KeyAction::FsPageNScrollNext {
                     app.fs_zoom = 2.0;
-                    ctx.run_ui(raw(vec![]), |ui| {
-                        let ctx = ui.ctx().clone();
-                        page_turn_submission_tests::draw_current_without_sources(
-                            &mut app, ui, &ctx,
-                        );
-                    })
-                    .drop_without_applying_deltas();
+                    in_page_scroll::handler_tests::seed(&ctx, &mut app);
                 }
                 let pan_before = app.fs_pan;
                 if key == KeyAction::FsCompareWipe {
@@ -612,6 +606,7 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
                 }
                 let (_, effects) = root_key_effect_probe::capture(|| {
                     ctx.run_pass(raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
+                    if key == KeyAction::FsPageNScrollNext { assert!(app.fs_scroll_layout_matches(ctx)); }
                     let action = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
                         else { delivered(&mut app, ctx, key, route - 1, false) };
                     match key {
@@ -932,7 +927,7 @@ fn assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page(
 }
 
 #[test]
-fn assigned_image_connection_leaves_video_and_inherited_surfaces_closed() {
+fn assigned_image_connection_includes_video_and_keeps_inherited_surfaces_closed() {
     assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
     for key in image_keys() {
         for input in AssignmentInput::all() {
@@ -941,7 +936,17 @@ fn assigned_image_connection_leaves_video_and_inherited_surfaces_closed() {
                 Screen::Image,
                 input
             ));
-            for screen in Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image)) {
+            assert_eq!(
+                crate::assigned_route::runtime_action_allowed(
+                    &RingActionId::Key(key),
+                    Screen::Video,
+                    input
+                ),
+                action_screens(key).contains(&Screen::Video)
+            );
+            for screen in
+                Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image | Screen::Video))
+            {
                 assert!(!crate::assigned_route::runtime_action_allowed(
                     &RingActionId::Key(key),
                     screen,
@@ -963,11 +968,7 @@ fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge(
     for route in 0..3 {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx, KeyAction::FsPageScrollOrTurnNext);
-        ctx.run_ui(raw(vec![]), |ui| {
-            let ctx = ui.ctx().clone();
-            page_turn_submission_tests::draw_current_without_sources(&mut app, ui, &ctx);
-        })
-        .drop_without_applying_deltas();
+        in_page_scroll::handler_tests::seed(&ctx, &mut app);
         for repeat in [false, true] {
             ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
                 assert_eq!(
@@ -977,6 +978,7 @@ fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge(
                     })),
                     Some(repeat)
                 );
+                assert!(app.fs_scroll_layout_matches(ctx));
                 let action = if route == 0 {
                     app.handle_fs_key_input(ctx, 1, false)
                 } else {
@@ -1078,25 +1080,39 @@ fn assigned_image_script_entry_does_not_execute_assignment_only_bodies() {
 fn assigned_image_prior_navigation_blocks_every_later_key_body() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, KeyAction::FsSpreadSingle);
-    ctx.run_pass(raw(vec![]), |ctx| {
-        let mut failures = Vec::new();
-        for key in image_keys() {
-            let mut frame = FsScriptFrame::default();
-            let request = app.assigned_image_draw_input(key, None, false, "prior-navigation");
-            app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
-            let mut action = FsKeyAction {
-                page_nav: FsPageNav::Delta(1).into(),
-                ..Default::default()
-            };
-            let before = snapshot(&mut app, &action);
-            finish(&mut app, ctx, &mut frame, &mut action);
-            if snapshot(&mut app, &action) != before {
-                failures.push(format!("{key:?}: draw-owned after navigation"));
+    let _ = root_key_effect_probe::capture(|| {
+        ctx.run_pass(raw(vec![]), |ctx| {
+            let mut failures = Vec::new();
+            for key in image_keys() {
+                for prior in ["action", "frame", "continuation"] {
+                    let mut frame = FsScriptFrame::default();
+                    let request =
+                        app.assigned_image_draw_input(key, None, false, "prior-navigation");
+                    app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+                    frame.navigation_accepted = prior == "frame";
+                    let mut action = FsKeyAction::default();
+                    if prior == "action" {
+                        action.page_nav = FsPageNav::Delta(1).into();
+                    }
+                    let before = snapshot(&mut app, &action);
+                    app.finish_fs_script_frame(
+                        ctx,
+                        app.page_turn_destination(),
+                        &mut frame,
+                        &mut action,
+                        &mut None,
+                        false,
+                        prior == "continuation",
+                    );
+                    if snapshot(&mut app, &action) != before {
+                        failures.push(format!("{key:?}: draw-owned after {prior}-only navigation"));
+                    }
+                }
             }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    })
-    .drop_without_applying_deltas();
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        })
+        .drop_without_applying_deltas();
+    });
 }
 
 #[test]
@@ -1420,4 +1436,169 @@ fn assigned_image_deferred_wheel_rejection_logs_without_script_notice() {
         }).drop_without_applying_deltas();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_viewer_frame_and_continuation_alone_block_every_later_key_body() {
+    let mut failures = Vec::new();
+    for surface in ["image", "video", "music"] {
+        for prior in ["frame", "continuation"] {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, KeyAction::HelpShowContextShortcuts);
+            if surface != "image" {
+                let path = app.tmp.path().join("guard-media");
+                app.items[1] = if surface == "music" {
+                    GridItem::Audio(path)
+                } else {
+                    GridItem::Video(path)
+                };
+            }
+            ctx.run_pass(raw(vec![]), |ctx| {
+                let request = app.assigned_image_draw_input(KeyAction::HelpShowContextShortcuts, None, false, "frame-only");
+                let screen = if surface == "image" { Screen::Image } else { Screen::Video };
+                let mut initial = press(KeyAction::HelpShowContextShortcuts, false);
+                initial.screen = screen;
+                let _ = app.run_assigned_action(ctx, initial, RingScriptPhase::DrawOwned);
+                if !app.show_context_shortcuts_help { failures.push(format!("HelpShowContextShortcuts: {surface}: control input did not open help")); }
+                app.show_context_shortcuts_help = false;
+                let mut frame = FsScriptFrame::default();
+                app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+                frame.navigation_accepted = prior == "frame";
+                let mut action = FsKeyAction::default();
+                assert!(!action.navigation_already_accepted());
+                app.finish_fs_script_frame(ctx, app.page_turn_destination(), &mut frame, &mut action, &mut None, false, prior == "continuation");
+                if app.show_context_shortcuts_help { failures.push(format!("HelpShowContextShortcuts: {surface}: owner executed after {prior}-only navigation")); }
+            }).drop_without_applying_deltas();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_partner_only_changes_invalidate_adjustment_without_mutating_identity_queries() {
+    for change in ["none", "rotation", "key"] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsAdjustSlot1);
+        app.spread_mode = SpreadMode::LtrCover;
+        app.rotation_cache
+            .insert(2, crate::rotation_db::Rotation::None);
+        app.record_page_dims_for_spread(2, (1600, 900));
+        if let Some(FsCacheEntry::Static { source_dims, .. }) = app.fs_cache.get_mut(&2) {
+            *source_dims = Some([1600, 900]);
+        }
+        assert_eq!(app.resolve_spread_pair(1), SpreadPair::Single);
+        if change == "key" {
+            app.rotation_cache
+                .insert(2, crate::rotation_db::Rotation::Cw90);
+            app.reconcile_spread_landscape_with_rotation(2, crate::rotation_db::Rotation::Cw90);
+            assert_eq!(
+                app.resolve_spread_pair(1),
+                SpreadPair::Double { left: 1, right: 2 }
+            );
+        }
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.brightness = 35.0;
+        app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
+            name: "partner-proof".into(),
+            params,
+        });
+        ctx.run_pass(raw(vec![]), |ctx| {
+            let generation = app.items_generation;
+            let anchor_key = app.page_path_key(1);
+            let scalars = app.operation_script_page_scalars();
+            let builds = spread_display_units_build_count_for_test();
+            let readonly: &App = &app;
+            let request = readonly.assigned_image_draw_input(
+                KeyAction::FsAdjustSlot1,
+                None,
+                false,
+                "partner-proof",
+            );
+            let again = readonly.assigned_image_draw_input(
+                KeyAction::FsAdjustSlot1,
+                None,
+                false,
+                "partner-proof",
+            );
+            assert_eq!(request.identity, again.identity);
+            assert_eq!(
+                spread_display_units_build_count_for_test(),
+                builds,
+                "pure identity cannot rebuild topology"
+            );
+            if change == "rotation" {
+                app.rotation_cache
+                    .insert(2, crate::rotation_db::Rotation::Cw90);
+                app.reconcile_spread_landscape_with_rotation(2, crate::rotation_db::Rotation::Cw90);
+                assert_eq!(
+                    app.resolve_spread_pair(1),
+                    SpreadPair::Double { left: 1, right: 2 }
+                );
+            } else if change == "key" {
+                app.items[2] = GridItem::Image(app.tmp.path().join("different-partner.png"));
+            }
+            assert_eq!(app.items_generation, generation);
+            assert_eq!(app.page_path_key(1), anchor_key);
+            assert_eq!(app.operation_script_page_scalars(), scalars);
+            let before = (
+                app.effective_params(1).brightness,
+                app.effective_params(2).brightness,
+            );
+            let current = app.assigned_image_draw_input(
+                KeyAction::FsAdjustSlot1,
+                None,
+                false,
+                "partner-proof",
+            );
+            assert_eq!(request.identity == current.identity, change == "none");
+            let mut frame = FsScriptFrame::default();
+            app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+            finish(&mut app, ctx, &mut frame, &mut FsKeyAction::default());
+            let after = (
+                app.effective_params(1).brightness,
+                app.effective_params(2).brightness,
+            );
+            if change == "none" {
+                assert_eq!(after.0, 35.0, "working control must apply adjustment");
+            } else {
+                assert_eq!(
+                    after, before,
+                    "partner-only {change} must discard adjustment"
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn assigned_video_and_music_identity_contains_only_the_single_display_unit() {
+    for music in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::HelpShowContextShortcuts);
+        let path = app.tmp.path().join("single-media");
+        app.items[1] = if music {
+            GridItem::Audio(path)
+        } else {
+            GridItem::Video(path)
+        };
+        app.spread_mode = SpreadMode::Ltr;
+        let before = app.assigned_image_draw_input(
+            KeyAction::HelpShowContextShortcuts,
+            None,
+            false,
+            "single-media",
+        );
+        app.items[2] = GridItem::Image(app.tmp.path().join("irrelevant-partner.png"));
+        let after = app.assigned_image_draw_input(
+            KeyAction::HelpShowContextShortcuts,
+            None,
+            false,
+            "single-media",
+        );
+        assert_eq!(
+            before.identity, after.identity,
+            "media has no spread partner"
+        );
+    }
 }

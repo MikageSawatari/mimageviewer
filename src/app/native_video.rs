@@ -14405,27 +14405,39 @@ impl App {
             // keystroke として届くケース (mouse driver や AutoHotkey が変換する経路)、または
             // 上で WM_APPCOMMAND を合成 KeyDown に変換した経路。マウス戻る/進む設定を通す。
             0xA6 => {
-                self.mouse_ring_nav = self
-                    .apply_mouse_back_forward_button_with_repeat(
-                        ctx,
-                        false,
-                        crate::app::ActionSurface::Viewer,
-                        "native-video-key",
-                        key.repeat,
-                    )
-                    .map(Box::new);
+                let result = self.dispatch_mouse_button_with_repeat(
+                    ctx,
+                    crate::ring_shortcut::MouseButtonSlot::Back,
+                    crate::app::ActionSurface::Viewer,
+                    "native-video-key",
+                    key.repeat,
+                );
+                self.mouse_ring_nav = result.navigation.map(Box::new);
+                debug_assert!(result.close_results.detached.len() <= 1);
+                *close_owner = result
+                    .close_results
+                    .detached
+                    .into_iter()
+                    .next()
+                    .or(*close_owner);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseBack)
             }
             0xA7 => {
-                self.mouse_ring_nav = self
-                    .apply_mouse_back_forward_button_with_repeat(
-                        ctx,
-                        true,
-                        crate::app::ActionSurface::Viewer,
-                        "native-video-key",
-                        key.repeat,
-                    )
-                    .map(Box::new);
+                let result = self.dispatch_mouse_button_with_repeat(
+                    ctx,
+                    crate::ring_shortcut::MouseButtonSlot::Forward,
+                    crate::app::ActionSurface::Viewer,
+                    "native-video-key",
+                    key.repeat,
+                );
+                self.mouse_ring_nav = result.navigation.map(Box::new);
+                debug_assert!(result.close_results.detached.len() <= 1);
+                *close_owner = result
+                    .close_results
+                    .detached
+                    .into_iter()
+                    .next()
+                    .or(*close_owner);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseForward)
             }
             _ if resolved_action == Some(KeyAction::VideoPrevFile) => {

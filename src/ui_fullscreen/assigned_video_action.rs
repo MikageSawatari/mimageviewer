@@ -4,14 +4,14 @@ use super::*;
 impl App {
     pub(super) fn apply_egui_video_extra_key(
         &mut self,
-        ctx: &egui::Context,
-        fs_idx: usize,
+        _ctx: &egui::Context,
+        _fs_idx: usize,
         key: KeyAction,
     ) {
         match key {
             #[cfg(windows)]
             KeyAction::VideoAnime4kRemeasure => {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&_fs_idx) {
                     player.set_native_anime4k_state(
                         self.settings.video_anime4k_budget,
                         crate::video::native_presenter::NativeVideoAnime4kStatus::Measuring {
@@ -21,18 +21,18 @@ impl App {
                     );
                     player.start_native_anime4k_measurement();
                 }
-                self.request_native_video_hud_repaint(ctx);
+                self.request_native_video_hud_repaint(_ctx);
             }
             #[cfg(windows)]
             KeyAction::VideoScaleFilterNext => {
                 let filter = self.settings.video_scale_filter.next();
                 self.request_native_video_scale_settings(
-                    fs_idx,
+                    _fs_idx,
                     filter,
                     self.settings.video_downscale_smoothing_percent,
                     crate::video::VideoScaleChangeOrigin::Key,
                 );
-                self.request_native_video_hud_repaint(ctx);
+                self.request_native_video_hud_repaint(_ctx);
             }
             KeyAction::VideoPerfOverlay => {
                 self.video_perf_overlay_visible = !self.video_perf_overlay_visible;
@@ -42,7 +42,7 @@ impl App {
                 // egui 経路 (= main ウィンドウにフォーカスがある in-window モード等) でも
                 // 同じ更新を行う必要がある。
                 #[cfg(windows)]
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&_fs_idx) {
                     player.set_native_perf_overlay_visible(self.video_perf_overlay_visible);
                 }
             }

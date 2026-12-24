@@ -78,7 +78,7 @@ pub(super) fn frame(
     run_in_viewport(ctx, egui::ViewportId::ROOT, full_rect(), 1.0, events, body);
 }
 
-pub(super) fn paint(
+pub(in crate::ui_fullscreen) fn paint(
     app: &mut App,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -179,7 +179,7 @@ pub(super) fn paint(
     (composition, sources)
 }
 
-pub(super) fn seed(ctx: &egui::Context, app: &mut App) {
+pub(in crate::ui_fullscreen) fn seed(ctx: &egui::Context, app: &mut App) {
     frame(ctx, vec![], |ui, ctx| {
         paint(app, ui, ctx);
     });

@@ -11,11 +11,15 @@ The authoritative Rust enumeration and tests have been written, not executed.
 `run_assigned_action` receives Image inputs. BeforeRender uses the existing
 fullscreen finisher; DrawOwned widens the existing script-slot path and its
 pass-local additional-slot storage. Every assigned input keeps its recognition
-lightweight identity (destination, generation, current index/key and configuration). Scripts alone retain the one-script-per-pass rule. No input survives
-the owning pass. Any earlier accepted navigation, close or rebase rejects every later Key.
+lightweight identity (destination, generation, current index/key, configuration,
+and the at-most-two displayed pages with index/key and left/right roles). Queries
+at recognition and execution are pure (`&self`); no whole-item snapshot is taken.
+Scripts alone retain the one-script-per-pass rule. No input survives the owning pass.
+Every later Key uses `fs_frame_navigation_accepted`, including inherited frame and
+continuation acceptance. This also applies to A4 video/music inputs.
 The existing prefix resolver and per-feature predicates are shared with keys;
 script allowlist/eligibility remains at the script entry. The old shared body returns Unknown for assignment-only actions; only the assignment entry uses the extended body. Animation playback is
-rejected for stills. Video, overview and inherited edit Key inputs remain closed.
+rejected for stills. Video is connected by A4; overview and inherited edit Key inputs remain closed.
 `NEW_ASSIGNMENT_SCREENS` remains empty; settings/candidates are not opened.
 
 | KeyAction ini name | Body | Implementation |
@@ -240,7 +244,7 @@ Image uses the render-owner request path or the mounted parked before-render pat
 - `assigned_image_browser_page_repeats_are_logical_held_deliveries`
 - `assigned_image_depth_admission_and_effects_match_the_key_handler`
 - `assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page`
-- `assigned_image_connection_leaves_video_and_inherited_surfaces_closed`
+- `assigned_image_connection_includes_video_and_keeps_inherited_surfaces_closed`
 - `assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge`
 - `assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs`
 - `assigned_image_script_entry_does_not_execute_assignment_only_bodies`
@@ -263,3 +267,12 @@ Image uses the render-owner request path or the mounted parked before-render pat
 `src/app/gamepad_input.rs`:
 
 - `assigned_image_inputs_use_only_the_existing_pad_dispatch_identity`
+
+A3 second-review regressions (written, not executed):
+
+- `assigned_viewer_frame_and_continuation_alone_block_every_later_key_body`
+- `assigned_image_partner_only_changes_invalidate_adjustment_without_mutating_identity_queries`
+- `assigned_video_and_music_identity_contains_only_the_single_display_unit`
+
+The scroll fixtures share `in_page_scroll::handler_tests::paint/seed` and assert
+`fs_scroll_layout_matches(ctx)` immediately before their input.

@@ -207,7 +207,8 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
                 }
                 if let Ok(route) = r.execution {
                     let connected = route.kind == RouteKind::Grid
-                        || (s == Screen::Image && route.kind == RouteKind::Image);
+                        || (s == Screen::Image && route.kind == RouteKind::Image)
+                        || (s == Screen::Video && route.kind == RouteKind::Video);
                     assert_eq!(
                         route.connection,
                         if connected {
@@ -773,7 +774,11 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             .execution
             .unwrap()
             .connection,
-            Connection::Unconnected
+            if screen == Screen::Video {
+                Connection::Connected
+            } else {
+                Connection::Unconnected
+            }
         );
         assert_eq!(
             assigned_route(
