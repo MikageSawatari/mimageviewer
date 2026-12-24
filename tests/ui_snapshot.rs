@@ -29,6 +29,21 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn book_video_append_confirmation_dark() {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(480.0, 360.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Dark);
+        })
+        .build_ui(|ui| {
+            mimageviewer::ui_dialogs::draw_book_video_append_snapshot_fixture(ui.ctx());
+        });
+    harness.run_steps(6);
+    harness.snapshot("book_video_append_confirmation_dark");
+}
+
+#[test]
 fn help_ask_results_small_screen() {
     let mut h = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))

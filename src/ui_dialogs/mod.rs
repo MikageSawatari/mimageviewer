@@ -13,6 +13,7 @@ mod help_ask;
 pub use help_ask::draw_help_ask_snapshot_fixture;
 pub(crate) mod agent_integration;
 mod book_video_append;
+pub use book_video_append::draw_book_video_append_snapshot_fixture;
 mod clear_history;
 pub(crate) mod depth_addon;
 pub(crate) mod hq_model_addon;

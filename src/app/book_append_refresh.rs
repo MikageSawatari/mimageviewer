@@ -251,12 +251,26 @@ impl App {
     pub(super) fn finish_book_append_terminal(
         &mut self,
         ctx: &egui::Context,
+        summary: crate::books::BookAppendSummary,
+        scan: Option<(
+            ScannedDir,
+            crate::book_append_undo::BookCompositionStamp,
+            BookAppendRefresh,
+        )>,
+    ) -> bool {
+        self.finish_book_append_terminal_delivery(ctx, summary, scan, false)
+    }
+
+    pub(super) fn finish_book_append_terminal_delivery(
+        &mut self,
+        ctx: &egui::Context,
         mut summary: crate::books::BookAppendSummary,
         scan: Option<(
             ScannedDir,
             crate::book_append_undo::BookCompositionStamp,
             BookAppendRefresh,
         )>,
+        defer_delivery: bool,
     ) -> bool {
         let Some(crate::books::BookOpIntent::Append {
             operation_id,
@@ -269,6 +283,16 @@ impl App {
         else {
             return false;
         };
+        let export = matches!(
+            self.book_op_pending.as_ref().map(|pending| &pending.intent),
+            Some(crate::books::BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::Export,
+                ..
+            })
+        );
+        if export {
+            summary.undo_files = None;
+        }
         let operation = AppendOperation {
             operation_id: *operation_id,
             source_context: *source_context,
@@ -287,6 +311,7 @@ impl App {
         }
 
         if current_target
+            && !defer_delivery
             && self.fullscreen_idx.is_none()
             && !self.viewer_session_blocks_main_window()
             && scan.is_none()
@@ -433,7 +458,9 @@ impl App {
         if summary.undo_files.is_none() {
             message.push_str("\nこの追加は取り消せません");
         }
-        self.show_feedback_warning_with_duration(message, 4.5);
+        if !defer_delivery {
+            self.show_feedback_warning_with_duration(message, 4.5);
+        }
         false
     }
 
@@ -693,6 +720,7 @@ mod tests {
             rx,
             shelf_scope: None,
             intent: BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::User,
                 operation_id: receipt.operation_id,
                 source_context: receipt.source_context,
                 accepted_revision: receipt.accepted_revision,

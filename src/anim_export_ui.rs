@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub(crate) enum Destination {
     SameAsSource { subfolder: String },
     Folder { path: PathBuf },
+    Book { name: String },
 }
 impl Default for Destination {
     fn default() -> Self {
@@ -17,18 +18,31 @@ impl Default for Destination {
     }
 }
 impl Destination {
-    pub(crate) fn directory(&self, source: &SourceNaming) -> PathBuf {
-        match self {
+    /// Books are published through the append owner, never a normal output path.
+    pub(crate) fn directory(&self, source: &SourceNaming) -> Option<PathBuf> {
+        Some(match self {
+            Self::Book { .. } => return None,
             Self::Folder { path } => path.clone(),
-            Self::SameAsSource { subfolder } => {
-                let parent = source.visible_source_path.parent().unwrap_or(Path::new(""));
-                if subfolder.is_empty() {
-                    parent.to_owned()
-                } else {
-                    parent.join(crate::capture::basename_from_text(subfolder))
-                }
-            }
-        }
+            Self::SameAsSource { subfolder } => source.directory(subfolder),
+        })
+    }
+}
+
+/// In-memory shelf snapshot supplied by callers that support book export.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BookDestinationChoices {
+    pub names: Vec<String>,
+    pub selected: Option<String>,
+}
+
+impl BookDestinationChoices {
+    fn initial_name(&self) -> String {
+        self.selected
+            .as_ref()
+            .filter(|name| self.names.contains(name))
+            .or_else(|| self.names.first())
+            .cloned()
+            .unwrap_or_default()
     }
 }
 #[derive(Clone, Debug)]
@@ -39,6 +53,15 @@ pub(crate) struct SourceNaming {
     pub source_ext: String,
 }
 impl SourceNaming {
+    fn directory(&self, subfolder: &str) -> PathBuf {
+        let parent = self.visible_source_path.parent().unwrap_or(Path::new(""));
+        if subfolder.is_empty() {
+            parent.to_owned()
+        } else {
+            parent.join(crate::capture::basename_from_text(subfolder))
+        }
+    }
+
     pub(crate) fn from_path(path: PathBuf) -> Self {
         Self {
             filename: path
@@ -83,7 +106,21 @@ impl Naming {
         source: &SourceNaming,
         format: ExportFormat,
         datetime: Option<&(String, String)>,
-    ) -> PathBuf {
+    ) -> Option<PathBuf> {
+        Some(
+            self.destination
+                .directory(source)?
+                .join(self.output_filename(source, format, datetime)),
+        )
+    }
+
+    /// A book worker uses this name in its staging directory before appending.
+    pub(crate) fn output_filename(
+        &self,
+        source: &SourceNaming,
+        format: ExportFormat,
+        datetime: Option<&(String, String)>,
+    ) -> String {
         let stem = crate::export_batch::template_stem(
             &self.template,
             &source.filename,
@@ -92,22 +129,36 @@ impl Naming {
             1,
             datetime,
         );
-        self.destination
-            .directory(source)
-            .join(format!("{stem}.{}", format.extension()))
+        format!("{stem}.{}", format.extension())
     }
     pub(crate) fn validation_error(
         &self,
         source: &SourceNaming,
         books_root: &Path,
+        book_choices: Option<&BookDestinationChoices>,
     ) -> Option<&'static str> {
-        let directory = self.destination.directory(source);
         if self.template.trim().is_empty() {
-            Some("ファイル名を入力してください")
-        } else if directory.as_os_str().is_empty() {
+            return Some("ファイル名を入力してください");
+        }
+        if let Destination::Book { name } = &self.destination {
+            return match book_choices {
+                None => Some("本への書き出しには対応していません"),
+                Some(_) if name.is_empty() => Some("保存先の本を選んでください"),
+                Some(choices) if !choices.names.contains(name) => {
+                    Some("選んだ本が見つかりません。別の本を選んでください")
+                }
+                Some(_) => None,
+            };
+        }
+        let directory = self.destination.directory(source)?;
+        if directory.as_os_str().is_empty() {
             Some("保存先フォルダを指定してください")
         } else if crate::books::is_bookshelf_destination(&directory, books_root) {
-            Some("本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください")
+            Some(if book_choices.is_some() {
+                "本に入れるときは『本』を選んでください"
+            } else {
+                "本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください"
+            })
         } else {
             None
         }
@@ -126,6 +177,7 @@ pub(crate) fn draw_naming(
     source: &SourceNaming,
     format: ExportFormat,
     ids: FieldIds<'_>,
+    book_choices: Option<&BookDestinationChoices>,
 ) -> bool {
     let mut choose_folder = false;
     ui.strong("出力先とファイル名");
@@ -164,9 +216,33 @@ pub(crate) fn draw_naming(
         });
         output.response.response = output.response.response.labelled_by(label.id);
         crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, subfolder);
-        let directory = options.destination.directory(source).display().to_string();
+        let directory = source.directory(subfolder).display().to_string();
         ui.add(egui::Label::new(format!("保存先: {directory}")).truncate())
             .on_hover_text(directory);
+    }
+    if let Some(choices) = book_choices {
+        let book = matches!(options.destination, Destination::Book { .. });
+        if ui.radio(book, "本").clicked() && !book {
+            options.destination = Destination::Book {
+                name: choices.initial_name(),
+            };
+        }
+        if let Destination::Book { name } = &mut options.destination {
+            egui::ComboBox::from_id_salt(ids.directory.with("book"))
+                .selected_text(if name.is_empty() {
+                    "本を選んでください"
+                } else {
+                    name.as_str()
+                })
+                .show_ui(ui, |ui| {
+                    for candidate in &choices.names {
+                        ui.selectable_value(name, candidate.clone(), candidate);
+                    }
+                });
+            if choices.names.is_empty() {
+                ui.small("本棚に本がありません。先に本を作成してください");
+            }
+        }
     }
     let label = ui.label("ファイル名");
     let template_id = ids.template;
@@ -191,6 +267,9 @@ pub(crate) fn draw_naming(
     );
     if options.template.contains("<date>") || options.template.contains("<time>") {
         ui.small("<date> / <time> は書き出し時に決まります");
+    }
+    if matches!(options.destination, Destination::Book { .. }) {
+        return choose_folder;
     }
     ui.label("同じ名前があるとき");
     ui.horizontal_wrapped(|ui| {
@@ -248,4 +327,123 @@ pub(crate) fn warnings(
         }
     }
     warnings
+}
+
+#[cfg(test)]
+mod book_destination_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn source() -> SourceNaming {
+        SourceNaming::from_path(PathBuf::from("C:/images/source.png"))
+    }
+
+    fn naming() -> Naming {
+        Naming {
+            destination: Destination::default(),
+            template: "<filename>_loop".into(),
+            overwrite: OverwritePolicy::Replace,
+        }
+    }
+
+    fn choices() -> BookDestinationChoices {
+        BookDestinationChoices {
+            names: vec!["最初の本".into(), "追加先の本".into()],
+            selected: Some("追加先の本".into()),
+        }
+    }
+
+    #[test]
+    fn book_destination_capability_keeps_default_and_uses_selected_append_target() {
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(700.0, 700.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, state: &mut (Naming, Option<BookDestinationChoices>)| {
+                    draw_naming(
+                        ui,
+                        &mut state.0,
+                        &source(),
+                        ExportFormat::Mp4,
+                        FieldIds {
+                            directory: egui::Id::new("directory"),
+                            subfolder: egui::Id::new("subfolder"),
+                            template: egui::Id::new("template"),
+                            template_open: None,
+                        },
+                        state.1.as_ref(),
+                    );
+                },
+                (naming(), Some(choices())),
+            );
+        h.run_steps(3);
+        assert_eq!(h.state().0.destination, Destination::default());
+        h.get_by_label("同じ名前があるとき");
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().0.destination,
+            Destination::Book {
+                name: "追加先の本".into()
+            }
+        );
+        h.get_by_label("追加先の本");
+        assert!(h.query_by_label("同じ名前があるとき").is_none());
+        assert!(h.query_by_label("上書き").is_none());
+        h.get_by_label("元と同じフォルダ").click();
+        h.run_steps(3);
+        assert_eq!(h.state().0.overwrite, OverwritePolicy::Replace);
+        h.get_by_label("同じ名前があるとき");
+        h.state_mut().1 = None;
+        h.run_steps(3);
+        assert!(h.query_by_label("本").is_none());
+    }
+
+    #[test]
+    fn book_destination_validation_uses_current_snapshot_and_never_returns_output_path() {
+        let source = source();
+        let root = Path::new("C:/books");
+        let mut naming = naming();
+        naming.destination = Destination::Book {
+            name: "追加先の本".into(),
+        };
+        assert!(
+            naming
+                .validation_error(&source, root, Some(&choices()))
+                .is_none()
+        );
+        assert!(
+            naming
+                .output_path(&source, ExportFormat::Mp4, None)
+                .is_none()
+        );
+        assert_eq!(
+            naming.output_filename(&source, ExportFormat::Mp4, None),
+            "source_loop.mp4"
+        );
+        let removed = BookDestinationChoices::default();
+        assert_eq!(
+            naming.validation_error(&source, root, Some(&removed)),
+            Some("選んだ本が見つかりません。別の本を選んでください")
+        );
+        assert!(naming.validation_error(&source, root, None).is_some());
+        naming.destination = Destination::Book {
+            name: String::new(),
+        };
+        assert_eq!(
+            naming.validation_error(&source, root, Some(&removed)),
+            Some("保存先の本を選んでください")
+        );
+        naming.destination = Destination::Folder {
+            path: root.join("最初の本"),
+        };
+        assert_eq!(
+            naming.validation_error(&source, root, Some(&choices())),
+            Some("本に入れるときは『本』を選んでください")
+        );
+        assert_eq!(
+            naming.validation_error(&source, root, None),
+            Some("本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください")
+        );
+    }
 }

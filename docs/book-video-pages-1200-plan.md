@@ -416,3 +416,95 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
   `21a6e728b` の関連テストは、サブ PC で 6,695 件すべて成功 (統括が実行)。
   本体 lib の全件・UI スナップショット・実機確認は未実施。master への取り込みもまだ。
 - 前の版での動画削除の注意は、マニュアルに版固有の説明を書かない決まりに合わせ、更新履歴の案にだけ書く (§8)。
+
+## 15. 段階 3a の実装メモ
+
+2026-12-24。対象はループアニメーションの本への書き出しと、動画追加の確認画面の画像テスト定義。
+パラパラ再生の本への書き出し (3b)・設定の保存形式・キー操作・detached の述語と viewport は対象外。
+この差分の cargo check/test/fmt、PNG 生成・目視、独立レビュー、検証用ビルド、実機確認は未実施。
+利用者の指示により cargo・git add/commit/ブランチ切替・製品 exe 起動は行わない。
+
+### 所有と確定点
+
+- 書き出し先の既定は `SameAsSource` のまま。「本」の選択候補だけ追加先の本から初期化する。
+  共有の名前欄は呼び出し側から本の選択可否と snapshot の一覧を受け取り、パラパラ再生には本を表示しない。
+- 書き出し開始時に既存の受付と `admit_book_append_followup_mutation` を通し、
+  `BookOpIntent::Append` の書き出し由来として登録する。由来から Undo を作らないことを決める。
+  通常フォルダの書き出しは登録しない。書き終えた後の追加待ちや専用 Mutex は設けない。
+- 同じ worker で data dir 下の一時領域へエンコードし、既存追加関数で本へ置いてから最終パスへ構成を保存する。
+  ページ番号は配置時に本の内容から決める。本の中へ別のエンコード用一時名を作らない。
+- 追加の `RecipeCopyWriter` に渡す raw File は元画像ではなく新しい一時ファイルである。
+  構成の無い一時パスからのコピーで宛先を空にした後に `save_recipe` するため、同じ行への順序は直列になる。
+  同じ本のページを元にしても新しい出力として追加し、元ページのタグ・★・補正は写さない。
+- 本の最終名への改名を確定点とする。前のキャンセルは一時ファイルを消す。
+  後のキャンセルは成功として構成保存まで行う。構成保存だけの失敗でもページを残す。
+- 製本の結果と構成保存の効果・通知は製本側の一か所で App へ適用し、書き出し画面と tail は適用済みの結果を受け取る。
+  画面が閉じた後・Remote・トレイでも回収し、失敗や worker の切断で双方の所有を終了する。
+  書き出し中に拒否される一覧再読込は既存の `retain_folder_refresh` で閉じた後へ渡す。
+
+### 画像テストと引き継ぎ
+
+`tests/ui_snapshot.rs::book_video_append_confirmation_dark` を追加した。
+`ui_dialogs::draw_book_video_append_snapshot_fixture` が製品の `draw_confirmation` を呼び、
+本名「旅行の写真」、動画 3 件、合計 1.52 GB を暗色で描く。
+既存の `install_app_fonts` helper を使い、PNG は設計担当が生成する。
+画像テストは確認画面の見た目を対象とし、書き出しの worker やファイル操作の証拠にはしない。
+既存のループアニメーションの書き出し snapshot は「本」の選択肢で配置が変わるため、設計担当による画像更新・目視も必要。
+
+追加テスト名 20 件 (いずれも定義のみ、未実行):
+
+- `book_video_append_confirmation_dark`
+- `book_destination_capability_keeps_default_and_uses_selected_append_target`
+- `book_destination_validation_uses_current_snapshot_and_never_returns_output_path`
+- `loop_export_book_selection_and_removed_target_control_submission`
+- `flipbook_projection_reports_unsupported_book_destination`
+- `flipbook_shared_naming_preserves_existing_saved_options_and_hides_book_choice`
+- `exported_file_cancellation_before_and_after_final_rename`
+- `exported_file_checks_cancellation_after_copy_and_flush_before_publish`
+- `book_export_clears_stale_recipe_then_saves_only_final_path_same_book_source`
+- `book_export_cancel_and_encode_error_leave_no_page_or_temporary`
+- `book_export_placement_failure_keeps_source_and_cleans_encoded_temporary`
+- `book_removed_during_encode_is_not_recreated_and_temporary_is_cleaned`
+- `book_export_panic_releases_temp_and_delivers_book_owner_terminal`
+- `book_export_recipe_save_failure_keeps_committed_page_and_append_effects`
+- `book_export_reserves_before_encode_rejects_competitors_and_ends_previous_undo`
+- `book_export_owner_applies_final_path_shelf_delta_refresh_and_effects_once`
+- `book_export_failure_is_applied_once_even_without_an_export_screen`
+- `book_export_reuses_confirmation_remote_and_rename_refusals_without_reserving`
+- `ordinary_export_destinations_never_register_or_expire_book_undo`
+- `book_receipt_retains_the_receiver_until_applied_and_handles_both_disconnects`
+
+GPU・実エンコードを新しい回帰テストに要求しないため、tail/Remote の実 session 全体を構築するテストは追加していない。
+表示中・tail が共有する Operation の受信 (両完了順・両切断) と、書き出し画面が無いときの App 適用を分けて検査する。
+画面を閉じる操作・Remote 取得・トレイを含む実 session の通し確認と、閉じた後の新しいページの可視化は検証担当へ引き継ぐ。
+
+### 依頼の「守ること」と実装箇所
+
+変更ファイル:
+
+- 共有 UI: `src/anim_export_ui.rs`、`src/ui_loop_anim/export_dialog.rs`、
+  `src/ui_flipbook/export.rs`、`src/ui_flipbook/export/destination_ui.rs`、`src/ui_flipbook/export/destination_tests.rs`
+- 書き出し・製本: `src/loop_anim/export.rs`、`src/books.rs`、`src/book_append_undo.rs`、`src/app.rs`、
+  `src/app/loop_anim_book_export.rs` (新規)、`src/app/book_append_refresh.rs`、`src/app/book_structural_op.rs`、
+  `src/app/logic_service.rs`、`src/ui_loop_anim/exporting.rs`
+- 確認画面の画像テスト入口: `src/ui_dialogs/book_video_append.rs`、`src/ui_dialogs/mod.rs`、`tests/ui_snapshot.rs`
+- 既存テストの型・呼び出しの追従: `src/app/book_append_producer_tests.rs`、`src/app/book_append_undo.rs`、
+  `src/app/book_composition_editor/tests.rs`、`src/app/book_shelf_tests.rs`、`src/loop_anim/export/tests.rs`、
+  `src/ui_loop_anim/export_tests.rs`、`src/ui_loop_anim/preview_size_tests.rs`
+- 文書: 本書、`docs/compile-book-plan.md`、`docs/async-architecture.md`、`docs/spec.md`、
+  `htdocs/mimageviewer/manual/loop-animation.html`、`htdocs/mimageviewer/manual/books.html`、`htdocs/mimageviewer/index.html`
+
+| 番号 | 主な実装箇所 |
+| --- | --- |
+| 1・2 | `anim_export_ui::{Destination, BookDestinationChoices, draw_naming}`、`ui_loop_anim/export_dialog.rs`。既定保存先を維持し、本の候補と上書き欄を切り替える |
+| 3 | `ui_flipbook/export/destination_ui.rs`。本の能力を渡さず、投影不能な値は Result で呼び出し元へ明示して保存値を変更しない |
+| 4 | 共通 `Naming::validation_error` の能力別の文言と、ループ書き出し画面の既存元ファイル上書き検査 |
+| 5 | `app/loop_anim_book_export.rs` の受付と Append 登録、`books::BookAppendOrigin`、`app/book_append_refresh.rs` の Undo 判定 |
+| 6・7・12・14・15 | `loop_anim/export.rs` の一時領域・同一 worker の処理順と `books.rs` の既存追加関数・最終改名前のキャンセル境界。元画像でなく一時ファイルを渡す |
+| 8・9 | `app.rs::complete_book_op_result` の製本側で結果・効果・通知を反映し、`ui_loop_anim/exporting.rs` の型付き終端へ適用済み結果を配送する |
+| 10 | `app/book_append_refresh.rs` の既存 `retain_folder_refresh` への配送 |
+| 11 | `ui_loop_anim/exporting.rs` の Book 選択時だけの受付と `loop_anim/export.rs` の通常書き出し経路 |
+| 13 | `app/loop_anim_book_export.rs` の既存 snapshot の投影と `ui_loop_anim/exporting.rs` の既存読込入口、画面の候補更新・開始無効化。配置時にも worker で既存本を確認し、エンコード中に消えた本を新規作成しない |
+| 16・17 | キー操作・keymap・detached の述語と viewport の差分は加えない。エンコードと適用済み結果の回収は既存 Operation 内の型で区別する |
+
+更新履歴の文案: 「ループアニメーションの保存先に本を選べるようにしました。書き出した MP4・GIF を新しいページとして追加し、そのページから構成を開き直せます。」

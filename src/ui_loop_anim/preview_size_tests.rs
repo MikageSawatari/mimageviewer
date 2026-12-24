@@ -76,7 +76,7 @@ mod gpu_tests {
                         frozen_phase: 0.375,
                         edit,
                         operation: exporting::Operation {
-                            job,
+                            job: job.into(),
                             allocation_bytes: crate::loop_anim::export::allocation_bytes(output),
                             options: options.clone(),
                             completed: 0,

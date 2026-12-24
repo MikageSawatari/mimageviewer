@@ -1,5 +1,7 @@
 //! Child modal for animation settings; filesystem and folder-picker work belongs to App/workers.
-use crate::anim_export_ui::{self, Destination, FieldIds, Naming, SourceNaming};
+use crate::anim_export_ui::{
+    self, BookDestinationChoices, Destination, FieldIds, Naming, SourceNaming,
+};
 use crate::export_batch::OverwritePolicy;
 use crate::loop_anim::{model::*, timing};
 use eframe::egui;
@@ -14,6 +16,87 @@ pub(super) struct Submission {
     pub naming: Naming,
     pub source: SourceNaming,
     pub replace_origin: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod book_destination_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn loop_export_book_selection_and_removed_target_control_submission() {
+        let doc = LoopAnimDoc::new(
+            LoopAnimSource {
+                source: crate::image_combine::CombineSourceRef::File {
+                    path: PathBuf::from("C:/images/source.png"),
+                },
+                composition_identity: None,
+                annotation_space: None,
+            },
+            SourceBasis {
+                composed_size: [1280, 720],
+                composed_hash: 7,
+            },
+            [1280, 720],
+            [20, 30, 40],
+        );
+        let mut dialog = Dialog::new(
+            &doc,
+            LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Source),
+            PathBuf::from("C:/images/source.png"),
+            None,
+            PathBuf::from("C:/books"),
+        );
+        dialog.set_book_choices(BookDestinationChoices {
+            names: vec!["追加先の本".into()],
+            selected: Some("追加先の本".into()),
+        });
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(1093.0, 614.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, state: &mut (Dialog, Vec<Action>)| {
+                    if let Some(action) = state.0.draw(ui.ctx(), &crate::keymap::Keymap::default())
+                    {
+                        state.1.push(action);
+                    }
+                },
+                (dialog, Vec::new()),
+            );
+        h.run_steps(5);
+        assert_eq!(h.state().0.naming.destination, Destination::default());
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        assert!(h.state().0.validation_error().is_none());
+        for label in ["書き出す", "キャンセル"] {
+            let node = h.get_by_label(label);
+            assert!(
+                h.ctx.content_rect().contains_rect(node.rect()),
+                "book control outside viewport: {label}"
+            );
+        }
+        assert!(h.query_by_label("同じ名前があるとき").is_none());
+        h.state_mut()
+            .0
+            .set_book_choices(BookDestinationChoices::default());
+        h.run_steps(3);
+        h.get_by_label("選んだ本が見つかりません。別の本を選んでください");
+        assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+        assert!(h.state().1.is_empty());
+        h.state_mut().0.set_book_choices(BookDestinationChoices {
+            names: vec!["追加先の本".into()],
+            selected: None,
+        });
+        h.run_steps(3);
+        assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+        h.get_by_label("書き出す").click();
+        h.run_steps(3);
+        assert!(h.state().1.iter().any(|action| matches!(
+            action,
+            Action::Submit(Submission { naming: Naming { destination: Destination::Book { name }, .. }, .. })
+                if name == "追加先の本"
+        )));
+    }
 }
 
 pub(super) enum Action {
@@ -39,6 +122,7 @@ pub(super) struct Dialog {
     naming: Naming,
     source: SourceNaming,
     books_root: PathBuf,
+    book_choices: BookDestinationChoices,
     origin: Origin,
     error: Option<String>,
     template_open: crate::ime_focus::TextInputDialogState,
@@ -88,6 +172,7 @@ impl Dialog {
             },
             source: SourceNaming::from_path(source_path),
             books_root,
+            book_choices: BookDestinationChoices::default(),
             origin: reopened.map_or(Origin::New, |(path, format)| Origin::Reopened {
                 path,
                 format,
@@ -113,11 +198,24 @@ impl Dialog {
         self.source = source;
     }
 
+    pub(super) fn set_book_choices(&mut self, choices: BookDestinationChoices) {
+        self.book_choices = choices;
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         self.replacement_path()
             .and_then(Path::parent)
             .map(Path::to_owned)
-            .unwrap_or_else(|| self.naming.destination.directory(&self.source))
+            .or_else(|| self.naming.destination.directory(&self.source))
+            // This is only the folder picker's starting location. Books have
+            // no ordinary output directory and are published by the append owner.
+            .unwrap_or_else(|| {
+                self.source
+                    .visible_source_path
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .to_owned()
+            })
     }
 
     pub(super) fn set_folder(&mut self, selected: Option<PathBuf>) {
@@ -187,7 +285,7 @@ impl Dialog {
             None
         } else {
             self.naming
-                .validation_error(&self.source, &self.books_root)
+                .validation_error(&self.source, &self.books_root, Some(&self.book_choices))
                 .map(str::to_owned)
         }
     }
@@ -321,6 +419,7 @@ impl Dialog {
                         .with(encoding_format(self.options.format).extension()),
                     template_open: Some(&mut self.template_open),
                 },
+                Some(&self.book_choices),
             )
         };
         ui.separator();

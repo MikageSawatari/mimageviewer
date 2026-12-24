@@ -16,6 +16,88 @@ pub const DEFAULT_BOOK_NAME: &str = "名前なし";
 pub const MAX_BOOK_PAGES: usize = 9999;
 
 #[cfg(test)]
+mod export_append_tests {
+    use super::*;
+
+    #[test]
+    fn exported_file_cancellation_before_and_after_final_rename() {
+        for boundary in [
+            AppendPageBoundary::BeforeFileCreate,
+            AppendPageBoundary::AfterFileCreate,
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("source.gif");
+            fs::write(&source, b"encoded").unwrap();
+            let cancel = AtomicBool::new(false);
+            let root = temp.path().join("books");
+            let result = append_pages_controlled(
+                temp.path().join("data"),
+                root.clone(),
+                "out".into(),
+                vec![BookPageSource::File {
+                    src: source,
+                    original_name: "export.gif".into(),
+                }],
+                Default::default(),
+                None,
+                |at, _| {
+                    if at == boundary {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+                Some(&cancel),
+            );
+            let final_path = book_folder(&root, "out").join("0001_export.gif");
+            if boundary == AppendPageBoundary::BeforeFileCreate {
+                assert_eq!(result.unwrap_err(), EXPORT_APPEND_CANCELLED);
+                assert!(!final_path.exists());
+            } else {
+                assert!(matches!(result.unwrap(), BookOpResult::Append(_)));
+                assert_eq!(fs::read(final_path).unwrap(), b"encoded");
+            }
+            assert!(
+                fs::read_dir(book_folder(&root, "out"))
+                    .unwrap()
+                    .all(|entry| !entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".miv-book-op-"))
+            );
+        }
+    }
+
+    #[test]
+    fn exported_file_checks_cancellation_after_copy_and_flush_before_publish() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.gif");
+        let dest = temp.path().join("0001_export.gif");
+        fs::write(&source, b"encoded").unwrap();
+        let copied = std::cell::Cell::new(false);
+        let result = copy_file_snapshot_controlled(
+            &source,
+            &dest,
+            |input, output| {
+                let bytes = std::io::copy(input, output)?;
+                copied.set(true);
+                Ok(bytes)
+            },
+            &|| {
+                assert!(copied.get());
+                assert!(!dest.exists());
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    EXPORT_APPEND_CANCELLED,
+                ))
+            },
+        );
+        assert!(result.is_err());
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+}
+
+#[cfg(test)]
 mod structural_tests;
 mod video_cache_invalidation;
 #[cfg(test)]
@@ -130,6 +212,11 @@ pub(crate) enum BookOpResult {
     ShelfUpdated {
         result: Box<BookOpResult>,
         shelf: crate::book_order::BookShelfCompletion,
+    },
+    LoopAnimExport {
+        append: Option<Box<BookOpResult>>,
+        outcome: crate::loop_anim::export::LoopAnimExportOutcome,
+        applied: std::sync::mpsc::Sender<crate::loop_anim::export::LoopAnimExportOutcome>,
     },
     Append(BookAppendSummary),
     AppendPresencePrepared {
@@ -373,6 +460,12 @@ pub struct BookOpPending {
     pub(crate) intent: BookOpIntent,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BookAppendOrigin {
+    User,
+    Export,
+}
+
 /// The physical operation owned by a pending book worker. A delete retains its
 /// exact requested root until the success result supplies the removed path.
 #[derive(Clone)]
@@ -388,6 +481,7 @@ pub(crate) enum BookOpIntent {
         path: PathBuf,
     },
     Append {
+        origin: BookAppendOrigin,
         operation_id: u64,
         source_context: crate::app::ViewerContextId,
         accepted_revision: u64,
@@ -1614,6 +1708,58 @@ pub(crate) fn append_pages_at_with_raw_and_shelf(
     stores: crate::book_append_undo::AppendMetadataStores,
     raw: Option<&crate::raw::RawDecodeContext>,
 ) -> Result<BookOpResult, String> {
+    append_pages_with_control(data_dir, root, book_name, sources, stores, raw, None)
+}
+
+/// Export admission owns serialization; only this single raw file may be cancelled.
+pub(crate) fn append_exported_file(
+    data_dir: PathBuf,
+    root: PathBuf,
+    book_name: String,
+    source: PathBuf,
+    filename: String,
+    cancel: &AtomicBool,
+) -> Result<BookOpResult, String> {
+    // Export selects an existing shelf entry. Do not turn a book removed while
+    // encoding into a new book through ordinary Append's create-on-add path.
+    let folder = book_folder(&root, &book_name);
+    match fs::metadata(&folder) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err("追加先の本がありません。本棚を確認してください".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("追加先の本がありません。本棚を確認してください".into());
+        }
+        Err(error) => {
+            return Err(format!(
+                "本フォルダの状態を読み取れません: {}: {error}",
+                folder.display()
+            ));
+        }
+    }
+    let stores = crate::book_append_undo::AppendMetadataStores::existing_at(&data_dir);
+    append_pages_with_control(
+        data_dir,
+        root,
+        book_name,
+        vec![BookPageSource::File {
+            src: source,
+            original_name: filename,
+        }],
+        stores,
+        None,
+        Some(cancel),
+    )
+}
+
+fn append_pages_with_control(
+    data_dir: PathBuf,
+    root: PathBuf,
+    book_name: String,
+    sources: Vec<BookPageSource>,
+    stores: crate::book_append_undo::AppendMetadataStores,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    export_cancel: Option<&AtomicBool>,
+) -> Result<BookOpResult, String> {
     // Existing-book Append changes pages, not shelf membership. Keep its
     // count-delta terminal independent of every other book's page enumeration.
     let folder = book_folder(&root, &book_name);
@@ -1629,8 +1775,16 @@ pub(crate) fn append_pages_at_with_raw_and_shelf(
             ));
         }
     };
-    let mut result =
-        append_pages_at_with_raw(data_dir, root.clone(), book_name, sources, stores, raw)?;
+    let mut result = append_pages_controlled(
+        data_dir,
+        root.clone(),
+        book_name,
+        sources,
+        stores,
+        raw,
+        |_, _| {},
+        export_cancel,
+    )?;
     let BookOpResult::Append(summary) = &mut result else {
         unreachable!()
     };
@@ -1692,8 +1846,28 @@ fn append_pages_at_with_raw_observed(
     sources: Vec<BookPageSource>,
     stores: crate::book_append_undo::AppendMetadataStores,
     raw: Option<&crate::raw::RawDecodeContext>,
-    mut observe: impl FnMut(AppendPageBoundary, &Path),
+    observe: impl FnMut(AppendPageBoundary, &Path),
 ) -> Result<BookOpResult, String> {
+    append_pages_controlled(
+        data_dir, root, book_name, sources, stores, raw, observe, None,
+    )
+}
+
+pub(crate) const EXPORT_APPEND_CANCELLED: &str = "書き出しを取り消しました";
+
+fn append_pages_controlled(
+    data_dir: PathBuf,
+    root: PathBuf,
+    book_name: String,
+    sources: Vec<BookPageSource>,
+    stores: crate::book_append_undo::AppendMetadataStores,
+    raw: Option<&crate::raw::RawDecodeContext>,
+    mut observe: impl FnMut(AppendPageBoundary, &Path),
+    export_cancel: Option<&AtomicBool>,
+) -> Result<BookOpResult, String> {
+    if export_cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        return Err(EXPORT_APPEND_CANCELLED.into());
+    }
     if sources.is_empty() {
         return Err("追加するページがありません".to_string());
     }
@@ -1725,12 +1899,15 @@ fn append_pages_at_with_raw_observed(
         .map_err(|e| format!("本フォルダを作成できません: {}: {e}", folder.display()))?;
     ensure_direct_book_target(&root, &folder)?;
 
-    let mut receipt_builder =
+    let mut receipt_builder = if export_cancel.is_none() {
         crate::book_append_undo::AppendReceiptBuilder::begin(&root, &folder, book_name.clone())
             .map_err(|error| {
                 crate::logger::log(format!("[book-append-undo] initial receipt: {error}"))
             })
-            .ok();
+            .ok()
+    } else {
+        None
+    };
 
     let start = next_page_number(&folder)?;
     if start + sources.len() - 1 > MAX_BOOK_PAGES {
@@ -1759,7 +1936,11 @@ fn append_pages_at_with_raw_observed(
             _ => None,
         };
         observe(AppendPageBoundary::BeforeMetadata, &dest);
-        let copy = source_edit_copy_path(&root, &folder, &source);
+        let copy = if export_cancel.is_none() {
+            source_edit_copy_path(&root, &folder, &source)
+        } else {
+            None
+        };
         let (full, semantic) = match &copy {
             Some(BookSourceCopy::Full(path)) => (Some(*path), None),
             Some(BookSourceCopy::Semantic(path)) => (None, Some(*path)),
@@ -1786,7 +1967,28 @@ fn append_pages_at_with_raw_observed(
             edits.ai_colorize = Some(ai_colorize_leases.retain_snapshot(snapshot, &cancel)?);
         }
         observe(AppendPageBoundary::BeforeFileCreate, &dest);
-        match write_source(source, &dest, raw) {
+        let cancelled_before_publish = std::cell::Cell::new(false);
+        let written = match (export_cancel, source) {
+            (Some(cancel), BookPageSource::File { src, .. }) => copy_file_snapshot_controlled(
+                &src,
+                &dest,
+                |input, output| std::io::copy(input, output),
+                &|| {
+                    if cancel.load(Ordering::Relaxed) {
+                        cancelled_before_publish.set(true);
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            EXPORT_APPEND_CANCELLED,
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .map(|()| (false, Default::default())),
+            (_, source) => write_source(source, &dest, raw),
+        };
+        match written {
             Ok((fallback, info)) => {
                 erase_fallback_pages += usize::from(fallback);
                 ai_notes.add(info);
@@ -1795,6 +1997,9 @@ fn append_pages_at_with_raw_observed(
                 // Initialized rows for a failed output are deliberately retained.
                 // The error is logged and returned for the existing notification.
                 crate::logger::log(format!("[book-append-undo] output creation: {error}"));
+                if cancelled_before_publish.get() {
+                    return Err(EXPORT_APPEND_CANCELLED.into());
+                }
                 return Err(error);
             }
         }
@@ -3977,6 +4182,15 @@ fn copy_file_snapshot_with(
     dest: &Path,
     write: impl FnOnce(&mut fs::File, &mut fs::File) -> std::io::Result<u64>,
 ) -> Result<(), String> {
+    copy_file_snapshot_controlled(src, dest, write, &|| Ok(()))
+}
+
+fn copy_file_snapshot_controlled(
+    src: &Path,
+    dest: &Path,
+    write: impl FnOnce(&mut fs::File, &mut fs::File) -> std::io::Result<u64>,
+    before_publish: &dyn Fn() -> std::io::Result<()>,
+) -> Result<(), String> {
     let Some(parent) = dest.parent() else {
         return Err(format!("保存先が不正です: {}", dest.display()));
     };
@@ -3992,8 +4206,9 @@ fn copy_file_snapshot_with(
         .map_err(|e| format!("ページを作成できません: {}: {e}", staging.display()))?;
     let result = write(&mut input, &mut output).and_then(|_| output.flush());
     drop(output);
-    let result =
-        result.and_then(|_| crate::book_fs_journal::publish_file_no_replace(&staging, dest));
+    let result = result
+        .and_then(|_| before_publish())
+        .and_then(|_| crate::book_fs_journal::publish_file_no_replace(&staging, dest));
     if result.is_err() {
         if let Err(error) = fs::remove_file(&staging) {
             crate::logger::log(format!(

@@ -68,8 +68,7 @@ pub(crate) struct BookAppendMetadataCopySummary {
 }
 
 impl AppendMetadataStores {
-    /// Test-only discovery for disposable fixtures without an App store snapshot.
-    #[cfg(test)]
+    /// Worker-side discovery without an App store snapshot.
     pub(crate) fn existing_at(data_dir: &Path) -> Self {
         Self {
             adjustment: data_dir.join("adjustment.db").is_file(),

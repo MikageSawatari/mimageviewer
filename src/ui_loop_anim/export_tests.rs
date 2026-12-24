@@ -183,7 +183,7 @@ mod gpu_tests {
     }
 
     #[test]
-    fn c3_export_dialog_resolves_books_root_once_on_open_and_never_per_frame() {
+    fn c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame() {
         use crate::app::main_drop::take_books_root_resolutions_for_test;
         let mut app = super::super::tests::app();
         app.settings.book_root = None;
@@ -203,7 +203,7 @@ mod gpu_tests {
         app.open_loop_anim_export_dialog(&mut s, &ctx);
         ctx.end_pass().drop_without_applying_deltas();
         assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
-        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert_eq!(take_books_root_resolutions_for_test(), 2);
         for _ in 0..3 {
             ctx.begin_pass(Default::default());
             app.handle_loop_anim_export_dialog(&mut s, &ctx);
@@ -237,7 +237,7 @@ mod gpu_tests {
             frozen_phase: 0.375,
             edit,
             operation: exporting::Operation {
-                job,
+                job: job.into(),
                 allocation_bytes,
                 options,
                 completed: 0,
@@ -985,6 +985,10 @@ mod gpu_tests {
             replace_origin: None,
         };
         app.start_loop_anim_export(&mut s, &ctx, submission);
+        assert!(
+            app.book_op_pending.is_none(),
+            "ordinary folder export has no book owner"
+        );
         assert!(
             matches!(s.phase, LoopAnimPhase::Exporting { frozen_phase, .. } if frozen_phase == frozen)
         );

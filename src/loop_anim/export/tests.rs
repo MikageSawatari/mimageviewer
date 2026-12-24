@@ -479,6 +479,7 @@ mod gpu_tests {
                 queue: gpu.queue,
             },
             lease,
+            None,
         )
         .unwrap();
         let (progress, outcome) = wait_terminal(&job);

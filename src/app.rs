@@ -926,6 +926,7 @@ mod book_shelf_tests;
 mod book_structural_op;
 #[cfg(test)]
 mod book_video_completion_tests;
+mod loop_anim_book_export;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -61890,6 +61891,7 @@ impl App {
             self.book_append_operation_sequence.wrapping_add(1).max(1);
         let root = scope.root.clone();
         let intent = crate::books::BookOpIntent::Append {
+            origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
             accepted_revision: self.book_append_undo_revision,
@@ -62320,6 +62322,34 @@ impl App {
     ) -> bool {
         let shelf_current = scope.is_none_or(|scope| self.shelf_scope_current(scope));
         match result {
+            Ok(crate::books::BookOpResult::LoopAnimExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                let mut effects = Default::default();
+                if let Some(append) = append {
+                    let crate::books::BookOpResult::Append(summary) = *append else {
+                        unreachable!("book export owns a single Append terminal")
+                    };
+                    effects = summary.metadata_copy.store_mutations.clone();
+                    self.finish_book_append_terminal_delivery(ctx, summary, None, true);
+                } else {
+                    // Append can clear stale destination recipes before failure.
+                    self.loop_anim_index_stale = true;
+                }
+                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                if result.published.is_some() && result.notice.is_empty() {
+                    result.notice = loop_anim_book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
+                    self.show_feedback_toast(result.notice.clone());
+                }
+                let _ = applied.send(
+                    crate::loop_anim::export::LoopAnimExportOutcome::BookApplied {
+                        path: result.published,
+                        notice: result.notice,
+                    },
+                );
+            }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {
                 // Legacy operation consumers invalidate their list. Keep its last
                 // complete value until the same worker's new snapshot is adopted,

@@ -1,6 +1,10 @@
 //! Frozen GPU export and recipe publication in one process-owned worker.
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{
+    Arc,
+    atomic::AtomicBool,
+    mpsc::{self, Receiver, Sender},
+};
 use std::time::Instant;
 
 use super::model::{ExportFormat, LoopAnimDoc, LoopAnimExportOptions, LoopAnimRecipe};
@@ -13,6 +17,14 @@ use crate::rename_key_migration::{STORES, StoreMutationEffects};
 
 #[derive(Debug)]
 pub(crate) enum LoopAnimExportOutcome {
+    /// Only the book owner may apply mutation effects and publish the final notice.
+    BookOwned {
+        rx: Receiver<LoopAnimExportOutcome>,
+    },
+    BookApplied {
+        path: Option<(PathBuf, Option<u64>)>,
+        notice: String,
+    },
     Published {
         path: PathBuf,
         recipe: RecipeSave,
@@ -43,6 +55,12 @@ pub(crate) struct LoopAnimExportRequest {
     pub queue: wgpu::Queue,
 }
 
+pub(crate) struct BookExportTarget {
+    pub root: PathBuf,
+    pub name: String,
+    pub tx: Sender<Result<crate::books::BookOpResult, String>>,
+}
+
 /// Reserve this amount before submitting a worker, not after its first result.
 pub(crate) fn allocation_bytes(size: [u32; 2]) -> u64 {
     super::render::export_renderer_allocation_bytes(size)
@@ -53,27 +71,33 @@ pub(crate) fn start(
     ctx: egui::Context,
     request: LoopAnimExportRequest,
     lease: Arc<crate::app::LocalAiActivityLease>,
+    book: Option<BookExportTarget>,
 ) -> Result<DepthExportJob<LoopAnimExportOutcome>, String> {
     workers.spawn_typed(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         let started = Instant::now();
-        let result = (|| {
+        let work = || {
             check_cancel(cancel)?;
             request.doc.validate().map_err(|e| e.to_string())?;
             request
                 .options
                 .validate(&request.doc)
                 .map_err(|e| e.to_string())?;
-            let (output, overwrite) = request_output(&request)?;
-            let output = prepare_output(&output, &request.options, &request.doc, overwrite)?;
-            if overwrite == OverwritePolicy::Replace {
-                crate::export_batch::protect_source_output(
-                    [request.source.visible_source_path.as_path()],
-                    &output,
-                )?;
-            }
-            if overwrite == OverwritePolicy::Skip && output.exists() {
-                return Ok(LoopAnimExportOutcome::Skipped { path: output });
-            }
+            let destination = if book.is_none() {
+                let (output, overwrite) = request_output(&request)?;
+                let output = prepare_output(&output, &request.options, &request.doc, overwrite)?;
+                if overwrite == OverwritePolicy::Replace {
+                    crate::export_batch::protect_source_output(
+                        [request.source.visible_source_path.as_path()],
+                        &output,
+                    )?;
+                }
+                if overwrite == OverwritePolicy::Skip && output.exists() {
+                    return Ok((None, LoopAnimExportOutcome::Skipped { path: output }));
+                }
+                Some((output, overwrite))
+            } else {
+                None
+            };
             let renderer = LoopAnimExportRenderer::new(
                 request.device.clone(),
                 request.queue.clone(),
@@ -86,30 +110,70 @@ pub(crate) fn start(
                 doc: (*request.doc).clone(),
                 export: request.options.clone(),
             };
-            Ok(encode_and_save(
-                &request.data_dir,
-                &output,
-                &recipe,
-                overwrite,
-                cancel,
-                |step, child_cancel| {
-                    check_cancel(child_cancel)
-                        .map_err(|_| "書き出しを取り消しました".to_owned())?;
-                    renderer.render(step)
-                },
-                progress,
-                &|| {},
-            ))
-        })();
-        let outcome = match result {
-            Ok(outcome) => outcome,
-            Err(ExportFailure::Cancelled) => LoopAnimExportOutcome::Cancelled,
-            Err(error) => LoopAnimExportOutcome::Failed(error),
+            let load = |step, child_cancel: &Arc<AtomicBool>| {
+                check_cancel(child_cancel).map_err(|_| "書き出しを取り消しました".to_owned())?;
+                renderer.render(step)
+            };
+            if let Some(target) = &book {
+                let datetime = request_datetime(&request)?;
+                let filename = request.naming.output_filename(
+                    &request.source,
+                    encoding_format(request.options.format),
+                    datetime.as_ref(),
+                );
+                Ok(encode_to_book(
+                    &request.data_dir,
+                    target,
+                    &filename,
+                    &recipe,
+                    cancel,
+                    |output| {
+                        encode_with_workers(
+                            output,
+                            &encoding_plan(&recipe.doc, &recipe.export),
+                            OverwritePolicy::Rename,
+                            cancel,
+                            1,
+                            load,
+                            progress,
+                            &|| {},
+                        )
+                    },
+                ))
+            } else {
+                let (output, overwrite) = destination.expect("folder output prepared");
+                Ok((
+                    None,
+                    encode_and_save(
+                        &request.data_dir,
+                        &output,
+                        &recipe,
+                        overwrite,
+                        cancel,
+                        load,
+                        progress,
+                        &|| {},
+                    ),
+                ))
+            }
         };
-        if let LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason)) = &outcome {
-            crate::logger::log(format!("[LoopAnimExport] {reason}"));
-        }
-        log_export(&request, &outcome, started);
+        let run = || {
+            let terminal = match work() {
+                Ok(result) => result,
+                Err(ExportFailure::Cancelled) => (None, LoopAnimExportOutcome::Cancelled),
+                Err(error) => (None, LoopAnimExportOutcome::Failed(error)),
+            };
+            if let LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason)) = &terminal.1 {
+                crate::logger::log(format!("[LoopAnimExport] {reason}"));
+            }
+            log_export(&request, &terminal.1, started);
+            terminal
+        };
+        let outcome = if let Some(target) = &book {
+            finish_book_export(target, run)
+        } else {
+            run().1
+        };
         // Both the frozen GPU set and the admission lease outlive all GPU/DB work.
         // The UI/tail keeps its own references until it consumes this terminal event.
         drop(request);
@@ -124,6 +188,23 @@ fn request_output(
     if let Some(output) = &request.replace_origin {
         return Ok((output.clone(), OverwritePolicy::Replace));
     }
+    let datetime = request_datetime(request)?;
+    Ok((
+        request
+            .naming
+            .output_path(
+                &request.source,
+                encoding_format(request.options.format),
+                datetime.as_ref(),
+            )
+            .ok_or_else(|| "本への書き出し先が予約されていません".to_owned())?,
+        request.naming.overwrite,
+    ))
+}
+
+fn request_datetime(
+    request: &LoopAnimExportRequest,
+) -> Result<Option<(String, String)>, ExportFailure> {
     let datetime = if request.naming.template.contains("<date>")
         || request.naming.template.contains("<time>")
     {
@@ -134,14 +215,99 @@ fn request_output(
     } else {
         None
     };
-    Ok((
-        request.naming.output_path(
-            &request.source,
-            encoding_format(request.options.format),
-            datetime.as_ref(),
-        ),
-        request.naming.overwrite,
-    ))
+    Ok(datetime)
+}
+
+/// Deliver even a panic through the reserved book owner, so neither consumer
+/// can strand a pending operation when the worker terminates abnormally.
+fn finish_book_export(
+    target: &BookExportTarget,
+    run: impl FnOnce() -> (Option<crate::books::BookOpResult>, LoopAnimExportOutcome),
+) -> LoopAnimExportOutcome {
+    let (append, outcome) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| {
+            (
+                None,
+                LoopAnimExportOutcome::Failed(ExportFailure::Failed(
+                    "書き出し処理が異常終了しました".into(),
+                )),
+            )
+        });
+    let (applied, rx) = mpsc::channel();
+    let _ = target
+        .tx
+        .send(Ok(crate::books::BookOpResult::LoopAnimExport {
+            append: append.map(Box::new),
+            outcome,
+            applied,
+        }));
+    LoopAnimExportOutcome::BookOwned { rx }
+}
+
+struct ExportTempDir(PathBuf);
+impl Drop for ExportTempDir {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            crate::logger::log(format!(
+                "[LoopAnimExport] 一時ファイルを削除できません: {}: {error}",
+                self.0.display()
+            ));
+        }
+    }
+}
+
+/// The temporary path never has a recipe. Append clears any old destination
+/// recipe first; only its committed final path receives the new recipe.
+fn encode_to_book(
+    data: &Path,
+    target: &BookExportTarget,
+    filename: &str,
+    recipe: &LoopAnimRecipe,
+    cancel: &AtomicBool,
+    encode: impl FnOnce(&Path) -> Result<(PathBuf, bool), ExportFailure>,
+) -> (Option<crate::books::BookOpResult>, LoopAnimExportOutcome) {
+    let run = || -> Result<_, ExportFailure> {
+        check_cancel(cancel)?;
+        let directory = data.join(format!("loop-anim-export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        let _cleanup = ExportTempDir(directory.clone());
+        // Use a constant staging name; template text can never escape the temp owner.
+        let temporary = directory.join(format!(
+            "output.{}",
+            encoding_format(recipe.export.format).extension()
+        ));
+        let (encoded, _) = encode(&temporary)?;
+        check_cancel(cancel)?;
+        let append = match crate::books::append_exported_file(
+            data.to_owned(),
+            target.root.clone(),
+            target.name.clone(),
+            encoded,
+            filename.to_owned(),
+            cancel,
+        ) {
+            Ok(append) => append,
+            Err(error) if error == crate::books::EXPORT_APPEND_CANCELLED => {
+                return Err(ExportFailure::Cancelled);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let crate::books::BookOpResult::Append(summary) = &append else {
+            unreachable!()
+        };
+        let path = summary
+            .first_path
+            .clone()
+            .expect("single file append produced a path");
+        // No cancellation after the final rename: recipe publication must complete.
+        let outcome = save_published_recipe(data, path, recipe);
+        Ok((Some(append), outcome))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(ExportFailure::Cancelled) => (None, LoopAnimExportOutcome::Cancelled),
+        Err(error) => (None, LoopAnimExportOutcome::Failed(error)),
+    }
 }
 
 fn encoding_format(format: ExportFormat) -> crate::anim_export::ExportFormat {
@@ -372,3 +538,321 @@ fn log_export(request: &LoopAnimExportRequest, outcome: &LoopAnimExportOutcome, 
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod book_export_tests {
+    use super::*;
+    use crate::loop_anim::model::{AspectRatio, LoopAnimSource, SourceBasis};
+    use std::sync::atomic::Ordering;
+
+    fn recipe(source: PathBuf) -> LoopAnimRecipe {
+        let doc = LoopAnimDoc::new(
+            LoopAnimSource {
+                source: crate::image_combine::CombineSourceRef::File { path: source },
+                composition_identity: None,
+                annotation_space: None,
+            },
+            SourceBasis {
+                composed_size: [64, 48],
+                composed_hash: 7,
+            },
+            [64, 48],
+            [20, 30, 40],
+        );
+        let export =
+            LoopAnimExportOptions::for_document(&doc, ExportFormat::Gif, AspectRatio::Source);
+        LoopAnimRecipe { v: 1, doc, export }
+    }
+
+    fn target(
+        root: PathBuf,
+    ) -> (
+        BookExportTarget,
+        Receiver<Result<crate::books::BookOpResult, String>>,
+    ) {
+        std::fs::create_dir_all(crate::books::book_folder(&root, "out")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        (
+            BookExportTarget {
+                root,
+                name: "out".into(),
+                tx,
+            },
+            rx,
+        )
+    }
+
+    fn assert_no_temporary(data: &Path) {
+        assert!(std::fs::read_dir(data).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("loop-anim-export-")
+        }));
+    }
+
+    #[test]
+    fn book_export_clears_stale_recipe_then_saves_only_final_path_same_book_source() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let (target, _) = target(temp.path().join("books"));
+        let folder = crate::books::book_folder(&target.root, &target.name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("0001_source.png");
+        std::fs::write(&source, b"original").unwrap();
+        let recipe = recipe(source.clone());
+        let final_path = folder.join("0002_export.gif");
+        let mut old = recipe.clone();
+        old.doc.period_s = 9.;
+        store::save_recipe(&data, &final_path, &old).unwrap();
+        let mut encoded_path = None;
+        let (append, outcome) = encode_to_book(
+            &data,
+            &target,
+            "export.gif",
+            &recipe,
+            &AtomicBool::new(false),
+            |path| {
+                assert!(store::read_recipe(&data, path).unwrap().is_none());
+                encoded_path = Some(path.to_owned());
+                std::fs::write(path, b"encoded").unwrap();
+                Ok((path.to_owned(), false))
+            },
+        );
+        assert!(matches!(outcome, LoopAnimExportOutcome::Published {
+            ref path, recipe: RecipeSave::Saved { .. }, ..
+        } if path == &final_path));
+        let Some(crate::books::BookOpResult::Append(summary)) = append else {
+            panic!("append missing")
+        };
+        assert!(summary.edit_copies.is_empty());
+        assert!(summary.semantic_copies.is_empty());
+        assert!(
+            summary
+                .metadata_copy
+                .store_mutations
+                .loop_anim_index_stale()
+        );
+        assert_eq!(
+            store::read_recipe(&data, &final_path).unwrap(),
+            Some(recipe)
+        );
+        assert!(
+            store::read_recipe(&data, &encoded_path.unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(source).unwrap(), b"original");
+        assert_no_temporary(&data);
+    }
+
+    #[test]
+    fn book_export_cancel_and_encode_error_leave_no_page_or_temporary() {
+        for cancelled in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let data = temp.path().join("data");
+            let (target, _) = target(temp.path().join("books"));
+            let recipe = recipe(temp.path().join("source.png"));
+            let cancel = AtomicBool::new(false);
+            let (append, outcome) =
+                encode_to_book(&data, &target, "export.gif", &recipe, &cancel, |path| {
+                    std::fs::write(path, b"encoded").unwrap();
+                    if cancelled {
+                        cancel.store(true, Ordering::Relaxed);
+                        Ok((path.to_owned(), false))
+                    } else {
+                        Err(ExportFailure::Failed("injected encode failure".into()))
+                    }
+                });
+            assert!(append.is_none());
+            assert!(if cancelled {
+                matches!(outcome, LoopAnimExportOutcome::Cancelled)
+            } else {
+                matches!(outcome, LoopAnimExportOutcome::Failed(_))
+            });
+            let folder = crate::books::book_folder(&target.root, &target.name);
+            assert!(folder.is_dir());
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+            assert_no_temporary(&data);
+        }
+    }
+
+    #[test]
+    fn book_export_placement_failure_keeps_source_and_cleans_encoded_temporary() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let root = temp.path().join("blocked-root");
+        let source = temp.path().join("source.png");
+        std::fs::write(&source, b"original").unwrap();
+        let recipe = recipe(source.clone());
+        let (target, book_rx) = target(root.clone());
+        let folder = crate::books::book_folder(&root, &target.name);
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::write(&folder, b"not a directory").unwrap();
+        let terminal = finish_book_export(&target, || {
+            encode_to_book(
+                &data,
+                &target,
+                "export.gif",
+                &recipe,
+                &AtomicBool::new(false),
+                |path| {
+                    std::fs::write(path, b"encoded").unwrap();
+                    Ok((path.to_owned(), false))
+                },
+            )
+        });
+        assert!(matches!(terminal, LoopAnimExportOutcome::BookOwned { .. }));
+        let crate::books::BookOpResult::LoopAnimExport {
+            append, outcome, ..
+        } = book_rx.recv().unwrap().unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(append.is_none());
+        assert!(matches!(outcome, LoopAnimExportOutcome::Failed(_)));
+        assert_eq!(std::fs::read(source).unwrap(), b"original");
+        assert!(root.is_dir());
+        assert_eq!(std::fs::read(folder).unwrap(), b"not a directory");
+        assert_no_temporary(&data);
+    }
+
+    #[test]
+    fn book_removed_during_encode_is_not_recreated_and_temporary_is_cleaned() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let root = temp.path().join("books");
+        let (target, book_rx) = target(root.clone());
+        let folder = crate::books::book_folder(&root, &target.name);
+        let source = temp.path().join("source.png");
+        std::fs::write(&source, b"original").unwrap();
+        let recipe = recipe(source.clone());
+        let terminal = finish_book_export(&target, || {
+            encode_to_book(
+                &data,
+                &target,
+                "export.gif",
+                &recipe,
+                &AtomicBool::new(false),
+                |path| {
+                    std::fs::write(path, b"encoded").unwrap();
+                    std::fs::remove_dir(&folder).unwrap();
+                    Ok((path.to_owned(), false))
+                },
+            )
+        });
+        assert!(matches!(terminal, LoopAnimExportOutcome::BookOwned { .. }));
+        let crate::books::BookOpResult::LoopAnimExport {
+            append, outcome, ..
+        } = book_rx.recv().unwrap().unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(append.is_none());
+        assert!(
+            matches!(outcome, LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason))
+            if reason == "追加先の本がありません。本棚を確認してください")
+        );
+        assert!(root.is_dir());
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read(source).unwrap(), b"original");
+        assert_no_temporary(&data);
+    }
+
+    #[test]
+    fn book_export_panic_releases_temp_and_delivers_book_owner_terminal() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let (target, book_rx) = target(temp.path().join("books"));
+        let recipe = recipe(temp.path().join("source.png"));
+        let outcome = finish_book_export(&target, || {
+            encode_to_book(
+                &data,
+                &target,
+                "export.gif",
+                &recipe,
+                &AtomicBool::new(false),
+                |path| {
+                    std::fs::write(path, b"partial").unwrap();
+                    panic!("injected encoder panic");
+                },
+            )
+        });
+        let LoopAnimExportOutcome::BookOwned { rx } = outcome else {
+            panic!("missing owner")
+        };
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let crate::books::BookOpResult::LoopAnimExport {
+            append,
+            outcome,
+            applied,
+        } = book_rx.recv().unwrap().unwrap()
+        else {
+            panic!("missing terminal")
+        };
+        assert!(append.is_none());
+        assert!(matches!(outcome, LoopAnimExportOutcome::Failed(_)));
+        applied
+            .send(LoopAnimExportOutcome::BookApplied {
+                path: None,
+                notice: "failed".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            rx.recv().unwrap(),
+            LoopAnimExportOutcome::BookApplied { path: None, .. }
+        ));
+        assert!(matches!(book_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert_no_temporary(&data);
+    }
+
+    #[test]
+    fn book_export_recipe_save_failure_keeps_committed_page_and_append_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let (target, _) = target(temp.path().join("books"));
+        let recipe = recipe(temp.path().join("source.png"));
+        let final_path =
+            crate::books::book_folder(&target.root, &target.name).join("0001_export.gif");
+        store::save_recipe(&data, &final_path, &recipe).unwrap();
+        let db = rusqlite::Connection::open(data.join("loop_animation.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_new_recipe BEFORE INSERT ON loop_anim_recipes
+            BEGIN SELECT RAISE(FAIL, 'injected recipe failure'); END;",
+        )
+        .unwrap();
+        drop(db);
+        let (append, outcome) = encode_to_book(
+            &data,
+            &target,
+            "export.gif",
+            &recipe,
+            &AtomicBool::new(false),
+            |path| {
+                std::fs::write(path, b"encoded").unwrap();
+                Ok((path.to_owned(), false))
+            },
+        );
+        assert!(matches!(
+            outcome,
+            LoopAnimExportOutcome::Published {
+                recipe: RecipeSave::Failed { .. },
+                ..
+            }
+        ));
+        let Some(crate::books::BookOpResult::Append(summary)) = append else {
+            panic!("append missing")
+        };
+        assert!(
+            summary
+                .metadata_copy
+                .store_mutations
+                .loop_anim_index_stale()
+        );
+        assert!(summary.undo_files.is_none());
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"encoded");
+        assert!(store::read_recipe(&data, &final_path).unwrap().is_none());
+        assert_no_temporary(&data);
+    }
+}

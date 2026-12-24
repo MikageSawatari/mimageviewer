@@ -256,14 +256,8 @@ impl App {
         })
     }
 
-    fn book_structural_admission_block_reason(&self) -> Option<&'static str> {
-        if self.book_order_saving() {
-            return Some("本の順序を保存中です");
-        }
-        if self.book_structural_op.is_some() || self.book_op_pending.is_some() {
-            return Some("製本処理中です");
-        }
-        if matches!(
+    pub(crate) fn book_rename_reflection_pending(&self) -> bool {
+        matches!(
             self.rename_migration_in_flight,
             Some(RenameMigrationInFlight::Generic { .. })
         ) || self
@@ -272,7 +266,16 @@ impl App {
             .chain(&self.rename_migration_boot_retry)
             .any(|job| job.generic_pending)
             || self.rename_pending.is_some()
-        {
+    }
+
+    fn book_structural_admission_block_reason(&self) -> Option<&'static str> {
+        if self.book_order_saving() {
+            return Some("本の順序を保存中です");
+        }
+        if self.book_structural_op.is_some() || self.book_op_pending.is_some() {
+            return Some("製本処理中です");
+        }
+        if self.book_rename_reflection_pending() {
             return Some("名前変更の反映中です。完了後にやり直してください");
         }
         if self.delete_pending.is_some()

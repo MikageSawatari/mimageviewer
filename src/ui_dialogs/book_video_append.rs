@@ -1,6 +1,11 @@
 use crate::app::App;
 use eframe::egui;
 
+#[doc(hidden)]
+pub fn draw_book_video_append_snapshot_fixture(ctx: &egui::Context) {
+    let _ = draw_confirmation(ctx, "旅行の写真", 3, 1_520_000_000);
+}
+
 fn draw_confirmation(
     ctx: &egui::Context,
     book_name: &str,

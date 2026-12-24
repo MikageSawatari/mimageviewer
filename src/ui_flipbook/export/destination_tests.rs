@@ -424,7 +424,7 @@ fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_expo
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(
             |ui, options: &mut ExportOptions| {
-                destination_ui::draw(ui, options, &source());
+                destination_ui::draw(ui, options, &source()).unwrap();
                 ui.label("形式");
             },
             ExportOptions::default(),

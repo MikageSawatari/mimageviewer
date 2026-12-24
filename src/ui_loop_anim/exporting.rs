@@ -5,8 +5,37 @@ use crate::depth_export::{DepthExportEvent, DepthExportJob, ExportFailure};
 use crate::loop_anim::export::{self, LoopAnimExportOutcome, RecipeSave};
 use std::path::PathBuf;
 
+/// One terminal owner, first the encoder and then the book owner's applied receipt.
+pub(super) enum Job {
+    Encoding(DepthExportJob<LoopAnimExportOutcome>),
+    BookEncoding(DepthExportJob<LoopAnimExportOutcome>),
+    Applied(std::sync::mpsc::Receiver<LoopAnimExportOutcome>),
+}
+impl From<DepthExportJob<LoopAnimExportOutcome>> for Job {
+    fn from(job: DepthExportJob<LoopAnimExportOutcome>) -> Self {
+        Self::Encoding(job)
+    }
+}
+impl Job {
+    fn cancel(&self) {
+        if let Self::Encoding(job) | Self::BookEncoding(job) = self {
+            job.cancel();
+        }
+    }
+    fn try_recv(
+        &self,
+    ) -> Result<DepthExportEvent<LoopAnimExportOutcome>, std::sync::mpsc::TryRecvError> {
+        match self {
+            Self::Encoding(job) | Self::BookEncoding(job) => job.try_recv(),
+            Self::Applied(rx) => rx
+                .try_recv()
+                .map(|outcome| DepthExportEvent::Finished(Ok(outcome))),
+        }
+    }
+}
+
 pub(super) struct Operation {
-    pub job: DepthExportJob<LoopAnimExportOutcome>,
+    pub job: Job,
     pub allocation_bytes: u64,
     pub options: LoopAnimExportOptions,
     pub completed: u32,
@@ -27,6 +56,9 @@ impl Operation {
                     self.completed = completed;
                     self.total = total;
                 }
+                Ok(DepthExportEvent::Finished(Ok(LoopAnimExportOutcome::BookOwned { rx }))) => {
+                    self.job = Job::Applied(rx);
+                }
                 Ok(DepthExportEvent::Finished(Ok(outcome))) => return Some(outcome),
                 Ok(DepthExportEvent::Finished(Err(reason))) => {
                     return Some(LoopAnimExportOutcome::Failed(ExportFailure::Failed(reason)));
@@ -34,6 +66,13 @@ impl Operation {
                 Ok(DepthExportEvent::Cancelled) => return Some(LoopAnimExportOutcome::Cancelled),
                 Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if matches!(self.job, Job::BookEncoding(_)) {
+                        // The reserved book receiver owns the interruption notice.
+                        return Some(LoopAnimExportOutcome::BookApplied {
+                            path: None,
+                            notice: String::new(),
+                        });
+                    }
                     return Some(LoopAnimExportOutcome::Failed(ExportFailure::Failed(
                         "書き出し処理が終了しました。詳しくはログを確認してください。".into(),
                     )));
@@ -49,7 +88,7 @@ pub(super) struct Summary {
     pub warnings: Vec<String>,
     pub notice: String,
 }
-pub(super) struct Applied {
+pub(crate) struct Applied {
     pub published: Option<(PathBuf, Option<u64>)>,
     pub notice: String,
 }
@@ -65,19 +104,36 @@ impl Editing {
 
 impl App {
     /// Does not depend on the current foreground session. A tail uses this too.
-    pub(super) fn apply_loop_anim_export_outcome(
+    pub(crate) fn apply_loop_anim_export_outcome(
         &mut self,
         outcome: LoopAnimExportOutcome,
     ) -> Applied {
+        self.apply_loop_anim_export_outcome_with_effects(outcome, Default::default())
+    }
+
+    pub(crate) fn apply_loop_anim_export_outcome_with_effects(
+        &mut self,
+        outcome: LoopAnimExportOutcome,
+        mut effects: crate::rename_key_migration::StoreMutationEffects,
+    ) -> Applied {
         let (published, notice, error) = match outcome {
+            LoopAnimExportOutcome::BookApplied { path, notice } => {
+                return Applied {
+                    published: path,
+                    notice,
+                };
+            }
+            LoopAnimExportOutcome::BookOwned { .. } => {
+                unreachable!("book owner receipt must be drained first")
+            }
             LoopAnimExportOutcome::Published {
                 path,
                 recipe,
                 bytes,
             } => {
                 let (notice, error) = match recipe {
-                    RecipeSave::Saved { effects } => {
-                        self.apply_content_identity_store_mutations(effects);
+                    RecipeSave::Saved { effects: saved } => {
+                        effects.merge(saved);
                         (String::new(), false)
                     }
                     RecipeSave::Failed { reason } => {
@@ -101,6 +157,7 @@ impl App {
                 (None, reason, true)
             }
         };
+        self.apply_content_identity_store_mutations(effects);
         if !notice.is_empty() {
             if error {
                 self.show_feedback_error(notice.clone());
@@ -192,6 +249,10 @@ impl App {
             self.book_root_path(),
         );
         dialog.set_source_naming(source);
+        dialog.set_book_choices(self.loop_anim_book_choices());
+        if self.book_shelf.snapshot.is_none() {
+            self.request_book_list_refresh();
+        }
         if let Some(render) = &self.wgpu_render_state {
             edit.preview = edit.preview.with_editing(&render.device, BTreeMap::new());
         }
@@ -216,8 +277,12 @@ impl App {
         session: &mut Session,
         ctx: &egui::Context,
     ) {
+        let choices = self.loop_anim_book_choices();
         let action = match &mut session.phase {
-            LoopAnimPhase::ExportDialog { dialog, .. } => dialog.draw(ctx, &self.keymap),
+            LoopAnimPhase::ExportDialog { dialog, .. } => {
+                dialog.set_book_choices(choices);
+                dialog.draw(ctx, &self.keymap)
+            }
             _ => return,
         };
         if let Some(action) = action {
@@ -283,14 +348,21 @@ impl App {
                 .options
                 .validate(&edit.doc)
                 .map_err(|error| error.to_string())?;
+            self.depth_export_workers
+                .as_ref()
+                .ok_or("書き出しを準備できませんでした")?;
+            self.wgpu_render_state
+                .as_ref()
+                .ok_or("GPU の描画を利用できません")?;
+            let book = self.reserve_loop_anim_export_destination(&submission.naming.destination)?;
             let workers = self
                 .depth_export_workers
                 .as_ref()
-                .ok_or("書き出しを準備できませんでした")?;
+                .expect("checked export workers");
             let render = self
                 .wgpu_render_state
                 .as_ref()
-                .ok_or("GPU の描画を利用できません")?;
+                .expect("checked render state");
             let options = submission.options.clone();
             let plan = export::encoding_plan(&edit.doc, &options);
             let allocation_bytes = export::allocation_bytes(plan.size);
@@ -306,9 +378,21 @@ impl App {
                 device: render.device.clone(),
                 queue: render.queue.clone(),
             };
-            let job = export::start(workers, ctx.clone(), request, lease.clone())?;
+            let registered_book = book.is_some();
+            let job = export::start(workers, ctx.clone(), request, lease.clone(), book).map_err(
+                |reason| {
+                    if registered_book {
+                        self.book_op_pending = None;
+                    }
+                    reason
+                },
+            )?;
             Ok::<_, String>(Operation {
-                job,
+                job: if registered_book {
+                    Job::BookEncoding(job)
+                } else {
+                    job.into()
+                },
                 options,
                 allocation_bytes,
                 completed: 0,
@@ -340,6 +424,9 @@ impl App {
                 ctx.request_repaint();
             }
             Err(reason) => {
+                if reason.is_empty() {
+                    return;
+                }
                 crate::logger::log(format!("loop_anim: cannot start export: {reason}"));
                 self.show_feedback_error(reason.clone());
                 if let LoopAnimPhase::ExportDialog { dialog, .. } = &mut session.phase {
@@ -486,4 +573,95 @@ pub(super) fn paint_frozen_canvas(
                 crop,
             },
         ));
+}
+
+#[cfg(test)]
+mod book_receipt_tests {
+    use super::*;
+
+    fn make_operation() -> (
+        Operation,
+        std::sync::mpsc::Sender<DepthExportEvent<LoopAnimExportOutcome>>,
+    ) {
+        let app = crate::app::setup_app_for_test();
+        let (job, tx, _) = DepthExportJob::controlled_typed_for_test();
+        (
+            Operation {
+                job: job.into(),
+                allocation_bytes: 0,
+                options: Default::default(),
+                completed: 0,
+                total: 1,
+                stopping: false,
+                started: Instant::now(),
+                _lease: Arc::new(app.local_ai_activity_lease()),
+            },
+            tx,
+        )
+    }
+
+    #[test]
+    fn book_receipt_retains_the_receiver_until_applied_and_handles_both_disconnects() {
+        for applied_first in [false, true] {
+            let (mut operation, worker) = make_operation();
+            let (applied, rx) = std::sync::mpsc::channel();
+            if applied_first {
+                applied
+                    .send(LoopAnimExportOutcome::BookApplied {
+                        path: None,
+                        notice: "once".into(),
+                    })
+                    .unwrap();
+            }
+            worker
+                .send(DepthExportEvent::Finished(Ok(
+                    LoopAnimExportOutcome::BookOwned { rx },
+                )))
+                .unwrap();
+            if !applied_first {
+                assert!(operation.terminal().is_none());
+                operation.cancel();
+                applied
+                    .send(LoopAnimExportOutcome::BookApplied {
+                        path: None,
+                        notice: "once".into(),
+                    })
+                    .unwrap();
+            }
+            assert!(
+                matches!(operation.terminal(), Some(LoopAnimExportOutcome::BookApplied { notice, .. }) if notice == "once")
+            );
+        }
+        let (mut operation, worker) = make_operation();
+        drop(worker);
+        assert!(matches!(
+            operation.terminal(),
+            Some(LoopAnimExportOutcome::Failed(_))
+        ));
+        let (mut book_operation, worker) = make_operation();
+        let Job::Encoding(job) = book_operation.job else {
+            unreachable!()
+        };
+        book_operation.job = Job::BookEncoding(job);
+        drop(worker);
+        assert!(
+            matches!(
+                book_operation.terminal(),
+                Some(LoopAnimExportOutcome::BookApplied { path: None, .. })
+            ),
+            "book owner supplies the interruption notice"
+        );
+        let (mut operation, worker) = make_operation();
+        let (applied, rx) = std::sync::mpsc::channel();
+        worker
+            .send(DepthExportEvent::Finished(Ok(
+                LoopAnimExportOutcome::BookOwned { rx },
+            )))
+            .unwrap();
+        drop(applied);
+        assert!(matches!(
+            operation.terminal(),
+            Some(LoopAnimExportOutcome::Failed(_))
+        ));
+    }
 }

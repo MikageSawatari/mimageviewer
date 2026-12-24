@@ -18,6 +18,9 @@ impl App {
         self.sync_tray_resident_media_wake();
 
         self.service_book_order(ctx);
+        if self.book_export_service_pending() {
+            self.poll_book_op_pending(ctx);
+        }
         self.poll_composition_editor_save_receipts(ctx);
         self.resume_composition_editor_root_close(ctx);
         self.service_settings_family_operation(ctx);

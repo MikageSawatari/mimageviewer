@@ -1,0 +1,332 @@
+//! Book exports reserve the existing Append owner before encoding starts.
+use super::*;
+
+pub(super) const BOOK_EXPORT_SUCCESS_NOTICE: &str = "書き出して本に追加しました";
+
+impl App {
+    pub(crate) fn reserve_loop_anim_export_destination(
+        &mut self,
+        destination: &crate::anim_export_ui::Destination,
+    ) -> Result<Option<crate::loop_anim::export::BookExportTarget>, String> {
+        match destination {
+            crate::anim_export_ui::Destination::Book { name } => {
+                self.reserve_loop_anim_book_export(name.clone()).map(Some)
+            }
+            crate::anim_export_ui::Destination::Folder { .. }
+            | crate::anim_export_ui::Destination::SameAsSource { .. } => Ok(None),
+        }
+    }
+
+    pub(crate) fn book_export_service_pending(&self) -> bool {
+        self.book_op_pending.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.intent,
+                crate::books::BookOpIntent::Append {
+                    origin: crate::books::BookAppendOrigin::Export,
+                    ..
+                }
+            )
+        })
+    }
+
+    pub(crate) fn loop_anim_book_choices(&self) -> crate::anim_export_ui::BookDestinationChoices {
+        crate::anim_export_ui::BookDestinationChoices {
+            names: self
+                .book_shelf
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.rows.iter().map(|row| row.name.clone()).collect())
+                .unwrap_or_default(),
+            selected: Some(self.active_book_name()),
+        }
+    }
+
+    pub(crate) fn reserve_loop_anim_book_export(
+        &mut self,
+        name: String,
+    ) -> Result<crate::loop_anim::export::BookExportTarget, String> {
+        if self.book_op_pending.is_some()
+            || self.book_video_append_confirmation.is_some()
+            || self.book_structural_op.is_some()
+        {
+            return Err("製本処理中です".into());
+        }
+        if self.book_order_saving() {
+            return Err("本の順序を保存中です".into());
+        }
+        if self.book_rename_reflection_pending() {
+            return Err("名前変更の反映中です。完了後にやり直してください".into());
+        }
+        if self.remote_session_blocks_local_control() {
+            return Err("mIV Remote の使用中は本を変更できません".into());
+        }
+        if !self.loop_anim_book_choices().names.contains(&name) {
+            return Err("追加先の本がありません。本棚を確認してください".into());
+        }
+        if !self.admit_book_append_followup_mutation() {
+            // Admission already displayed its refusal.
+            return Err(String::new());
+        }
+        self.book_append_operation_sequence =
+            self.book_append_operation_sequence.wrapping_add(1).max(1);
+        let scope = self.shelf_scope();
+        let root = scope.root.clone();
+        let (tx, rx) = mpsc::channel();
+        self.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            shelf_scope: Some(scope),
+            intent: crate::books::BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::Export,
+                operation_id: self.book_append_operation_sequence,
+                source_context: self.projected_viewer_context_id(),
+                accepted_revision: self.book_append_undo_revision,
+                target_folder: crate::books::book_folder(&root, &name),
+                skipped_containers: 0,
+                observations: Default::default(),
+            },
+        });
+        Ok(crate::loop_anim::export::BookExportTarget { root, name, tx })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loop_anim::export::{LoopAnimExportOutcome, RecipeSave};
+
+    fn shelf() -> AppTestEnvForTest {
+        let mut app = setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.book_shelf.snapshot = Some(crate::book_order::read_snapshot(&root).unwrap());
+        app
+    }
+
+    #[test]
+    fn book_export_reserves_before_encode_rejects_competitors_and_ends_previous_undo() {
+        let mut app = shelf();
+        let root = app.book_root_path();
+        let previous = root.join("previous");
+        std::fs::create_dir_all(&previous).unwrap();
+        let mut builder = crate::book_append_undo::AppendReceiptBuilder::begin(
+            &root,
+            &previous,
+            "previous".into(),
+        )
+        .unwrap();
+        let page = previous.join("0001_previous.jpg");
+        std::fs::write(&page, b"previous page").unwrap();
+        builder.record(&page).unwrap();
+        app.book_append_undo_receipt = Some(crate::book_append_undo::BookAppendUndoReceipt {
+            files: builder.finish().unwrap(),
+            operation_id: 42,
+            source_context: app.projected_viewer_context_id(),
+            accepted_revision: app.book_append_undo_revision,
+        });
+        let revision = app.book_append_undo_revision;
+        assert!(app.reserve_loop_anim_book_export("removed".into()).is_err());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(app.book_append_undo_revision, revision);
+        let target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+        assert!(app.book_export_service_pending());
+        assert!(app.book_append_undo_receipt.is_none());
+        assert_eq!(app.book_append_undo_revision, revision.wrapping_add(1));
+        assert_eq!(
+            app.reserve_loop_anim_book_export("target".into())
+                .err()
+                .unwrap(),
+            "製本処理中です"
+        );
+        let ctx = egui::Context::default();
+        app.start_book_create(&ctx, "other".into());
+        assert!(app.book_export_service_pending());
+        drop(target);
+        app.poll_book_op_pending(&ctx);
+        assert!(app.book_op_pending.is_none());
+        assert!(app.fs_feedback_toast.as_ref().unwrap().0.contains("中断"));
+    }
+
+    #[test]
+    fn ordinary_export_destinations_never_register_or_expire_book_undo() {
+        let mut app = shelf();
+        let revision = app.book_append_undo_revision;
+        for destination in [
+            crate::anim_export_ui::Destination::default(),
+            crate::anim_export_ui::Destination::Folder {
+                path: app.tmp.path().join("exports"),
+            },
+        ] {
+            assert!(
+                app.reserve_loop_anim_export_destination(&destination)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(app.book_op_pending.is_none());
+            assert_eq!(app.book_append_undo_revision, revision);
+        }
+        let _target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+        let operation = app.book_append_operation_sequence;
+        assert!(app.reserve_loop_anim_export_destination(&crate::anim_export_ui::Destination::default()).unwrap().is_none());
+        assert!(app.book_export_service_pending());
+        assert_eq!(app.book_append_operation_sequence, operation);
+    }
+
+    #[test]
+    fn book_export_owner_applies_final_path_shelf_delta_refresh_and_effects_once() {
+        let mut app = shelf();
+        let root = app.book_root_path();
+        let folder = root.join("target");
+        app.current_folder = Some(folder.clone());
+        let target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+        // An external writer adds a page while encoding is held.
+        std::fs::write(folder.join("0001_late.mp4"), b"late").unwrap();
+        let temporary = app.tmp.path().join("encoded.mp4");
+        std::fs::write(&temporary, b"encoded").unwrap();
+        let append = crate::books::append_exported_file(
+            crate::data_dir::get(),
+            root,
+            "target".into(),
+            temporary,
+            "animation.mp4".into(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let crate::books::BookOpResult::Append(summary) = &append else {
+            unreachable!()
+        };
+        let path = summary.first_path.clone().unwrap();
+        assert_eq!(path.file_name().unwrap(), "0002_animation.mp4");
+        let mut effects = crate::rename_key_migration::StoreMutationEffects::default();
+        effects.record_rows_changed(
+            crate::rename_key_migration::STORES
+                .iter()
+                .find(|store| store.table == "loop_anim_recipes")
+                .unwrap(),
+            1,
+        );
+        let (applied, rx) = mpsc::channel();
+        target
+            .tx
+            .send(Ok(crate::books::BookOpResult::LoopAnimExport {
+                append: Some(Box::new(append)),
+                outcome: LoopAnimExportOutcome::Published {
+                    path: path.clone(),
+                    bytes: Some(7),
+                    recipe: RecipeSave::Saved { effects },
+                },
+                applied,
+            }))
+            .unwrap();
+        app.loop_anim_index_stale = false;
+        let ctx = egui::Context::default();
+        app.poll_book_op_pending(&ctx);
+        assert!(app.book_op_pending.is_none());
+        assert!(app.book_append_undo_receipt.is_none());
+        assert!(app.loop_anim_index_stale);
+        assert_eq!(app.folder_refresh_pending.as_ref().unwrap().folder, folder);
+        assert_eq!(
+            app.book_shelf.snapshot.as_ref().unwrap().rows[0].page_count,
+            1
+        );
+        let LoopAnimExportOutcome::BookApplied {
+            path: published,
+            notice,
+        } = rx.try_recv().unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(published, Some((path, Some(7))));
+        assert_eq!(notice, BOOK_EXPORT_SUCCESS_NOTICE);
+        let before = app.fs_feedback_toast.as_ref().unwrap().0.clone();
+        app.fs_feedback_toast = None;
+        app.loop_anim_index_stale = false;
+        app.poll_book_op_pending(&ctx);
+        assert!(app.fs_feedback_toast.is_none());
+        assert!(!app.loop_anim_index_stale);
+        assert_eq!(before, BOOK_EXPORT_SUCCESS_NOTICE);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn book_export_failure_is_applied_once_even_without_an_export_screen() {
+        let mut app = shelf();
+        let target = app.reserve_loop_anim_book_export("target".into()).unwrap();
+        let (applied, rx) = mpsc::channel();
+        target
+            .tx
+            .send(Ok(crate::books::BookOpResult::LoopAnimExport {
+                append: None,
+                outcome: LoopAnimExportOutcome::Failed(crate::depth_export::ExportFailure::Failed(
+                    "fake encode failure".into(),
+                )),
+                applied,
+            }))
+            .unwrap();
+        let ctx = egui::Context::default();
+        app.poll_book_op_pending(&ctx);
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().unwrap().0,
+            "fake encode failure"
+        );
+        let LoopAnimExportOutcome::BookApplied { path, notice } = rx.try_recv().unwrap() else {
+            unreachable!()
+        };
+        assert!(path.is_none());
+        assert_eq!(notice, "fake encode failure");
+        app.fs_feedback_toast = None;
+        app.apply_loop_anim_export_outcome(LoopAnimExportOutcome::BookApplied { path, notice });
+        assert!(app.fs_feedback_toast.is_none());
+    }
+
+    #[test]
+    fn book_export_reuses_confirmation_remote_and_rename_refusals_without_reserving() {
+        let mut app = shelf();
+        let source = app.tmp.path().join("large.mp4");
+        std::fs::write(&source, b"video").unwrap();
+        app.items = vec![GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        app.add_grid_selection_to_named_book(&egui::Context::default(), "target".into());
+        assert!(app.book_video_append_confirmation.is_some());
+        assert_eq!(
+            app.reserve_loop_anim_book_export("target".into())
+                .err()
+                .unwrap(),
+            "製本処理中です"
+        );
+        assert!(app.book_op_pending.is_none());
+        app.book_video_append_confirmation = None;
+        let (tx, rx) = mpsc::channel();
+        app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
+            rx: rx.into(),
+            collection_scope: crate::collection_store::CollectionSourceMigrationScope::Exact,
+        });
+        assert_eq!(
+            app.reserve_loop_anim_book_export("target".into())
+                .err()
+                .unwrap(),
+            "名前変更の反映中です。完了後にやり直してください"
+        );
+        assert!(app.book_op_pending.is_none());
+        drop(tx);
+        app.rename_pending = None;
+        let handle = crate::remote_ipc::session::SessionHandle::new();
+        app.set_remote_session_handle(handle.clone());
+        handle.acquire(mimageviewer_ipc::SessionAcquireRequest {
+            client_id: "book-export-test".into(),
+            peer: mimageviewer_ipc::SessionPeerInfo {
+                connection_kind: mimageviewer_ipc::SessionConnectionKind::Direct,
+                device_name: None,
+            },
+        });
+        assert_eq!(
+            app.reserve_loop_anim_book_export("target".into())
+                .err()
+                .unwrap(),
+            "mIV Remote の使用中は本を変更できません"
+        );
+        assert!(app.book_op_pending.is_none());
+    }
+}

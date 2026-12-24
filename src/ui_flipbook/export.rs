@@ -406,8 +406,12 @@ fn draw_view(
                     .auto_shrink([false, true])
                     .show(ui, |ui| match phase {
                         View::Settings { .. } => {
-                            if destination_ui::draw(ui, options, source) {
-                                action = Some(Action::ChooseFolder);
+                            match destination_ui::draw(ui, options, source) {
+                                Ok(true) => action = Some(Action::ChooseFolder),
+                                Ok(false) => {}
+                                Err(message) => {
+                                    ui.colored_label(ui.visuals().error_fg_color, message);
+                                }
                             }
                             ui.separator();
                             ui.label(format!(
