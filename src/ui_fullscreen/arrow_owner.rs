@@ -251,10 +251,18 @@ impl App {
     ) -> Vec<(String, String)> {
         self.keymap
             .arrow_help_rows_with(screen, keys, fallback, |direction, action| {
-                self.fullscreen_idx
-                    .is_some_and(|idx| self.arrow_action_state_allowed(idx, route, action))
-                    && !self.arrow_preempted_by_tile(route, direction, action)
+                self.arrow_help_action_allowed(route, direction, action)
             })
+    }
+    pub(crate) fn arrow_help_action_allowed(
+        &self,
+        route: ArrowRoute,
+        direction: KeyName,
+        action: KeyAction,
+    ) -> bool {
+        self.fullscreen_idx
+            .is_some_and(|idx| self.arrow_action_state_allowed(idx, route, action))
+            && !self.arrow_preempted_by_tile(route, direction, action)
     }
     fn tile_cursor_owns_direction(&self, route: ArrowRoute, key: KeyName) -> bool {
         #[cfg(windows)]
@@ -774,12 +782,20 @@ mod tests {
             app.keymap = map(action, KeyName::Right);
             if route != ArrowRoute::Image {
                 app.fs_video_player(1).unwrap().set_position_for_test(100.);
-                app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+                {
+                    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&1) else {
+                        panic!("video fixture");
+                    };
+                    player.set_duration_for_test(300.);
+                }
             }
             app.show_context_shortcuts_help = true;
             let raw = |pressed| egui::RawInput {
                 focused: true,
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 400.),
+                )),
                 events: vec![egui::Event::Key {
                     key: egui::Key::ArrowRight,
                     physical_key: None,
@@ -1077,7 +1093,12 @@ mod tests {
             }
             app.keymap = map(action, KeyName::Right);
             app.fs_video_player(1).unwrap().set_position_for_test(100.);
-            app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+            {
+                let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&1) else {
+                    panic!("video fixture");
+                };
+                player.set_duration_for_test(300.);
+            }
             ctx.run_pass(
                 egui::RawInput {
                     focused: true,
@@ -1124,7 +1145,10 @@ mod tests {
             ctx.run_pass(
                 egui::RawInput {
                     focused: true,
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
                     events: vec![egui::Event::Key {
                         key: egui::Key::ArrowDown,
                         physical_key: None,
@@ -1171,7 +1195,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    app.context_menu_idx = blocked.then_some(0);
+                    app.context_menu_idx = blocked.then(|| app.capture_grid_context_menu_owner(0));
                     app.keyboard_owner_for_pass(ctx);
                     assert_eq!(
                         app.arrow_has_owner(ctx, 1, ArrowRoute::Image, KeyName::Right),
@@ -1191,7 +1215,12 @@ mod tests {
         let (ctx, mut app) = route_fixture(ArrowRoute::Music);
         app.keymap = map(KeyAction::VideoToggleAudioMode, KeyName::Right);
         app.fs_video_player(1).unwrap().set_position_for_test(100.);
-        app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+        {
+            let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&1) else {
+                panic!("video fixture");
+            };
+            player.set_duration_for_test(300.);
+        }
         for repeat in [false, true] {
             ctx.run_pass(
                 egui::RawInput {
@@ -1238,7 +1267,12 @@ mod tests {
                 "[FsVideo]\nVideoAudioEffectsToggle = {chord}\nVideoMute = {chord}\n"
             ));
             app.fs_video_player(1).unwrap().set_position_for_test(100.);
-            app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+            {
+                let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&1) else {
+                    panic!("video fixture");
+                };
+                player.set_duration_for_test(300.);
+            }
             let before = app.audio_effects_bypassed();
             for repeat in [false, true] {
                 ctx.run_pass(

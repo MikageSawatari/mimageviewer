@@ -4,6 +4,14 @@ mod assigned_video_action;
 #[cfg(windows)]
 use super::*;
 
+#[cfg(windows)]
+pub(crate) struct NativeOverlayShortcutHelpCache {
+    help: std::sync::Arc<crate::video::native_presenter::NativeOverlayShortcutHelp>,
+    // Only accepted arrow assignments, including overlaps, in display order.
+    // Rebuilt on changes; compared by iterator without allocating in frame sync.
+    arrows: [Vec<KeyAction>; 2],
+}
+
 #[cfg(all(test, windows))]
 #[path = "native_video/video_rotation_1039_source_entry_tests.rs"]
 mod video_rotation_1039_source_entry_tests;
@@ -9816,20 +9824,44 @@ impl App {
     fn cached_native_overlay_shortcut_help(
         &mut self,
     ) -> std::sync::Arc<crate::video::native_presenter::NativeOverlayShortcutHelp> {
+        let directions = [crate::keymap::KeyName::Left, crate::keymap::KeyName::Right];
+        let app = &*self;
+        let actions = |direction| {
+            app.keymap
+                .plain_arrow_candidates(direction)
+                .iter()
+                .copied()
+                .filter(move |action| {
+                    app.arrow_help_action_allowed(
+                        crate::ui_fullscreen::arrow_owner::ArrowRoute::NativeVideo,
+                        direction,
+                        *action,
+                    )
+                })
+        };
         if let Some(cached) = self.native_overlay_shortcut_help_cache.as_ref() {
-            let fixed_rows = self.native_overlay_fixed_help_rows();
-            if cached.fixed_rows == fixed_rows {
-                return cached.clone();
+            if directions
+                .into_iter()
+                .enumerate()
+                .all(|(i, direction)| actions(direction).eq(cached.arrows[i].iter().copied()))
+            {
+                return cached.help.clone();
             }
-            let mut updated = (**cached).clone();
-            updated.fixed_rows = fixed_rows;
-            let updated = std::sync::Arc::new(updated);
-            self.native_overlay_shortcut_help_cache = Some(updated.clone());
-            return updated;
         }
-        let built = std::sync::Arc::new(self.build_native_overlay_shortcut_help());
-        self.native_overlay_shortcut_help_cache = Some(built.clone());
-        built
+        let arrows = directions.map(|direction| actions(direction).collect());
+        let help = if let Some(cached) = self.native_overlay_shortcut_help_cache.as_ref() {
+            let mut updated = (*cached.help).clone();
+            updated.fixed_rows = self.native_overlay_fixed_help_rows();
+            let updated = std::sync::Arc::new(updated);
+            updated
+        } else {
+            std::sync::Arc::new(self.build_native_overlay_shortcut_help())
+        };
+        self.native_overlay_shortcut_help_cache = Some(NativeOverlayShortcutHelpCache {
+            help: help.clone(),
+            arrows,
+        });
+        help
     }
 
     #[cfg(windows)]
@@ -27117,6 +27149,8 @@ mod arrow_owner_1212_native_tests {
         );
         app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoVolumeUp = Right\n");
         let normal = app.cached_native_overlay_shortcut_help();
+        let unchanged = app.cached_native_overlay_shortcut_help();
+        assert!(std::sync::Arc::ptr_eq(&normal, &unchanged));
         assert!(normal.fixed_rows.iter().any(|row| {
             row.keys == "\u{2192}"
                 && row
@@ -27130,6 +27164,12 @@ mod arrow_owner_1212_native_tests {
             crate::keymap::KeyName::Right
         ));
         let tile = app.cached_native_overlay_shortcut_help();
+        assert!(!std::sync::Arc::ptr_eq(&normal, &tile));
+        assert_ne!(normal.fixed_rows, tile.fixed_rows);
+        assert!(std::sync::Arc::ptr_eq(
+            &tile,
+            &app.cached_native_overlay_shortcut_help()
+        ));
         assert!(
             tile.fixed_rows
                 .iter()

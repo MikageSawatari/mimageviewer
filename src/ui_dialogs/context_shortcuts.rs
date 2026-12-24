@@ -719,14 +719,7 @@ fn draw_fixed_rows(
 ) {
     let keymap = &app.keymap;
     ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new(if screen.is_some() {
-            "固定キー（矢印は受け取れる割り当てを優先）"
-        } else {
-            "固定キー"
-        })
-        .strong(),
-    );
+    ui.label(egui::RichText::new("固定キー").strong());
     ui.add_space(2.0);
     egui::Grid::new("context_shortcuts_fixed")
         .num_columns(2)
@@ -1029,6 +1022,42 @@ mod tests {
 #[cfg(all(test, windows))]
 mod arrow_owner_1212_default_help_tests {
     use super::*;
+    fn assert_default_heading(
+        app: &App,
+        ctx: &egui::Context,
+        rows: &[FixedShortcutRow],
+        screen: crate::keymap::OperationScreenId,
+    ) {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| draw_fixed_rows(ui, app, rows, Some(screen)),
+        );
+        fn headings(shape: &egui::Shape, result: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        headings(shape, result);
+                    }
+                }
+                egui::Shape::Text(text) if text.galley.job.text.starts_with("固定キー") => {
+                    result.push(text.galley.job.text.clone())
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for shape in &output.shapes {
+            headings(&shape.shape, &mut labels);
+        }
+        assert_eq!(labels, vec!["固定キー"]);
+        output.drop_without_applying_deltas();
+    }
     #[test]
     fn arrow_owner_1212_default_image_and_egui_video_fixed_rows_stay_grouped() {
         let ctx = egui::Context::default();
@@ -1037,6 +1066,16 @@ mod arrow_owner_1212_default_help_tests {
             KeyAction::HelpShowContextShortcuts,
         );
         app.keymap = crate::keymap::Keymap::default();
+        assert_default_heading(
+            &app,
+            &ctx,
+            &fs_image_input_fixed_rows(
+                false,
+                crate::settings::FullscreenUpDownKeyAction::PageTurn,
+                crate::settings::FullscreenWheelAction::PageTurn,
+            ),
+            crate::keymap::OperationScreenId::Image,
+        );
         for row in fs_image_input_fixed_rows(
             false,
             crate::settings::FullscreenUpDownKeyAction::PageTurn,
@@ -1076,6 +1115,12 @@ mod arrow_owner_1212_default_help_tests {
                 vec![(row.keys.to_owned(), row.description.to_owned())]
             );
         }
+        assert_default_heading(
+            &app,
+            &ctx,
+            FS_VIDEO_FIXED_SHORTCUT_ROWS,
+            crate::keymap::OperationScreenId::Video,
+        );
     }
     #[test]
     fn arrow_owner_1212_help_uses_actual_image_state() {

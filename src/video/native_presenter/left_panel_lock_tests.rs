@@ -2242,6 +2242,35 @@ fn notice_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
     }
 }
 
+#[test]
+fn arrow_owner_1212_native_fixed_help_heading_is_unchanged() {
+    let mut overlay = fixture();
+    overlay.video_metadata.as_mut().unwrap().shortcut_help = Arc::new(NativeOverlayShortcutHelp {
+        fixed_rows: vec![NativeOverlayShortcutHelpRow {
+            keys: "← / →".into(),
+            description: "中シークで戻る / 進む。タイルモード中はタイルカーソルを移動する".into(),
+        }],
+        ..Default::default()
+    });
+    overlay.open_shortcut_help_from_assignment();
+    let output = overlay.render_logical_once(false, true).unwrap();
+    let mut shapes = Vec::new();
+    for shape in &output.full_output.shapes {
+        notice_shapes(&shape.shape, &mut shapes);
+    }
+    let labels: Vec<_> = shapes
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("固定キー") => {
+                Some(text.galley.job.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["固定キー"]);
+    crate::egui_output::discard_headless_output(output.full_output);
+}
+
 fn notice_region_matches(region: &RECT, rect: egui::Rect, dpi: f32) -> bool {
     let px = |v: f32| (v * dpi).round() as i32;
     region.left == px(rect.left())
