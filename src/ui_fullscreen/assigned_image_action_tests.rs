@@ -95,6 +95,9 @@ fn recognized(action: KeyAction, gesture: bool) -> FsSecondaryAction {
     let action = RingActionId::Key(action);
     let command = if gesture {
         RightDragCommand::MouseGesture {
+            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                crate::assigned_route::screen_for_right_drag(RightDragContext::ImageFullscreen),
+            ),
             context: RightDragContext::ImageFullscreen,
             action,
             pattern_label: "R".into(),
@@ -102,6 +105,9 @@ fn recognized(action: KeyAction, gesture: bool) -> FsSecondaryAction {
         }
     } else {
         RightDragCommand::RingShortcut {
+            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                crate::assigned_route::screen_for_context(RingShortcutContext::ImageFullscreen),
+            ),
             context: RingShortcutContext::ImageFullscreen,
             action,
             direction: RingDirection::Right,
@@ -942,11 +948,41 @@ fn assigned_image_connection_includes_video_and_keeps_inherited_surfaces_closed(
             for screen in
                 Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image | Screen::Video))
             {
-                assert!(!crate::assigned_route::runtime_action_allowed(
-                    &RingActionId::Key(key),
-                    screen,
-                    input
-                ));
+                assert_eq!(
+                    crate::assigned_route::runtime_action_allowed(
+                        &RingActionId::Key(key),
+                        screen,
+                        input
+                    ),
+                    crate::assigned_route::assigned_route(
+                        &RingActionId::Key(key),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .execution
+                    .is_ok_and(|r| r.connection == crate::assigned_route::Connection::Connected)
+                );
+                assert!(
+                    crate::assigned_route::inherited_route(
+                        &RingActionId::Key(key),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .execution
+                    .is_err()
+                );
+                assert!(
+                    crate::assigned_route::assigned_route(
+                        &RingActionId::Key(key),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .selectable
+                    .is_err()
+                );
             }
         }
         assert_eq!(

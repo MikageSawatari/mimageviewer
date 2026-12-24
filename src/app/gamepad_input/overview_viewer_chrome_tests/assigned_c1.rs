@@ -57,6 +57,8 @@ fn c1_snapshot(app: &App) -> String {
             app.cvd_sim.enabled,
             app.settings.cvd_sim_kind,
             app.folder_nav_in_flight(),
+            app.detached_viewer_borderless_transition
+                .map(|t| (format!("{:?}", t.phase), t.target_borderless)),
         )
     )
 }
@@ -70,13 +72,17 @@ fn c1_prepare(app: &mut App, ctx: &egui::Context, mode: Mode, key: KeyAction) {
             .save(root.join(name).join("page.png"))
             .unwrap();
     }
+    app.items_generation = app.items_generation.wrapping_add(1);
     configure_page_count(app, ctx, &root.join("book-b"), mode, 96);
+    app.video_in_window_mode = matches!(mode, Mode::MainWindow);
+    app.note_input_surface(crate::app::ActionSurface::Viewer);
     app.settings.detached_viewer_enabled = false;
     app.settings.detached_viewer_open_images_in_window = false;
     app.show_context_shortcuts_help = false;
     app.settings.always_on_top = false;
     app.cvd_sim.enabled = false;
     assert!(app.open_page_overview(surface(), Default::default()));
+    assert_eq!(app.page_overview_view().unwrap().projection.len(), 96);
     let direction = app.page_overview_direction();
     app.page_overview
         .session_mut()
@@ -160,7 +166,7 @@ fn c1_deliver_with_screens(
                 count: 1,
                 has_non_repeat: !repeat,
             };
-            app.dispatch_page_overview_mouse_navigation_with_screens(
+            app.dispatch_added_screen_mouse_navigation_with_screens(
                 ctx,
                 if entry == 3 {
                     presses
@@ -199,11 +205,15 @@ fn c1_deliver_with_screens(
     }
 }
 
-#[test]
-fn assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect() {
+crate::test_parts::in_parts!(assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect_parts => assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect(
+    part: usize,
+    parts: usize,
+) {
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
     let mut failures = Vec::new();
     for mode in [Mode::Fullscreen, Mode::MainWindow, Mode::Detached] {
-        for key in c1_actions() {
+        for key in crate::test_parts::rows_of(c1_actions(), part, parts) {
             let mut reference = None;
             for entry in 0..9 {
                 fixture(mode, |app, ctx| {
@@ -241,11 +251,11 @@ fn assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_c1_owner_and_browser_repeat_follow_overview_keys() {
+crate::test_parts::in_parts!(assigned_c1_owner_and_browser_repeat_follow_overview_keys_parts => assigned_c1_owner_and_browser_repeat_follow_overview_keys [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_c1_owner_and_browser_repeat_follow_overview_keys(part: usize, parts: usize) {
     use crate::keyboard_input::{KeyboardOwner, TextInputPhase, cache_keyboard_owner};
     let mut failures = Vec::new();
-    for key in c1_actions() {
+    for key in crate::test_parts::rows_of(c1_actions(), part, parts) {
         for entry in 1..9 {
             for blocked in 0..4 {
                 fixture(Mode::Fullscreen, |app, ctx| {
@@ -541,10 +551,16 @@ fn assigned_c1_mounted_window_changes_only_its_own_overview() {
     let mut contexts = Vec::new();
     for id in [12121, 12122] {
         let folder = root.join(format!("window-{id}"));
-        let context = env.push_window_context_for_test(&ctx, id, |owner| {
-            configure(owner, &ctx, &folder, Mode::Detached);
+        let context = env.build_active_context_for_test(
+            Some(id),
+            crate::app::DetachedSource::Image,
+            |owner| {
+                configure(owner, &ctx, &folder, Mode::Detached);
+                c1_install(owner, KeyAction::FsPageOverviewColumnsMore);
+            },
+        );
+        env.with_window_context_for_test(context, |owner| {
             assert!(owner.open_page_overview(surface(), Default::default()));
-            c1_install(owner, KeyAction::FsPageOverviewColumnsMore);
         });
         contexts.push(context);
         env.transition_detached_window_state(id, DetachedWindowState::Parked, "c1-owner-test");
@@ -554,6 +570,7 @@ fn assigned_c1_mounted_window_changes_only_its_own_overview() {
     env.with_window_context_for_test(contexts[1], |owner| {
         sibling_before = Some(c1_snapshot(owner))
     });
+    env.begin_active_detached_session(12121, crate::app::DetachedSource::Image);
     env.with_window_context_for_test(contexts[0], |owner| {
         let before = c1_snapshot(owner);
         let input = viewer_input(owner, vec![]);
@@ -567,11 +584,11 @@ fn assigned_c1_mounted_window_changes_only_its_own_overview() {
     });
 }
 
-#[test]
-fn assigned_c1_front_menu_and_seek_strip_match_the_key_receivers() {
+crate::test_parts::in_parts!(assigned_c1_front_menu_and_seek_strip_match_the_key_receivers_parts => assigned_c1_front_menu_and_seek_strip_match_the_key_receivers [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_c1_front_menu_and_seek_strip_match_the_key_receivers(part: usize, parts: usize) {
     let mut failures = Vec::new();
     for seek in [false, true] {
-        for key in c1_actions() {
+        for key in crate::test_parts::rows_of(c1_actions(), part, parts) {
             let mut reference = None;
             for entry in 0..9 {
                 fixture(Mode::Fullscreen, |app, ctx| {
@@ -582,7 +599,7 @@ fn assigned_c1_front_menu_and_seek_strip_match_the_key_receivers() {
                         let id = if seek {
                             egui::Id::unique("fullscreen_still_seek_strip").with("popup")
                         } else {
-                            egui::Id::unique("c1-front-menu")
+                            egui::Id::unique("fs_rotation_btn").with("popup")
                         };
                         egui::Popup::open_id(ctx, id);
                         c1_deliver(app, ctx, entry, false);
@@ -608,6 +625,12 @@ fn assigned_c1_xbutton_and_browser_same_pass_coalesce_with_forward_precedence() 
     use crate::keymap::OperationScreenId as Screen;
     fixture(Mode::Fullscreen, |app, ctx| {
         c1_install(app, KeyAction::FsPageOverviewColumnsMore);
+        app.settings
+            .ring_shortcuts
+            .screens
+            .get_mut(Screen::PageOverview.name())
+            .unwrap()
+            .back = Some(RingActionId::Key(KeyAction::FsPageOverviewColumnsLess));
         let before = app.page_overview_view().unwrap().preferred_columns;
         let input = viewer_input(
             app,
@@ -623,7 +646,7 @@ fn assigned_c1_xbutton_and_browser_same_pass_coalesce_with_forward_precedence() 
                 count: 1,
                 has_non_repeat: true,
             };
-            assert!(app.dispatch_page_overview_mouse_navigation_with_screens(
+            assert!(app.dispatch_added_screen_mouse_navigation_with_screens(
                 ctx,
                 presses,
                 presses,
@@ -633,6 +656,309 @@ fn assigned_c1_xbutton_and_browser_same_pass_coalesce_with_forward_precedence() 
                 app.page_overview_view().unwrap().preferred_columns,
                 before + 1
             );
+        })
+        .drop_without_applying_deltas();
+    });
+}
+
+#[test]
+fn assigned_added_screens_browser_root_then_viewer_preserves_or_discards_at_receiver() {
+    use crate::keymap::OperationScreenId as Screen;
+    for editor in [false, true] {
+        for blocked in 0..3 {
+            fixture(Mode::Fullscreen, |app, ctx| {
+                let screen = if editor {
+                    Screen::Erase
+                } else {
+                    Screen::PageOverview
+                };
+                let key = if editor {
+                    KeyAction::ErasePaintMode
+                } else {
+                    KeyAction::FsPageOverviewColumnsMore
+                };
+                if editor {
+                    app.close_page_overview_with_ctx(ctx);
+                    app.erase_mode = true;
+                    app.erase_paint_mode = false;
+                }
+                app.settings.ring_shortcuts.screens.insert(
+                    screen.name().into(),
+                    crate::assigned_route::ScreenAssignments {
+                        forward: Some(RingActionId::Key(key)),
+                        ..Default::default()
+                    },
+                );
+                crate::take_pending_mouse_nav();
+                crate::record_pending_mouse_nav_for_test(true, false);
+                let mut root = viewer_input(app, vec![]);
+                root.viewport_id = egui::ViewportId::ROOT;
+                root.focused = false;
+                root.viewports.insert(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        focused: Some(false),
+                        ..Default::default()
+                    },
+                );
+                ctx.run_pass(root, |ctx| {
+                    app.handle_fullscreen_root_key_input(ctx);
+                    assert!(!app.drain_added_screen_navigation_with_screens(ctx, &[screen]));
+                })
+                .drop_without_applying_deltas();
+                let columns = app.page_overview_view().map(|v| v.preferred_columns);
+                let viewer = viewer_input(app, vec![]);
+                ctx.run_pass(viewer, |ctx| {
+                    app.show_preferences = blocked == 2;
+                    if blocked == 1 {
+                        crate::keyboard_input::cache_keyboard_owner(
+                            ctx,
+                            crate::keyboard_input::KeyboardOwner::TextInput {
+                                viewport: ctx.viewport_id(),
+                                widget_id: egui::Id::unique("receiver-editor"),
+                                phase: crate::keyboard_input::TextInputPhase::Focused,
+                            },
+                        );
+                    }
+                    assert!(app.drain_added_screen_navigation_with_screens(ctx, &[screen]));
+                    assert_eq!(crate::take_pending_mouse_nav(), Default::default());
+                })
+                .drop_without_applying_deltas();
+                if editor {
+                    assert_eq!(app.erase_paint_mode, blocked == 0);
+                } else {
+                    assert_eq!(
+                        app.page_overview_view().unwrap().preferred_columns,
+                        columns.unwrap() + u8::from(blocked == 0)
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn assigned_c1_owner_resolution_retains_origin_and_drops_closed_overview_command() {
+    use crate::assigned_route::AssignmentOrigin;
+    use crate::keymap::OperationScreenId as Screen;
+    fixture(Mode::Detached, |app, ctx| {
+        c1_install(app, KeyAction::FsPageOverviewToggle);
+        let window = app.detached_viewer_window_id().unwrap();
+        let command = app.right_drag_ring_command_for_owner_with_screens(
+            RightDragOwner::DetachedWindow(window),
+            RingShortcutContext::ImageFullscreen,
+            RingDirection::Up,
+            "owner-origin",
+            &[Screen::PageOverview],
+        );
+        assert!(matches!(
+            &command,
+            RightDragCommand::RingShortcut {
+                origin: AssignmentOrigin::Own(Screen::PageOverview),
+                action: RingActionId::ImagePageOverview,
+                ..
+            }
+        ));
+        app.close_page_overview_with_ctx(ctx);
+        let input = viewer_input(app, vec![]);
+        ctx.run_pass(input, |ctx| {
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            assert!(app.page_overview.session().is_none());
+        })
+        .drop_without_applying_deltas();
+    });
+}
+
+#[test]
+fn assigned_c1_parked_owner_screen_is_read_without_mounting() {
+    use crate::assigned_route::{AssignmentOrigin, ScreenAssignments};
+    use crate::keymap::OperationScreenId as Screen;
+    let ctx = egui::Context::default();
+    let mut env = crate::app::setup_app_for_test();
+    let root = env.tmp.path().to_path_buf();
+    let target =
+        env.build_active_context_for_test(Some(12131), crate::app::DetachedSource::Image, |app| {
+            configure(app, &ctx, &root, Mode::Detached)
+        });
+    env.with_window_context_for_test(target, |app| {
+        assert!(app.open_page_overview(surface(), Default::default()))
+    });
+    env.build_active_context_for_test(Some(12132), crate::app::DetachedSource::Image, |app| {
+        configure(app, &ctx, &root, Mode::Detached)
+    });
+    env.settings.ring_shortcuts.image.slots[0] = RingActionId::ImagePageOverview;
+    env.settings.ring_shortcuts.screens.insert(
+        Screen::PageOverview.name().into(),
+        ScreenAssignments {
+            ring: [("up".into(), RingActionId::None)].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let command = env.right_drag_ring_command_for_owner_with_screens(
+        RightDragOwner::DetachedWindow(12131),
+        RingShortcutContext::ImageFullscreen,
+        RingDirection::Up,
+        "parked-origin",
+        &[Screen::PageOverview],
+    );
+    assert!(matches!(
+        command,
+        RightDragCommand::RingShortcut {
+            origin: AssignmentOrigin::Own(Screen::PageOverview),
+            action: RingActionId::None,
+            ..
+        }
+    ));
+    let image = env.right_drag_ring_command_for_owner_with_screens(
+        RightDragOwner::DetachedWindow(12132),
+        RingShortcutContext::ImageFullscreen,
+        RingDirection::Up,
+        "image-origin",
+        &[Screen::PageOverview],
+    );
+    assert!(matches!(
+        image,
+        RightDragCommand::RingShortcut {
+            origin: AssignmentOrigin::Legacy(Screen::Image),
+            action: RingActionId::ImagePageOverview,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn assigned_c1_navigation_repeat_has_a_positive_acceptance_path() {
+    use crate::keymap::OperationScreenId as Screen;
+    for key in [
+        KeyAction::FsCtrlNavPrev,
+        KeyAction::FsCtrlNavNext,
+        KeyAction::FsSiblingPrev,
+        KeyAction::FsSiblingNext,
+    ] {
+        fixture(Mode::Fullscreen, |app, ctx| {
+            c1_prepare(app, ctx, Mode::Fullscreen, key);
+            c1_install(app, key);
+            let input = viewer_input(app, vec![]);
+            ctx.run_pass(input, |ctx| {
+                assert!(app.page_overview_assignment_allowed(ctx, key, true));
+                app.dispatch_mouse_button_with_repeat_and_screens(
+                    ctx,
+                    MouseButtonSlot::Forward,
+                    crate::app::ActionSurface::Viewer,
+                    "browser-repeat",
+                    true,
+                    &[Screen::PageOverview],
+                );
+                assert!(app.page_overview.session().is_none());
+                assert!(app.folder_nav_in_flight());
+            })
+            .drop_without_applying_deltas();
+        });
+    }
+}
+
+#[test]
+fn assigned_c1_duplicate_rows_keep_their_ids_and_legacy_key_is_not_none() {
+    use crate::assigned_route::AssignmentOrigin;
+    use crate::keymap::OperationScreenId as Screen;
+    fixture(Mode::Fullscreen, |app, ctx| {
+        app.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![
+            crate::ring_shortcut::MouseGestureBinding::new(
+                vec![MouseGestureDirection::Up],
+                RingActionId::ImageSlideshow,
+            ),
+            crate::ring_shortcut::MouseGestureBinding::new(
+                vec![MouseGestureDirection::Up],
+                RingActionId::Key(KeyAction::FsZoomIn),
+            ),
+        ];
+        let bindings = app.assignment_gesture_bindings(
+            Screen::PageOverview,
+            RightDragContext::ImageFullscreen,
+            &[],
+        );
+        let actions = app.page_overview_executable_actions();
+        for (row, expected) in bindings.iter().zip([
+            RingActionId::ImageSlideshow,
+            RingActionId::Key(KeyAction::FsZoomIn),
+        ]) {
+            assert_eq!(row.action, expected);
+            assert_eq!(
+                app.assignment_action_label(
+                    AssignmentOrigin::Legacy(Screen::Image),
+                    &row.action,
+                    RingShortcutContext::ImageFullscreen,
+                    Some(&actions)
+                ),
+                App::ring_runtime_label_for_actions(
+                    RingShortcutContext::ImageFullscreen,
+                    &expected,
+                    Some(&actions)
+                )
+            );
+        }
+        let command = app.right_drag_mouse_gesture_command_with_screens(
+            RightDragContext::ImageFullscreen,
+            &[MouseGestureDirection::Up],
+            &[],
+        );
+        assert!(matches!(
+            &command,
+            RightDragCommand::MouseGesture {
+                origin: AssignmentOrigin::Legacy(Screen::Image),
+                action: RingActionId::ImageSlideshow,
+                ..
+            }
+        ));
+        let input = viewer_input(app, vec![]);
+        ctx.run_pass(input, |ctx| {
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+        })
+        .drop_without_applying_deltas();
+        assert!(app.page_overview.session().is_some());
+        assert!(!app.slideshow_playing);
+        assert!(app.fs_feedback_toast.as_ref().unwrap().0.contains("無効:"));
+        app.settings
+            .ring_shortcuts
+            .mouse_gestures_image
+            .bindings
+            .remove(0);
+        let key_command = app.right_drag_mouse_gesture_command_with_screens(
+            RightDragContext::ImageFullscreen,
+            &[MouseGestureDirection::Up],
+            &[],
+        );
+        assert!(matches!(
+            key_command,
+            RightDragCommand::MouseGesture {
+                action: RingActionId::Key(KeyAction::FsZoomIn),
+                ..
+            }
+        ));
+    });
+}
+
+#[test]
+fn assigned_c1_edge_noop_is_an_executed_outcome_without_rejection_log() {
+    use crate::app::assigned_action::{AssignedOutcome, RingScriptPhase};
+    use crate::keymap::OperationScreenId as Screen;
+    fixture(Mode::Fullscreen, |app, ctx| {
+        let input = viewer_input(app, vec![]);
+        ctx.run_pass(input, |ctx| {
+            let before = c1_snapshot(app);
+            let press = app.assigned_press(
+                ctx,
+                Screen::PageOverview,
+                KeyAction::FsPageOverviewFirst,
+                None,
+                false,
+                "edge-noop",
+            );
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Executed { .. }
+            ));
+            assert_eq!(c1_snapshot(app), before);
         })
         .drop_without_applying_deltas();
     });

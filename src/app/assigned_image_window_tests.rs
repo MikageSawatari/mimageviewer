@@ -220,6 +220,11 @@ fn assigned_image_root_keyboard_and_before_render_assignment_finish_one_navigati
                     let result = app.execute_right_drag_command_before_fullscreen_render(
                         ctx,
                         RightDragCommand::RingShortcut {
+                            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                                crate::assigned_route::screen_for_context(
+                                    RingShortcutContext::ImageFullscreen,
+                                ),
+                            ),
                             context: RingShortcutContext::ImageFullscreen,
                             action: RingActionId::Key(KeyAction::FsPageNext),
                             direction: RingDirection::Up,
@@ -249,6 +254,9 @@ fn configure(context: &mut App, path: PathBuf) {
 }
 fn command() -> RightDragCommand {
     RightDragCommand::RingShortcut {
+        origin: crate::assigned_route::AssignmentOrigin::Legacy(
+            crate::assigned_route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
         context: RingShortcutContext::ImageFullscreen,
         action: RingActionId::Key(KeyAction::FsZoomIn),
         direction: RingDirection::Up,

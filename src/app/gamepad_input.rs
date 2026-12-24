@@ -2971,35 +2971,152 @@ impl App {
         crate::assigned_route::resolve(&self.settings.ring_shortcuts, screen, slot, opened)
     }
 
-    fn resolved_input_action(
+    fn resolve_input_origin(
         &self,
         screen: crate::keymap::OperationScreenId,
         slot: crate::assigned_route::AssignmentSlot<'_>,
+        legacy: crate::keymap::OperationScreenId,
         opened: &[crate::keymap::OperationScreenId],
-    ) -> RingActionId {
+    ) -> (crate::assigned_route::AssignmentOrigin, RingActionId) {
+        use crate::assigned_route::{AssignmentOrigin, AssignmentSource};
         let resolved = self.resolved_input_assignment(screen, slot, opened);
-        // Image Key values never acquire a different meaning through inheritance.
-        if (screen == crate::keymap::OperationScreenId::PageOverview || screen.is_edit())
-            && resolved.source != crate::assigned_route::AssignmentSource::Screen
-            && matches!(resolved.action, RingActionId::Key(_))
-        {
-            return RingActionId::None;
+        if resolved.source == AssignmentSource::Screen {
+            (AssignmentOrigin::Own(screen), resolved.action)
+        } else {
+            // A missing field preserves the original ingress, including direct button callers.
+            (
+                AssignmentOrigin::Legacy(legacy),
+                match slot {
+                    crate::assigned_route::AssignmentSlot::Button(button) => self
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile(crate::assigned_route::legacy_context(legacy))
+                        .action(button),
+                    crate::assigned_route::AssignmentSlot::Ring(direction) => self
+                        .settings
+                        .ring_shortcuts
+                        .profile(crate::assigned_route::legacy_context(legacy))
+                        .slots
+                        .get(direction.slot_index())
+                        .cloned()
+                        .unwrap_or_default(),
+                    crate::assigned_route::AssignmentSlot::Gesture(pattern) => self
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile(if legacy.is_edit() {
+                            RightDragContext::EditMode
+                        } else {
+                            match legacy {
+                                crate::keymap::OperationScreenId::Grid => RightDragContext::Grid,
+                                crate::keymap::OperationScreenId::Video => {
+                                    RightDragContext::VideoFullscreen
+                                }
+                                _ => RightDragContext::ImageFullscreen,
+                            }
+                        })
+                        .action_for_pattern(pattern),
+                },
+            )
         }
-        if screen.is_edit()
-            && resolved.source == crate::assigned_route::AssignmentSource::Screen
-            && let Some(key) = crate::assigned_route::row_key(&resolved.action, screen)
-        {
-            return RingActionId::Key(key);
-        }
-        if screen == crate::keymap::OperationScreenId::PageOverview
-            && resolved.source == crate::assigned_route::AssignmentSource::Screen
-            && let Some(key) = resolved.action.page_overview_key_action()
-        {
-            return RingActionId::Key(key);
-        }
-        resolved.action
     }
 
+    fn assignment_screen_for_owner(
+        &self,
+        owner: RightDragOwner,
+        legacy: crate::keymap::OperationScreenId,
+    ) -> Option<crate::keymap::OperationScreenId> {
+        if matches!(
+            legacy,
+            crate::keymap::OperationScreenId::Grid | crate::keymap::OperationScreenId::Video
+        ) {
+            return Some(legacy);
+        }
+        match owner {
+            RightDragOwner::Root => {
+                Some(self.assignment_screen(crate::assigned_route::legacy_context(legacy)))
+            }
+            RightDragOwner::DetachedWindow(window) => {
+                #[cfg(windows)]
+                {
+                    let (id, _) = self.locate_window_context(window)?;
+                    if self.foreground_viewer_context_id() == Some(id) {
+                        use crate::keymap::OperationScreenId as Screen;
+                        let draft = if self.erase_mode {
+                            Some(Screen::Erase)
+                        } else if self.text_mode {
+                            Some(Screen::Text)
+                        } else if self.conceal_mode {
+                            Some(Screen::Conceal)
+                        } else if self.export_crop_mode {
+                            Some(Screen::Crop)
+                        } else if self.sns_split.is_some() {
+                            Some(Screen::SnsSplit)
+                        } else {
+                            None
+                        };
+                        if draft.is_some() {
+                            return draft;
+                        }
+                    }
+                    self.with_viewer_context_ref(id, |context| context.assignment_screen())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = window;
+                    None
+                }
+            }
+        }
+    }
+
+    fn origin_action_allowed(
+        origin: crate::assigned_route::AssignmentOrigin,
+        action: &RingActionId,
+        input: crate::assigned_route::AssignmentInput,
+    ) -> bool {
+        match origin {
+            crate::assigned_route::AssignmentOrigin::Own(screen) => {
+                crate::assigned_route::assigned_route(action, screen, input, &[screen])
+                    .execution
+                    .is_ok_and(|r| r.connection == crate::assigned_route::Connection::Connected)
+            }
+            crate::assigned_route::AssignmentOrigin::Legacy(screen) => {
+                crate::assigned_route::runtime_action_allowed(action, screen, input)
+            }
+        }
+    }
+
+    fn own_assignment_is_current(&self, origin: crate::assigned_route::AssignmentOrigin) -> bool {
+        match origin {
+            crate::assigned_route::AssignmentOrigin::Legacy(_) => true,
+            crate::assigned_route::AssignmentOrigin::Own(screen) => {
+                self.assignment_screen(crate::assigned_route::legacy_context(screen)) == screen
+            }
+        }
+    }
+
+    fn assignment_action_label(
+        &self,
+        origin: crate::assigned_route::AssignmentOrigin,
+        action: &RingActionId,
+        context: RingShortcutContext,
+        actions: Option<&[KeyAction]>,
+    ) -> String {
+        if matches!(origin, crate::assigned_route::AssignmentOrigin::Legacy(_)) {
+            return Self::ring_runtime_label_for_actions(context, action, actions);
+        }
+        let key = action
+            .page_overview_key_action()
+            .or_else(|| crate::assigned_route::row_key(action, origin.screen()));
+        let executable = matches!(action, RingActionId::None)
+            || actions.is_none_or(|a| key.is_some_and(|k| a.contains(&k)));
+        let label = action.label_for_context(context);
+        if executable {
+            label.to_owned()
+        } else {
+            format!("無効: {label}")
+        }
+    }
     fn assignment_guide_label(
         &self,
         screen: crate::keymap::OperationScreenId,
@@ -3008,33 +3125,13 @@ impl App {
         actions: Option<&[KeyAction]>,
         opened: &[crate::keymap::OperationScreenId],
     ) -> String {
-        let resolved = self.resolved_input_assignment(screen, slot, opened);
-        let label = resolved.action.label_for_context(context).to_owned();
-        if screen.is_edit()
-            && opened.contains(&screen)
-            && resolved
-                .unavailable_message(
-                    screen,
-                    crate::assigned_route::AssignmentInput::Gesture,
-                    opened,
-                )
-                .is_some()
-        {
-            return format!("無効: {label}");
-        }
-        let executable = if resolved.source == crate::assigned_route::AssignmentSource::Screen {
-            match &resolved.action {
-                RingActionId::Key(key) => actions.is_none_or(|a| a.contains(key)),
-                action => actions.is_none_or(|a| action.is_executable_in_page_overview(a)),
-            }
-        } else {
-            actions.is_none_or(|a| resolved.action.is_executable_in_page_overview(a))
-        };
-        if executable {
-            label
-        } else {
-            format!("無効: {label}")
-        }
+        let (origin, action) = self.resolve_input_origin(
+            screen,
+            slot,
+            crate::assigned_route::screen_for_context(context),
+            opened,
+        );
+        self.assignment_action_label(origin, &action, context, actions)
     }
 
     fn assignment_gesture_bindings(
@@ -3074,9 +3171,6 @@ impl App {
         {
             return true;
         }
-        if let RingActionId::Key(key) = action {
-            return self.page_overview_executable_actions().contains(key);
-        }
         action.is_executable_in_page_overview(&self.page_overview_executable_actions())
     }
 
@@ -3094,10 +3188,7 @@ impl App {
     ) -> String {
         let label = action.label_for_context(context);
         if context != RingShortcutContext::ImageFullscreen
-            || overview_actions.is_none_or(|actions| match action {
-                RingActionId::Key(key) => actions.contains(key),
-                _ => action.is_executable_in_page_overview(actions),
-            })
+            || overview_actions.is_none_or(|actions| action.is_executable_in_page_overview(actions))
         {
             label.to_owned()
         } else {
@@ -3425,10 +3516,13 @@ impl App {
             crate::keymap::OperationScreenId::PageOverview
         } else {
             if surface_context == RightDragContext::EditMode {
-                self.assigned_edit_screen()
-                    .unwrap_or(crate::assigned_route::screen_for_right_drag(
-                        surface_context,
-                    ))
+                self.assignment_screen_for_owner(
+                    owner,
+                    crate::assigned_route::screen_for_right_drag(surface_context),
+                )
+                .unwrap_or(crate::assigned_route::screen_for_right_drag(
+                    surface_context,
+                ))
             } else {
                 crate::assigned_route::screen_for_right_drag(surface_context)
             }
@@ -3459,14 +3553,30 @@ impl App {
                     },
                     rows: bindings
                         .iter()
-                        .map(|binding| RightDragGuideRow {
+                        .enumerate()
+                        .map(|(index, binding)| RightDragGuideRow {
                             label: format_mouse_gesture_pattern(&binding.pattern),
-                            value: self.assignment_guide_label(
-                                screen,
-                                crate::assigned_route::AssignmentSlot::Gesture(&binding.pattern),
+                            value: self.assignment_action_label(
+                                if opened.contains(&screen)
+                                    && index
+                                        < self
+                                            .settings
+                                            .ring_shortcuts
+                                            .screens
+                                            .get(screen.name())
+                                            .map_or(0, |s| s.gestures.len())
+                                {
+                                    crate::assigned_route::AssignmentOrigin::Own(screen)
+                                } else {
+                                    crate::assigned_route::AssignmentOrigin::Legacy(
+                                        crate::assigned_route::screen_for_right_drag(
+                                            surface_context,
+                                        ),
+                                    )
+                                },
+                                &binding.action,
                                 action_context,
                                 overview_actions,
-                                opened,
                             ),
                         })
                         .collect(),
@@ -3727,11 +3837,15 @@ impl App {
                 self.mouse_ring_grid_target_idx = None;
                 self.mouse_ring_suppress_context_menu_once = true;
                 request_ring_overlay_repaint(ctx);
-                return RightDragRecognition::command(self.right_drag_ring_command(
-                    context,
-                    direction,
-                    "mouse-flick",
-                ));
+                return RightDragRecognition::command(
+                    self.right_drag_ring_command_for_owner_with_screens(
+                        owner,
+                        context,
+                        direction,
+                        "mouse-flick",
+                        crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+                    ),
+                );
             }
             if moved < MOUSE_FLICK_MOVE_THRESHOLD_PX {
                 self.mouse_ring_suppress_context_menu_once = true;
@@ -3956,7 +4070,12 @@ impl App {
                 self.mouse_ring_suppress_context_menu_once = true;
                 request_ring_overlay_repaint(ctx);
                 return RightDragRecognition::command(
-                    self.right_drag_mouse_gesture_command(context, &pattern),
+                    self.right_drag_mouse_gesture_command_for_owner_with_screens(
+                        owner,
+                        context,
+                        &pattern,
+                        crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+                    ),
                 );
             }
             if moved < MOUSE_FLICK_MOVE_THRESHOLD_PX {
@@ -4172,22 +4291,35 @@ impl App {
         pattern: &[MouseGestureDirection],
         opened: &[crate::keymap::OperationScreenId],
     ) -> RightDragCommand {
-        let screen = if context == RightDragContext::EditMode {
-            self.assigned_edit_screen()
-                .unwrap_or(crate::assigned_route::screen_for_right_drag(context))
-        } else {
-            self.assignment_screen(context.gesture_action_context())
-        };
-        let action = self.resolved_input_action(
+        self.right_drag_mouse_gesture_command_for_owner_with_screens(
+            RightDragOwner::Root,
+            context,
+            pattern,
+            opened,
+        )
+    }
+    pub(crate) fn right_drag_mouse_gesture_command_for_owner_with_screens(
+        &self,
+        owner: RightDragOwner,
+        context: RightDragContext,
+        pattern: &[MouseGestureDirection],
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> RightDragCommand {
+        let legacy = crate::assigned_route::screen_for_right_drag(context);
+        let screen = self
+            .assignment_screen_for_owner(owner, legacy)
+            .unwrap_or(legacy);
+        let (origin, action) = self.resolve_input_origin(
             screen,
             crate::assigned_route::AssignmentSlot::Gesture(pattern),
+            legacy,
             opened,
         );
         RightDragCommand::MouseGesture {
             context,
+            origin,
             action,
             pattern_label: format_mouse_gesture_pattern(pattern),
-            // This setting controls notification only. The command is always executed.
             show_result_toast: self
                 .settings
                 .ring_shortcuts
@@ -4298,6 +4430,54 @@ impl App {
         result
     }
 
+    fn apply_own_assigned_input(
+        &mut self,
+        ctx: &egui::Context,
+        screen: crate::keymap::OperationScreenId,
+        action: RingActionId,
+        source: &'static str,
+        repeat: bool,
+        phase: RingScriptPhase,
+        close_results: &mut super::ViewerCloseResults,
+    ) -> Option<AddressBarNav> {
+        let key = action
+            .page_overview_key_action()
+            .or_else(|| crate::assigned_route::row_key(&action, screen));
+        if let Some(key) = key {
+            let press = self.assigned_press(
+                ctx,
+                screen,
+                key,
+                self.gamepad_operation_for_navigation(ctx),
+                repeat,
+                source,
+            );
+            match self.run_assigned_action(ctx, press, phase) {
+                super::assigned_action::AssignedOutcome::Executed {
+                    navigation,
+                    close_results: closed,
+                } => {
+                    close_results.merge(closed);
+                    return navigation;
+                }
+                super::assigned_action::AssignedOutcome::Rejected(reason) => crate::logger::log(
+                    format!("Assigned action rejected: {}: {reason}", key.ini_name()),
+                ),
+                super::assigned_action::AssignedOutcome::Fullscreen { .. } => {}
+            }
+            return None;
+        }
+        self.apply_ring_action_in_phase(
+            ctx,
+            crate::assigned_route::legacy_context(screen),
+            action,
+            source,
+            phase,
+            close_results,
+            repeat,
+        )
+    }
+
     fn execute_right_drag_command_in_phase(
         &mut self,
         ctx: &egui::Context,
@@ -4309,13 +4489,17 @@ impl App {
         match command {
             RightDragCommand::RingShortcut {
                 context,
+                origin,
                 action,
                 direction,
                 source,
             } => {
-                if !crate::assigned_route::runtime_action_allowed(
+                if !self.own_assignment_is_current(origin) {
+                    return None;
+                }
+                if !Self::origin_action_allowed(
+                    origin,
                     &action,
-                    self.assignment_screen(context),
                     crate::assigned_route::AssignmentInput::Ring,
                 ) {
                     crate::logger::log(format!(
@@ -4327,6 +4511,17 @@ impl App {
                 if matches!(action, RingActionId::None) {
                     self.show_feedback_toast(format!("[{}: なし]", direction.label()));
                     return None;
+                }
+                if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
+                    return self.apply_own_assigned_input(
+                        ctx,
+                        screen,
+                        action,
+                        source,
+                        false,
+                        phase,
+                        close_results,
+                    );
                 }
                 self.apply_right_drag_action_in_phase(
                     ctx,
@@ -4340,19 +4535,18 @@ impl App {
             }
             RightDragCommand::MouseGesture {
                 context,
+                origin,
                 action,
                 pattern_label,
                 show_result_toast,
             } => {
+                if !self.own_assignment_is_current(origin) {
+                    return None;
+                }
                 let action_context = context.gesture_action_context();
-                if !crate::assigned_route::runtime_action_allowed(
+                if !Self::origin_action_allowed(
+                    origin,
                     &action,
-                    if context == RightDragContext::EditMode {
-                        self.assigned_edit_screen()
-                            .unwrap_or(crate::assigned_route::screen_for_right_drag(context))
-                    } else {
-                        self.assignment_screen(context.gesture_action_context())
-                    },
                     crate::assigned_route::AssignmentInput::Gesture,
                 ) {
                     crate::logger::log(format!(
@@ -4370,8 +4564,26 @@ impl App {
                 if show_result_toast {
                     self.show_feedback_toast(format!(
                         "[Gesture: {pattern_label} {}]",
-                        self.ring_runtime_label(action_context, &action)
+                        self.assignment_action_label(
+                            origin,
+                            &action,
+                            action_context,
+                            (self.page_overview.session().is_some())
+                                .then(|| self.page_overview_executable_actions())
+                                .as_deref()
+                        )
                     ));
+                }
+                if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
+                    return self.apply_own_assigned_input(
+                        ctx,
+                        screen,
+                        action,
+                        "mouse-gesture",
+                        false,
+                        phase,
+                        close_results,
+                    );
                 }
                 self.apply_right_drag_action_in_phase(
                     ctx,
@@ -8794,13 +9006,35 @@ impl App {
         source: &'static str,
         opened: &[crate::keymap::OperationScreenId],
     ) -> RightDragCommand {
-        let action = self.resolved_input_action(
-            self.assignment_screen(context),
+        self.right_drag_ring_command_for_owner_with_screens(
+            RightDragOwner::Root,
+            context,
+            direction,
+            source,
+            opened,
+        )
+    }
+    pub(crate) fn right_drag_ring_command_for_owner_with_screens(
+        &self,
+        owner: RightDragOwner,
+        context: RingShortcutContext,
+        direction: RingDirection,
+        source: &'static str,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> RightDragCommand {
+        let legacy = crate::assigned_route::screen_for_context(context);
+        let screen = self
+            .assignment_screen_for_owner(owner, legacy)
+            .unwrap_or(legacy);
+        let (origin, action) = self.resolve_input_origin(
+            screen,
             crate::assigned_route::AssignmentSlot::Ring(direction),
+            legacy,
             opened,
         );
         RightDragCommand::RingShortcut {
             context,
+            origin,
             action,
             direction,
             source,
@@ -8977,9 +9211,10 @@ impl App {
         self.note_input_surface(surface);
         let context = self.ring_shortcut_context_for_surface(surface);
         let screen = self.assignment_screen(context);
-        let action = self.resolved_input_action(
+        let (origin, action) = self.resolve_input_origin(
             screen,
             crate::assigned_route::AssignmentSlot::Button(slot),
+            crate::assigned_route::screen_for_context(context),
             opened,
         );
         if repeat && action.script_slot_key_action().is_some() {
@@ -8987,7 +9222,7 @@ impl App {
         }
         if !crate::assigned_route::runtime_action_allowed_with_screens(
             &action,
-            self.assignment_screen(context),
+            origin.screen(),
             crate::assigned_route::AssignmentInput::MouseButton,
             opened,
         ) {
@@ -8996,6 +9231,20 @@ impl App {
                 action.as_str()
             ));
             return MouseButtonDispatchResult::default();
+        }
+        if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
+            let mut result = MouseButtonDispatchResult::default();
+            result.dispatched_action = Some(action.clone());
+            result.navigation = self.apply_own_assigned_input(
+                ctx,
+                screen,
+                action,
+                source,
+                repeat,
+                RingScriptPhase::BeforeRender,
+                &mut result.close_results,
+            );
+            return result;
         }
         if !self.page_overview_ring_action_executable(context, &action) {
             return MouseButtonDispatchResult::default();
@@ -9019,7 +9268,7 @@ impl App {
         if let RingActionId::Key(key) = &action {
             let press = self.assigned_press(
                 ctx,
-                self.assignment_screen(context),
+                crate::assigned_route::screen_for_context(context),
                 *key,
                 self.gamepad_operation_for_navigation(ctx),
                 repeat,
@@ -9487,21 +9736,6 @@ impl App {
             self.notify_detached_viewer_editing_grid_input_blocked(ctx);
             return None;
         }
-        if context == RingShortcutContext::ImageFullscreen
-            && self.page_overview.session().is_some()
-            && let RingActionId::Key(key) = &action
-        {
-            let press = self.assigned_press(
-                ctx,
-                crate::keymap::OperationScreenId::PageOverview,
-                *key,
-                self.gamepad_operation_for_navigation(ctx),
-                repeat,
-                source,
-            );
-            let _ = self.run_assigned_action(ctx, press, phase);
-            return None;
-        }
         if let Some(key) = action.script_slot_key_action() {
             let slot = super::operation_script_runtime::script_slot_number(key)?;
             return self.apply_ring_script_slot(ctx, context, slot, phase, close_results);
@@ -9602,7 +9836,7 @@ impl App {
                         ctx,
                         self.assigned_press(
                             ctx,
-                            self.assignment_screen(context),
+                            crate::assigned_route::screen_for_context(context),
                             action,
                             self.gamepad_operation_for_navigation(ctx),
                             repeat,
@@ -10266,7 +10500,7 @@ impl App {
         if let RingActionId::Key(key) = &action {
             let press = self.assigned_press(
                 ctx,
-                self.assignment_screen(context),
+                crate::assigned_route::screen_for_context(context),
                 *key,
                 self.gamepad_operation_for_navigation(ctx),
                 false,
@@ -16642,6 +16876,9 @@ mod next_input_tests {
             app.execute_right_drag_command(
                 &ctx,
                 RightDragCommand::MouseGesture {
+                    origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                        crate::assigned_route::screen_for_right_drag(RightDragContext::EditMode),
+                    ),
                     context: RightDragContext::EditMode,
                     action: action("image_fit_mode_cycle"),
                     pattern_label: "↑".to_owned(),
@@ -17485,6 +17722,11 @@ mod script_slot_assignment_stage_tests {
                 let mut app = media_script_app(music);
                 let command = if gesture {
                     RightDragCommand::MouseGesture {
+                        origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                            crate::assigned_route::screen_for_right_drag(
+                                RightDragContext::VideoFullscreen,
+                            ),
+                        ),
                         context: RightDragContext::VideoFullscreen,
                         action: RingActionId::ScriptSlot1,
                         pattern_label: "→".into(),
@@ -17492,6 +17734,11 @@ mod script_slot_assignment_stage_tests {
                     }
                 } else {
                     RightDragCommand::RingShortcut {
+                        origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                            crate::assigned_route::screen_for_context(
+                                RingShortcutContext::VideoFullscreen,
+                            ),
+                        ),
                         context: RingShortcutContext::VideoFullscreen,
                         action: RingActionId::ScriptSlot1,
                         direction: RingDirection::Up,
@@ -17983,6 +18230,9 @@ mod section1463_input_close_tests {
                     _ => app.execute_right_drag_command_before_fullscreen_render(
                         &ctx,
                         RightDragCommand::RingShortcut {
+                            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                                crate::assigned_route::screen_for_context(context),
+                            ),
                             context,
                             action: RingActionId::CloseFullscreen,
                             direction: RingDirection::Up,
@@ -18392,6 +18642,11 @@ mod assigned_image_identity_review_tests {
                     for gesture in [false, true] {
                         let command = if gesture {
                             RightDragCommand::MouseGesture {
+                                origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                                    crate::assigned_route::screen_for_right_drag(
+                                        RightDragContext::ImageFullscreen,
+                                    ),
+                                ),
                                 context: RightDragContext::ImageFullscreen,
                                 action: RingActionId::Key(KeyAction::FsZoomIn),
                                 pattern_label: "R".into(),
@@ -18399,6 +18654,11 @@ mod assigned_image_identity_review_tests {
                             }
                         } else {
                             RightDragCommand::RingShortcut {
+                                origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                                    crate::assigned_route::screen_for_context(
+                                        RingShortcutContext::ImageFullscreen,
+                                    ),
+                                ),
                                 context: RingShortcutContext::ImageFullscreen,
                                 action: RingActionId::Key(KeyAction::FsZoomIn),
                                 direction: RingDirection::Up,

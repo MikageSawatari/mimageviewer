@@ -3468,6 +3468,32 @@ impl<'a> ContextRef<'a> {
         }
     }
 
+    pub(in crate::app) fn assignment_screen(self) -> crate::keymap::OperationScreenId {
+        use crate::keymap::OperationScreenId as Screen;
+        match self.source {
+            ContextRefSource::Mounted(app) => app
+                .assigned_edit_screen()
+                .filter(|_| app.page_edit_tools_owned_by_projected_context())
+                .or_else(|| app.local_adjust_mode.then_some(Screen::LocalAdjust))
+                .unwrap_or_else(|| {
+                    if app.page_overview.session().is_some() {
+                        Screen::PageOverview
+                    } else {
+                        Screen::Image
+                    }
+                }),
+            ContextRefSource::AtRest(bundle) => {
+                if bundle.local_adjust_mode {
+                    Screen::LocalAdjust
+                } else if bundle.page_overview.session().is_some() {
+                    Screen::PageOverview
+                } else {
+                    Screen::Image
+                }
+            }
+        }
+    }
+
     /// Passive surfaces share the immutable projection and never create an overview owner.
     pub(in crate::app) fn page_overview_view(
         self,

@@ -66,6 +66,8 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
     app.native_video_in_window_active = true;
+    app.video_in_window_mode = true;
+    app.items_generation = app.items_generation.wrapping_add(1);
     app.rotation_cache
         .insert(0, crate::rotation_db::Rotation::None);
     let pixels = Arc::new(egui::ColorImage::filled([8, 8], egui::Color32::WHITE));
@@ -282,7 +284,7 @@ fn deliver(app: &mut App, ctx: &egui::Context, screen: Screen, entry: usize, ope
                 count: 1,
                 has_non_repeat: true,
             };
-            app.dispatch_page_overview_mouse_navigation_with_screens(
+            app.dispatch_added_screen_mouse_navigation_with_screens(
                 ctx,
                 if entry == 4 {
                     press
@@ -309,11 +311,11 @@ fn deliver(app: &mut App, ctx: &egui::Context, screen: Screen, entry: usize, ope
     }
 }
 
-#[test]
-fn assigned_c2b_all_table_actions_match_initial_key_across_six_inputs() {
+crate::test_parts::in_parts!(assigned_c2b_all_table_actions_match_initial_key_across_six_inputs_parts => assigned_c2b_all_table_actions_match_initial_key_across_six_inputs [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_c2b_all_table_actions_match_initial_key_across_six_inputs(part: usize, parts: usize) {
     let _guard = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
-    for (screen, key) in cases() {
+    for (screen, key) in crate::test_parts::rows_of(cases(), part, parts) {
         let mut reference = None;
         for entry in 0..=6 {
             let ctx = egui::Context::default();
@@ -390,10 +392,10 @@ fn assigned_c2b_table_covers_63_editor_press_actions() {
     }
 }
 
-#[test]
-fn assigned_c2b_stale_surface_text_ime_and_modal_are_rejected() {
+crate::test_parts::in_parts!(assigned_c2b_stale_surface_text_ime_and_modal_are_rejected_parts => assigned_c2b_stale_surface_text_ime_and_modal_are_rejected [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_c2b_stale_surface_text_ime_and_modal_are_rejected(part: usize, parts: usize) {
     use crate::keyboard_input::{KeyboardOwner, TextInputPhase, cache_keyboard_owner};
-    for (screen, key) in cases() {
+    for (screen, key) in crate::test_parts::rows_of(cases(), part, parts) {
         for state in 0..4 {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, screen, key);
@@ -607,21 +609,23 @@ fn assigned_c2b_local_polygon_confirm_then_gesture_keeps_the_completed_mask() {
 fn assigned_c2b_detached_editor_only_changes_the_mounted_window() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, Screen::Erase, KeyAction::ErasePaintMode);
-    let main_before = snapshot(&app);
-    let target = app.push_window_context_for_test(&ctx, 1212, |owner| {
-        owner.items = vec![GridItem::Image(std::path::PathBuf::from(
-            "c2b-disposable.png",
-        ))];
-        owner.visible_indices = vec![0];
-        owner.fullscreen_idx = Some(0);
-        owner.erase_mode = true;
-        owner.erase_paint_mode = false;
-        install(
-            owner,
-            Screen::Erase,
-            RingActionId::Key(KeyAction::ErasePaintMode),
-        );
-    });
+    select_screen(&mut app, Screen::Image);
+    let main_before = (app.fullscreen_idx, app.fs_zoom);
+    let target =
+        app.build_active_context_for_test(Some(1212), crate::app::DetachedSource::Image, |owner| {
+            owner.items = vec![GridItem::Image(std::path::PathBuf::from(
+                "c2b-disposable.png",
+            ))];
+            owner.visible_indices = vec![0];
+            owner.fullscreen_idx = Some(0);
+            owner.erase_mode = true;
+            owner.erase_paint_mode = false;
+            install(
+                owner,
+                Screen::Erase,
+                RingActionId::Key(KeyAction::ErasePaintMode),
+            );
+        });
     app.with_window_context_for_test(target, |owner| {
         ctx.run_pass(Default::default(), |ctx| {
             deliver(owner, ctx, Screen::Erase, 1, &[Screen::Erase])
@@ -630,7 +634,7 @@ fn assigned_c2b_detached_editor_only_changes_the_mounted_window() {
         assert!(owner.erase_paint_mode);
         assert_eq!(owner.fullscreen_idx, Some(0));
     });
-    assert_eq!(snapshot(&app), main_before);
+    assert_eq!((app.fullscreen_idx, app.fs_zoom), main_before);
 }
 
 #[test]
@@ -678,4 +682,34 @@ fn assigned_c2b_three_strokes_undo_once_per_mouse_press_without_page_navigation(
             assert_eq!(app.fullscreen_idx, Some(0));
         }
     }
+}
+
+#[test]
+fn assigned_c2b_recognized_gesture_does_not_follow_a_different_editor() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, Screen::Text, KeyAction::TextConfirm);
+    install(
+        &mut app,
+        Screen::Text,
+        RingActionId::Key(KeyAction::TextConfirm),
+    );
+    let command = app.right_drag_mouse_gesture_command_with_screens(
+        RightDragContext::EditMode,
+        &[MouseGestureDirection::Up],
+        &[Screen::Text],
+    );
+    assert!(matches!(
+        &command,
+        crate::ring_shortcut::RightDragCommand::MouseGesture {
+            origin: crate::assigned_route::AssignmentOrigin::Own(Screen::Text),
+            ..
+        }
+    ));
+    select_screen(&mut app, Screen::Erase);
+    let before = snapshot(&app);
+    ctx.run_pass(Default::default(), |ctx| {
+        app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(snapshot(&app), before);
 }

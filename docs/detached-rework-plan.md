@@ -1464,6 +1464,18 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 C1・C2b の割り当て元と対象窓の所有境界
+
+正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[レビュー1対応](input-assignment-1212-c1-c2b-review1.md)。
+認識した右ドラッグの命令に、自画面の欄／共通欄と `OperationScreenId` を保持する。
+止まっている窓の画面は `locate_window_context` と `with_viewer_context_ref` から読み、
+App 全体の編集 draft は foreground context の所有を照合する。画面固有欄の要求は実行直前の画面変更で捨てる。
+既存の識別情報・mount・持ち越し・閉じる結果の所有者を利用し、時限・再試行・新たな持ち越しは足さない。
+Browser は追加画面の receiver viewport を排出前に選び、非担当 root が子の入力を消費しないようにする。
+viewport の生成・配置・HWND 捕捉・寿命は変更しない。入力の出どころと所有境界を明示する構造的な変更である。
+設計担当の決定と Astra の判定は「**AGREE、ただし P2-2 は直すこと**」。その修正を C1・C2b に適用した。
+今回の修正の再レビュー、cargo 検査・試験・ビルド、実機確認は未実施。これ以外の判定は記載しない。
+
 ### 2026-12-24: §1.1212 A3・A4 割り当てた画像・動画・音楽の操作を、今の配送のまま動かす (構造的変更に合意、テスト・実機は未確認)
 
 正本: [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) §5.2・§5.4、「実装の記録 — A3」「実装の記録 — A4」。

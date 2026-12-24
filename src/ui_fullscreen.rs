@@ -66,6 +66,7 @@ mod assigned_edit_action_tests;
 mod assigned_image_action;
 #[cfg(test)]
 pub(crate) mod assigned_image_action_tests;
+mod assigned_navigation;
 mod assigned_video_action;
 #[cfg(all(test, windows))]
 mod assigned_video_action_tests;
@@ -37460,15 +37461,19 @@ impl App {
         }
         // モーダル表示中に main/root 側へ漏れたキーは背面操作へ流さず捨てる。
         if self.any_modal_dialog_open_for_fullscreen_keys() {
+            if self.added_screen_has_navigation_assignments()
+                && self.added_screen_navigation_receiver(ctx)
+            {
+                crate::take_pending_mouse_nav();
+            }
             return true;
         }
-        if self.assigned_edit_screen().is_some() && self.page_overview_has_navigation_assignments()
+        if self.assigned_edit_screen().is_some()
+            && self.added_screen_has_navigation_assignments()
+            && self.added_screen_navigation_receiver(ctx)
         {
-            let (back, forward) = crate::take_pending_mouse_nav();
-            if self.dispatch_page_overview_mouse_navigation_with_screens(
+            if self.drain_added_screen_navigation_with_screens(
                 ctx,
-                back,
-                forward,
                 crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
             ) {
                 return true;
@@ -37477,12 +37482,11 @@ impl App {
         if self.page_overview.session().is_some() {
             // The overview owns root forwarding too, including user-remapped chords.
             // Its shared handler applies the runtime finite set and keyboard-owner gates.
-            if self.page_overview_has_navigation_assignments() {
-                let (back, forward) = crate::take_pending_mouse_nav();
-                if self.dispatch_page_overview_mouse_navigation_with_screens(
+            if self.added_screen_has_navigation_assignments()
+                && self.added_screen_navigation_receiver(ctx)
+            {
+                if self.drain_added_screen_navigation_with_screens(
                     ctx,
-                    back,
-                    forward,
                     crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
                 ) {
                     return true;
@@ -39585,7 +39589,14 @@ impl App {
         // マウスドライバ / AHK 経由で積まれた進む/戻る pending は **early-return より前に
         // drain** する。フォーカス無し / モーダル表示中で早期 return すると pending が
         // 次フレームに持ち越されて誤発火するため (Codex P2)。ブロック中は count を捨てる。
-        let (browser_back_presses, browser_forward_presses) = crate::take_pending_mouse_nav();
+        let (browser_back_presses, browser_forward_presses) = if self
+            .added_screen_has_navigation_assignments()
+            && !self.added_screen_navigation_receiver(ctx)
+        {
+            Default::default()
+        } else {
+            crate::take_pending_mouse_nav()
+        };
         let owner = self.keyboard_owner_for_pass(ctx);
         let fullscreen_raw_key_permit = owner.fullscreen_raw_key_permit();
         let input_permits = crate::keyboard_input::keyboard_input_permits(ctx);
@@ -39674,8 +39685,8 @@ impl App {
         if matches!(
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
-        ) && self.page_overview_has_navigation_assignments()
-            && self.dispatch_page_overview_mouse_navigation_with_screens(
+        ) && self.added_screen_has_navigation_assignments()
+            && self.dispatch_added_screen_mouse_navigation_with_screens(
                 ctx,
                 browser_back_presses,
                 browser_forward_presses,
@@ -39688,8 +39699,8 @@ impl App {
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
         ) {
-            if self.page_overview_has_navigation_assignments()
-                && self.dispatch_page_overview_mouse_navigation_with_screens(
+            if self.added_screen_has_navigation_assignments()
+                && self.dispatch_added_screen_mouse_navigation_with_screens(
                     ctx,
                     browser_back_presses,
                     browser_forward_presses,
@@ -116934,6 +116945,11 @@ mod section1463_pointer_close_tests {
                         egui_click: false,
                         recognition: RightDragRecognition::command(
                             RightDragCommand::RingShortcut {
+                                origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                                    crate::assigned_route::screen_for_context(
+                                        RingShortcutContext::ImageFullscreen,
+                                    ),
+                                ),
                                 context: RingShortcutContext::ImageFullscreen,
                                 action: RingActionId::CloseFullscreen,
                                 direction: RingDirection::Right,

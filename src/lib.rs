@@ -64,6 +64,8 @@ pub(crate) mod test_gpu_group;
 #[cfg(test)]
 mod test_native_focus;
 #[cfg(test)]
+mod test_parts;
+#[cfg(test)]
 #[path = "../tests/support/ui_harness.rs"]
 mod test_ui_harness;
 #[cfg(test)]
@@ -1095,6 +1097,15 @@ impl PendingMouseNavPresses {
 #[cfg(test)]
 #[path = "mouse_nav_pending_tests.rs"]
 mod mouse_nav_pending_tests;
+
+#[cfg(all(test, windows))]
+pub(crate) fn record_pending_mouse_nav_for_test(forward: bool, repeat: bool) {
+    if forward {
+        PENDING_MOUSE_NAV_FORWARD.record(repeat);
+    } else {
+        PENDING_MOUSE_NAV_BACK.record(repeat);
+    }
+}
 
 /// App::update がフレーム頭で呼ぶ。前フレーム以降に蓄積した進む/戻る押下回数を取り出す。
 /// 戻り値は (back, forward)。各方向の回数と非repeat押下の事実を不可分に取り出す。

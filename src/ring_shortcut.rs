@@ -4069,12 +4069,14 @@ pub enum MouseFlickOutcome {
 pub(crate) enum RightDragCommand {
     RingShortcut {
         context: RingShortcutContext,
+        origin: crate::assigned_route::AssignmentOrigin,
         action: RingActionId,
         direction: RingDirection,
         source: &'static str,
     },
     MouseGesture {
         context: RightDragContext,
+        origin: crate::assigned_route::AssignmentOrigin,
         action: RingActionId,
         pattern_label: String,
         show_result_toast: bool,

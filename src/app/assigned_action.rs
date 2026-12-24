@@ -110,11 +110,7 @@ impl App {
         }
     }
     pub(crate) fn current_assigned_viewer_surface(&self, ctx: &egui::Context) -> AssignedSurface {
-        let screen = if let Some(screen) = self.assigned_edit_screen() {
-            screen
-        } else if self.page_overview.session().is_some() {
-            Screen::PageOverview
-        } else if self
+        let screen = if self
             .fullscreen_idx
             .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
         {
@@ -811,12 +807,22 @@ impl App {
                 return self.run_assigned_edit_action(ctx, press, screen, phase);
             }
             AssignedSurface::PageOverview => {
+                if self.page_overview.session().is_some()
+                    && crate::assigned_route::action_screens(press.action)
+                        .contains(&Screen::PageOverview)
+                    && !self
+                        .page_overview_executable_actions()
+                        .contains(&press.action)
+                {
+                    return AssignedOutcome::Executed {
+                        navigation: None,
+                        close_results: ViewerCloseResults::default(),
+                    };
+                }
                 if !self.page_overview_assignment_allowed(ctx, press.action, press.repeat) {
                     return AssignedOutcome::Rejected("page overview owner or repeat");
                 }
-                if !self.execute_page_overview_key_action(ctx, &press.action) {
-                    return AssignedOutcome::Rejected("page overview action unavailable");
-                }
+                self.execute_page_overview_key_action(ctx, &press.action);
                 return AssignedOutcome::Executed {
                     navigation: None,
                     close_results: ViewerCloseResults::default(),

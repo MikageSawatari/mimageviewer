@@ -552,6 +552,17 @@
 - 消しゴム・隠蔽の右クリック抑止と、補正レイヤーの右クリック確定を維持。実機項目 E1〜E12 は確認待ち。
 - 指示により check/test/build/nextest、exe起動、commit、独立レビューは未実施。最後の cargo fmt 1回のみ。コンパイル・試験の成功記録ではない。
 
+### C1・C2b レビュー1への対応記録
+
+- [指摘別の対応](input-assignment-1212-c1-c2b-review1.md)。実装・試験の成功を示す記録ではない。
+- `AssignmentOrigin::Own/Legacy(Screen)` を右ドラッグの認識時に保持。owner の窓を読み、自画面の欄だけ画面変更を照合する。
+- 共通欄は C1 前の画面で受付・ラベル・トースト・ログ・実行を行い、Key を None に置き換えない。ボタンも同じ解決。
+- 重複ジェスチャ行は binding 自身の ID を表示。案内とトーストの canonical ID の食い違いを解消。
+- 追加画面の Browser の配送は `assigned_navigation.rs` へ移し、receiver を排出前に決定する。
+- A3 も root の keyboard owner を参照するため、パッドの所有者の方式は変えず制約を報告した。
+- 96件の世代、active owner、F11 の遷移、前面窓・入力先、進む優先・repeat と既存接続検査を修正し、表を共有 test_parts で分割。
+- `NEW_ASSIGNMENT_SCREENS` は空。フォルダ・本移動の本体・分岐は未変更。最後の fmt 1回以外の cargo、exe、git mutation、他モデルへの依頼はしない。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)

@@ -753,11 +753,41 @@ fn assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_ke
             Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image | Screen::Video))
         {
             for input in AssignmentInput::all() {
-                assert!(!crate::assigned_route::runtime_action_allowed(
-                    &RingActionId::Key(action),
-                    screen,
-                    input
-                ));
+                assert_eq!(
+                    crate::assigned_route::runtime_action_allowed(
+                        &RingActionId::Key(action),
+                        screen,
+                        input
+                    ),
+                    crate::assigned_route::assigned_route(
+                        &RingActionId::Key(action),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .execution
+                    .is_ok_and(|r| r.connection == crate::assigned_route::Connection::Connected)
+                );
+                assert!(
+                    crate::assigned_route::inherited_route(
+                        &RingActionId::Key(action),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .execution
+                    .is_err()
+                );
+                assert!(
+                    crate::assigned_route::assigned_route(
+                        &RingActionId::Key(action),
+                        screen,
+                        input,
+                        &[]
+                    )
+                    .selectable
+                    .is_err()
+                );
             }
         }
     }

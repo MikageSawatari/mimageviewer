@@ -1527,6 +1527,7 @@ pub fn direction_name(d: RingDirection) -> &'static str {
         RingDirection::UpLeft => "up_left",
     }
 }
+#[derive(Clone, Copy)]
 pub enum AssignmentSlot<'a> {
     Button(MouseButtonSlot),
     Gesture(&'a [MouseGestureDirection]),
@@ -1539,6 +1540,19 @@ pub enum AssignmentSource {
     Image,
     EditCommon,
     NoAction,
+}
+/// The field that supplied the action, independent of the mounted execution surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssignmentOrigin {
+    Legacy(Screen),
+    Own(Screen),
+}
+impl AssignmentOrigin {
+    pub(crate) fn screen(self) -> Screen {
+        match self {
+            Self::Legacy(screen) | Self::Own(screen) => screen,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedAssignment {

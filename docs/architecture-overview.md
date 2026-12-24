@@ -853,6 +853,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
 | `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽・ページ一覧・編集6種のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す。追加画面の欄・継承・なしは既存の `assigned_route::resolve` で実行と案内を解決する（開放定数は空） |
 | `ui_fullscreen/assigned_edit_action.rs` | 受付時の編集画面を `AssignedSurface::Edit` に保持し、実行直前の画面変更を拒否する。C2a の5本体と補正レイヤーの共有本体へ即時に配送し、既存の編集・履歴・drag owner を使う |
+| `ui_fullscreen/assigned_navigation.rs` | 追加画面の戻る・進むの受付。Browser を排出する前に receiver viewport を決め、非担当 root から viewer へ入力を残す。右ドラッグは `AssignmentOrigin::Own/Legacy(OperationScreenId)` を認識時に保持し、owner の context と共通欄の従来の意味を分ける |
 | `app/assigned_video_action.rs` | native 動画の解決済み操作の本体・受付。物理キーの照合順は `native_video.rs` に残し、★・パネルも共有する |
 | `app/prepared_edit.rs` | 紙めくり§28段階BのNext編集準備。局所補正・隠蔽・final・注釈をCPU workerで作り、既存`final_effect_pending`のComputing／CpuReady／Registeringで一括公開まで所有する。新しい待機ownerを持たず、表示引取りと編集入口の取消を同じ境界へ集約する。実装・検証進行中、結果は`target/pageturn-1461/implementation-report-b.md` |
 | `app/close_return.rs` / `app/root_lifecycle.rs` | teardown前に捕捉したClose帰還を存続mainの既存navigation ownerへ移し、root Closeをlogic直後のbackend終了判定へ接続する |

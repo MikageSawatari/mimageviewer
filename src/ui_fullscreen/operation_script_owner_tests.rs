@@ -542,6 +542,9 @@ fn operation_script_owner_close_notice_returns_to_list_for_each_placement() {
 fn recognition(action: RingActionId, gesture: bool) -> FsSecondaryAction {
     let command = if gesture {
         RightDragCommand::MouseGesture {
+            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                crate::assigned_route::screen_for_right_drag(RightDragContext::ImageFullscreen),
+            ),
             context: RightDragContext::ImageFullscreen,
             action,
             pattern_label: "R".into(),
@@ -549,6 +552,9 @@ fn recognition(action: RingActionId, gesture: bool) -> FsSecondaryAction {
         }
     } else {
         RightDragCommand::RingShortcut {
+            origin: crate::assigned_route::AssignmentOrigin::Legacy(
+                crate::assigned_route::screen_for_context(RingShortcutContext::ImageFullscreen),
+            ),
             context: RingShortcutContext::ImageFullscreen,
             action,
             direction: RingDirection::Right,
