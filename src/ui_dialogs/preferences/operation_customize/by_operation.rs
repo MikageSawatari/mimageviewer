@@ -9,6 +9,7 @@ pub(crate) struct Rows {
     opened: &'static [Screen],
     values: Arc<Vec<Row>>,
 }
+#[derive(Clone)]
 pub struct InputGroup {
     pub input: Input,
     pub screens: Vec<Screen>,
@@ -40,6 +41,7 @@ fn group_values(groups: &[InputGroup], screen: Option<Screen>) -> String {
         .collect::<Vec<_>>()
         .join("、")
 }
+#[derive(Clone)]
 pub struct Row {
     pub target: Target,
     pub label: String,
@@ -49,21 +51,6 @@ pub struct Row {
     pub gestures: Vec<InputGroup>,
     pub ring: Vec<InputGroup>,
     pub conflict: bool,
-}
-fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
-    match target {
-        Target::Key(k) => {
-            route::row_key(action, screen) == Some(*k)
-                || route::canonical(
-                    RingActionId::Key(*k),
-                    screen,
-                    route::AssignmentInput::Gesture,
-                ) == *action
-        }
-        Target::Ring { action: a, context } => {
-            route::screen_for_context(*context) == screen && *a == *action
-        }
-    }
 }
 pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
     if let Some(rows) = &state.operation_view.rows {
@@ -76,43 +63,77 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     }
     let cache = state.command_keymap();
     let patterns = by_input::patterns(state);
-    let mut values: Vec<Row> = KeyAction::all()
-        .iter()
-        .copied()
-        .filter(|a| a.is_user_facing())
-        .map(|a| Row {
-            target: Target::Key(a),
-            label: compact_key_action_label(a),
-            category: a.assignment_category(),
-            keys: cache.keymap.chord_labels(a),
-            mouse: vec![],
-            gestures: vec![],
-            ring: vec![],
-            conflict: cache
-                .conflicts
-                .iter()
-                .any(|c| c.action == a || c.other_action == Some(a)),
-        })
-        .collect();
-    for &context in RingShortcutContext::all() {
-        let s = route::screen_for_context(context);
-        for a in RingActionId::available_for_context(context)
-            .into_iter()
-            .filter(|a| *a != RingActionId::None && route::row_key(a, s).is_none())
-        {
-            values.push(Row {
-                label: a.label_for_context(context).into(),
-                category: candidates::category(&a, s),
-                target: Target::Ring { context, action: a },
-                keys: vec![],
+    let mut values: Vec<Row> = if let Some(previous) = &state.operation_view.rows {
+        previous
+            .values
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                row.mouse.clear();
+                row.ring.clear();
+                row.gestures.clear();
+                if let Target::Key(k) = row.target {
+                    row.keys = cache.keymap.chord_labels(k);
+                    row.conflict = cache
+                        .conflicts
+                        .iter()
+                        .any(|c| c.action == k || c.other_action == Some(k));
+                }
+                row
+            })
+            .collect()
+    } else {
+        KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|a| a.is_user_facing())
+            .map(|a| Row {
+                target: Target::Key(a),
+                label: compact_key_action_label(a),
+                category: a.assignment_category(),
+                keys: cache.keymap.chord_labels(a),
                 mouse: vec![],
                 gestures: vec![],
                 ring: vec![],
-                conflict: false,
-            });
+                conflict: cache
+                    .conflicts
+                    .iter()
+                    .any(|c| c.action == a || c.other_action == Some(a)),
+            })
+            .collect()
+    };
+    if state.operation_view.rows.is_none() {
+        for &context in RingShortcutContext::all() {
+            let s = route::screen_for_context(context);
+            for a in RingActionId::available_for_context(context)
+                .into_iter()
+                .filter(|a| *a != RingActionId::None && route::row_key(a, s).is_none())
+            {
+                values.push(Row {
+                    label: a.label_for_context(context).into(),
+                    category: candidates::category(&a, s),
+                    target: Target::Ring { context, action: a },
+                    keys: vec![],
+                    mouse: vec![],
+                    gestures: vec![],
+                    ring: vec![],
+                    conflict: false,
+                });
+            }
         }
     }
     for s in model::screens(state.assignment_screens) {
+        // Resolve each row's canonical alias once per screen, rather than once
+        // per physical slot. row_key itself scans all key actions.
+        let aliases: Vec<_> = values
+            .iter()
+            .map(|row| match &row.target {
+                Target::Key(k) => {
+                    route::canonical(RingActionId::Key(*k), s, route::AssignmentInput::Gesture)
+                }
+                Target::Ring { action, .. } => action.clone(),
+            })
+            .collect();
         let inputs = [
             MouseButtonSlot::Back,
             MouseButtonSlot::Forward,
@@ -133,7 +154,17 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                 continue;
             }
             let action = route::canonical(assigned.action, s, input.kind());
-            for row in values.iter_mut().filter(|r| matches(&r.target, &action, s)) {
+            let key = route::row_key(&action, s);
+            for (row, _) in values
+                .iter_mut()
+                .zip(&aliases)
+                .filter(|(r, alias)| match &r.target {
+                    Target::Key(k) => key == Some(*k) || **alias == action,
+                    Target::Ring { context, .. } => {
+                        route::screen_for_context(*context) == s && **alias == action
+                    }
+                })
+            {
                 let groups = match &input {
                     Input::Button(_) => &mut row.mouse,
                     Input::Ring(_) => &mut row.ring,
@@ -266,26 +297,34 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             0.0
         })
     .max(64.0);
-    let scroll = egui::ScrollArea::vertical()
-        .id_salt("operation_virtual_rows")
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-        .max_height(list_height);
-    // Consume the request even when filtering hides the selection. Only this
-    // frame owns the explicit offset; subsequent frames belong to the user.
+    let content_height =
+        (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
+    let id = ui.make_persistent_id("operation_virtual_rows");
+    let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
     let reveal = std::mem::take(&mut state.operation_view.reveal_selected);
-    let scroll = if reveal
+    let position = if reveal
         && let Some(index) = visible
             .iter()
             .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
     {
-        let content_height =
-            (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
-        let max_offset = (content_height - list_height).max(0.0);
-        scroll.vertical_scroll_offset((index as f32 * row_step(ui)).min(max_offset))
+        egui::scroll_area::ExternalScrollPosition::Set(index as f32 * row_step(ui))
     } else {
-        scroll
+        egui::scroll_area::ExternalScrollPosition::Sync(previous.unclamped_offset().y)
     };
-    scroll.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
+    let scroll = egui::ScrollArea::vertical()
+        .id_salt("operation_virtual_rows")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .min_scrolled_height(0.0)
+        .max_height(list_height.min(content_height))
+        .content_margin(egui::Margin::ZERO)
+        .auto_shrink([true, false])
+        .external_vertical_scroll(egui::scroll_area::ExternalVerticalScroll {
+            content_height,
+            position,
+            interaction_session: id,
+            interaction_id: id.with("input"),
+        });
+    let output = scroll.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
         for i in range {
             let r = visible[i];
             let context = match &r.target {
@@ -364,6 +403,19 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             }
         }
     });
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::new("operation_scroll_sample"),
+            (
+                output.state.unclamped_offset().y,
+                output.content_size.y,
+                output.inner_rect.height(),
+            ),
+        )
+    });
+    #[cfg(not(test))]
+    let _ = output;
     if state.operation_view.pending.is_some() {
         egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
     } else if let Some(target) = state.operation_view.selected.clone() {
