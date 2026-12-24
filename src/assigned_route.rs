@@ -1213,7 +1213,6 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         KeyAction::GridOpenFavoritePicker => Some(RingActionId::CycleFavorite),
         KeyAction::FsOpenFavoritePicker => Some(RingActionId::CycleFavorite),
         KeyAction::FsZoomModeToggle => Some(RingActionId::ImageZoomMode),
-
         KeyAction::GridMoveFirst => Some(RingActionId::GridMoveFirst),
         KeyAction::GridMoveLast => Some(RingActionId::GridMoveLast),
         KeyAction::GridHistoryBack => Some(RingActionId::GridHistoryBack),

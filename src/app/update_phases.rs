@@ -2677,7 +2677,7 @@ impl App {
     ) {
         #[cfg(test)]
         super::egui037_connection_tests::observe("materials_after", self, ctx);
-        if let Some(nav) = self.handle_d3_favorite_picker_keys(ctx) {
+        if let Some(nav) = self.handle_favorite_picker_keys(ctx) {
             return (nav, false, None);
         }
         // フルスクリーンのキーが main/root 側に届いた場合は、main focus guard より先に

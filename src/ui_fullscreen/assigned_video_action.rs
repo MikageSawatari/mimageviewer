@@ -258,7 +258,7 @@ impl App {
                 | KeyAction::FsQuitApplication
                 | KeyAction::FsOpenFavoritePicker
         ) {
-            out.mouse_nav = self.execute_d3_key_action(ctx, key);
+            out.mouse_nav = self.execute_ring_command_key_action(ctx, key);
             return ImageActionResult::Executed;
         }
         if key == KeyAction::FsOpenFolderInExplorer {

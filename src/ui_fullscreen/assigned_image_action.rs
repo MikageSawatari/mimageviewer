@@ -648,7 +648,7 @@ impl App {
                 | KeyAction::FsOpenFavoritePicker
                 | KeyAction::FsZoomModeToggle
         ) {
-            action.mouse_nav = self.execute_d3_key_action(ctx, key);
+            action.mouse_nav = self.execute_ring_command_key_action(ctx, key);
             return ImageActionResult::Executed;
         }
         if matches!(

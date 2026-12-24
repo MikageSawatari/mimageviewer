@@ -10596,4 +10596,4 @@ PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固�
 依頼された最小化は既存 apply_ring_minimize_window の HWND / viewport 解決をそのまま使用し、detached 述語・配置・窓の生成を変更しない。
 選択画面のキーは既存の描画面と viewport が一致する窓でだけ受け、既存入力面の通知を使う。
 ページ送りの前に消費し、移動と閉じる結果を既存 finisher へ返す接続であり、遅延・再試行・窓の推定や新しい状態は追加しない。
-実装担当による構造上の照合のみで、独立レビュー・ClaudeCode の検収・実機確認は未実施。native 選択キーは依頼の停止条件に従い未接続。
+実装担当による構造上の照合のみで、独立レビュー・ClaudeCode の検収・実機確認は未実施。検収後の追加指示で native 選択キーも接続した。App に到着したキーだけを扱い、presenter の Esc の先取りを維持する。決定はパッドと同じ try_close_fullscreen を呼び、即時終了または TerminalClose の既存所有者へ渡す。追加の close_owner は作らず、移動だけを mouse_ring_nav へ返す。今回の追加差分のレビュー・実機確認は未実施。

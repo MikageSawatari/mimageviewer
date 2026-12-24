@@ -1119,6 +1119,7 @@ enum NativeVideoBookPreferredAppliedTo {
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeVideoFixedKeyAction {
+    FavoritePicker,
     ExitMusicVstShell,
     ExitVideoAudioVst,
     CloseDetachedSession,
@@ -1147,6 +1148,7 @@ pub(crate) enum NativeVideoFixedKeyAction {
 impl NativeVideoFixedKeyAction {
     fn format(self) -> String {
         match self {
+            Self::FavoritePicker => "favorite_picker".to_string(),
             Self::ExitMusicVstShell => "exit_music_vst_shell".to_string(),
             Self::ExitVideoAudioVst => "exit_video_audio_vst".to_string(),
             Self::CloseDetachedSession => "close_detached_session".to_string(),
@@ -14109,6 +14111,29 @@ impl App {
         key: crate::video::native_window::NativeVideoKeyEvent,
         close_owner: &mut Option<super::DetachedCloseOwner>,
     ) -> NativeVideoKeyOutcome {
+        if !key.ctrl && !key.shift && !key.alt {
+            let picker_key = match key.virtual_key {
+                0x25 => Some(egui::Key::ArrowLeft),
+                0x26 => Some(egui::Key::ArrowUp),
+                0x27 => Some(egui::Key::ArrowRight),
+                0x28 => Some(egui::Key::ArrowDown),
+                0x0D => Some(egui::Key::Enter),
+                0x1B => Some(egui::Key::Escape),
+                _ => None,
+            };
+            if let Some(nav) = picker_key
+                .and_then(|key_name| self.dispatch_favorite_picker_key(ctx, key_name, key.repeat))
+            {
+                // Confirmation uses the same try_close_fullscreen as the pad. It owns
+                // immediate teardown or TerminalClose; no second close owner is created.
+                if let Some(nav) = nav {
+                    self.mouse_ring_nav = Some(Box::new(nav));
+                }
+                return NativeVideoKeyOutcome::FixedAction(
+                    NativeVideoFixedKeyAction::FavoritePicker,
+                );
+            }
+        }
         // 音声 VST シェル (Inc 6 ②-3): Escape はモード離脱、他キーは動画専用 (tile / frame step 等)
         // が多く audio に不適なので無視する。FX のキーだけは共通の操作として許可する。
         if self
@@ -14229,7 +14254,7 @@ impl App {
                     NativeVideoKeyBlockReason::AssignedArrowRepeat,
                 );
             }
-            let _ = self.execute_d3_key_action(ctx, action);
+            let _ = self.execute_ring_command_key_action(ctx, action);
             return NativeVideoKeyOutcome::Action(action);
         }
         if resolved_action == Some(KeyAction::FsOpenFolderInExplorer) {

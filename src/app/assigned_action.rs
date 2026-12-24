@@ -235,7 +235,6 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
         GridScrollTop => RingCommand,
         GridScrollBottom => RingCommand,
         GridOpenFavoritePicker => RingCommand,
-
         GridOpenFolderInExplorer
         | GridJumpToFolder
         | GridJumpToBookFolder
@@ -559,7 +558,7 @@ impl App {
         let mut nav = None;
         match body {
             RingCommand => {
-                nav = self.execute_d3_key_action(ctx, action);
+                nav = self.execute_ring_command_key_action(ctx, action);
             }
             ContextCommand => {
                 return Some(match self.execute_d2_key_action(ctx, action) {

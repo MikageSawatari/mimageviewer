@@ -1,5 +1,4 @@
-const D3_FAVORITE_PICKER_HELP: &str =
-    "左右:タブ切替  上下:選択  A:移動  B/Start:閉じる  Enter:移動  Esc:閉じる";
+const FAVORITE_PICKER_HELP: &str = "左右:タブ切替  上下:選択  A/Enter:移動  B/Start/Esc:閉じる";
 
 #[cfg(all(test, windows))]
 mod d3_tests;
@@ -4855,7 +4854,7 @@ impl App {
             full_rect,
             egui::Id::unique("gamepad_favorite_picker_overlay"),
             GamepadListPickerHeading::FavoriteTabs(tab),
-            D3_FAVORITE_PICKER_HELP,
+            FAVORITE_PICKER_HELP,
             len,
             picker.active_cursor().clone(),
             Some("登録されていません"),
@@ -6703,7 +6702,7 @@ impl App {
 
     // The picker owns these keys only in the viewport which paints it. Consume
     // the complete batch before dispatch, including repeat and release events.
-    pub(crate) fn handle_d3_favorite_picker_keys(
+    pub(crate) fn handle_favorite_picker_keys(
         &mut self,
         ctx: &egui::Context,
     ) -> Option<Option<AddressBarNav>> {
@@ -6727,11 +6726,7 @@ impl App {
         {
             return None;
         }
-        #[cfg(windows)]
-        if viewer && self.is_native_video_script_surface() {
-            return None;
-        }
-        let events = Self::take_d3_picker_keys(ctx);
+        let events = Self::take_favorite_picker_keys(ctx);
         if events.is_empty() {
             return None;
         }
@@ -6740,37 +6735,51 @@ impl App {
             if self.gamepad_favorite_picker.is_none() {
                 break;
             }
-            let button = match key {
-                egui::Key::ArrowUp => PadButton::DPadUp,
-                egui::Key::ArrowDown => PadButton::DPadDown,
-                egui::Key::ArrowLeft => PadButton::DPadLeft,
-                egui::Key::ArrowRight => PadButton::DPadRight,
-                egui::Key::Enter => PadButton::South,
-                egui::Key::Escape => PadButton::East,
-                _ => unreachable!(),
-            };
             nav = self
-                .dispatch_gamepad_favorite_picker_button(
-                    ctx,
-                    PadAction {
-                        operation_id: PadOperationId {
-                            batch: 0,
-                            ordinal: 0,
-                        },
-                        button,
-                        kind: if repeat {
-                            PadActionKind::Repeat
-                        } else {
-                            PadActionKind::Press
-                        },
-                    },
-                )
+                .dispatch_favorite_picker_key(ctx, key, repeat)
+                .flatten()
                 .or(nav);
         }
         Some(nav)
     }
 
-    fn take_d3_picker_keys(ctx: &egui::Context) -> Vec<(egui::Key, bool)> {
+    /// Both physical key routes use the pad picker consumer and its repeat policy.
+    pub(crate) fn dispatch_favorite_picker_key(
+        &mut self,
+        ctx: &egui::Context,
+        key: egui::Key,
+        repeat: bool,
+    ) -> Option<Option<AddressBarNav>> {
+        if self.gamepad_favorite_picker.is_none() {
+            return None;
+        }
+        let button = match key {
+            egui::Key::ArrowUp => PadButton::DPadUp,
+            egui::Key::ArrowDown => PadButton::DPadDown,
+            egui::Key::ArrowLeft => PadButton::DPadLeft,
+            egui::Key::ArrowRight => PadButton::DPadRight,
+            egui::Key::Enter => PadButton::South,
+            egui::Key::Escape => PadButton::East,
+            _ => return None,
+        };
+        Some(self.dispatch_gamepad_favorite_picker_button(
+            ctx,
+            PadAction {
+                operation_id: PadOperationId {
+                    batch: 0,
+                    ordinal: 0,
+                },
+                button,
+                kind: if repeat {
+                    PadActionKind::Repeat
+                } else {
+                    PadActionKind::Press
+                },
+            },
+        ))
+    }
+
+    fn take_favorite_picker_keys(ctx: &egui::Context) -> Vec<(egui::Key, bool)> {
         let mut keys = Vec::new();
         ctx.input_mut(|input| {
             input.events.retain(|event| {
@@ -8165,7 +8174,7 @@ impl App {
             title: title.to_string(),
             rows,
             selected_row,
-            footer: D3_FAVORITE_PICKER_HELP.to_string(),
+            footer: FAVORITE_PICKER_HELP.to_string(),
             drill: None,
         }
     }
@@ -10905,7 +10914,7 @@ impl App {
         request_ring_overlay_repaint(ctx);
     }
 
-    pub(crate) fn execute_d3_key_action(
+    pub(crate) fn execute_ring_command_key_action(
         &mut self,
         ctx: &egui::Context,
         key: KeyAction,
@@ -11625,7 +11634,7 @@ impl App {
         self.gamepad_video_marker_picker = None;
         self.gamepad_favorite_picker = Some(picker);
         // Discard the opening press and the rest of its batch; never confirm it.
-        Self::take_d3_picker_keys(ctx);
+        Self::take_favorite_picker_keys(ctx);
         ctx.request_repaint();
         self.sync_native_video_favorite_picker_overlay(ctx);
         None
@@ -13478,7 +13487,7 @@ mod manual_nav_wrap_input_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        D3_FAVORITE_PICKER_HELP, GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
+        FAVORITE_PICKER_HELP, GAMEPAD_LIST_VISIBLE_ROWS, GamepadListPickerHeading,
         draw_gamepad_list_picker_overlay_layout, draw_gamepad_ring_picker_overlay_layout,
     };
 
@@ -14019,14 +14028,14 @@ mod tests {
                                         GamepadListPickerHeading::FavoriteTabs(
                                             GamepadFavoritePickerTab::Favorites,
                                         ),
-                                        D3_FAVORITE_PICKER_HELP,
+                                        FAVORITE_PICKER_HELP,
                                         Some("登録されていません"),
                                     ),
                                     1 => (
                                         GamepadListPickerHeading::FavoriteTabs(
                                             GamepadFavoritePickerTab::SmartFolders,
                                         ),
-                                        D3_FAVORITE_PICKER_HELP,
+                                        FAVORITE_PICKER_HELP,
                                         Some("登録されていません"),
                                     ),
                                     2 => (
@@ -18618,6 +18627,82 @@ mod section1463_input_close_tests {
                 .detached_close_owner
                 .is_none()
         );
+    }
+
+    #[test]
+    fn d3_native_picker_detached_confirmation_keeps_pad_terminal_close_owner() {
+        let _serial = crate::key_input::lock_test_input();
+        for deferred in [false, true] {
+            let mut outcomes = Vec::new();
+            for native in [false, true] {
+                let mut app = fixture(true);
+                let path = app.tmp.path().to_owned();
+                app.settings.favorites =
+                    vec![crate::settings::FavoriteEntry::new("target".into(), path)];
+                app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+                    tab: GamepadFavoritePickerTab::Favorites,
+                    favorites: GamepadListCursor::new(0),
+                    smart_folders: GamepadListCursor::new(0),
+                });
+                if deferred {
+                    app.video_presentation_transition.request_transition(
+                        ViewerPresentation::MainWindow,
+                        false,
+                        false,
+                        0,
+                        None,
+                        None,
+                    );
+                }
+                let ctx = egui::Context::default();
+                crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+                    if native {
+                        let close_owner = app.handle_native_video_key_event(
+                            ctx,
+                            0,
+                            crate::video::native_window::NativeVideoKeyEvent {
+                                receipt: crate::mouse_seek_debug::test_receipt(1212),
+                                virtual_key: 0x0D,
+                                scan_code: 0,
+                                extended: false,
+                                shift: false,
+                                ctrl: false,
+                                alt: false,
+                                repeat: false,
+                            },
+                        );
+                        assert!(close_owner.is_none());
+                        assert!(app.mouse_ring_nav.is_some());
+                    } else {
+                        assert!(
+                            app.dispatch_gamepad_favorite_picker_button(
+                                ctx,
+                                PadAction {
+                                    operation_id: PadOperationId::unassigned(),
+                                    button: PadButton::South,
+                                    kind: PadActionKind::Press
+                                }
+                            )
+                            .is_some()
+                        );
+                    }
+                    let pending = app
+                        .video_presentation_transition
+                        .has_pending_terminal_close();
+                    let open = app.fullscreen_idx.is_some();
+                    let completed = app.execute_video_presentation_transition_effects_owned(ctx);
+                    let first_owner = completed.detached_close_owner;
+                    assert!(
+                        app.execute_video_presentation_transition_effects_owned(ctx)
+                            .detached_close_owner
+                            .is_none()
+                    );
+                    outcomes.push((pending, open, first_owner, app.fullscreen_idx));
+                })
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(outcomes[0], outcomes[1], "deferred={deferred}");
+        }
     }
 
     #[test]

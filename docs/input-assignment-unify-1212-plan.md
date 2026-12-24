@@ -1070,14 +1070,15 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 ### 実装の記録 — D3 (コンパイル・試験待ち)
 
 - 決定済み11名を追加。既定なし、Press、no-repeat。Grid / FsCommon / FsImage は §19 の表どおり。
-- 保存は canonical で既存8 ID のまま。キーの本体は execute_d3_key_action → apply_ring_action の既存分岐で一度だけ実行。
+- 保存は canonical で既存8 ID のまま。キーの本体は execute_ring_command_key_action → apply_ring_action の既存分岐で一度だけ実行。
   ★固定は既存 snapshot_button_disabled_reason の一箇所をそのまま共用。閉じる・終了の要求経路も共用。
 - 一覧・画像・egui動画・native動画・音楽・音声モードへ接続。ページ一覧・編集は既存受付と action_screens で除外。既存リングの受付・既定・保存は維持。
 - 選択画面の固定キーは egui の所有窓だけで先に受け、既存 PadAction consumer を使う。開いたバッチ・反復・後方への漏れを消費し、IME 中は受けない。
   egui/Win32 edge の消費は既存 claim_local_key を併用。ページ送りの事前処理より前に受け、返す移動と閉じる結果は既存の finisher へ合流する。
-- native 動画の選択キーだけは未接続 (依頼の停止条件)。presenter はお気に入りと他の選択を同じ NativeOverlayRingPicker で表示し、
-  Esc を shortcut help・シーク表示・情報パネルで先取りする。お気に入り選択を識別してこの先取りより前にキーを配送する経路または状態が必要。
-  ここでは presenter の経路・状態を足していない。ヘルプ文は両描画で同じ定数にした。マウス選択の追加なし。
+- native 動画も App に届いたキーを割り当て解決前に同じ PadAction consumer へ渡す。決定の移動は mouse_ring_nav、終了はパッドと同じ try_close_fullscreen を使う。
+  egui backdrop のキーも native 転送・固定 Esc より前に消費する。presenter の Esc 先取り (ヘルプ・シーク表示・左右パネル) は承知の上で維持し、次の Esc で選択画面を閉じる。
+  presenter の経路・状態は変更しない。案内文は両描画で「左右:タブ切替  上下:選択  A/Enter:移動  B/Start/Esc:閉じる」を共用する。
+- D3 検収後の4点: native キー接続・11キーのリング分類との共通化・製品コード名の意味による改名・案内文短縮を実装。追加試験は未実行。既存レビューの追認・追加レビューは行っていない。
 - 公開 Press は695→706。canonical 後の Key 本体は一覧155 / 画像186 / 動画84のまま。AI一覧・検索、分類検査、既定ini、各網羅表の注記を更新。
 - スクリプトの ALLOWED_OPERATIONS は変更せず、追加11件が含まれない試験を追加。CHANGELOG.md は変更しない。
 - 追加試験・変更ファイル・限界の一覧は [D3 実装引き継ぎ](input-assignment-1212-d3-implementation.md)。

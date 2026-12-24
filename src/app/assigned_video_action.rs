@@ -19,7 +19,7 @@ impl App {
             KeyAction::FsMinimizeWindow
             | KeyAction::FsQuitApplication
             | KeyAction::FsOpenFavoritePicker => {
-                let _ = self.execute_d3_key_action(ctx, action);
+                let _ = self.execute_ring_command_key_action(ctx, action);
                 NativeVideoKeyOutcome::Action(action)
             }
             KeyAction::FsOpenFolderInExplorer => {

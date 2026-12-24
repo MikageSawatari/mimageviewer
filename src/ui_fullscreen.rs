@@ -36165,6 +36165,13 @@ impl App {
             // この呼び出し前後でスキャン状態の変化 (= ESC で cancel された) を検出して
             // close 判定をスキップする。
             let normalize_active_before = self.normalize_state.is_some();
+            if !self.sidecar_restore_blocks_projected_context()
+                && let Some(nav) = self.handle_favorite_picker_keys(ctx)
+            {
+                if let Some(nav) = nav {
+                    self.mouse_ring_nav = Some(Box::new(nav));
+                }
+            }
             if !self.sidecar_restore_blocks_projected_context() && !self.ime_input_active(ctx) {
                 for key in native_video_key_events_from_ctx(ctx) {
                     self.handle_native_video_key_event(ctx, fs_idx, key);
@@ -39009,7 +39016,7 @@ impl App {
         close_results: &mut crate::app::ViewerCloseResults,
     ) -> PageTurnFrameEntry {
         let picker_idx = self.fullscreen_idx;
-        if let Some(nav) = self.handle_d3_favorite_picker_keys(ctx) {
+        if let Some(nav) = self.handle_favorite_picker_keys(ctx) {
             if let Some(idx) = picker_idx {
                 close_results.merge(self.finish_fullscreen_key_action(
                     ctx,
@@ -39825,7 +39832,7 @@ impl App {
         navigation_operation: &mut Option<ViewerOperationId>,
         opened: &[crate::keymap::OperationScreenId],
     ) -> FsKeyAction {
-        if let Some(nav) = self.handle_d3_favorite_picker_keys(ctx) {
+        if let Some(nav) = self.handle_favorite_picker_keys(ctx) {
             return FsKeyAction {
                 mouse_nav: nav,
                 ..Default::default()
@@ -40323,7 +40330,7 @@ impl App {
                         || self.assigned_egui_video_owner_allowed(ctx, fs_idx, key, false))
                     && self.keymap.consume_action_no_repeat(ctx, key)
                 {
-                    action.mouse_nav = self.execute_d3_key_action(ctx, key);
+                    action.mouse_nav = self.execute_ring_command_key_action(ctx, key);
                     return action;
                 }
             }
@@ -118144,3 +118151,6 @@ pub(crate) mod left_panel_lock_tests;
 #[cfg(test)]
 #[path = "ui_fullscreen/left_panel_lock_snapshot_tests.rs"]
 mod left_panel_lock_snapshot_tests;
+
+#[cfg(all(test, windows))]
+mod favorite_picker_key_tests;

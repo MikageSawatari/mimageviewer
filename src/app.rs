@@ -66191,7 +66191,7 @@ impl App {
                 if self.grid_action_owner_allowed(ctx, action)
                     && self.keymap.consume_action_no_repeat(ctx, action)
                 {
-                    return self.execute_d3_key_action(ctx, action);
+                    return self.execute_ring_command_key_action(ctx, action);
                 }
             }
             for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {

@@ -1840,4 +1840,4 @@ launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡
 中継 exe の成功は表示の成功を保証しない。[仕様](spec.md#812-ブラウザ連携1818) と
 [実装・検証状況](browser-to-miv-impl-plan.md) を参照。
 
-§1.1212 D3: 既存リング8種類の11 KeyActionは `execute_d3_key_action` から canonical な既存 ID へ揃え、`apply_ring_action` の既存本体を呼ぶ。終了・閉じる・★固定・最小化を複製しない。お気に入り選択の固定キーは同じ PadAction consumer に配送し、新しい永続状態は持たない。native の選択キーは presenter の所有境界のため未接続。
+§1.1212 D3: 既存リング8種類の11 KeyActionは `execute_ring_command_key_action` から canonical な既存 ID へ揃え、`apply_ring_action` の既存本体を呼ぶ。終了・閉じる・★固定・最小化を複製しない。お気に入り選択の固定キーは同じ PadAction consumer に配送し、新しい永続状態は持たない。native の選択キーも App の割り当て解決前に同じ consumer へ渡し、決定の移動は mouse_ring_nav へ返す。egui backdrop では native 転送・固定 Esc より先に消費する。presenter の Esc の先取りは維持する。

@@ -28,6 +28,200 @@ const ROWS: &[(KeyAction, RingActionId)] = &[
     (KeyAction::FsZoomModeToggle, RingActionId::ImageZoomMode),
 ];
 
+#[test]
+fn d3_assignment_categories_match_legacy_ring_commands() {
+    for (key, legacy) in ROWS {
+        assert_eq!(
+            key.assignment_category(),
+            legacy.assignment_category(),
+            "{key:?}"
+        );
+    }
+}
+
+fn native_picker_app() -> crate::app::AppTestEnvForTest {
+    let mut app = crate::app::setup_app_for_test();
+    let path = app.tmp.path().join("picker.mp4");
+    app.items = vec![GridItem::Video(path.clone())];
+    app.fullscreen_idx = Some(0);
+    app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+    app.settings.audio_normalize_enabled = false;
+    let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+    player.configure_native_timing_for_test(100., 300., false, false);
+    player.freeze_playback_position_for_test();
+    app.fs_cache.insert(
+        0,
+        FsCacheEntry::Video {
+            player: Box::new(player),
+            load_seq: 0,
+        },
+    );
+    for n in 0..3 {
+        let path = app.tmp.path().join(n.to_string());
+        app.settings
+            .favorites
+            .push(crate::settings::FavoriteEntry::new(n.to_string(), path));
+    }
+    app.settings
+        .smart_folders
+        .push(crate::settings::SmartFolderDefinition::new("smart".into()));
+    app.gamepad_favorite_picker = Some(GamepadFavoritePickerState {
+        tab: GamepadFavoritePickerTab::Favorites,
+        favorites: GamepadListCursor::new(1),
+        smart_folders: GamepadListCursor::new(0),
+    });
+    app.rebuild_page_identities_for_test();
+    app
+}
+
+fn native_picker_key(vk: u32, repeat: bool) -> crate::video::native_window::NativeVideoKeyEvent {
+    crate::video::native_window::NativeVideoKeyEvent {
+        receipt: crate::mouse_seek_debug::test_receipt(1212),
+        virtual_key: vk,
+        scan_code: 0,
+        extended: false,
+        shift: false,
+        ctrl: false,
+        alt: false,
+        repeat,
+    }
+}
+
+crate::test_parts::in_parts!(d3_native_picker_directions_share_pad_and_block_background => native_picker_direction_part [d3_up d3_down d3_left d3_right]);
+fn native_picker_direction_part(part: usize, _: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let (vk, button, name) = [
+        (0x26, PadButton::DPadUp, "Up"),
+        (0x28, PadButton::DPadDown, "Down"),
+        (0x25, PadButton::DPadLeft, "Left"),
+        (0x27, PadButton::DPadRight, "Right"),
+    ][part];
+    for rebound in [false, true] {
+        for repeat in [false, true] {
+            let mut expected = native_picker_app();
+            let mut app = native_picker_app();
+            let ctx = egui::Context::default();
+            if rebound {
+                app.keymap = Keymap::from_ini_str(&format!("[FsVideo]\nVideoPlayPause = {name}\n"));
+            }
+            let player = app.fs_video_player(0).unwrap();
+            let before = (
+                player.user_seek_base_secs_for_test(),
+                player.intent_playing(),
+                player.volume(),
+            );
+            crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+                expected.dispatch_gamepad_favorite_picker_button(
+                    ctx,
+                    PadAction {
+                        operation_id: PadOperationId::unassigned(),
+                        button,
+                        kind: if repeat {
+                            PadActionKind::Repeat
+                        } else {
+                            PadActionKind::Press
+                        },
+                    },
+                );
+                let outcome =
+                    app.dispatch_native_video_key_event(ctx, 0, native_picker_key(vk, repeat));
+                assert_eq!(
+                    outcome,
+                    crate::app::native_video::NativeVideoKeyOutcome::FixedAction(
+                        crate::app::native_video::NativeVideoFixedKeyAction::FavoritePicker
+                    )
+                );
+            })
+            .drop_without_applying_deltas();
+            let picker = app.gamepad_favorite_picker.as_ref().unwrap();
+            let pad = expected.gamepad_favorite_picker.as_ref().unwrap();
+            assert_eq!(
+                (
+                    picker.tab,
+                    picker.favorites.selected,
+                    picker.smart_folders.selected
+                ),
+                (pad.tab, pad.favorites.selected, pad.smart_folders.selected)
+            );
+            let player = app.fs_video_player(0).unwrap();
+            assert_eq!(
+                (
+                    player.user_seek_base_secs_for_test(),
+                    player.intent_playing(),
+                    player.volume()
+                ),
+                before
+            );
+            assert_eq!(app.fullscreen_idx, Some(0));
+            assert!(app.mouse_ring_nav.is_none());
+        }
+    }
+}
+
+#[test]
+fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
+    let _serial = crate::key_input::lock_test_input();
+    for (vk, button) in [(0x0D, PadButton::South), (0x1B, PadButton::East)] {
+        for refused in [false, true] {
+            let mut app = native_picker_app();
+            let mut pad = native_picker_app();
+            if refused {
+                let path = app.tmp.path().to_owned();
+                crate::app::root_dialog_test_effects::refuse_close(&mut app, &path);
+                let path = pad.tmp.path().to_owned();
+                crate::app::root_dialog_test_effects::refuse_close(&mut pad, &path);
+            }
+            let ctx = egui::Context::default();
+            crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+                let nav = pad.dispatch_gamepad_favorite_picker_button(
+                    ctx,
+                    PadAction {
+                        operation_id: PadOperationId::unassigned(),
+                        button,
+                        kind: PadActionKind::Press,
+                    },
+                );
+                assert_eq!(nav.is_some(), vk == 0x0D);
+                assert!(
+                    app.handle_native_video_key_event(ctx, 0, native_picker_key(vk, false))
+                        .is_none(),
+                    "picker confirmation must not create a second close owner"
+                );
+            })
+            .drop_without_applying_deltas();
+            assert!(app.gamepad_favorite_picker.is_none());
+            assert_eq!(app.fullscreen_idx, pad.fullscreen_idx);
+            if vk == 0x0D {
+                let expected = app.settings.favorites[1].path.clone();
+                assert!(
+                    matches!(app.mouse_ring_nav.as_deref(), Some(AddressBarNav::WorkerFavorite(path)) if *path == expected)
+                );
+            } else {
+                assert_eq!(app.fullscreen_idx, Some(0));
+                assert!(app.mouse_ring_nav.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn d3_native_picker_opening_enter_repeat_does_not_confirm() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = native_picker_app();
+    app.gamepad_favorite_picker = None;
+    app.keymap = Keymap::from_ini_str("[FsCommon]\nFsOpenFavoritePicker = Enter\n");
+    let ctx = egui::Context::default();
+    crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+        app.handle_native_video_key_event(ctx, 0, native_picker_key(0x0D, false));
+        assert!(app.gamepad_favorite_picker.is_some());
+        app.handle_native_video_key_event(ctx, 0, native_picker_key(0x0D, true));
+        assert!(app.gamepad_favorite_picker.is_some());
+        assert!(app.mouse_ring_nav.is_none());
+        assert_eq!(app.fullscreen_idx, Some(0));
+    })
+    .drop_without_applying_deltas();
+}
+
 fn raw(key: egui::Key, repeat: bool) -> egui::RawInput {
     egui::RawInput {
         focused: true,
@@ -213,7 +407,7 @@ fn d3_window_commands_are_requests_without_moving_windows() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
         let output = crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-            app.execute_d3_key_action(ctx, key);
+            app.execute_ring_command_key_action(ctx, key);
         });
         let commands: Vec<_> = output
             .viewport_output
@@ -254,7 +448,7 @@ fn d3_picker_keys_share_pad_selection_and_claim_repeats() {
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Enter, false), |ctx| {
         app.handle_gamepad_start(ctx);
         assert!(
-            App::take_d3_picker_keys(ctx).is_empty(),
+            App::take_favorite_picker_keys(ctx).is_empty(),
             "opening Enter was retained"
         );
     })
@@ -265,7 +459,7 @@ fn d3_picker_keys_share_pad_selection_and_claim_repeats() {
         (egui::Key::ArrowUp, false, 1),
     ] {
         crate::test_ui::run_1212_pass(&ctx, raw(key, repeat), |ctx| {
-            assert!(app.handle_d3_favorite_picker_keys(ctx).is_some());
+            assert!(app.handle_favorite_picker_keys(ctx).is_some());
             assert_eq!(
                 app.gamepad_favorite_picker
                     .as_ref()
@@ -274,24 +468,24 @@ fn d3_picker_keys_share_pad_selection_and_claim_repeats() {
                     .selected,
                 expected
             );
-            assert!(App::take_d3_picker_keys(ctx).is_empty());
+            assert!(App::take_favorite_picker_keys(ctx).is_empty());
             assert!(!ctx.input(|i| i.key_pressed(key)));
         })
         .drop_without_applying_deltas();
     }
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Enter, true), |ctx| {
-        assert!(app.handle_d3_favorite_picker_keys(ctx).unwrap().is_none());
+        assert!(app.handle_favorite_picker_keys(ctx).unwrap().is_none());
         assert!(app.gamepad_favorite_picker.is_some());
     })
     .drop_without_applying_deltas();
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Escape, false), |ctx| {
-        app.handle_d3_favorite_picker_keys(ctx);
+        app.handle_favorite_picker_keys(ctx);
         assert!(app.gamepad_favorite_picker.is_none());
-        assert!(App::take_d3_picker_keys(ctx).is_empty());
+        assert!(App::take_favorite_picker_keys(ctx).is_empty());
     })
     .drop_without_applying_deltas();
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::ArrowDown, false), |ctx| {
-        assert!(app.handle_d3_favorite_picker_keys(ctx).is_none());
+        assert!(app.handle_favorite_picker_keys(ctx).is_none());
         assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)));
     })
     .drop_without_applying_deltas();
@@ -342,7 +536,7 @@ fn d3_picker_tabs_confirm_and_arrow_assignment_precedence() {
         let (nav, _, _) = app.input_root_keyboard(ctx);
         assert!(matches!(nav, Some(AddressBarNav::WorkerFavorite(path)) if path == target));
         assert!(app.gamepad_favorite_picker.is_none());
-        assert!(App::take_d3_picker_keys(ctx).is_empty());
+        assert!(App::take_favorite_picker_keys(ctx).is_empty());
     })
     .drop_without_applying_deltas();
 }
@@ -365,7 +559,7 @@ fn d3_picker_other_viewport_and_ime_do_not_receive_keys() {
     other.viewport_id = egui::ViewportId::from_hash_of("d3-other-window");
     other.viewports.entry(other.viewport_id).or_default();
     crate::test_ui::run_1212_pass(&ctx, other, |ctx| {
-        assert!(app.handle_d3_favorite_picker_keys(ctx).is_none());
+        assert!(app.handle_favorite_picker_keys(ctx).is_none());
         assert!(app.gamepad_favorite_picker.is_some());
         assert!(ctx.input(|i| i.key_pressed(egui::Key::Escape)));
     })
@@ -382,7 +576,7 @@ fn d3_picker_other_viewport_and_ime_do_not_receive_keys() {
     );
     crate::test_ui::run_1212_pass(&ctx, ime, |ctx| {
         assert!(app.ime_input_active(ctx));
-        assert!(app.handle_d3_favorite_picker_keys(ctx).is_none());
+        assert!(app.handle_favorite_picker_keys(ctx).is_none());
         assert!(app.gamepad_favorite_picker.is_some());
     })
     .drop_without_applying_deltas();

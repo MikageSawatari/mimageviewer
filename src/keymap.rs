@@ -4448,6 +4448,39 @@ impl KeyAction {
     pub fn assignment_category(self) -> &'static str {
         use KeyAction::*;
         match self {
+            GridMinimizeWindow => {
+                crate::ring_shortcut::RingActionId::MinimizeWindow.assignment_category()
+            }
+            FsMinimizeWindow => {
+                crate::ring_shortcut::RingActionId::MinimizeWindow.assignment_category()
+            }
+            GridCloseMainWindow => {
+                crate::ring_shortcut::RingActionId::CloseMainWindow.assignment_category()
+            }
+            GridQuitApplication => {
+                crate::ring_shortcut::RingActionId::QuitApplication.assignment_category()
+            }
+            FsQuitApplication => {
+                crate::ring_shortcut::RingActionId::QuitApplication.assignment_category()
+            }
+            GridToggleSnapshotLock => {
+                crate::ring_shortcut::RingActionId::GridToggleSnapshotLock.assignment_category()
+            }
+            GridScrollTop => {
+                crate::ring_shortcut::RingActionId::GridScrollTop.assignment_category()
+            }
+            GridScrollBottom => {
+                crate::ring_shortcut::RingActionId::GridScrollBottom.assignment_category()
+            }
+            GridOpenFavoritePicker => {
+                crate::ring_shortcut::RingActionId::CycleFavorite.assignment_category()
+            }
+            FsOpenFavoritePicker => {
+                crate::ring_shortcut::RingActionId::CycleFavorite.assignment_category()
+            }
+            FsZoomModeToggle => {
+                crate::ring_shortcut::RingActionId::ImageZoomMode.assignment_category()
+            }
             GlobalLocalSearch
             | GlobalFavSearch
             | GlobalMetadataSearch
@@ -4545,13 +4578,6 @@ impl KeyAction {
             | GridSearchNameLocal
             | GridJumpToFolder
             | GridJumpToBookFolder
-            | GridMinimizeWindow
-            | GridCloseMainWindow
-            | GridQuitApplication
-            | GridToggleSnapshotLock
-            | GridScrollTop
-            | GridScrollBottom
-            | GridOpenFavoritePicker
             | GridParentFolder
             | GridPhysicalParentFolder
             | GridHistoryBack
@@ -4981,10 +5007,6 @@ impl KeyAction {
             | VideoAbRepeatSetStart => "タグと評価",
             GridOpenFolderInExplorer
             | FsOpenFolderInExplorer
-            | FsMinimizeWindow
-            | FsQuitApplication
-            | FsOpenFavoritePicker
-            | FsZoomModeToggle
             | GridCutFiles
             | GridCopyFiles
             | GridCopyPath
@@ -5805,7 +5827,6 @@ impl KeyAction {
             FsQuitApplication => "FsQuitApplication",
             FsOpenFavoritePicker => "FsOpenFavoritePicker",
             FsZoomModeToggle => "FsZoomModeToggle",
-
             FsPageOverviewToggle => "FsPageOverviewToggle",
             FsPageOverviewConfirm => "FsPageOverviewConfirm",
             FsPageOverviewPagePrev => "FsPageOverviewPagePrev",
