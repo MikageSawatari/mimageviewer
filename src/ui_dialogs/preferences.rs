@@ -1061,25 +1061,6 @@ impl PreferencesPage {
 
 pub(crate) use operation_customize::OperationCustomizeTab;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OperationAssignmentTab {
-    Keyboard,
-    MouseGesture,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum OperationAssignmentTarget {
-    Key(crate::keymap::KeyAction),
-    ScreenGesture {
-        screen: crate::keymap::OperationScreenId,
-        index: usize,
-    },
-    MouseGesture {
-        context: RightDragContext,
-        index: usize,
-    },
-}
-
 pub(super) fn operation_keyboard_context_filter_label(
     context: Option<crate::keymap::KeyContext>,
 ) -> &'static str {
@@ -1126,16 +1107,9 @@ pub(super) fn operation_keyboard_context_filter_matches(
     context == filter
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OperationAssignmentEditor {
-    pub target: OperationAssignmentTarget,
-    pub tab: OperationAssignmentTab,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct OperationMouseGestureRecorder {
     pub destination: operation_customize::GestureDestination,
-    pub action: RingActionId,
     pub replace_index: Option<usize>,
     pub pattern: Vec<MouseGestureDirection>,
     pub points: Vec<egui::Pos2>,

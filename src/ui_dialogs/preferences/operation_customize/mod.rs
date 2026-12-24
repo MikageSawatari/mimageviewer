@@ -95,8 +95,8 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
         }
     }
     match state.operation_tab {
-        OperationCustomizeTab::Commands => by_operation::draw(ui, state, blocked),
-        OperationCustomizeTab::Input => by_input::draw(ui, state, blocked),
+        OperationCustomizeTab::Commands => by_operation::draw(ui, state),
+        OperationCustomizeTab::Input => by_input::draw(ui, state),
         OperationCustomizeTab::Settings => {
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
@@ -576,6 +576,11 @@ pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
         .ok()
         .flatten()
         .map(|_| "このキーをすべての場所で既定に戻す".to_owned())
+    } else if let Input::EditCommon(pattern) = input {
+        Some(format!(
+            "編集画面で共通の{}を既定に戻す",
+            crate::ring_shortcut::format_mouse_gesture_pattern(pattern)
+        ))
     } else if matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
         Some(format!(
             "{}{}を全部の画面で既定に戻す",

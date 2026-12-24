@@ -4390,10 +4390,7 @@ mod tests {
             ));
         let json = serde_json::to_string(&settings).unwrap();
         let restored: RingShortcutSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            restored.mouse_gestures_image.bindings,
-            settings.mouse_gestures_image.bindings
-        );
+        assert_eq!(restored, settings);
         // Frozen shipped contract: compress consecutive directions before applying the four-motion limit.
         fn old_normalize(
             pattern: Vec<MouseGestureDirection>,
@@ -4426,16 +4423,42 @@ mod tests {
         assert_eq!(old.mouse_buttons_grid, restored.mouse_buttons_grid);
         let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
         bundle.ring_shortcuts = restored;
-        let mut loaded = crate::operation_customize_share::parse_json(
+        let loaded = crate::operation_customize_share::parse_json(
             &crate::operation_customize_share::to_json(&bundle).unwrap(),
         )
         .unwrap()
         .bundle;
-        old_cleanup(&mut loaded.ring_shortcuts);
-        assert_eq!(
-            loaded.ring_shortcuts.mouse_gestures_image.bindings,
-            old.mouse_gestures_image.bindings
-        );
+        // Current normalization compresses repeated directions; 5..8 distinct motions survive.
+        for code in ["ULDRU", "URURUR", "URDLURDL"] {
+            let pattern = parse_mouse_gesture_pattern(code).unwrap();
+            assert!(
+                loaded
+                    .ring_shortcuts
+                    .mouse_gestures_image
+                    .bindings
+                    .iter()
+                    .any(|b| b.pattern == pattern && b.action == RingActionId::CopyFiles)
+            );
+        }
+        // Only the repeated-direction pattern changes during current normalization.
+        let mut expected_current = bundle.ring_shortcuts.clone();
+        expected_current.mouse_gestures_image.bindings =
+            ["URDL", "ULDRU", "URURUR", "URDLURDL", "URDL"]
+                .iter()
+                .map(|p| {
+                    MouseGestureBinding::new(
+                        parse_mouse_gesture_pattern(p).unwrap(),
+                        RingActionId::CopyFiles,
+                    )
+                })
+                .collect();
+        assert_eq!(loaded.ring_shortcuts, expected_current);
+        let mut old_loaded = loaded.ring_shortcuts.clone();
+        old_cleanup(&mut old_loaded);
+        let mut expected_old = expected_current;
+        expected_old.mouse_gestures_image.bindings = old.mouse_gestures_image.bindings.clone();
+        assert_eq!(old_loaded, expected_old);
+        assert_eq!(old_loaded, old);
         assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
     }
 

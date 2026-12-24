@@ -514,14 +514,6 @@ pub(crate) fn key_assignment_context_filters() -> [Option<KeyContext>; 9] {
     ]
 }
 
-pub(crate) fn open_operation_assignment_editor(
-    state: &mut PreferencesState,
-    target: OperationAssignmentTarget,
-    tab: OperationAssignmentTab,
-) {
-    state.set_operation_assignment(Some(OperationAssignmentEditor { target, tab }));
-}
-
 pub(crate) fn close_assignment_editors(state: &mut PreferencesState) {
     operation_customize::close_edit(state);
 }
@@ -537,9 +529,11 @@ pub(in crate::ui_dialogs::preferences) fn keyboard_chord_picker(
             ui.checkbox(&mut state.operation_keyboard_ctrl, "Ctrl");
             ui.checkbox(&mut state.operation_keyboard_shift, "Shift");
             ui.checkbox(&mut state.operation_keyboard_alt, "Alt");
-            ui.small(
-                "ホバーで割り当て状況を表示。操作側では選んだキーを追加・置換に使い、入力側ではそのキーの割り当てを表示します。",
-            );
+            ui.small(if state.operation_edit.key_open() {
+                "ホバーで割り当て状況を表示。選んだキーを編集中の欄への追加・置換に使います。"
+            } else {
+                "ホバーで割り当て状況を表示。クリックしたキーの割り当てを表示します。"
+            });
         });
         ui.add_space(6.0);
 
@@ -976,7 +970,6 @@ pub(crate) fn command_editor_for_action(
     state: &mut PreferencesState,
     keymap: &Keymap,
     conflicts: &[BindingConflict],
-    keyboard_capture_blocked: bool,
     action: KeyAction,
 ) {
     ui.label(egui::RichText::new("割り当て編集").strong());
@@ -1177,6 +1170,9 @@ pub(crate) fn command_editor_for_action(
                     ui.label(kind.label());
                 }
             });
+            if state.operation_edit.key_action() != Some(action) {
+                return;
+            }
         }
     }
 }
@@ -1313,11 +1309,6 @@ pub(crate) fn select_command_action(state: &mut PreferencesState, action: KeyAct
         let target = OperationOverviewTarget::Key(action);
         super::by_operation::select_targets(state, &target);
         state.operation_view.selected = Some(target);
-    } else {
-        state.set_operation_assignment(Some(OperationAssignmentEditor {
-            target: OperationAssignmentTarget::Key(action),
-            tab: OperationAssignmentTab::Keyboard,
-        }));
     }
     operation_customize::open_key_edit(state, action);
 }
@@ -1905,107 +1896,70 @@ pub(crate) fn finish_recording(
     state: &mut PreferencesState,
     recorder: OperationMouseGestureRecorder,
 ) {
-    if recorder.replace_index.is_none() && recorder.action == RingActionId::None {
-        operation_customize::close_edit(state);
-        state.operation_edit = operation_customize::OperationEdit::Drawn(recorder);
-        return;
-    }
-
-    if let operation_customize::GestureDestination::Assign(targets) = &recorder.destination {
-        operation_customize::propose(
-            state,
-            operation_customize::model::Input::Gesture(recorder.pattern.clone()),
-            recorder.action.clone(),
-            targets,
-            false,
-        );
-    } else if let operation_customize::GestureDestination::Screen(screen) =
-        recorder.destination.clone()
-    {
-        if let Some(index) = recorder.replace_index {
-            if state
-                .settings
-                .ring_shortcuts
-                .screens
-                .get(screen.name())
-                .and_then(|f| f.gestures.get(index))
-                .is_none()
-            {
-                operation_customize::close_edit(state);
-                return;
-            }
+    use operation_customize::{GestureDestination, model::Input};
+    let selection = match &recorder.destination {
+        GestureDestination::Legacy(RightDragContext::EditMode) => {
+            (Input::EditCommon(recorder.pattern.clone()), None)
         }
-        let fields = state
-            .settings
-            .ring_shortcuts
-            .screens
-            .entry(screen.name().into())
-            .or_default();
-        let binding = crate::ring_shortcut::MouseGestureBinding::new(
-            recorder.pattern.clone(),
-            crate::assigned_route::canonical(
-                recorder.action.clone(),
-                screen,
-                crate::assigned_route::AssignmentInput::Gesture,
-            ),
-        );
-        if let Some(index) = recorder.replace_index {
-            if let Some(slot) = fields.gestures.get_mut(index) {
-                *slot = binding;
-            } else {
-                operation_customize::close_edit(state);
-                return;
-            }
-        } else {
-            fields.gestures.push(binding);
+        GestureDestination::Legacy(context) => (
+            Input::Gesture(recorder.pattern.clone()),
+            Some(crate::assigned_route::screen_for_context(
+                context.gesture_action_context(),
+            )),
+        ),
+        GestureDestination::Screen(screen) => {
+            (Input::Gesture(recorder.pattern.clone()), Some(*screen))
         }
-    } else {
-        let profile = state
-            .settings
-            .ring_shortcuts
-            .mouse_gesture_profile_mut(recorder.context());
-        let binding = crate::ring_shortcut::MouseGestureBinding::new(
-            recorder.pattern.clone(),
-            recorder.action.clone(),
-        );
-        if let Some(idx) = recorder.replace_index {
-            if let Some(slot) = profile.bindings.get_mut(idx) {
-                *slot = binding;
-            } else {
-                operation_customize::close_edit(state);
-                return;
-            }
-        } else {
-            profile.bindings.push(binding);
-        }
-    }
-    if let Some(index) = recorder.replace_index {
-        let key = match &recorder.destination {
-            operation_customize::GestureDestination::Screen(s) => s.name().to_owned(),
-            _ => format!("legacy:{:?}", recorder.context()),
-        };
-        state.operation_view.cache.mutate_rows(
-            &key,
-            operation_customize::cache::RowMutation::Replace(
-                index,
-                crate::ring_shortcut::MouseGestureBinding::new(
-                    recorder.pattern.clone(),
-                    recorder.action.clone(),
-                ),
-            ),
-        );
-    }
-    state.operation_view.input = if matches!(
-        recorder.destination,
-        operation_customize::GestureDestination::Legacy(RightDragContext::EditMode)
-    ) {
-        operation_customize::model::Input::EditCommon
-    } else {
-        operation_customize::model::Input::Gesture(recorder.pattern.clone())
+        GestureDestination::Assign(_) => (Input::Gesture(recorder.pattern.clone()), None),
     };
-    if state.operation_edit.proposal().is_none() {
-        operation_customize::close_edit(state);
+    if let Some(index) = recorder.replace_index {
+        let (rows, key) = match &recorder.destination {
+            GestureDestination::Legacy(context) => (
+                &mut state
+                    .settings
+                    .ring_shortcuts
+                    .mouse_gesture_profile_mut(*context)
+                    .bindings,
+                format!("legacy:{context:?}"),
+            ),
+            GestureDestination::Screen(screen) => {
+                let Some(fields) = state.settings.ring_shortcuts.screens.get_mut(screen.name())
+                else {
+                    operation_customize::close_edit(state);
+                    return;
+                };
+                (&mut fields.gestures, screen.name().to_owned())
+            }
+            GestureDestination::Assign(_) => {
+                operation_customize::close_edit(state);
+                return;
+            }
+        };
+        let Some(row) = rows.get(index) else {
+            operation_customize::close_edit(state);
+            return;
+        };
+        if row.action == RingActionId::None {
+            operation_customize::close_edit(state);
+            return;
+        }
+        // An already registered shape selects that registration. Never create a second copy.
+        if !rows
+            .iter()
+            .enumerate()
+            .any(|(i, b)| i != index && b.pattern == recorder.pattern)
+        {
+            rows[index].pattern = recorder.pattern.clone();
+            let binding = rows[index].clone();
+            state.operation_view.cache.mutate_rows(
+                &key,
+                operation_customize::cache::RowMutation::Replace(index, binding),
+            );
+        }
     }
+    // New shapes exist only in input selection until an ordinary candidate is chosen.
+    operation_customize::change_tab(state, OperationCustomizeTab::Input);
+    operation_customize::edit::switch_candidate_target(state, selection.0, selection.1);
 }
 
 pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {

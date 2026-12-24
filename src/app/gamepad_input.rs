@@ -7953,6 +7953,7 @@ impl App {
             });
         }
         Some(crate::video::native_presenter::NativeOverlayRingPicker {
+            style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Gesture,
             title: format!("マウスジェスチャ / 入力中: {current_pattern}"),
             rows,
             selected_row,
@@ -7984,6 +7985,7 @@ impl App {
             }
         });
         crate::video::native_presenter::NativeOverlayRingPicker {
+            style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
             title: format!("ピッカー / {}", picker.context.label()),
             rows,
             selected_row: Some(picker.current_row()),
@@ -8040,6 +8042,7 @@ impl App {
             GamepadFavoritePickerTab::SmartFolders => "お気に入り  ◀ / ▶  [スマートフォルダ]",
         };
         crate::video::native_presenter::NativeOverlayRingPicker {
+            style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
             title: title.to_string(),
             rows,
             selected_row,
@@ -8067,6 +8070,7 @@ impl App {
             )
             .collect();
         crate::video::native_presenter::NativeOverlayRingPicker {
+            style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
             title: "ブックマーク / チャプター".to_string(),
             rows,
             selected_row: Some(picker.selected),

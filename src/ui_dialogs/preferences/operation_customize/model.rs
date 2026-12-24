@@ -9,7 +9,6 @@ pub const PRIMARY: &[Screen] = &[Screen::Grid, Screen::Image, Screen::Video];
 pub enum CandidateTarget {
     Grouped,
     Screen(Screen),
-    Registered { screen: Screen, index: usize },
     EditCommon,
 }
 impl From<Screen> for CandidateTarget {
@@ -20,7 +19,7 @@ impl From<Screen> for CandidateTarget {
 impl CandidateTarget {
     pub fn screen(self) -> Screen {
         match self {
-            Self::Screen(s) | Self::Registered { screen: s, .. } => s,
+            Self::Screen(s) => s,
             _ => Screen::Image,
         }
     }
@@ -52,14 +51,14 @@ pub fn write_candidate(
         return;
     }
     match target {
-        CandidateTarget::Registered { screen, index } => {
-            if let Some(binding) = gesture_rows_mut(settings, screen).get_mut(index) {
-                if let Some(a) = value {
-                    binding.action = route::canonical(a, screen, input.kind());
+        CandidateTarget::Screen(s) => write(settings, s, input, value),
+        CandidateTarget::EditCommon => {
+            if let Input::EditCommon(pattern) = input {
+                if let Some(action) = value {
+                    write_common(settings, pattern, action);
                 }
             }
         }
-        CandidateTarget::Screen(s) => write(settings, s, input, value),
         _ => {}
     }
 }
@@ -178,7 +177,8 @@ pub enum Input {
     Button(MouseButtonSlot),
     Ring(RingDirection),
     Gesture(Vec<MouseGestureDirection>),
-    EditCommon,
+    EditCommonProfiles,
+    EditCommon(Vec<MouseGestureDirection>),
     Gestures,
     Keyboard,
     Fixed,
@@ -192,8 +192,18 @@ impl Input {
     pub fn kind(&self) -> AssignmentInput {
         match self {
             Self::Ring(_) => AssignmentInput::Ring,
-            Self::Gesture(_) | Self::EditCommon | Self::Gestures => AssignmentInput::Gesture,
+            Self::Gesture(_) | Self::EditCommon(_) | Self::EditCommonProfiles | Self::Gestures => {
+                AssignmentInput::Gesture
+            }
             _ => AssignmentInput::MouseButton,
+        }
+    }
+    pub fn candidate_target(&self, screen: Option<Screen>) -> CandidateTarget {
+        match self {
+            Self::EditCommon(_) => CandidateTarget::EditCommon,
+            _ => screen
+                .map(CandidateTarget::Screen)
+                .unwrap_or(CandidateTarget::Grouped),
         }
     }
     pub fn slot(&self) -> AssignmentSlot<'_> {
@@ -215,7 +225,8 @@ impl Input {
             Self::Button(b) => b.label().into(),
             Self::Ring(d) => format!("リング {}", d.label()),
             Self::Gesture(p) => format_mouse_gesture_pattern(p),
-            Self::EditCommon => "編集画面で共通のジェスチャ".into(),
+            Self::EditCommon(p) => format!("編集画面で共通: {}", format_mouse_gesture_pattern(p)),
+            Self::EditCommonProfiles => "編集画面で共通のジェスチャ".into(),
             Self::Gestures => "ジェスチャの追加・画面別設定".into(),
             Self::Keyboard => "キーボード".into(),
             Self::Fixed => "ゲームパッドの固定ボタン".into(),
@@ -533,6 +544,20 @@ impl Proposal {
     }
 }
 pub fn reset_input(settings: &mut RingShortcutSettings, input: &Input, opened: &[Screen]) {
+    if let Input::EditCommon(pattern) = input {
+        let defaults = RingShortcutSettings::default();
+        let rows = &mut settings.mouse_gestures_edit.bindings;
+        rows.retain(|b| b.pattern != *pattern);
+        rows.extend(
+            defaults
+                .mouse_gestures_edit
+                .bindings
+                .iter()
+                .filter(|b| b.pattern == *pattern)
+                .cloned(),
+        );
+        return;
+    }
     let defaults = RingShortcutSettings::default();
     if let Input::Gesture(pattern) = input {
         for &context in RightDragContext::all() {
@@ -684,4 +709,20 @@ pub fn reset_key(
         }
     }
     errors
+}
+
+pub fn write_common(
+    settings: &mut RingShortcutSettings,
+    pattern: &[MouseGestureDirection],
+    action: RingActionId,
+) {
+    let Ok(action) = route::edit_common_action(action) else {
+        return;
+    };
+    let rows = &mut settings.mouse_gestures_edit.bindings;
+    if let Some(row) = rows.iter_mut().find(|b| b.pattern == pattern) {
+        row.action = action;
+    } else if action != RingActionId::None {
+        rows.push(MouseGestureBinding::new(pattern.to_vec(), action));
+    }
 }

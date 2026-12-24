@@ -41,7 +41,7 @@ fn d2_menu_names_find_existing_and_unified_command_rows() {
                 .with_size(egui::vec2(1400.0, 1000.0))
                 .build_ui_state(
                     move |ui, s| match view {
-                        0 => by_operation::draw(ui, s, true),
+                        0 => by_operation::draw(ui, s),
                         1 => {
                             let _ = candidates::draw_keys(ui, s);
                         }
@@ -197,7 +197,6 @@ mod arrow_owner_1212_notice_tests {
                         &mut s,
                         &cache.keymap,
                         &cache.conflicts,
-                        true,
                         action,
                     );
                 },
@@ -379,7 +378,7 @@ fn editor_assignment_guidance_uses_body_font_and_weak_color() {
         |ui| {
             font = Some(egui::TextStyle::Body.resolve(ui.style()));
             weak = Some(ui.visuals().weak_text_color());
-            by_operation::draw(ui, &mut s, false);
+            by_operation::draw(ui, &mut s);
         },
     );
     let text = out
@@ -531,6 +530,67 @@ macro_rules! actual_dialog {
     }};
 }
 
+macro_rules! stage5_search {
+    ($h:ident,$field:expr,$text:expr) => {{
+        $h.get_by_label($field).scroll_to_me();
+        $h.run();
+        $h.get_by_label($field).click();
+        $h.run();
+        for pressed in [true, false] {
+            $h.event(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                },
+            });
+        }
+        $h.event(egui::Event::Text(($text).into()));
+        $h.run();
+    }};
+}
+macro_rules! stage5_record {
+    ($h:ident,$open:expr) => {{
+        $h.get_by_label($open).scroll_to_me();
+        $h.run();
+        $h.get_by_label($open).click();
+        $h.run();
+        let mut pos = $h.get_by_label("ジェスチャを描く領域").rect().center();
+        $h.event(egui::Event::PointerMoved(pos));
+        $h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        $h.run_steps(1);
+        for delta in [
+            egui::vec2(0.0, -40.0),
+            egui::vec2(-40.0, 0.0),
+            egui::vec2(0.0, 40.0),
+            egui::vec2(40.0, 0.0),
+            egui::vec2(0.0, -40.0),
+        ] {
+            pos += delta;
+            $h.event(egui::Event::PointerMoved(pos));
+            $h.run_steps(1);
+        }
+        $h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        $h.run();
+        $h.get_by_label("追加").click();
+        $h.run();
+    }};
+}
+
 #[test]
 fn stage3_reason_menu_stays_before_the_virtual_candidates() {
     use egui_kittest::kittest::Queryable;
@@ -572,7 +632,7 @@ fn stage3_recording_duplicates_use_the_added_screen_profile() {
                 pattern.clone(),
                 RingActionId::None,
             ));
-        by_input::record(s, RingActionId::None, None);
+        by_input::record(s, None);
         s.operation_edit.recorder_mut().unwrap().pattern = pattern;
     }
     h.run();
@@ -636,7 +696,7 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
     h.get_by_label("追加").click();
     h.run();
     let draft = h.state().operation_customize_state.as_ref().unwrap();
-    assert!(matches!(&draft.operation_edit,OperationEdit::Drawn(r) if r.pattern.len()==8));
+    assert!(matches!(&draft.operation_view.input,Input::Gesture(p) if p.len()==8));
     assert!(
         !draft
             .settings
@@ -1064,7 +1124,7 @@ fn stage2_k_gesture_identity_survives_reorder_and_count_changes() {
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
         change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::EditCommon;
+        s.operation_view.input = Input::EditCommonProfiles;
         s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![
             MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles),
             MouseGestureBinding::new(vec![D::Down], RingActionId::ImageCopyPath),
@@ -1334,27 +1394,24 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
     let pattern = vec![MouseGestureDirection::Up];
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::Gesture(pattern.clone());
-        s.operation_view.expanded_gestures = true;
         s.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
             pattern.clone(),
             RingActionId::CopyFiles,
         )];
     }
+    h.get_by_label("入力から決める").click();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .click();
     h.run();
     h.get_by_label("操作を選ぶ").scroll_to_me();
     h.run();
     h.get_by_label("操作を選ぶ").click();
     h.run();
-    h.state_mut()
-        .operation_customize_state
-        .as_mut()
-        .unwrap()
-        .operation_view
-        .filters
-        .candidate_search = "ミュート".into();
-    h.run();
+    stage5_search!(h, "割り当て候補を検索", "ミュート");
     assert!(
         h.get_by_label("画像に割り当てる: ミュート")
             .accesskit_node()
@@ -1364,10 +1421,7 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
     // Exercise the same boundary again even if a stale candidate was retained.
     model::write_candidate(
         &mut s.settings.ring_shortcuts,
-        model::CandidateTarget::Registered {
-            screen: Screen::Image,
-            index: 0,
-        },
+        model::CandidateTarget::Screen(Screen::Image),
         &Input::Gesture(pattern),
         Some(RingActionId::VideoMute),
         s.assignment_screens,
@@ -1590,10 +1644,8 @@ fn current_rows_keep_lazy_tooltips_and_accessible_full_descriptions() {
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
     let mut s = state();
-    ctx.run_ui(Default::default(), |ui| {
-        by_operation::draw(ui, &mut s, false)
-    })
-    .drop_without_applying_deltas();
+    ctx.run_ui(Default::default(), |ui| by_operation::draw(ui, &mut s))
+        .drop_without_applying_deltas();
     assert_eq!(controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.get()), 0);
     let h = actual_dialog!();
     let mut count = 0;
@@ -1770,6 +1822,10 @@ fn real_dialog_conflict_banner_filter_and_peer_navigation() {
     );
     h.get_by_label_contains(&name).click();
     h.run();
+    h.get_by_label("画面で絞り込む").click();
+    h.run();
+    h.get_by_label("一覧").click();
+    h.run();
     let peer = format!(
         "相手を開く: {}",
         controls::contextual_key_action_label(KeyAction::GridCopyPath)
@@ -1786,6 +1842,7 @@ fn real_dialog_conflict_banner_filter_and_peer_navigation() {
         ))
     );
     assert_eq!(s.operation_view.filters.input_filter, 0);
+    assert_eq!(s.operation_edit.key_action(), Some(KeyAction::GridCopyPath));
     let prefix = format!(
         "操作を選ぶ: 一覧 / {}",
         crate::keymap::compact_key_action_label(KeyAction::GridCopyPath)
@@ -1905,7 +1962,7 @@ fn real_dialog_key_candidates_report_assigned_replace_and_free() {
             let s = h.state_mut().operation_customize_state.as_mut().unwrap();
             s.operation_view.filters.candidate_search =
                 crate::keymap::compact_key_action_label(action);
-            s.set_operation_assignment(None);
+            close_edit(s);
         }
         h.run();
         let label = format!(
@@ -1930,10 +1987,7 @@ fn real_dialog_key_candidates_report_assigned_replace_and_free() {
             Some("割り当て済み") => assert_eq!(s.settings.keymap, before),
             Some(_) => {
                 assert_eq!(s.settings.keymap, before);
-                assert_eq!(
-                    s.operation_edit.assignment().as_ref().map(|e| &e.target),
-                    Some(&OperationAssignmentTarget::Key(action))
-                );
+                assert_eq!(s.operation_edit.key_action(), Some(action));
                 assert_eq!(s.key_edit().inputs, ["F14", "F15", "F16"]);
             }
             None => assert!(
@@ -2671,7 +2725,7 @@ fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens
         let mut h = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1400.0, 1800.0))
-            .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+            .build_ui_state(|ui, s| by_input::draw(ui, s), s);
         h.run();
         let selected = h
             .query_all_by_label_contains("まとめて割り当てる:")
@@ -2688,7 +2742,7 @@ fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens
                 )),
                 ..Default::default()
             },
-            |ui| by_input::draw(ui, h.state_mut(), true),
+            |ui| by_input::draw(ui, h.state_mut()),
         );
         let marked: Vec<_> = out
             .shapes
@@ -3009,7 +3063,6 @@ fn escape_does_not_cancel_pending_assignment_behind_restore_or_capture() {
             }
             "gesture" => by_input::record(
                 h.state_mut().operation_customize_state.as_mut().unwrap(),
-                RingActionId::CopyFiles,
                 None,
             ),
             _ => unreachable!(),
@@ -3047,7 +3100,7 @@ fn different_screen_values_have_independent_cross_buttons() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 1000.0))
-        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+        .build_ui_state(|ui, s| by_operation::draw(ui, s), s);
     h.run();
     h.get_by_label("戻るボタン (一覧)");
     h.get_by_label("ホイールクリック (画像)");
@@ -3077,7 +3130,7 @@ fn held_operation_keeps_all_input_rows_with_reasons() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 1000.0))
-        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+        .build_ui_state(|ui, s| by_operation::draw(ui, s), s);
     h.run();
     let reason = route::Unavailable::Hold.message();
     assert_eq!(h.get_all_by_label(&reason).count(), 3);
@@ -3100,7 +3153,7 @@ fn tab_buttons_keep_each_view_destination_and_cancel_transient_inputs() {
             match owner {
                 0 => s.operation_edit = OperationEdit::InputCapture,
                 1 => pending_back_assignment(s),
-                _ => by_input::record(s, RingActionId::CopyFiles, None),
+                _ => by_input::record(s, None),
             };
         }
         h.run();
@@ -3145,7 +3198,7 @@ fn grouped_row_is_a_full_width_selected_hit_target() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1200.0, 800.0))
-        .build_ui_state(|ui, s| by_input::draw(ui, s, true), s);
+        .build_ui_state(|ui, s| by_input::draw(ui, s), s);
     h.run();
     h.get_by_label("一覧・画像・動画にまとめて設定").click();
     h.run();
@@ -3188,7 +3241,7 @@ fn reset_key_button_removes_default_equivalent_records() {
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 800.0),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| by_input::draw(ui, s, true),
+                    |ui| by_input::draw(ui, s),
                 );
                 let reset = footer(ui, s);
                 apply_footer_intent(s, reset);
@@ -3217,7 +3270,7 @@ fn gesture_cross_deletes_legacy_row_but_keeps_inherited_none() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 900.0))
-        .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
+        .build_ui_state(|ui, s| by_operation::draw(ui, s), s);
     h.run();
     let label = format!(
         "一覧のジェスチャ1を外す: {}",
@@ -3275,7 +3328,7 @@ fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
         .with_size(egui::vec2(1600.0, 1600.0))
         .build_ui_state(
             |ui, (s, mode)| match mode {
-                0 => by_operation::draw(ui, s, true),
+                0 => by_operation::draw(ui, s),
                 1 => {
                     let _ = candidates::draw_keys(ui, s);
                 }
@@ -3392,14 +3445,14 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
     {
         let s = h.state_mut();
         s.operation_tab = OperationCustomizeTab::Input;
-        s.operation_view.input = Input::EditCommon;
+        s.operation_view.input = Input::EditCommonProfiles;
         s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![
             MouseGestureBinding::new(p.clone(), RingActionId::CopyFiles),
             MouseGestureBinding::new(p.clone(), RingActionId::None),
         ];
     }
     h.run();
-    h.get_by_label("重複: 先頭の設定が働きます");
+    h.get_by_label("先の行が使われるため働きません");
     h.get_all_by_label("下へ").next().unwrap().click();
     h.run();
     assert_eq!(
@@ -3411,7 +3464,13 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
             .action,
         RingActionId::None
     );
-    h.get_all_by_label("描き直し").next().unwrap().click();
+    {
+        use egui_kittest::kittest::NodeT;
+        assert!(h.get_by_label("描き直し").accesskit_node().is_disabled());
+    }
+    h.get_by_label("上へ").click();
+    h.run();
+    h.get_by_label("描き直し").click();
     h.run();
     let recorder = h.state().operation_edit.recorder().unwrap();
     assert_eq!(recorder.context(), RightDragContext::EditMode);
@@ -4453,7 +4512,7 @@ fn current_filters_combine_each_context_name_with_case_insensitive_key_text() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1093.0, 850.0))
-        .build_ui_state(|ui, s| by_operation::draw(ui, s, false), s);
+        .build_ui_state(|ui, s| by_operation::draw(ui, s), s);
     for action in actions {
         for text in ["f11", "numpad9", "F12"] {
             let s = h.state_mut();
@@ -4728,7 +4787,7 @@ fn hover808_page_render_refreshes_cache_on_next_frame() {
                 time: Some(time),
                 ..Default::default()
             },
-            |ui| by_operation::draw(ui, draft, false),
+            |ui| by_operation::draw(ui, draft),
         );
         let cache = draft
             .command_keymap_cache
@@ -5021,49 +5080,62 @@ fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
 }
 
 #[test]
-fn stage4_actual_registered_to_grouped_candidate_switch_clears_the_owner() {
+fn stage5_management_selection_search_and_grouped_switch_use_only_the_selected_shape() {
     use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
-    {
-        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::Gesture(vec![D::Up]);
-        s.operation_view.input_screen = Some(Screen::Image);
-        s.operation_view.expanded_gestures = true;
-        s.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
-            vec![D::Up],
-            RingActionId::ImageSlideshow,
-        )];
-        s.operation_view.filters.candidate_search = RingActionId::CopyFiles
-            .label_for_context(RingShortcutContext::ImageFullscreen)
-            .into();
-    }
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings = vec![MouseGestureBinding::new(
+        vec![D::Up],
+        RingActionId::ImageSlideshow,
+    )];
+    h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("操作を選ぶ").scroll_to_me();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .click();
     h.run();
     h.get_by_label("操作を選ぶ").click();
     h.run();
-    assert!(matches!(
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.operation_view.input, Input::Gesture(vec![D::Up]));
+    assert_eq!(s.operation_view.input_screen, Some(Screen::Image));
+    // Candidate search is visible without expanding shape management.
+    stage5_search!(
+        h,
+        "割り当て候補を検索",
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    let name = candidates::assignment_name(
+        Screen::Image,
+        false,
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+    );
+    h.get_by_label(&name).click();
+    h.run();
+    assert_eq!(
         h.state()
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_edit,
-        OperationEdit::Assignment(_)
-    ));
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_image
+            .bindings[0]
+            .action,
+        RingActionId::CopyFiles
+    );
     h.get_by_label("同じ形に同じ操作を入れる").scroll_to_me();
     h.run();
     h.get_by_label("同じ形に同じ操作を入れる").click();
     h.run();
-    assert!(
-        h.state()
-            .operation_customize_state
-            .as_ref()
-            .unwrap()
-            .operation_edit
-            .assignment()
-            .is_none()
-    );
     let name = candidates::assignment_name(
         Screen::Image,
         true,
@@ -5084,51 +5156,98 @@ fn stage4_actual_registered_to_grouped_candidate_switch_clears_the_owner() {
             .grouped
     );
 }
+
 #[test]
 fn stage4_actual_candidate_search_closes_key_buffer_without_writing() {
     use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
-    let before = {
-        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::Keyboard;
-        s.operation_view.key_input = "F24".into();
-        open_key_edit(s, KeyAction::GridCopyFiles);
-        s.key_edit_mut().inputs[0] = "F14".into();
-        s.settings.keymap.clone()
-    };
+    let action = KeyAction::GridCopyFiles;
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .keymap
+        .set_override_chords(
+            action,
+            [KeyName::F13, KeyName::F14, KeyName::F15]
+                .into_iter()
+                .map(Chord::key)
+                .collect(),
+        );
+    h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("キーに追加する操作を検索").click();
-    h.event(egui::Event::Text("別の検索".into()));
+    h.get_by_label("入力を選ぶ: キーボード").scroll_to_me();
     h.run();
-    let s = h.state().operation_customize_state.as_ref().unwrap();
-    assert!(!s.operation_edit.key_open());
-    assert_eq!(s.settings.keymap, before);
-}
-#[test]
-fn stage4_unassigned_recording_is_discarded_on_destination_change() {
-    use egui_kittest::kittest::Queryable;
-    let mut h = actual_dialog!();
-    let before = {
-        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        change_tab(s, OperationCustomizeTab::Input);
-        by_input::record(s, RingActionId::None, None);
-        s.operation_edit.recorder_mut().unwrap().pattern = vec![D::Left, D::Up];
-        s.settings.ring_shortcuts.clone()
-    };
+    h.get_by_label("入力を選ぶ: キーボード").click();
     h.run();
-    h.get_by_label("追加").click();
+    h.get_by_label("キーボードの図から選ぶ").click();
     h.run();
-    assert!(matches!(
+    h.get_by_label("ホバーで割り当て状況を表示。クリックしたキーの割り当てを表示します。");
+    stage5_search!(h, "操作を決めるキーの組み合わせ", "F24");
+    stage5_search!(
+        h,
+        "キーに追加する操作を検索",
+        crate::keymap::compact_key_action_label(action)
+    );
+    h.get_by_label(&format!(
+        "キーに追加: 一覧 / {} / 置き換えが必要",
+        crate::keymap::compact_key_action_label(action)
+    ))
+    .click();
+    h.run();
+    assert_eq!(
         h.state()
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_edit,
-        OperationEdit::Drawn(_)
-    ));
+            .operation_edit
+            .key_action(),
+        Some(action)
+    );
+    h.get_by_label("ホバーで割り当て状況を表示。選んだキーを編集中の欄への追加・置換に使います。");
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .keymap
+        .clone();
+    h.get_by_label("キーボードの図から選ぶ").scroll_to_me();
+    h.run();
+    h.get_by_label("キーボードの図から選ぶ").click();
+    h.run();
+    stage5_search!(h, "キーに追加する操作を検索", "別の検索");
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(!s.operation_edit.key_open());
+    assert_eq!(s.settings.keymap, before);
+}
+
+#[test]
+fn stage5_recording_selects_an_unregistered_input_and_leaving_discards_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    stage5_record!(h, "ジェスチャを追加");
+    let pattern = crate::ring_shortcut::parse_mouse_gesture_pattern("ULDRU").unwrap();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.operation_view.input, Input::Gesture(pattern));
+    assert_eq!(s.operation_view.input_screen, Some(Screen::Image));
+    assert_eq!(s.settings.ring_shortcuts, before);
+    h.get_by_label("入力を選ぶ: ↑←↓→↑ (未登録)");
     h.get_by_label("入力を選ぶ: 進むボタン").click();
     h.run();
+    assert!(h.query_by_label("入力を選ぶ: ↑←↓→↑ (未登録)").is_none());
     assert_eq!(
         h.state()
             .operation_customize_state
@@ -5197,19 +5316,27 @@ fn stage4_many_key_losses_keep_the_small_dialog_footer_visible() {
 fn stage4_key_candidate_search_includes_the_individual_edit_mode_and_details() {
     use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
-    {
-        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::Keyboard;
-        s.operation_view.filters.candidate_search = " 消しゴムモード ".into();
-    }
+    h.get_by_label("入力から決める").click();
     h.run();
+    h.get_by_label("入力を選ぶ: キーボード").scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: キーボード").click();
+    h.run();
+    stage5_search!(h, "操作を決めるキーの組み合わせ", "F24");
+    stage5_search!(h, "キーに追加する操作を検索", " 消しゴムモード ");
     assert!(
         h.query_all_by_label_contains("キーに追加: 消しゴムモード /")
             .next()
             .is_some()
     );
+    stage5_search!(h, "キーに追加する操作を検索", "元のページ表示に戻ります");
+    h.get_by_label(&format!(
+        "キーに追加: {} / {}",
+        KeyAction::FsPageOverviewToggle.context().description(),
+        crate::keymap::compact_key_action_label(KeyAction::FsPageOverviewToggle)
+    ));
 }
+
 #[test]
 fn stage4_multi_destination_duplicate_notice_names_every_matching_screen() {
     use egui_kittest::kittest::Queryable;
@@ -5220,7 +5347,7 @@ fn stage4_multi_destination_duplicate_notice_names_every_matching_screen() {
             *model::gesture_rows_mut(&mut s.settings.ring_shortcuts, screen) =
                 vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None)];
         }
-        by_input::record(s, RingActionId::CopyFiles, None);
+        by_input::record(s, None);
         let recorder = s.operation_edit.recorder_mut().unwrap();
         recorder.pattern = vec![D::Up];
         recorder.destination = GestureDestination::Assign(vec![Screen::Grid, Screen::Video]);
@@ -5236,9 +5363,9 @@ fn stage4_actual_recorder_blocks_parent_delete_and_keeps_duplicate_identity() {
     let survivor = {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
         change_tab(s, OperationCustomizeTab::Input);
-        s.operation_view.input = Input::EditCommon;
+        s.operation_view.input = Input::EditCommonProfiles;
         s.settings.ring_shortcuts.mouse_gestures_edit.bindings =
-            vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None); 2];
+            vec![MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles); 2];
         s.operation_gestures("legacy:EditMode".into(), |r| {
             r.mouse_gestures_edit.bindings.clone()
         })
@@ -5299,4 +5426,505 @@ fn stage4_actual_recorder_blocks_parent_delete_and_keeps_duplicate_identity() {
             .1[0],
         survivor
     );
+}
+
+#[test]
+fn stage5_shadowed_gesture_has_only_move_and_delete_until_it_is_first() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let first = MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles);
+    let second = MouseGestureBinding::new(vec![D::Up], RingActionId::ImageCopyPath);
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings = vec![first.clone(), second.clone()];
+    h.get_by_label("入力から決める").click();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .click();
+    h.run();
+    h.get_by_label("先の行が使われるため働きません");
+    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 1);
+    assert_eq!(h.get_all_by_label("描き直し").count(), 1);
+    h.get_by_label("上へ").click();
+    h.run();
+    h.get_by_label("操作を選ぶ").click();
+    h.run();
+    stage5_search!(
+        h,
+        "割り当て候補を検索",
+        RingActionId::ImageSlideshow.label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    h.get_by_label(&candidates::assignment_name(
+        Screen::Image,
+        false,
+        RingActionId::ImageSlideshow.label_for_context(RingShortcutContext::ImageFullscreen),
+    ))
+    .click();
+    h.run();
+    let rows = &h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow)
+    );
+    assert_eq!(rows[1], first);
+}
+
+#[test]
+fn stage5_edit_common_management_search_and_candidate_keep_the_same_shape() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let second = MouseGestureBinding::new(vec![D::Up], RingActionId::ImageCopyPath);
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_edit
+        .bindings = vec![
+        MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles),
+        second.clone(),
+    ];
+    h.get_by_label("入力から決める").click();
+    h.run();
+    h.get_by_label("入力を選ぶ: 編集画面で共通のジェスチャ")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: 編集画面で共通のジェスチャ")
+        .click();
+    h.run();
+    h.get_by_label("先の行が使われるため働きません");
+    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 1);
+    h.get_by_label("操作を選ぶ").click();
+    h.run();
+    stage5_search!(
+        h,
+        "割り当て候補を検索",
+        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    h.get_by_label(&format!(
+        "編集画面で共通に割り当てる: {}",
+        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+    ))
+    .click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.operation_view.input, Input::EditCommon(vec![D::Up]));
+    assert_eq!(
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings,
+        vec![second.clone(), second]
+    );
+    h.get_by_label("編集画面で共通: ↑");
+}
+
+#[test]
+fn stage5_recording_search_and_candidate_register_only_on_the_ordinary_write_path() {
+    use egui_kittest::kittest::Queryable;
+    for common in [false, true] {
+        let mut h = actual_dialog!();
+        h.get_by_label("入力から決める").click();
+        h.run();
+        if common {
+            h.get_by_label("入力を選ぶ: 編集画面で共通のジェスチャ")
+                .scroll_to_me();
+            h.run();
+            h.get_by_label("入力を選ぶ: 編集画面で共通のジェスチャ")
+                .click();
+            h.run();
+        }
+        let before = h
+            .state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .clone();
+        if common {
+            stage5_record!(h, "描いて追加");
+        } else {
+            stage5_record!(h, "ジェスチャを追加");
+        }
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ring_shortcuts,
+            before
+        );
+        stage5_search!(
+            h,
+            "割り当て候補を検索",
+            RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+        );
+        let name = if common {
+            format!(
+                "編集画面で共通に割り当てる: {}",
+                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+            )
+        } else {
+            candidates::assignment_name(
+                Screen::Image,
+                false,
+                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+            )
+        };
+        h.get_by_label(&name).click();
+        h.run();
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        let pattern = crate::ring_shortcut::parse_mouse_gesture_pattern("ULDRU").unwrap();
+        let mut expected = before;
+        if common {
+            expected
+                .mouse_gestures_edit
+                .bindings
+                .push(MouseGestureBinding::new(
+                    pattern.clone(),
+                    RingActionId::CopyFiles,
+                ));
+            assert_eq!(s.operation_view.input, Input::EditCommon(pattern));
+        } else {
+            expected
+                .mouse_gestures_image
+                .bindings
+                .push(MouseGestureBinding::new(
+                    pattern.clone(),
+                    RingActionId::CopyFiles,
+                ));
+            assert_eq!(s.operation_view.input, Input::Gesture(pattern));
+        }
+        assert_eq!(s.settings.ring_shortcuts, expected);
+    }
+}
+
+#[test]
+fn stage5_recording_reset_uses_the_drawn_shape_and_keeps_the_original_button() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_buttons_image
+        .back = RingActionId::ImageSlideshow;
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    stage5_record!(h, "ジェスチャを追加");
+    assert!(
+        h.query_by_label("戻るボタンを全部の画面で既定に戻す")
+            .is_none()
+    );
+    h.get_by_label("ジェスチャ ↑←↓→↑ を全部の画面で既定に戻す")
+        .click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.settings.ring_shortcuts, before);
+    assert_eq!(
+        s.operation_view.input,
+        Input::Gesture(crate::ring_shortcut::parse_mouse_gesture_pattern("ULDRU").unwrap())
+    );
+}
+
+#[test]
+fn stage5_recording_an_existing_shape_selects_it_without_adding_a_duplicate() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let pattern = crate::ring_shortcut::parse_mouse_gesture_pattern("ULDRU").unwrap();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings = vec![MouseGestureBinding::new(
+        pattern.clone(),
+        RingActionId::CopyFiles,
+    )];
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    stage5_record!(h, "ジェスチャを追加");
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.settings.ring_shortcuts, before);
+    assert_eq!(s.operation_view.input, Input::Gesture(pattern));
+    assert_eq!(s.operation_view.input_screen, Some(Screen::Image));
+    h.get_by_label("入力を選ぶ: ↑←↓→↑");
+    assert!(h.query_by_label("入力を選ぶ: ↑←↓→↑ (未登録)").is_none());
+}
+
+#[test]
+fn stage5_none_gesture_redraw_is_disabled_with_its_reason() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings = vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None)];
+    h.get_by_label("入力から決める").click();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .click();
+    h.run();
+    let redraw = h.get_by_label("描き直し");
+    assert!(redraw.accesskit_node().is_disabled());
+    let pos = redraw.rect().center();
+    h.hover_at(pos);
+    h.run_steps(8);
+    h.get_by_label("操作が「なし」の行は描き直せません。操作を選んでください");
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit
+            .recorder()
+            .is_none()
+    );
+}
+
+#[test]
+fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_hold_key() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let action = KeyAction::FsZoomMode;
+    let name = format!(
+        "操作を選ぶ: {} / {}",
+        action.context().description(),
+        crate::keymap::compact_key_action_label(action)
+    );
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .filters
+        .command_filter = crate::keymap::compact_key_action_label(action);
+    h.run();
+    h.get_by_label(&name).click();
+    h.run();
+    h.get_by_label("キーを追加").click();
+    h.run();
+    let (inputs, before) = {
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        (s.key_edit().inputs.clone(), s.settings.keymap.clone())
+    };
+    h.get_by_label("Ctrl").scroll_to_me();
+    h.run();
+    h.get_by_label("Ctrl").click();
+    h.run();
+    h.get_by_label("F15").scroll_to_me();
+    h.run();
+    h.get_by_label("F15").click();
+    h.run();
+    h.get_by_label("選んだキーを追加").scroll_to_me();
+    h.run();
+    h.get_by_label("選んだキーを追加").click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.settings.keymap, before);
+    assert_eq!(s.key_edit().inputs, inputs);
+    assert!(s.command_edit_error.is_some());
+}
+
+#[test]
+fn stage5_shape_reset_preserves_the_other_three_registration_ids() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    h.get_by_label("入力から決める").click();
+    h.run();
+    let old = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.settings.ring_shortcuts.mouse_gestures_image.bindings =
+            [D::Up, D::Right, D::Down, D::Left]
+                .iter()
+                .map(|d| MouseGestureBinding::new(vec![*d], RingActionId::CopyFiles))
+                .collect();
+        s.refresh_operation_revision();
+        s.operation_gestures("legacy:ImageFullscreen".into(), |r| {
+            r.mouse_gestures_image.bindings.clone()
+        })
+        .1
+    };
+    h.run();
+    h.get_by_label("入力を選ぶ: ↑").click();
+    h.run();
+    h.get_by_label("ジェスチャ ↑ を全部の画面で既定に戻す")
+        .click();
+    h.run();
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    let (rows, ids) = s.operation_gestures("legacy:ImageFullscreen".into(), |r| {
+        r.mouse_gestures_image.bindings.clone()
+    });
+    for (direction, id) in [(D::Right, old[1]), (D::Down, old[2]), (D::Left, old[3])] {
+        let index = rows
+            .iter()
+            .position(|r| r.pattern == vec![direction])
+            .unwrap();
+        assert_eq!(ids[index], id);
+    }
+}
+
+#[test]
+fn stage5_operation_recording_uses_the_normal_grouped_candidates() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let action = KeyAction::FsCopyFiles;
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .filters
+        .command_filter = crate::keymap::compact_key_action_label(action);
+    h.run();
+    h.get_by_label(&format!(
+        "操作を選ぶ: {} / {}",
+        action.context().description(),
+        crate::keymap::compact_key_action_label(action)
+    ))
+    .click();
+    h.run();
+    h.get_by_label("形を追加").scroll_to_me();
+    h.run();
+    h.get_by_label("形を追加").click();
+    h.run();
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    stage5_record!(h, "描いて追加…");
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.operation_view.input_screen, None);
+    assert_eq!(s.settings.ring_shortcuts, before);
+    stage5_search!(
+        h,
+        "割り当て候補を検索",
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+    );
+    h.get_by_label(&candidates::assignment_name(
+        Screen::Image,
+        true,
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+    ))
+    .click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(s.operation_edit.proposal().unwrap().grouped);
+    assert_eq!(s.settings.ring_shortcuts, before);
+    h.get_by_label("変更する").click();
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    let pattern = crate::ring_shortcut::parse_mouse_gesture_pattern("ULDRU").unwrap();
+    let mut expected = before;
+    expected
+        .mouse_gestures_grid
+        .bindings
+        .push(MouseGestureBinding::new(
+            pattern.clone(),
+            RingActionId::CopyFiles,
+        ));
+    expected
+        .mouse_gestures_image
+        .bindings
+        .push(MouseGestureBinding::new(pattern, RingActionId::CopyFiles));
+    assert_eq!(s.settings.ring_shortcuts, expected);
+}
+
+#[test]
+fn stage5_disabled_candidate_reason_appears_on_hover() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_image
+        .bindings = vec![MouseGestureBinding::new(
+        vec![D::Up],
+        RingActionId::CopyFiles,
+    )];
+    h.get_by_label("入力から決める").click();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .scroll_to_me();
+    h.run();
+    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+        .click();
+    h.run();
+    h.get_all_by_label("操作を選ぶ").next().unwrap().click();
+    h.run();
+    stage5_search!(h, "割り当て候補を検索", "ミュート");
+    let row = h.get_by_label("画像に割り当てる: ミュート");
+    assert!(row.accesskit_node().is_disabled());
+    let pos = row.rect().center();
+    h.hover_at(pos);
+    h.run_steps(8);
+    let tooltip = format!(
+        "{} / {}\n{}",
+        RingActionId::VideoMute.label_for_context(RingShortcutContext::ImageFullscreen),
+        route::assigned_route(
+            &RingActionId::VideoMute,
+            Screen::Image,
+            route::AssignmentInput::Gesture,
+            &[]
+        )
+        .selectable
+        .unwrap_err()
+        .message(),
+        controls::ring_action_detail_label(
+            &RingActionId::VideoMute,
+            RingShortcutContext::ImageFullscreen
+        )
+    );
+    h.get_by_label(&tooltip);
 }

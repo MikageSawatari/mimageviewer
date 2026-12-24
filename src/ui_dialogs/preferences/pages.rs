@@ -4,6 +4,8 @@ use crate::context_menu_model::{
     ContextMenuPreviewScenario, ContextMenuSeparatorBefore, context_menu_layout_preview,
 };
 #[cfg(test)]
+use crate::keymap::compact_operation_label;
+#[cfg(test)]
 use crate::keymap::compact_operation_label_with_suffixes;
 use crate::keymap::{
     KeyAction, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, TopMenuId,
@@ -11,11 +13,7 @@ use crate::keymap::{
     pin_settings_always_on_top_command,
 };
 #[cfg(test)]
-use crate::keymap::{compact_key_action_label, compact_operation_label};
-#[cfg(test)]
 use crate::ring_shortcut::ring_bindings_for_key_action;
-#[cfg(test)]
-use crate::ring_shortcut::{RingActionId, RingShortcutContext};
 use crate::settings::{
     self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
     FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
@@ -10975,23 +10973,18 @@ mod ai_size_limit_preferences_tests {
 mod tests {
 
     use super::{
-        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, OperationAssignmentTab,
-        OperationAssignmentTarget, PreferencesState, apply_command_editor, bake_stage_rows,
-        close_assignment_editors, compact_key_action_label, compact_operation_label,
+        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, PreferencesState, apply_command_editor,
+        bake_stage_rows, close_assignment_editors, compact_operation_label,
         compact_operation_label_with_suffixes, external_tool_batch_behavior_note,
         external_tool_key_slot_label, keyboard_picker_cell_width, keyboard_picker_label_width,
-        keyboard_picker_main_rows, modifier_hold_editor_choice, open_operation_assignment_editor,
-        ring_bindings_for_key_action,
+        keyboard_picker_main_rows, modifier_hold_editor_choice, ring_bindings_for_key_action,
     };
     use crate::app::MAX_TEXTURE_DIM;
     use crate::keymap::{Chord, KeyAction, KeyContext, KeyName, ModKind};
-    use crate::ring_shortcut::{
-        MouseGestureBinding, MouseGestureDirection, RightDragContext, RightDragMode, RingActionId,
-        RingShortcutContext, RingShortcutSettings,
-    };
+    use crate::ring_shortcut::{RightDragMode, RingActionId, RingShortcutContext};
     use crate::ui_dialogs::preferences::operation_customize;
     use eframe::egui;
-    use std::{collections::HashSet, sync::Arc};
+    use std::sync::Arc;
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -12027,11 +12020,7 @@ mod tests {
             "[FsImage]\nFsZoomIn.1 = +\nFsZoomIn.2 = Semicolon\nFsZoomIn.3 = NumpadAdd\n",
         );
         let action = KeyAction::FsZoomIn;
-        open_operation_assignment_editor(
-            &mut state,
-            OperationAssignmentTarget::Key(action),
-            OperationAssignmentTab::Keyboard,
-        );
+        operation_customize::open_key_edit(&mut state, action);
         super::ensure_command_editor_loaded(&mut state, &keymap, action);
         assert_eq!(state.key_edit().inputs[0], "+");
         state.key_edit_mut().inputs[2] = "F24".into();
@@ -12118,11 +12107,7 @@ mod tests {
         state.operation_view.filters.filter_screen = Some(crate::keymap::OperationScreenId::Image);
 
         let action = KeyAction::GridOpenPreferences;
-        open_operation_assignment_editor(
-            &mut state,
-            OperationAssignmentTarget::Key(action),
-            OperationAssignmentTab::Keyboard,
-        );
+        operation_customize::open_key_edit(&mut state, action);
 
         assert_eq!(
             state.operation_view.filters.filter_screen,

@@ -459,7 +459,7 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Input);
-    assert!(state.operation_edit.assignment().is_none());
+    assert!(state.operation_edit.key_action().is_none());
     assert!(!state.operation_edit.capturing());
     assert!(state.operation_view.selected.is_none());
     assert!(state.search_query.is_empty());
@@ -638,7 +638,7 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Commands);
     assert!(state.operation_assignment_keyboard_context.is_none());
-    assert!(state.operation_edit.assignment().is_none());
+    assert!(state.operation_edit.key_action().is_none());
     assert!(state.operation_view.selected.is_none());
     assert!(!state.operation_edit.key_open());
     assert!(!state.operation_edit.capturing());

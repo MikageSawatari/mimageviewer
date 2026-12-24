@@ -141,6 +141,13 @@ fn draw_target(
     inherit: Option<String>,
 ) -> Option<Option<RingActionId>> {
     let screen = target.screen();
+    let assignment_name = |screen, grouped, action: &str| {
+        if target == model::CandidateTarget::EditCommon {
+            format!("編集画面で共通に割り当てる: {action}")
+        } else {
+            self::assignment_name(screen, grouped, action)
+        }
+    };
     ui.horizontal_wrapped(|ui| {
         let response = filter_slot(ui, 190.0, |ui| {
             crate::ime_focus::add_singleline(
@@ -200,7 +207,7 @@ fn draw_target(
         .trim()
         .to_lowercase();
     let category_query = &state.operation_view.filters.candidate_category;
-    let edit_common = *input == Input::EditCommon;
+    let edit_common = target == model::CandidateTarget::EditCommon;
     let cached = state.operation_view.candidates.as_ref().filter(|c| {
         c.screen == screen
             && c.input == input.kind()
@@ -355,11 +362,16 @@ fn draw_target(
             } else {
                 format!("{} / {}", label, condition)
             };
-            response.on_hover_text(format!(
+            let tooltip = format!(
                 "{}\n{}",
                 hover,
                 controls::ring_action_detail_label(action, route::legacy_context(screen))
-            ));
+            );
+            if selectable {
+                response.on_hover_text(tooltip);
+            } else {
+                response.on_disabled_hover_text(tooltip);
+            }
             if clicked {
                 selected = Some(Some(action.clone()));
             }

@@ -255,7 +255,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
+pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
         state.refresh_operation_revision();
     }
@@ -597,7 +597,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             .min_scrolled_height(0.0)
             .max_height(ui.available_height().max(0.0))
             .auto_shrink([false, false])
-            .show(ui, |ui| editor(ui, state, &target, blocked));
+            .show(ui, |ui| editor(ui, state, &target));
         if let Some(mut geometry) = geometry {
             let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
             geometry.height =
@@ -788,7 +788,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
         }
     });
 }
-fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, blocked: bool) {
+fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
     let a = action(target);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -933,6 +933,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
         if let Target::Key(k) = target {
             let cache = state.command_keymap();
             key_status::draw_notices(ui, state, &cache.conflicts, *k);
+            if state.operation_view.selected.as_ref() != Some(target) {
+                return;
+            }
         }
         for (title, kind, inputs, menu) in [
             (
@@ -1278,7 +1281,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                 propose(state, input, a.clone(), &targets, false);
             }
             if draw_new {
-                by_input::record(state, a.clone(), None);
+                by_input::record(state, None);
                 if let Some(recorder) = state.operation_edit.recorder_mut() {
                     recorder.destination = GestureDestination::Assign(targets.clone());
                 }
@@ -1288,14 +1291,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
         if state.operation_edit.key_open() {
             if let Target::Key(k) = target {
                 let cache = state.command_keymap();
-                controls::command_editor_for_action(
-                    ui,
-                    state,
-                    &cache.keymap,
-                    &cache.conflicts,
-                    blocked,
-                    *k,
-                );
+                controls::command_editor_for_action(ui, state, &cache.keymap, &cache.conflicts, *k);
                 if state.operation_edit.key_action() != Some(*k) {
                     return;
                 }

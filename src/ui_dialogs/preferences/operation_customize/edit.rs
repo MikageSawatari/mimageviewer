@@ -11,15 +11,13 @@ pub(crate) struct KeyEdit {
     pub source: Option<Chord>,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Debug)]
 pub(crate) enum OperationEdit {
     #[default]
     Idle,
     Keys(KeyEdit),
     InputCapture,
-    Assignment(OperationAssignmentEditor),
     Recording(OperationMouseGestureRecorder),
-    Drawn(OperationMouseGestureRecorder),
     Confirmation(model::Proposal),
 }
 impl OperationEdit {
@@ -35,16 +33,6 @@ impl OperationEdit {
     }
     pub fn capturing(&self) -> bool {
         matches!(self, Self::InputCapture) || matches!(self, Self::Keys(k) if k.capture.is_some())
-    }
-    pub fn assignment(&self) -> Option<OperationAssignmentEditor> {
-        match self {
-            Self::Assignment(a) => Some(a.clone()),
-            Self::Keys(k) => Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::Key(k.action),
-                tab: OperationAssignmentTab::Keyboard,
-            }),
-            _ => None,
-        }
     }
     pub fn proposal(&self) -> Option<&model::Proposal> {
         if let Self::Confirmation(p) = self {
@@ -134,48 +122,6 @@ impl PreferencesState {
         };
         k
     }
-    pub(crate) fn set_operation_assignment(&mut self, editor: Option<OperationAssignmentEditor>) {
-        let screen = match &editor {
-            Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::ScreenGesture { screen, .. },
-                ..
-            }) => Some(*screen),
-            Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::MouseGesture { context, .. },
-                ..
-            }) if *context != RightDragContext::EditMode => {
-                Some(route::screen_for_context(context.gesture_action_context()))
-            }
-            _ => self.operation_view.input_screen,
-        };
-        let input = match &editor {
-            Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::MouseGesture { context, index },
-                ..
-            }) => {
-                if *context == RightDragContext::EditMode {
-                    Input::EditCommon
-                } else {
-                    self.settings
-                        .ring_shortcuts
-                        .mouse_gesture_profile(*context)
-                        .bindings
-                        .get(*index)
-                        .map(|b| Input::Gesture(b.pattern.clone()))
-                        .unwrap_or_else(|| self.operation_view.input.clone())
-                }
-            }
-            Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::ScreenGesture { screen, index },
-                ..
-            }) => model::gesture_rows(&self.settings.ring_shortcuts, *screen)
-                .get(*index)
-                .map(|b| Input::Gesture(b.pattern.clone()))
-                .unwrap_or_else(|| self.operation_view.input.clone()),
-            _ => self.operation_view.input.clone(),
-        };
-        switch_candidate_target(self, input, screen, editor);
-    }
 }
 
 /// One event consumer, called after fields have had a chance to claim focus.
@@ -225,19 +171,10 @@ pub(crate) fn switch_candidate_target(
     state: &mut PreferencesState,
     input: Input,
     screen: Option<Screen>,
-    editor: Option<OperationAssignmentEditor>,
 ) {
     close_edit(state);
     state.operation_view.input = input;
     state.operation_view.input_screen = screen;
-    match editor {
-        Some(OperationAssignmentEditor {
-            target: OperationAssignmentTarget::Key(action),
-            ..
-        }) => open_key_edit(state, action),
-        Some(editor) => state.operation_edit = OperationEdit::Assignment(editor),
-        None => {}
-    }
 }
 
 pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyAction, chord: Chord) {
@@ -259,12 +196,12 @@ pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyActi
         }
         chords.push(chord);
     }
-    state.key_edit_mut().inputs =
-        std::array::from_fn(|i| chords.get(i).map(|c| c.display_name()).unwrap_or_default());
-    if let Err(error) = model::write_keys(&mut state.settings.keymap, action, chords) {
+    if let Err(error) = model::write_keys(&mut state.settings.keymap, action, chords.clone()) {
         state.command_edit_error = Some(error);
         return;
     }
+    state.key_edit_mut().inputs =
+        std::array::from_fn(|i| chords.get(i).map(|c| c.display_name()).unwrap_or_default());
     close_edit(state);
 }
 
@@ -287,13 +224,12 @@ impl Filters {
     }
     pub fn finish(self, s: &mut PreferencesState, previous_key: Option<KeyAction>) {
         if self != s.operation_view.filters {
-            let drawn = matches!(s.operation_edit, OperationEdit::Drawn(_));
             let opened_new_owner = s
                 .operation_edit
                 .key_action()
                 .is_some_and(|a| Some(a) != previous_key);
             let screen_changed = self.filter_screen != s.operation_view.filters.filter_screen;
-            if (!drawn && !opened_new_owner) || screen_changed {
+            if !opened_new_owner {
                 close_edit(s);
             }
             if screen_changed {

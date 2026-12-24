@@ -770,6 +770,7 @@ fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
             }
             "ring" => {
                 o.ring_picker_overlay = Some(NativeOverlayRingPicker {
+                    style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
                     title: "menu".into(),
                     rows: Vec::new(),
                     selected_row: None,

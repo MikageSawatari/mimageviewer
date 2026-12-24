@@ -207,11 +207,11 @@
 第3段では本文・足元を本物／画像／計測で共有。リング全体表示、候補上部の理由、8動作の描き取り、長いキーと重なりの幅予算を含む。追加検査は単位B第3段の記録を参照。
 
 単位 B の第1段修正 (2026-12-24): 途中の編集は `OperationEdit` が単独で所有する。
-キー編集 (操作・3欄・元の値・取り込み欄・図の選択)、入力キー取り込み、登録行の操作選択、
-描き取り、入れ替え／削除確認を同時に保持しない。終了は `close_edit` で未適用の文字を捨てる。
+キー編集 (操作・3欄・元の値・取り込み欄・図の選択)、入力キー取り込み、
+描き取り、入れ替え／削除確認を同時に保持しない。第5段で登録行の操作選択と描き取り後の専用状態を廃止した。終了は `close_edit` で未適用の文字を捨てる。
 描き取り中の並べ替え等を追跡して添字を補正する案は採らず、ModalWindow と親停止で組合せをなくす。
 記録完了まで選択入力を変更せず、更新対象消失時は追加しない。
-候補はまとめて設定・画面・登録行・編集共通の型を指定し、保存直前にも同じ許可判定を行う。
+候補は選択入力と画面から、まとめて設定・画面・編集共通へ投影し、保存直前にも同じ許可判定を行う。登録行の添字を候補対象にしない。
 操作側のジェスチャ解除は登録行だけを削除し、後続の同形行が働くときは既存の確認欄で先に通知する。
 キー保存は全経路で操作別の検証・3件上限・重複禁止を通す。入力キーの既定復帰で満杯の操作は
 名前を通知して保留し、復帰できる他の操作は復帰する。ModifierHold に通常キーの図追加は出さない。
@@ -986,10 +986,37 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 
 - 「なし」は既存の先頭ジェスチャ行の操作だけを変更し、重複行を隠したまま保つ。未登録の形には行を作らず、削除は×だけ。まとめて設定と確認も同じwriteを使う。
 - 候補対象の切替は switch_candidate_target、絞り込みの現在値は Filters が所有する。全フィルタ変更を描画後の一括比較で終了処理へ送る。新しく開いた別操作の所有者は、既に終了した旧所有者のフィルタ変更で閉じ直さない。
-- 描き取り結果の未割当形は OperationEdit::Drawn にのみ保持。候補検索は形の選択先を変えないため維持し、別入力・画面・タブへ移ると破棄する。実操作選択後だけ下書きへ追加。
+- 第4段では未割当形を OperationEdit::Drawn に保持したが、第5段で廃止。描き取り完了は通常の入力／画面の選択だけとし、実操作選択後だけ下書きへ追加する。
 - 図の追加は現在の3欄を読み、構文と操作別制約を検証して1回で確定。不正文字は残し欄のそばへ理由を表示する。
 - 読込normalizeの契約は変更しない。標準3画面では、整理を通過した非None値と選択候補の集合が一致する契約を総当たり試験で固定。候補外の残存が発生した場合も別欄変更・OK・DB再読込を検査してから集合不一致として失敗させる。試験未実行のため実測の不存在を報告するものではない。
 - キー消失通知は足元に件数1行、操作名の一覧は本文内96点までのスクロール欄へ表示。
 - 登録行IDは内容照合だけに頼らず、移動・削除・編集と同時に更新。描画の冒頭に1回だけソース変更番号を確定し、要約は入力ラベルから直接参照する。
-- 案内行の文字はegui・native動画とも同じ実寸測定を使い、形を残して名前だけ残幅で省略。短い行は従来の左右位置と文字サイズを維持。
+- ジェスチャ案内行だけはegui・native動画とも同じ実寸測定を使い、形を残して名前だけ残幅で省略。短い行は従来の左右位置と文字サイズを維持。他のnativeピッカーは発売済みの名前16文字・値32文字の上限を保つ。
 - 参照・列挙子・削除フィールドを静的照合。P1〜P3の追加・更新試験、コンパイル、画像、glyph検査、実機、独立再レビューは未実施。
+
+
+### 単位 B 第5段 (3回目レビュー、検証待ち)
+
+- `OperationEdit::Assignment` と `OperationEdit::Drawn` を廃止。登録行添字と通常の入力選択を二重に持つと、検索で所有者だけが消えて別の行を変更し、描き取り後には元ボタンの復帰が残る。入力・画面だけから候補対象を決めることで、この組合せ自体をなくす。途中の所有者はキー編集・取り込み・確認・描き取りだけ。
+- 管理の「操作を選ぶ」は形と画面を選ぶだけ。右上の通常候補は折り畳みの外に表示する。同じ画面・同じ形の2行目以降は「先の行が使われるため働きません」と表示し、移動・削除だけを許す。先頭へ動かしてから操作を選ぶ。編集共通も同じ規則。
+- 編集共通の選択入力は `Input::EditCommon(pattern)`。見出し・許可・候補の整理・実行条件・読み上げ・既定復帰をこの値から決める。管理入口 `EditCommonProfiles` は候補対象ではない。
+- 新規描き取り完了は形と描き取り先の選択だけ。未登録形は選択中だけ左に「未登録」と表示する。別入力を選べば消え、設定は変わらない。操作選択は通常候補の書き込みを使う。既存形を描いても行を追加しない。複数画面からの描き取りは通常のまとめて設定へ移る。操作「なし」の登録行は描き直しを無効とし理由を表示する。
+- 候補内検索・分類は選択先を変えない。`Filters` の変更比較は描画後の1か所で行い、キー等の既存編集を終了する。相手へ移った描画では元の編集欄を止め、変更前のフィルタによって新しく開いた相手のキー編集を閉じない。
+- 図から追加するときは全3欄と結合候補の検証を先に行う。不正な組み合わせなら欄も設定も変えず理由を残す。無効候補の説明は無効部品用ホバーを使う。図の説明はキー編集中と通常表示とで切り替える。
+- 行IDの再照合は行数一致だけで位置を維持しない。復帰で同じ件数のまま順序が変わっても、残った他の形のIDを引き継ぐ。描画開始で決めた変更番号を各要約で使い、キー設定を含むOperationEdit全体のフレームごとの複製をなくした。
+- native動画の `NativeOverlayRingPickerStyle` でジェスチャ案内と通常ピッカーの描画規則を分ける。お気に入り・スマートフォルダ・ブックマーク等には名前16文字／値32文字の発売済み表示を使う。
+- 旧版互換検査では現行 `parse_json` 直後の5・6・8動作と操作を先に検査し、連続方向圧縮だけを期待値へ明示する。旧版整理を複製へ適用し、関係しない項目も含む設定全体を比較する。
+
+置換した試験:
+
+| 旧試験 | 第5段の検査 |
+| --- | --- |
+| stage4_actual_registered_to_grouped_candidate_switch_clears_the_owner | stage5_management_selection_search_and_grouped_switch_use_only_the_selected_shape。状態の有無ではなく、管理から検索・候補で先頭行を更新し、まとめる行で確認へ進む |
+| stage4_unassigned_recording_is_discarded_on_destination_change | stage5_recording_selects_an_unregistered_input_and_leaving_discards_it。実際に描き、左の未登録表示と離脱時の消滅、設定不変を検査 |
+| stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission | 同名を維持し、管理の選択→実検索欄へ入力→無効候補と書込直前の拒否を検査 |
+| behavior_and_edit_common_controls_remain_reachable_from_real_renderers | 同名を維持し、重複の移動・None行の描き直し無効・実操作を先頭へ戻して描き直し・親停止・削除を検査 |
+| stage4_actual_recorder_blocks_parent_delete_and_keeps_duplicate_identity | 同名の目的を維持。描き直しできる実操作の行を用い、親の削除停止と残存IDを検査 |
+
+追加した実ダイアログ試験は `stage5_shadowed_gesture_has_only_move_and_delete_until_it_is_first`、`stage5_edit_common_management_search_and_candidate_keep_the_same_shape`、`stage5_recording_search_and_candidate_register_only_on_the_ordinary_write_path`、`stage5_recording_reset_uses_the_drawn_shape_and_keeps_the_original_button`、`stage5_recording_an_existing_shape_selects_it_without_adding_a_duplicate`、`stage5_none_gesture_redraw_is_disabled_with_its_reason`、`stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_hold_key`、`stage5_shape_reset_preserves_the_other_three_registration_ids`、`stage5_operation_recording_uses_the_normal_grouped_candidates`、`stage5_disabled_candidate_reason_appears_on_hover`。既存の相手移動試験は画面絞り込みと移動先キー編集も検査する。新規キー検索検査はF24を実入力し、個別編集名に加えて詳細説明だけの検索を行う。native描画の回帰は `native_favorite_name_and_path_keep_the_shipped_character_limits`。
+
+コンパイル・試験・画像生成・実機確認・独立再レビューは未実施。検証は依頼者が並行で担当する。

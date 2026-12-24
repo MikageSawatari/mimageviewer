@@ -6185,8 +6185,15 @@ impl NativeOverlayTileOverlay {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeOverlayRingPickerStyle {
+    Picker,
+    Gesture,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeOverlayRingPicker {
+    pub style: NativeOverlayRingPickerStyle,
     pub title: String,
     pub rows: Vec<NativeOverlayRingPickerRow>,
     pub selected_row: Option<usize>,

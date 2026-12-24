@@ -48,11 +48,11 @@ pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
     cancel_capture(s);
     clear_filters(s);
     operation_customize::close_edit(s);
-    s.set_operation_assignment(None);
+
     let target = controls::OperationOverviewTarget::Key(action);
     by_operation::select_targets(s, &target);
     s.operation_view.selected = Some(target);
-    operation_customize::open_selected_key_edit(s);
+    operation_customize::open_key_edit(s, action);
     s.operation_view.reveal_selected = true;
 }
 pub(super) fn draw_notices(

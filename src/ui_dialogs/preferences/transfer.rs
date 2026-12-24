@@ -1150,7 +1150,7 @@ mod tests {
             state.command_edit_notice = Some("existing notice".into());
             let inputs = state.key_edit().inputs.clone();
             let notice = state.command_edit_notice.clone();
-            let editor = state.operation_edit.assignment();
+            let editor = state.operation_edit.key_action();
             harness.state_mut().open_settings_restore_dialog();
             let live_before = serde_json::to_value(&harness.state().settings).unwrap();
             let generation = crate::settings::save_generation();
@@ -1184,7 +1184,7 @@ mod tests {
             assert_eq!(state.operation_edit.key_action(), Some(action));
             assert_eq!(state.command_edit_notice, notice);
             assert_eq!(state.command_edit_error, None);
-            assert_eq!(state.operation_edit.assignment(), editor);
+            assert_eq!(state.operation_edit.key_action(), editor);
             assert!(harness.state().show_operation_customize);
             assert_eq!(
                 serde_json::to_value(&harness.state().settings).unwrap(),

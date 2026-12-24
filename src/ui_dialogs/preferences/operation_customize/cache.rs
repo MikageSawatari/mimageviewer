@@ -39,31 +39,6 @@ impl PreferencesState {
                 || r != &self.settings.ring_shortcuts
                 || *s != self.assignment_screens
         }) {
-            for (key, _, old, _) in &mut cache.profiles {
-                let actual = if key.starts_with("legacy:") {
-                    RightDragContext::all()
-                        .iter()
-                        .find(|c| format!("legacy:{c:?}") == *key)
-                        .map(|c| {
-                            self.settings
-                                .ring_shortcuts
-                                .mouse_gesture_profile(*c)
-                                .bindings
-                                .clone()
-                        })
-                } else {
-                    self.settings
-                        .ring_shortcuts
-                        .screens
-                        .get(key)
-                        .map(|f| f.gestures.clone())
-                };
-                if let Some(actual) = actual {
-                    if actual.len() == old.len() {
-                        *old = Arc::new(actual);
-                    }
-                }
-            }
             cache.source = Some((
                 self.settings.keymap.clone(),
                 self.settings.ring_shortcuts.clone(),
