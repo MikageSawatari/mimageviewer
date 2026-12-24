@@ -36,14 +36,28 @@ try {
     if ((Invoke-MivViewerContextAudit $RepoRoot) -ne 0) { exit 5 }
     & (Join-Path $PSScriptRoot 'setup-test-dlls.ps1') -RepoRoot $RepoRoot -CargoProfile $CargoProfile
     $featureArgs = @(Get-MivFeatureArguments $Features -NoDefaultFeatures:$NoDefaultFeatures)
+    $executedTotal = 0
     foreach ($entry in $plan.Entries) {
         $run = New-MivTestRun $RepoRoot 'test-focused' $NextestProfile
         $selection = $entry.Selection + @('-E', $entry.Filter)
         $result = Invoke-MivNextest $RepoRoot $selection $featureArgs $CargoProfile $NextestProfile $run
+        # Only a legacy filter whose changed paths all have dialog coverage
+        # may be empty. The dialog entry itself must select tests.
+        if ($result.ExitCode -eq 4) {
+            if (-not $entry.AllowEmptyLegacy) { Write-Host "[test-focused] FAIL: zero matches: $($entry.Path)"; exit 4 }
+            Write-Host "[test-focused] ZERO: $($entry.Path); continuing additive entries."
+            continue
+        }
         if ($result.ExitCode -ne 0) { exit $result.ExitCode }
         $summary = Get-MivJUnitSummary $run.JUnit
-        if ($summary.Executed -eq 0 -or $summary.Failed -ne 0) { Write-Host '[test-focused] FAIL: zero matches or failed tests'; exit 4 }
+        if ($summary.Failed -ne 0) { Write-Host '[test-focused] FAIL: failed tests'; exit 4 }
+        if ($summary.Executed -eq 0) {
+            if (-not $entry.AllowEmptyLegacy) { Write-Host "[test-focused] FAIL: zero matches: $($entry.Path)"; exit 4 }
+            Write-Host "[test-focused] ZERO: $($entry.Path); continuing additive entries."; continue
+        }
+        $executedTotal += $summary.Executed
         Write-Host "[test-focused] PASS: $($summary.Executed) tests; $($summary.Seconds)s"
     }
+    if ($executedTotal -eq 0) { Write-Host '[test-focused] FAIL: all entries selected zero runnable tests'; exit 4 }
 } catch { Write-Host "[test-focused] FAIL: $_"; exit 2 }
 exit 0

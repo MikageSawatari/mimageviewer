@@ -28,7 +28,7 @@ pub(super) fn cases() -> Vec<Case> {
                 app.epub_convert.as_mut().unwrap().phase =
                     crate::ui_dialogs::epub_convert::EpubConvertPhase::Converting(None)
             },
-            vec![Anchor::Footer("キャンセル")],
+            vec![Anchor::Footer(Role::Button, "キャンセル")],
         ),
         phase(
             "saving",
@@ -37,7 +37,7 @@ pub(super) fn cases() -> Vec<Case> {
                 app.epub_convert.as_mut().unwrap().phase =
                     crate::ui_dialogs::epub_convert::EpubConvertPhase::Saving(None)
             },
-            vec![Anchor::Footer("キャンセル")],
+            vec![Anchor::Footer(Role::Button, "キャンセル")],
         ),
         phase(
             "error",

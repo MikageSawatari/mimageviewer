@@ -421,8 +421,15 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FindingKind {
+    Issue,
+    Compare,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Finding {
+    pub kind: FindingKind,
     pub case: String,
     pub screen: String,
     pub rule: String,
@@ -527,6 +534,7 @@ impl Report {
         operation: &str,
     ) {
         self.findings.push(Finding {
+            kind: FindingKind::Issue,
             case: case.into(),
             screen: screen.into(),
             rule: rule.into(),
@@ -552,6 +560,7 @@ impl Report {
         let delta = rect_delta(baseline, current);
         if exceeds(&delta, position_only) {
             self.findings.push(Finding {
+                kind: FindingKind::Compare,
                 case: case.into(),
                 screen: screen.into(),
                 rule: rule.into(),
@@ -633,6 +642,7 @@ impl Report {
                 f.rule.clone(),
                 f.component != "window",
                 f.component.clone(),
+                f.kind,
             );
             let (summary, frames) = groups.entry(key).or_insert_with(|| {
                 (
@@ -686,7 +696,7 @@ impl Report {
                 .replace('\n', "<br>")
         }
         let mut text = String::from(
-            "case | screen | rule | component | peak (dx, dy, dw, dh) | first frame | previous operation | affected frames\n--- | --- | --- | --- | --- | --- | --- | ---\n",
+            "case | screen | rule | component | peak (dx, dy, dw, dh) | first frame | previous operation | affected frames | kind\n--- | --- | --- | --- | --- | --- | --- | --- | ---\n",
         );
         let summaries = self.summaries();
         let mut groups = std::collections::BTreeMap::new();
@@ -710,7 +720,7 @@ impl Report {
                     shown += 1;
                 }
                 text.push_str(&format!(
-                    "{} | {} | {} | {} | {:?} | {} | {} | {}\n",
+                    "{} | {} | {} | {} | {:?} | {} | {} | {} | {:?}\n",
                     cell(&f.case),
                     cell(&f.screen),
                     cell(&f.rule),
@@ -718,12 +728,13 @@ impl Report {
                     summary.peak,
                     f.frame,
                     cell(&f.operation),
-                    summary.frames
+                    summary.frames,
+                    f.kind
                 ));
             }
             if omitted != 0 {
                 text.push_str(&format!(
-                    "{} | {} | {} | ほか {omitted} 個 | — | — | — | —\n",
+                    "{} | {} | {} | ほか {omitted} 個 | — | — | — | — | —\n",
                     cell(case),
                     cell(screen),
                     cell(rule)

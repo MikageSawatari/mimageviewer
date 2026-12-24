@@ -355,6 +355,39 @@ fn dialog_stability_selftest_redraw_growth_is_detected_against_fixed_baseline() 
         "{}",
         report.table()
     );
+    // Known opening growth can be quiet for five frames and then resume in
+    // the four settling frames. Keep the last quiet snapshot as rule1 baseline.
+    let mut stopped = WindowFixture::new(Behavior::PointerGrowth);
+    let first = stopped.baseline();
+    let mut growth = super::growth::Growth::new(first.rect.unwrap(), 20.0);
+    stopped.height += 20.0;
+    let mut settled = first;
+    for _ in 0..8 {
+        settled = stopped.tick(Vec::new());
+        growth.observe(settled.rect.unwrap());
+    }
+    assert!(growth.valid());
+    let mut resumed = Report::default();
+    for frame in 0..4 {
+        if frame == 3 {
+            stopped.height += 20.0;
+        }
+        let current = stopped.tick(Vec::new());
+        resumed.stable(
+            CASE,
+            SCREEN,
+            "1",
+            &settled,
+            &current,
+            stopped.frame,
+            "after opening growth",
+        );
+    }
+    assert!(
+        resumed.findings.iter().any(|f| f.rule == "1"
+            && f.component == "window"
+            && f.delta[3] > super::probe::EPSILON)
+    );
 }
 
 #[test]
@@ -644,6 +677,7 @@ fn dialog_stability_selftest_subthreshold_steps_accumulate_against_baseline() {
 
 fn finding(component: &str, frame: u64, delta: [f32; 4]) -> super::probe::Finding {
     super::probe::Finding {
+        kind: super::probe::FindingKind::Compare,
         case: CASE.into(),
         screen: SCREEN.into(),
         rule: "1".into(),
@@ -656,6 +690,7 @@ fn finding(component: &str, frame: u64, delta: [f32; 4]) -> super::probe::Findin
 
 fn exception(component: &'static str) -> super::known::Exception {
     super::known::Exception {
+        kind: super::probe::FindingKind::Compare,
         case: CASE,
         screen: None,
         rule: "1",
@@ -722,6 +757,66 @@ fn dialog_stability_selftest_known_zero_limit_moves() {
             .findings
             .len(),
         1
+    );
+    // A newly hidden control cannot witness a geometric KNOWN, even at delta0.
+    let mut geometric = exception("control");
+    let mut report = Report::default();
+    report.issue(
+        CASE,
+        SCREEN,
+        "1",
+        "control",
+        2,
+        "pressed control became hidden",
+    );
+    let unexpected = super::known::classify(&report, &[CASE], &[geometric], &[]);
+    assert!(
+        unexpected
+            .findings
+            .iter()
+            .any(|f| f.operation == "pressed control became hidden")
+    );
+    assert!(
+        unexpected
+            .findings
+            .iter()
+            .any(|f| f.rule == "stale exception")
+    );
+    geometric = exception("control");
+    geometric.kind = super::probe::FindingKind::Issue;
+    geometric.limit = super::known::Limit {
+        position: 0.0,
+        size: 0.0,
+    };
+    assert!(
+        super::known::classify(&report, &[CASE], &[geometric], &[])
+            .findings
+            .is_empty()
+    );
+    let mut issue_only = exception("control");
+    issue_only.kind = super::probe::FindingKind::Issue;
+    let compare = Report {
+        findings: vec![finding("control", 3, [1.0; 4])],
+    };
+    let unexpected = super::known::classify(&compare, &[CASE], &[issue_only], &[]);
+    assert!(
+        unexpected
+            .findings
+            .iter()
+            .any(|f| f.kind == super::probe::FindingKind::Compare)
+    );
+    assert!(
+        unexpected
+            .findings
+            .iter()
+            .any(|f| f.rule == "stale exception")
+    );
+    let mut mixed = report;
+    mixed.findings.extend(compare.findings);
+    assert_eq!(
+        mixed.summaries().len(),
+        2,
+        "Issue and Compare must not share an aggregate identity"
     );
 }
 
@@ -901,11 +996,20 @@ fn dialog_stability_selftest_choices_require_seen_and_activated_across_screens()
             .iter()
             .all(|f| f.operation.contains("never activated"))
     );
-    // Only the large screen contributed observations; the small one may be empty.
+    // Large-screen success does not supply observations or samples to small.
     coverage.pressed.extend(choices.iter().map(Choice::name));
+    coverage.samples.extend([
+        (choices[1].name(), "A".to_owned()),
+        (choices[1].name(), "B".to_owned()),
+    ]);
     let mut report = Report::default();
-    coverage.validate(CASE, &choices, &mut report);
+    coverage.validate_on_screen(CASE, "large", &choices, &mut report);
     assert!(report.findings.is_empty());
+    let small = ChoiceCoverage::default();
+    let mut report = Report::default();
+    small.validate_on_screen(CASE, "small", &choices, &mut report);
+    assert!(!report.findings.is_empty());
+    assert!(report.findings.iter().all(|f| f.screen == "small"));
 }
 
 #[test]

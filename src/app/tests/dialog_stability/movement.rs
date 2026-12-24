@@ -9,13 +9,32 @@ struct ScrollFacts {
     new_height: f32,
     old_visible: f32,
     new_visible: f32,
+    old_interact: egui::Rect,
+    new_interact: egui::Rect,
     was_at_end: bool,
     at_end: bool,
 }
 
 impl ScrollFacts {
     fn scroll_end(self, control_shift: egui::Vec2) -> bool {
-        (control_shift.x - self.shift.x).abs() <= EPSILON
+        let shrink = self.old_height - self.new_height;
+        self.old_height.is_finite()
+            && self.new_height.is_finite()
+            && self.shift.x.abs() <= EPSILON
+            && control_shift.x.abs() <= EPSILON
+            && self.shift.y > EPSILON
+            && control_shift.y > EPSILON
+            && self.shift.y <= shrink + EPSILON
+            && control_shift.y <= shrink + EPSILON
+            && [
+                self.new_interact.left() - self.old_interact.left(),
+                self.new_interact.top() - self.old_interact.top(),
+                self.new_interact.width() - self.old_interact.width(),
+                self.new_interact.height() - self.old_interact.height(),
+            ]
+            .iter()
+            .all(|delta| delta.is_finite() && delta.abs() <= EPSILON)
+            && (control_shift.x - self.shift.x).abs() <= EPSILON
             && (control_shift.y - self.shift.y).abs() <= EPSILON
             && self.old_height - self.new_height > EPSILON
             && self.at_end
@@ -60,6 +79,8 @@ pub(super) fn explain(
                 new_height: next.rect.height(),
                 old_visible: body.interact.height(),
                 new_visible: next.interact.height(),
+                old_interact: body.interact,
+                new_interact: next.interact,
                 was_at_end: (body.rect.bottom() - body.interact.bottom()).abs() <= EPSILON,
                 at_end: (next.rect.bottom() - next.interact.bottom()).abs() <= EPSILON,
             })
@@ -105,9 +126,10 @@ pub(super) fn explain(
         }
     }
     let content = facts.map_or_else(|| "content=none".into(), |facts| format!(
-        "content_shift=({:.2},{:.2}) content_h={:.2}->{:.2} visible_h={:.2}->{:.2} end={}->{}",
+        "content_shift=({:.2},{:.2}) content_h={:.2}->{:.2} visible_h={:.2}->{:.2} end={}->{} viewport={:?}->{:?}",
         facts.shift.x, facts.shift.y, facts.old_height, facts.new_height,
-        facts.old_visible, facts.new_visible, facts.was_at_end, facts.at_end));
+        facts.old_visible, facts.new_visible, facts.was_at_end, facts.at_end,
+        facts.old_interact, facts.new_interact));
     let explanation = format!(
         "class={} {} above_count={} above=[{}]",
         if scroll_end { "scroll-end" } else { "layout" },
@@ -148,6 +170,8 @@ mod tests {
             new_height: 219.0,
             old_visible: 160.0,
             new_visible: 160.0,
+            old_interact: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 160.0)),
+            new_interact: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 160.0)),
             was_at_end: true,
             at_end: true,
         }
@@ -176,6 +200,43 @@ mod tests {
     fn dialog_stability_scroll_end_matching() {
         assert!(
             position_report(facts(), egui::vec2(0.0, 21.0))
+                .findings
+                .is_empty()
+        );
+        let mut horizontal = facts();
+        horizontal.shift.x = 30.0;
+        assert!(
+            !position_report(horizontal, egui::vec2(30.0, 21.0))
+                .findings
+                .is_empty()
+        );
+        let mut backward = facts();
+        backward.shift.y = -21.0;
+        assert!(
+            !position_report(backward, egui::vec2(0.0, -21.0))
+                .findings
+                .is_empty()
+        );
+        let mut overshoot = facts();
+        overshoot.shift.y = 22.0;
+        assert!(
+            !position_report(overshoot, egui::vec2(0.0, 22.0))
+                .findings
+                .is_empty()
+        );
+        for change in [egui::vec2(1.0, 0.0), egui::vec2(0.0, 1.0)] {
+            let mut moved_viewport = facts();
+            moved_viewport.new_interact = moved_viewport.new_interact.translate(change);
+            assert!(
+                !position_report(moved_viewport, egui::vec2(0.0, 21.0))
+                    .findings
+                    .is_empty()
+            );
+        }
+        let mut resized_viewport = facts();
+        resized_viewport.new_interact.max.y += 1.0;
+        assert!(
+            !position_report(resized_viewport, egui::vec2(0.0, 21.0))
                 .findings
                 .is_empty()
         );

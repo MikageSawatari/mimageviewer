@@ -17,6 +17,8 @@ fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        origin: name,
+        screen_exceptions: Vec::new(),
         execution: None,
         before_frame: None,
         ordered_choices: false,
@@ -232,6 +234,32 @@ fn preferences_restore_destinations(app: &mut App, ctx: &egui::Context) {
     app.open_preferences_page(PreferencesPage::General);
 }
 
+pub(super) fn restored_preferences_footer(snapshot: &probe::Snapshot) -> bool {
+    // preferences.rs footer: a successful lexical validation enables the real
+    // OK Button and removes the validation Label, independently of General text.
+    snapshot
+        .widgets
+        .iter()
+        .chain(&snapshot.invisible)
+        .any(|widget| widget.role == Role::Button && widget.text == "  OK  " && widget.enabled)
+        && !snapshot
+            .widgets
+            .iter()
+            .chain(&snapshot.invisible)
+            .any(|widget| {
+                widget.role == Role::Label && widget.text.starts_with("ファイル整理先 1:")
+            })
+}
+
+fn preferences_destinations_restored(app: &App, snapshot: &probe::Snapshot) -> bool {
+    app.pref_state.as_ref().is_some_and(|state| {
+        crate::settings::validate_file_organize_destinations(
+            &state.settings.file_organize_destinations,
+        )
+        .is_ok()
+    }) && restored_preferences_footer(snapshot)
+}
+
 fn favorites_open(app: &mut App, ctx: &egui::Context) {
     // favorites_editor.rs:457..479: inert live receiver blocks refresh worker creation even after 5s.
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -301,37 +329,47 @@ pub(super) fn cases() -> Vec<Case> {
     // preferences/pages.rs:7959: Parallelism rendering is draft-only, no probes; never ExplorerIntegration.
     preferences.phases = vec![
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             name: "read-only parallelism page",
             exercise_choices: false,
             marker: "PDF の同時処理数",
             apply: |app, _| app.open_preferences_page(PreferencesPage::Parallelism),
-            anchors: vec![Anchor::Footer("キャンセル")],
+            anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
         },
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             name: "return to first page",
             exercise_choices: false,
             marker: "文字のコントラスト",
             apply: |app, _| app.open_preferences_page(PreferencesPage::General),
-            anchors: vec![Anchor::Footer("キャンセル")],
+            anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
         },
         Phase {
+            condition: None,
             name: "invalid relative destination footer",
             marker: "ファイル整理先 1: フォルダの絶対パスを入力してください。",
             apply: preferences_invalid_destination,
-            anchors: vec![Anchor::Widget("  OK  "), Anchor::Widget("キャンセル")],
+            anchors: vec![
+                Anchor::Widget(Role::Button, "  OK  "),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: Some("  OK  "),
         },
         Phase {
+            condition: Some(preferences_destinations_restored),
             name: "restore original destination draft",
             marker: "文字のコントラスト",
             apply: preferences_restore_destinations,
-            anchors: vec![Anchor::Widget("  OK  "), Anchor::Widget("キャンセル")],
+            anchors: vec![
+                Anchor::Widget(Role::Button, "  OK  "),
+                Anchor::Widget(Role::Button, "キャンセル"),
+            ],
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: None,
@@ -497,6 +535,7 @@ pub(super) fn cases() -> Vec<Case> {
     );
     metadata.phases = vec![
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             exercise_choices: false,
@@ -510,9 +549,10 @@ pub(super) fn cases() -> Vec<Case> {
                     .unwrap()
                     .dialog_stability_running()
             },
-            anchors: vec![Anchor::Row("エクスポート", "キャンセル")],
+            anchors: vec![Anchor::Row(Role::Button, "エクスポート", "キャンセル")],
         },
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             exercise_choices: false,
@@ -525,9 +565,9 @@ pub(super) fn cases() -> Vec<Case> {
                     .dialog_stability_result()
             },
             anchors: vec![
-                Anchor::Row("キャンセル", "閉じる"),
+                Anchor::Row(Role::Button, "キャンセル", "閉じる"),
                 // Keep the original options-to-result reference across Running.
-                Anchor::Row("エクスポート", "閉じる"),
+                Anchor::Row(Role::Button, "エクスポート", "閉じる"),
             ],
         },
     ];

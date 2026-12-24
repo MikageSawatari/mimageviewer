@@ -199,7 +199,37 @@ pub(crate) fn validate_compare_canvas_size(size: [usize; 2]) -> Result<[usize; 2
     Ok(size)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_OUTPUT_DIR: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(crate) struct TestOutputDirGuard {
+    previous: Option<PathBuf>,
+    _thread_bound: std::marker::PhantomData<*mut ()>,
+}
+
+#[cfg(test)]
+pub(crate) fn override_output_dir_for_test(path: PathBuf) -> TestOutputDirGuard {
+    TestOutputDirGuard {
+        previous: TEST_OUTPUT_DIR.with(|slot| slot.replace(Some(path))),
+        _thread_bound: std::marker::PhantomData,
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestOutputDirGuard {
+    fn drop(&mut self) {
+        TEST_OUTPUT_DIR.with(|slot| *slot.borrow_mut() = self.previous.take());
+    }
+}
+
 pub fn default_output_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
     if let Some(pictures) = pictures_root() {
         pictures.join("mimageviewer")
     } else {
@@ -921,6 +951,21 @@ pub(crate) fn flatten_rgba_to_rgb(rgba: &[u8], width: u32, matte: JpegMatte) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_output_override_restores_the_previous_thread_value() {
+        let previous = TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone());
+        {
+            let _outer = override_output_dir_for_test(PathBuf::from("fixture-capture"));
+            assert_eq!(default_output_dir(), PathBuf::from("fixture-capture"));
+            {
+                let _inner = override_output_dir_for_test(PathBuf::from("nested-capture"));
+                assert_eq!(default_output_dir(), PathBuf::from("nested-capture"));
+            }
+            assert_eq!(default_output_dir(), PathBuf::from("fixture-capture"));
+        }
+        assert_eq!(TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone()), previous);
+    }
 
     #[cfg(windows)]
     #[test]

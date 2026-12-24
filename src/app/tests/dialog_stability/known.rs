@@ -1,5 +1,5 @@
 //! Exceptions must have a current witness; stale exceptions fail the suite.
-use super::probe::{Finding, Report};
+use super::probe::{Finding, FindingKind, Report};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug)]
@@ -9,6 +9,7 @@ pub(super) struct Limit {
 }
 
 pub(super) struct Exception {
+    pub kind: FindingKind,
     pub case: &'static str,
     pub rule: &'static str,
     pub component: &'static str,
@@ -23,6 +24,7 @@ pub(super) struct Exception {
 
 const fn annotation_hover(component: &'static str, position: f32, size: f32) -> Exception {
     Exception {
+        kind: FindingKind::Compare,
         case: "text_add_annotation",
         rule: "2",
         component,
@@ -38,6 +40,7 @@ const fn annotation_hover(component: &'static str, position: f32, size: f32) -> 
 
 const fn command_list_width(case: &'static str) -> Exception {
     Exception {
+        kind: FindingKind::Compare,
         case,
         rule: "opening",
         component: "window",
@@ -96,6 +99,7 @@ pub(super) const KNOWN: &[Exception] = &[
     command_list_width("operation_customize_commands_small_actions"),
     // preferences/pages.rs:1240-1270: Single removes the first-column threshold label.
     Exception {
+        kind: FindingKind::Compare,
         case: "preferences_external_tools",
         rule: "3",
         component: "ComboBox:複数選択#0",
@@ -112,6 +116,7 @@ pub(super) const KNOWN: &[Exception] = &[
     },
     // preferences/pages.rs:7591: wrapped 104x42 preview buttons grow the row.
     Exception {
+        kind: FindingKind::Compare,
         case: "operation_pad_grid",
         rule: "3",
         component: "ComboBox:↑ 上#0",
@@ -127,6 +132,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The preview button above wraps and grows from 42 to 58/56pt.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "operation_pad_image",
         rule: "3",
         component: "ComboBox:↓ 下#0",
@@ -142,6 +148,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The wrapped preview button above shrinks back to 42pt.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "operation_pad_video",
         rule: "3",
         component: "ComboBox:→ 右#0",
@@ -158,6 +165,7 @@ pub(super) const KNOWN: &[Exception] = &[
     },
     // export_batch.rs:448/474 adds the percent row; :372 wraps the note.
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch_file_time",
         rule: "3",
         component: "ComboBox:リサイズ#0",
@@ -174,6 +182,7 @@ pub(super) const KNOWN: &[Exception] = &[
     },
     // ui_fullscreen.rs:66777 adds the conversion note; Window constrains its bottom.
     Exception {
+        kind: FindingKind::Compare,
         case: "export_dialog",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -189,6 +198,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The conversion note increases height; the Window moves upward to constrain its bottom to the screen.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "file_organize",
         rule: "3",
         component: "DisclosureTriangle:対象の一覧#0",
@@ -204,6 +214,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "押した部品そのものが動く",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "folder_targets",
         rule: "4",
         component: "window",
@@ -219,6 +230,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "metadata_transfer",
         rule: "4",
         component: "window",
@@ -234,6 +246,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "folder_targets",
         rule: "4",
         component: "row: 中止 -> タグを付ける",
@@ -249,6 +262,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "metadata_transfer",
         rule: "4",
         component: "row: エクスポート -> キャンセル",
@@ -264,6 +278,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "metadata_transfer",
         rule: "4",
         component: "row: キャンセル -> 閉じる",
@@ -279,6 +294,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "metadata_transfer",
         rule: "4",
         component: "row: エクスポート -> 閉じる",
@@ -294,6 +310,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "状態の切り替えで中央の窓の高さが変わる。押した部品は動かない",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "subfolder_expansion_dialog",
         rule: "3",
         component: "ComboBox:サイズ:#0",
@@ -309,6 +326,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "押した部品そのものが動く。中央に置く egui::Modal の中身が 2 行増え、増えた高さの半分だけ上へ動く",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "subfolder_expansion_dialog",
         rule: "3",
         component: "ComboBox:日付:#0",
@@ -325,6 +343,7 @@ pub(super) const KNOWN: &[Exception] = &[
     },
     // Motions seen in the sub-PC run t1249f (8fce3f6a3); the user has not decided on any of them. Amounts describe the run; numeric limits bound all four absolute deltas.
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -340,6 +359,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch_file_time",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -355,6 +375,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch_watermark_image",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -370,6 +391,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch_watermark_modes",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -385,6 +407,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "export_batch_watermark_text",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -400,6 +423,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "flipbook_export",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -415,6 +439,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "flipbook_export_gif",
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
@@ -430,6 +455,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The destination folder row above the pressed control disappears.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_row_labels_output",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -445,6 +471,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The JPEG transparency warning appears above the pressed format control.",
     },
     Exception {
+        kind: FindingKind::Issue,
         case: "image_combine_row_labels_output",
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
@@ -460,6 +487,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The empty destination error reduces the body viewport and clips the pressed control.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_grid_labels_output",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -475,6 +503,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The JPEG transparency warning appears above the pressed format control.",
     },
     Exception {
+        kind: FindingKind::Issue,
         case: "image_combine_grid_labels_output",
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
@@ -490,6 +519,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The empty destination error reduces the body viewport and clips the pressed control.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_justified_labels_output",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -505,6 +535,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The JPEG transparency warning appears above the pressed format control.",
     },
     Exception {
+        kind: FindingKind::Issue,
         case: "image_combine_justified_labels_output",
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
@@ -520,6 +551,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The empty destination error reduces the body viewport and clips the pressed control.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_band_labels_output",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -535,6 +567,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The JPEG transparency warning appears above the pressed format control.",
     },
     Exception {
+        kind: FindingKind::Issue,
         case: "image_combine_band_labels_output",
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
@@ -550,6 +583,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The empty destination error reduces the body viewport and clips the pressed control.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_alignment_labels_output",
         rule: "3",
         component: "ComboBox:形式#0",
@@ -565,6 +599,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The JPEG transparency warning appears above the pressed format control.",
     },
     Exception {
+        kind: FindingKind::Issue,
         case: "image_combine_alignment_labels_output",
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
@@ -580,6 +615,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The empty destination error reduces the body viewport and clips the pressed control.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_grid",
         rule: "3",
         component: "ComboBox:全体の比率#0",
@@ -595,6 +631,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The cell ratio choices above become a single line of text.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "clipboard_capture_selection",
         rule: "opening",
         component: "window",
@@ -610,6 +647,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "clipboard_capture_selection",
         rule: "opening",
         component: "window",
@@ -625,6 +663,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_reopen_missing",
         rule: "opening",
         component: "window",
@@ -640,6 +679,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "image_combine_reopen_missing",
         rule: "opening",
         component: "window",
@@ -655,6 +695,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "context_shortcuts_help",
         rule: "opening",
         component: "window",
@@ -670,6 +711,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "stats",
         rule: "opening",
         component: "window",
@@ -685,6 +727,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "stats",
         rule: "opening",
         component: "window",
@@ -700,6 +743,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "external_tool_launch_confirmation",
         rule: "opening",
         component: "window",
@@ -715,6 +759,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "external_tool_launch_confirmation",
         rule: "opening",
         component: "window",
@@ -730,6 +775,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "remote_logout_all_confirm",
         rule: "opening",
         component: "window",
@@ -745,6 +791,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "remote_logout_all_confirm",
         rule: "opening",
         component: "window",
@@ -760,6 +807,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "auto_tag_remove",
         rule: "4",
         component: "キャンセル",
@@ -775,6 +823,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the cancel row position.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "transcript_delete",
         rule: "4",
         component: "キャンセル",
@@ -790,6 +839,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the cancel row position.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "epub_convert",
         rule: "4",
         component: "キャンセル",
@@ -805,6 +855,7 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the cancel row position.",
     },
     Exception {
+        kind: FindingKind::Compare,
         case: "preferences_transfer_exporting",
         rule: "4",
         component: "window",
@@ -824,6 +875,7 @@ pub(super) const ALLOWED: &[Exception] = &[];
 
 fn same_identity(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
+        && e.kind == f.kind
         && e.rule == f.rule
         && (e.component == "*" || e.component == f.component)
         && e.screen.is_none_or(|screen| screen == f.screen)
@@ -880,10 +932,11 @@ pub(super) fn classify(
         eprintln!("{kind}: {} entries", list.len());
         for e in list.iter().filter(|e| cases.contains(&e.case)) {
             eprintln!(
-                "{kind}: {} / {} / {} / screen={:?} / amount={} / limit={:?} / operation={} / backlog={} / {}",
+                "{kind}: {} / {} / {} / finding_kind={:?} / screen={:?} / amount={} / limit={:?} / operation={} / backlog={} / {}",
                 e.case,
                 e.rule,
                 e.component,
+                e.kind,
                 e.screen,
                 e.amount,
                 e.limit,
@@ -906,6 +959,7 @@ pub(super) fn classify(
                 &finding.screen,
                 &finding.rule,
                 &finding.component,
+                finding.kind,
             ))
             .or_insert([0.0; 4]);
         for (previous, current) in peak.iter_mut().zip(finding.delta) {
@@ -914,9 +968,9 @@ pub(super) fn classify(
             }
         }
     }
-    for ((case, screen, rule, component), delta) in peaks {
+    for ((case, screen, rule, component, kind), delta) in peaks {
         eprintln!(
-            "unregistered-peak case={case} screen={screen} rule={rule} component={component} delta={delta:?}"
+            "unregistered-peak case={case} screen={screen} rule={rule} component={component} kind={kind:?} delta={delta:?}"
         );
     }
     // Keep compact tables while exposing every omitted identity for the next run.

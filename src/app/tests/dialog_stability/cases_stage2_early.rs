@@ -10,6 +10,8 @@ fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        origin: name,
+        screen_exceptions: Vec::new(),
         execution: None,
         name,
         reason: Some(reason),
@@ -37,6 +39,7 @@ fn phase(
     anchors: Vec<Anchor>,
 ) -> Phase {
     Phase {
+        condition: None,
         name,
         marker,
         apply,
@@ -185,7 +188,7 @@ pub(super) fn cases() -> Vec<Case> {
             "Confirm",
             "文字起こしを 2 件削除します (うち作成に失敗した記録 1 件)。この操作は元に戻せません。",
             transcript_confirm,
-            vec![Anchor::Footer("キャンセル")],
+            vec![Anchor::Footer(Role::Button, "キャンセル")],
         ),
         phase(
             "Deleting",
@@ -208,7 +211,7 @@ pub(super) fn cases() -> Vec<Case> {
             "Confirm",
             "AI が付けたタグと内容の区分を 2 件から消します。この操作は元に戻せません。",
             auto_tag_confirm,
-            vec![Anchor::Footer("キャンセル")],
+            vec![Anchor::Footer(Role::Button, "キャンセル")],
         ),
         phase(
             "Deleting",

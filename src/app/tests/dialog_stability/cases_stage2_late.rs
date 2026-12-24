@@ -20,6 +20,8 @@ pub(super) fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        origin: name,
+        screen_exceptions: Vec::new(),
         execution: None,
         before_frame: None,
         ordered_choices: false,
@@ -54,6 +56,7 @@ pub(super) fn phase(
     anchors: Vec<Anchor>,
 ) -> Phase {
     Phase {
+        condition: None,
         name,
         marker,
         apply,
@@ -104,7 +107,7 @@ pub(super) fn cases() -> Vec<Case> {
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 app.cc.total.store(12, std::sync::atomic::Ordering::Relaxed);
             },
-            vec![Anchor::Widget("  キャンセル  ")],
+            vec![Anchor::Widget(Role::Button, "  キャンセル  ")],
         ),
         phase(
             "done",

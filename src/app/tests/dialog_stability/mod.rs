@@ -18,6 +18,8 @@ mod cases_stage2_late_remaining;
 mod cases_stage2_late_viewer;
 mod construction;
 mod execution;
+mod runtime_rules;
+use runtime_rules::*;
 mod growth;
 mod inventory;
 mod known;
@@ -29,6 +31,8 @@ mod selftest_identity;
 mod selftest_opening;
 mod selftest_order;
 mod selftest_probe;
+mod selftest_review;
+mod selftest_runtime;
 mod selftest_stage2;
 
 // vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
@@ -50,6 +54,8 @@ struct Representative {
 struct Case {
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
+    origin: &'static str,
+    screen_exceptions: Vec<(&'static str, String, &'static str)>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
     position_checks: bool,
@@ -129,6 +135,7 @@ impl Choice {
 struct ChoiceCoverage {
     seen: HashSet<String>,
     pressed: HashSet<String>,
+    samples: HashSet<(String, String)>,
 }
 impl ChoiceCoverage {
     fn validate(&self, case: &str, choices: &[Choice], report: &mut probe::Report) {
@@ -138,12 +145,12 @@ impl ChoiceCoverage {
                 ChoiceAction::Click | ChoiceAction::ClickWitness(_) | ChoiceAction::Combo(_)
                     if !self.seen.contains(&name) =>
                 {
-                    Some("never seen on either screen")
+                    Some("never seen on this screen")
                 }
                 ChoiceAction::Click | ChoiceAction::ClickWitness(_) | ChoiceAction::Combo(_)
                     if !self.pressed.contains(&name) =>
                 {
-                    Some("never activated on either screen")
+                    Some("never activated on this screen")
                 }
                 ChoiceAction::NotShown(reason) if reason.trim().is_empty() => {
                     Some("NotShown requires a reason")
@@ -168,12 +175,13 @@ struct Phase {
     exercise_choices: bool,
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
+    condition: Option<fn(&App, &probe::Snapshot) -> bool>,
 }
 #[derive(Clone)]
 enum Anchor {
-    Widget(&'static str),
-    Footer(&'static str),
-    Row(&'static str, &'static str),
+    Widget(accesskit::Role, &'static str),
+    Footer(accesskit::Role, &'static str),
+    Row(accesskit::Role, &'static str, &'static str),
     None(&'static str),
 }
 fn cases() -> Vec<Case> {
@@ -187,11 +195,37 @@ fn cases() -> Vec<Case> {
         .chain(cases_preferences::cases())
         .flat_map(execution::split)
         .collect();
+    let origins: Vec<_> = registered
+        .iter()
+        .map(|case| (case.name, case.origin))
+        .collect();
     let names: Vec<_> = registered.iter().map(|case| case.name).collect();
     for case in &mut registered {
         if names.iter().filter(|&&name| name == case.name).count() != 1 {
             case.declaration_errors
                 .push("case name is not unique".into());
+        }
+        case.declaration_errors
+            .extend(choice_reason_errors(&case.choices));
+        if let Some(error) = position_owner_error(case, &origins) {
+            case.declaration_errors.push(error);
+        }
+        for (screen, name, reason) in &case.screen_exceptions {
+            if !["1600x900@1", "1093x614@1.5"].contains(screen)
+                || reason.trim().is_empty()
+                || !case.choices.iter().any(|choice| choice.name() == *name)
+            {
+                case.declaration_errors
+                    .push(format!("invalid screen exception {screen}: {name}"));
+            }
+        }
+        if case.execution.is_some()
+            && case
+                .position_budget
+                .is_some_and(|(positions, _)| positions > 3)
+        {
+            case.declaration_errors
+                .push("work position budget exceeds three".into());
         }
         if case
             .position_budget
@@ -296,6 +330,7 @@ impl Screen {
     }
 }
 struct Harness {
+    _output_dir_guard: crate::capture::TestOutputDirGuard,
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
     ctx: egui::Context,
@@ -308,6 +343,8 @@ struct Harness {
     measured: HashSet<egui::Id>,
     seen: HashSet<String>,
     activated: HashSet<String>,
+    combo_selected: HashSet<(String, String)>,
+    undeclared: HashSet<String>,
     hidden: usize,
     pressed: usize,
     clicked_parts: HashSet<String>,
@@ -331,10 +368,12 @@ struct Harness {
 struct FixtureApp<'a> {
     app: &'a mut App,
     prepare: Option<fn(&mut App, &egui::Context)>,
+    frame: u64,
 }
 impl eframe::App for FixtureApp<'_> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         eframe::App::raw_input_hook(self.app, ctx, input);
+        set_frame_time(input, self.frame);
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         eframe::App::logic(self.app, ctx, frame);
@@ -366,7 +405,15 @@ impl Harness {
     fn new(screen: Screen) -> Self {
         let setup_started = Instant::now();
         let mut env = super::typing::fixture();
+        let output_dir = crate::data_dir::get().join("fixture-capture");
+        let output_dir_guard = crate::capture::override_output_dir_for_test(output_dir.clone());
         env.app.dialog_stability_prepare_model_addons();
+        crate::clipboard_capture::prepare_destination_for_dialog_stability(
+            output_dir.join("clipboard"),
+        );
+        crate::ref_board::image_history::prepare_destination_for_dialog_stability(
+            output_dir.join("ref-board"),
+        );
         env.settings.ui_theme = crate::settings::UiTheme::Light;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -378,6 +425,7 @@ impl Harness {
         ctx.enable_accesskit();
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
+            _output_dir_guard: output_dir_guard,
             env,
             backend,
             ctx,
@@ -395,6 +443,8 @@ impl Harness {
             measured: HashSet::new(),
             seen: HashSet::new(),
             activated: HashSet::new(),
+            combo_selected: HashSet::new(),
+            undeclared: HashSet::new(),
             hidden: 0,
             pressed: 0,
             clicked_parts: HashSet::new(),
@@ -439,10 +489,20 @@ impl Harness {
             &mut FixtureApp {
                 app: &mut self.env.app,
                 prepare: case.before_frame,
+                frame: self.frame,
             },
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        audit_choices(
+            case,
+            &self.snapshot,
+            &mut self.undeclared,
+            report,
+            &self.screen.label(),
+            self.frame,
+            &self.operation,
+        );
         self.diagnostics = output
             .platform_output
             .accesskit_update
@@ -659,6 +719,7 @@ impl Harness {
             self.issue(case, report, "3", "more than 60 components; split case");
             return false;
         }
+        self.frame += 30; // Separate clicks by logical frames.
         let pos = widget.interact.center();
         if !widget.enabled
             || !widget.interact.is_positive()
@@ -954,7 +1015,8 @@ impl Harness {
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
         if let Some(declaration) = case.representative {
             let declaration = declaration(&mut self.env.app);
-            let errors = representative_errors(&declaration);
+            let mut errors = representative_errors(&declaration);
+            errors.extend(execution::representative_errors(case, &declaration));
             if !errors.is_empty() {
                 for error in errors {
                     self.issue(case, report, "declaration", &error);
@@ -1156,16 +1218,6 @@ impl Harness {
             if moved {
                 self.check_position(case, report);
             }
-            for widget in self.snapshot.widgets.iter().chain(&self.snapshot.invisible) {
-                if widget.selection && !case.choices.iter().any(|c| widget.matches(c)) {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        &format!("unclassified after scrolling {}", widget.name()),
-                    );
-                }
-            }
         }
     }
     fn combo_samples(
@@ -1184,6 +1236,12 @@ impl Harness {
         }
         for item in samples {
             let Some(body) = self.snapshot.find(&widget).cloned() else {
+                self.issue(
+                    case,
+                    report,
+                    "3",
+                    &format!("lost combo before sample {item}: {}", widget.name()),
+                );
                 break;
             };
             if body.value == item {
@@ -1251,6 +1309,8 @@ impl Harness {
                         .is_some_and(|state| *state != body.state)
                 {
                     self.activated.insert(widget.name());
+                    self.combo_selected
+                        .insert((widget.name(), item.to_string()));
                 }
             } else {
                 self.issue(case, report, "3", &format!("missing combo item {item}"));
@@ -1275,30 +1335,8 @@ impl Harness {
         let mut attempted_scrolls = HashSet::new();
         loop {
             let mut candidates = Vec::new();
-            // Clipping cannot hide a newly added, unaudited selection control.
-            for widget in &self.snapshot.invisible {
-                if widget.selection
-                    && !case.choices.iter().any(|c| widget.matches(c))
-                    && visited.insert(widget.name())
-                {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        &format!("unclassified clipped {}", widget.name()),
-                    );
-                }
-            }
             for widget in &self.snapshot.widgets {
                 let choice = case.choices.iter().find(|c| widget.matches(c));
-                if widget.selection && choice.is_none() && visited.insert(widget.name()) {
-                    self.issue(
-                        case,
-                        report,
-                        "choices",
-                        &format!("unclassified {}", widget.name()),
-                    );
-                }
                 if let Some(choice) = choice {
                     if let ChoiceAction::Skip(reason) | ChoiceAction::NotShown(reason) =
                         &choice.action
@@ -1523,6 +1561,14 @@ impl Harness {
                 .iter()
                 .find(|w| matches!(w.role, accesskit::Role::Window | accesskit::Role::Dialog))
                 .map(|w| w.role);
+            if phase_evidence(phase, &self.env, &baseline) {
+                self.issue(
+                    case,
+                    report,
+                    "4",
+                    &format!("phase evidence already present before {}", phase.name),
+                );
+            }
             history.push(baseline.clone());
             self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
@@ -1533,7 +1579,13 @@ impl Harness {
                     .is_none_or(|role| self.snapshot.widgets.iter().any(|w| w.role == role));
                 if self.snapshot.rect.is_some()
                     && window_present
-                    && self.snapshot.marker(phase.marker)
+                    && phase.condition.map_or_else(
+                        || phase_marker_changed(&baseline, &self.snapshot, phase.marker),
+                        |condition| {
+                            self.snapshot.marker(phase.marker)
+                                && condition(&self.env, &self.snapshot)
+                        },
+                    )
                 {
                     break;
                 }
@@ -1574,13 +1626,12 @@ impl Harness {
                     self.issue(case, report, "4", "missing window");
                 }
                 for anchor in &phase.anchors {
-                    if let Anchor::Row(before, after) = anchor {
+                    if let Anchor::Row(role, before, after) = anchor {
                         let a = history
                             .iter()
                             .rev()
-                            .flat_map(|s| &s.widgets)
-                            .find(|w| w.text == *before);
-                        let b = self.snapshot.widgets.iter().find(|w| w.text == *after);
+                            .find_map(|snapshot| anchor_widget(snapshot, *role, before));
+                        let b = anchor_widget(&self.snapshot, *role, after);
                         let name = format!("row: {before} -> {after}");
                         if let (Some(a), Some(b)) = (a, b) {
                             let r = b
@@ -1602,10 +1653,10 @@ impl Harness {
                         }
                         continue;
                     }
-                    let (text, footer) = match anchor {
-                        Anchor::Widget(text) => (*text, false),
-                        Anchor::Footer(text) => (*text, true),
-                        Anchor::Row(_, _) => unreachable!(),
+                    let (role, text, footer) = match anchor {
+                        Anchor::Widget(role, text) => (*role, *text, false),
+                        Anchor::Footer(role, text) => (*role, *text, true),
+                        Anchor::Row(_, _, _) => unreachable!(),
                         Anchor::None(reason) => {
                             if reason.is_empty() {
                                 self.issue(case, report, "4", "empty anchor reason");
@@ -1613,8 +1664,8 @@ impl Harness {
                             continue;
                         }
                     };
-                    let before = baseline.widgets.iter().find(|w| w.text == text);
-                    let after = self.snapshot.widgets.iter().find(|w| w.text == text);
+                    let before = anchor_widget(&baseline, role, text);
+                    let after = anchor_widget(&self.snapshot, role, text);
                     if let (Some(a), Some(b)) = (before, after) {
                         let mut r = b.rect;
                         if footer {
@@ -1753,8 +1804,20 @@ impl Harness {
             );
         }
         self.opening_growth(case, report);
+        let settled = self.growth_complete.then(|| self.snapshot.clone());
         for _ in 0..4 {
             self.tick(case, Vec::new(), report);
+            if let Some(baseline) = &settled {
+                report.stable(
+                    case.name,
+                    &self.screen.label(),
+                    "1",
+                    baseline,
+                    &self.snapshot,
+                    self.frame,
+                    "after opening-growth",
+                );
+            }
         }
         self.check_position(case, report);
         if case.representative.is_some()
@@ -1900,7 +1963,6 @@ fn run(name: &str) {
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
-    let mut coverage = ChoiceCoverage::default();
     for screen in [
         Screen {
             size: [1600.0, 900.0],
@@ -1960,8 +2022,36 @@ fn run(name: &str) {
             harness.pressed,
             harness.positions_checked
         );
+        let mut coverage = ChoiceCoverage::default();
         coverage.seen.extend(harness.seen.iter().cloned());
         coverage.pressed.extend(harness.activated.iter().cloned());
+        coverage
+            .samples
+            .extend(harness.combo_selected.iter().cloned());
+        if case
+            .execution
+            .is_none_or(|part| part.stage == execution::Stage::Actions)
+        {
+            for (screen_name, name, _) in &case.screen_exceptions {
+                if *screen_name == screen.label() && coverage.pressed.contains(name) {
+                    report.issue(
+                        case.name,
+                        &screen.label(),
+                        "choices",
+                        name,
+                        harness.frame,
+                        "stale screen exception: control was activated",
+                    );
+                }
+            }
+            let mut choices = case.choices.clone();
+            choices.retain(|choice| {
+                !case.screen_exceptions.iter().any(|(label, name, reason)| {
+                    *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
+                })
+            });
+            coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
+        }
         let unseen_choices = case
             .choices
             .iter()
@@ -1977,12 +2067,6 @@ fn run(name: &str) {
             harness.hidden,
             harness.opening
         );
-    }
-    if case
-        .execution
-        .is_none_or(|part| part.stage == execution::Stage::Actions)
-    {
-        coverage.validate(case.name, &case.choices, &mut report);
     }
     known::finish(&report, &[case.name]);
 }

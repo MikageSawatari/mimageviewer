@@ -37,6 +37,18 @@ pub(crate) struct DestinationResolution {
 }
 
 impl DestinationResolution {
+    #[cfg(test)]
+    pub(crate) fn prepare_for_dialog_stability(&self, path: PathBuf) {
+        assert!(
+            !matches!(
+                *self.state.lock().unwrap_or_else(|p| p.into_inner()),
+                DestinationState::Resolving
+            ),
+            "prepare fixture destination before an App frame starts Shell resolution"
+        );
+        self.publish(Ok(path));
+    }
+
     pub(crate) fn resolved(&self) -> Option<PathBuf> {
         match &*self.state.lock().unwrap_or_else(|p| p.into_inner()) {
             DestinationState::Ready(Ok(path)) => Some(path.clone()),
@@ -123,6 +135,12 @@ fn destination_resolution() -> &'static Arc<DestinationResolution> {
 
 pub(crate) fn default_destination() -> Option<PathBuf> {
     destination_resolution().resolved()
+}
+
+/// Settle the existing owner before an App fixture can request Shell resolution.
+#[cfg(test)]
+pub(crate) fn prepare_destination_for_dialog_stability(path: PathBuf) {
+    destination_resolution().prepare_for_dialog_stability(path);
 }
 
 pub(crate) fn start_default_destination_resolution(ctx: &egui::Context) {
@@ -901,6 +919,13 @@ mod tests {
 
     #[test]
     fn default_destination_is_resolved_once_off_caller_and_shared_with_save_waiters() {
+        let prepared = Arc::new(DestinationResolution::default());
+        prepared.publish(Ok(PathBuf::from("fixture-default")));
+        prepared.start(
+            || panic!("prepared owner must not resolve Shell folders"),
+            || panic!("prepared owner must not repaint"),
+        );
+        assert_eq!(prepared.resolved(), Some(PathBuf::from("fixture-default")));
         let resolver = Arc::new(DestinationResolution::default());
         let caller = std::thread::current().id();
         let (entered, entry) = mpsc::channel();

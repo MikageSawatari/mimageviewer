@@ -22,6 +22,8 @@ fn make(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        origin: name,
+        screen_exceptions: Vec::new(),
         execution: None,
         name,
         reason: Some(reason),

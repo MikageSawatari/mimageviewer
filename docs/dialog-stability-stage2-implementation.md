@@ -1,5 +1,49 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## review1修正（cffe42963上、未実行）
+
+Astra/agyの指摘をソースで照合し、次を変更した。製品の非test本体は変更していない。
+
+| 項目 | 変更・自己テスト |
+|---|---|
+| A | scroll-endに横ゼロ、縦の正方向と縮み上限、interact枠不変を追加。既存scroll_end_matchingに反例追加。 |
+| B | Finding/ExceptionにIssue/Compareを持たせ、KNOWNとstaleを種類別に照合。hiddenの既存5行はIssue。known_zero_limit_movesを拡張。 |
+| C | growth停止時を基準に続く4描画も規則1で比較。既存redraw_growth_is_detected_against_fixed_baselineを拡張。 |
+| D | 全tickの対象窓で未宣言selectionを1名前1回検出。selftest_transient_selection_is_audited_once。 |
+| E | seen/activatedを画面ごとに評価。Caseの画面例外欄はあるが今回は0件。既存choices_require_seen_and_activated_across_screensを修正。 |
+| F | コンボの各選択成功を画面別に記録、本体喪失も失敗。selftest_partial_combo_is_not_complete。 |
+| G | 共通タイトルでは到達としない。sceneは実ComboBox値、復元はOK有効/validation成功/エラー消失、transfer完了はExported42/空issues/Close有効。selftest_common_title_does_not_prove_phase_change、selftest_restored_footer_requires_enabled_ok_and_no_error。 |
+| H | wrapperのrun先を読む。position_ownerは同じoriginのみ（補完6件のoriginは元のcontextページ）。既存test_declarations_read_all_wrapper_formsとselftest_split_origin_and_position_bound。 |
+| I | clipboardと付箋履歴の保存先ownerを一時フォルダReadyへ。captureの既定先もthread-localのcfg(test)差替えへ固定し、Harness破棄で元へ戻す。入れ子の差替え/復元の自己テストコードを追加（未実行）。 |
+| J | focusedはdialogで覆うlegacy entryだけ0件を許す。重複除去では全pathの印をANDし、無印entryとdialog entry自体の0件は即失敗。共有modと本文対応は維持。test-test-tools.ps1に無印0件/重複順序/空dialogの確認を追加。 |
+| K | 空Skip理由を宣言エラーへ。selftest_invisible_skip_still_requires_reason。余分な読むだけの画面行の完全な総数検査は実装せず、文書を実装に合わせた。 |
+| L | 製品raw_input_hook後にtime/input_clockをframe/60へ。クリック間は30論理コマ。selftest_logical_click_and_tooltip_timeで二度押しなし/tooltipコマ一致。 |
+| M | enumのコメント・属性・複数行形式を落とさないparserへ。既存preferences_pages_match_sourceを拡張。 |
+| N | 全Anchorにroleを指定。selftest_anchor_requires_the_declared_role。 |
+| O | 分割の有効max_positionsは1～3必須。selftest_split_origin_and_position_bound。 |
+| P | 対象2関数の全body文字列を収集。既存inventory_parser_collects_all_body_literalsへ変更。 |
+
+テスト名は上表の先頭にdialog_stability_が付く（clipboard既存テストとPSスクリプトを除く）。
+Dの監査では43適用phaseと主要コンボ中間分岐を確認し、新規選択宣言は不要だった。
+EPUBの実行/保存/errorはLabel/Progress/Buttonのみ、CacheのZIP/PDFとMetadata再帰は既宣言。
+RefBoard常時手前も既存Skip。ExternalToolsの中間追加は説明/数値入力、AI ruleの両shape・Thumbnail・Spread・Videoの従属選択欄も既宣言。
+Eの正当な画面差はコードから見つからず、例外を増やしていない。
+Gの共通markerは補完15適用phaseと復元1phaseをconditionで補強。その他は状態固有の本文。実行での全43phase到達は未確認。
+NでLabelを使うのはHelpの質問見出しとVideoの入力行、それ以外の現行AnchorはButton。
+
+Iはimpl9検収後に、capture::default_output_dir先頭のcfg(test)文とthread-local Option<PathBuf>で差替えた。非test本文は不変。
+Harness::newが一時フォルダを設定し、thread-bound guardのDropで元へ戻す。
+grepで毎コマのsync_clipboard_capture（app.rs:22044/22045）がclipboardと付箋履歴の両resolverを起動すると確認した。
+別スレッドへthread-localは渡らないため、両ownerをcfg(test)準備でReadyへ固定し、workerを始めない。
+キャプチャ設定ページのhint/実際の保存先とbooksの既定先も同じdefault_output_dir経由。pictures_rootの直接呼出しはその関数内だけ。
+その他のShell経路は起動処理・利用者操作・除外したExplorer連携で、当該ページと毎コマ経路に残る直接呼出しは見つからなかった。実行による監視は未実施。
+input_clockも合成時刻に合わせるため、通常PointerButtonのpass/inputが別時計にはならない。pointer_input_timeはperf有効時の差分記録のみ。
+
+操作文字列まで照合する案は統括の指定に従い不採用。construction parserの隅と一時の業務時刻は今回の対象外として変更しない。
+Kの余分Label行は見落としの限界として記載し、検出したと主張しない。
+実施はソース照合、PS構文/ASCII静的確認、git diff --checkのみ。cargo・全テスト・fmt・commit・製品起動は未実施。
+既定先差替えの実動作、全画面のactivated/全samples/phase、時刻の実動作、スクリプト回帰の実行は未確認。
+
 ## メイン PC 代表81件後（8b086bd47上、未実行）
 
 出どころは「メイン PC の出力 (8b086bd47 の代表81件)」。77成功・4失敗。

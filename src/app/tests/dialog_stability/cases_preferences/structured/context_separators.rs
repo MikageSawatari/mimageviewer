@@ -66,43 +66,72 @@ fn initial(app: &mut App, _: &egui::Context) {
     preferences(app, PreferencesPage::ContextMenuLayout);
 }
 macro_rules! scenes {
-    ($($function:ident => $scenario:ident),* $(,)?) => {
+    ($($function:ident, $condition:ident => $scenario:ident),* $(,)?) => {
         $(fn $function(app: &mut App, _: &egui::Context) {
             scene(app, ContextMenuPreviewScenario::$scenario);
+        }
+        fn $condition(app: &App, snapshot: &probe::Snapshot) -> bool {
+            app.pref_state.as_ref().is_some_and(|state| state.context_menu_preview_scenario == ContextMenuPreviewScenario::$scenario)
+                && snapshot.widgets.iter().chain(&snapshot.invisible).any(|widget| {
+                    widget.role == Role::ComboBox && widget.text == "確認する表示場面"
+                        && widget.value == ContextMenuPreviewScenario::$scenario.label()
+                })
         })*
     }
 }
 scenes! {
-    folder => GridFolderBackground,
-    history => GridZipReadingHistory,
-    stack => GridStack,
-    pdf => GridPdfPage,
-    checked => GridCheckedRealFiles,
-    collection => GridCollectionPlaceholder,
-    video => FullscreenVideo,
-    audio => GridAudio,
-    dynamic => GridImageWithDynamicApps,
+    folder, folder_ready => GridFolderBackground,
+    history, history_ready => GridZipReadingHistory,
+    stack, stack_ready => GridStack,
+    pdf, pdf_ready => GridPdfPage,
+    checked, checked_ready => GridCheckedRealFiles,
+    collection, collection_ready => GridCollectionPlaceholder,
+    video, video_ready => FullscreenVideo,
+    audio, audio_ready => GridAudio,
+    dynamic, dynamic_ready => GridImageWithDynamicApps,
 }
-type Scene = (ContextMenuPreviewScenario, fn(&mut App, &egui::Context));
+type Scene = (
+    ContextMenuPreviewScenario,
+    fn(&mut App, &egui::Context),
+    fn(&App, &probe::Snapshot) -> bool,
+);
 const CONTAINER_SCENES: &[Scene] = &[
-    (ContextMenuPreviewScenario::GridFolderBackground, folder),
-    (ContextMenuPreviewScenario::GridZipReadingHistory, history),
+    (
+        ContextMenuPreviewScenario::GridFolderBackground,
+        folder,
+        folder_ready,
+    ),
+    (
+        ContextMenuPreviewScenario::GridZipReadingHistory,
+        history,
+        history_ready,
+    ),
 ];
-const STACK_SCENES: &[Scene] = &[(ContextMenuPreviewScenario::GridStack, stack)];
+const STACK_SCENES: &[Scene] = &[(ContextMenuPreviewScenario::GridStack, stack, stack_ready)];
 const SURFACE_SCENES: &[Scene] = &[
-    (ContextMenuPreviewScenario::GridPdfPage, pdf),
-    (ContextMenuPreviewScenario::GridCheckedRealFiles, checked),
+    (ContextMenuPreviewScenario::GridPdfPage, pdf, pdf_ready),
+    (
+        ContextMenuPreviewScenario::GridCheckedRealFiles,
+        checked,
+        checked_ready,
+    ),
     (
         ContextMenuPreviewScenario::GridCollectionPlaceholder,
         collection,
+        collection_ready,
     ),
 ];
 const FIRST_SCENES: &[Scene] = &[
-    (ContextMenuPreviewScenario::FullscreenVideo, video),
-    (ContextMenuPreviewScenario::GridAudio, audio),
+    (
+        ContextMenuPreviewScenario::FullscreenVideo,
+        video,
+        video_ready,
+    ),
+    (ContextMenuPreviewScenario::GridAudio, audio, audio_ready),
     (
         ContextMenuPreviewScenario::GridImageWithDynamicApps,
         dynamic,
+        dynamic_ready,
     ),
 ];
 
@@ -113,7 +142,7 @@ fn scene_diagnostics(items: &[Item]) -> String {
         .chain(STACK_SCENES)
         .chain(SURFACE_SCENES)
         .chain(FIRST_SCENES)
-        .map(|(scenario, _)| (*scenario, context_menu_layout_preview(*scenario, &layout)))
+        .map(|(scenario, _, _)| (*scenario, context_menu_layout_preview(*scenario, &layout)))
         .collect();
     items
         .iter()
@@ -148,6 +177,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
     // Canonical page parts own idle/hover; keep all press and phase comparisons.
     case.position_checks = false;
     case.position_owner = Some("preferences_context_menu_layout");
+    case.origin = "preferences_context_menu_layout";
     case.ordered_choices = true;
     case.choices = navigation();
     case.choices.push(Choice::skip(
@@ -165,7 +195,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
     let layout = layout();
     let previews: Vec<_> = scenes
         .iter()
-        .map(|(scenario, _)| context_menu_layout_preview(*scenario, &layout))
+        .map(|(scenario, _, _)| context_menu_layout_preview(*scenario, &layout))
         .collect();
     if !(1..=3).contains(&scenes.len()) {
         declaration_error(
@@ -202,7 +232,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
                         item.stable_name(),
                         scenes
                             .iter()
-                            .map(|(scenario, _)| scenario)
+                            .map(|(scenario, _, _)| scenario)
                             .collect::<Vec<_>>()
                     ),
                     &[item],
@@ -222,14 +252,15 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
             "Visibility retains canonical page coverage; leave this separator's row visible",
         ));
     }
-    for &(scenario, apply) in scenes {
+    for &(scenario, apply, condition) in scenes {
         case.phases.push(Phase {
+            condition: Some(condition),
             name: scenario.label(),
             // Title remains visible at every scroll offset. pages.rs:6115
             // supplies the exact scenario selector labels used for phase names.
             marker: "環境設定",
             apply,
-            anchors: vec![Anchor::Footer("キャンセル")],
+            anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
             exercise_choices: true,
             idle_frames: 0,
             expect_disabled: None,
@@ -341,7 +372,7 @@ pub(super) fn cases() -> Vec<Case> {
             if related.is_empty() {
                 let layout = layout();
                 if let Some(index) = declarations.iter().position(|(_, _, scenes, _)| {
-                    scenes.iter().any(|(scenario, _)| {
+                    scenes.iter().any(|(scenario, _, _)| {
                         matches!(
                             context_menu_layout_preview(*scenario, &layout).state(item),
                             ContextMenuPreviewItemState::Available { .. }

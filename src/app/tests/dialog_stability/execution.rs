@@ -83,6 +83,17 @@ pub(super) fn validate(cases: &mut [Case]) {
         let Some(part) = case.execution else {
             continue;
         };
+        if case
+            .position_budget
+            .is_some_and(|(positions, _)| !(1..=3).contains(&positions))
+        {
+            case.declaration_errors
+                .push("work partitions require max_positions in 1..=3".into());
+        }
+        if case.position_budget.is_none() && case.representative.is_none() {
+            case.declaration_errors
+                .push("work partitions require a declared position bound".into());
+        }
         if case.position_checks != matches!(part.stage, Stage::Idle | Stage::Hover) {
             case.declaration_errors
                 .push("work stage has inconsistent position checks".into());
@@ -109,5 +120,22 @@ pub(super) fn validate(cases: &mut [Case]) {
                 }
             }
         }
+    }
+}
+
+pub(super) fn representative_errors(case: &Case, value: &Representative) -> Vec<String> {
+    if case.execution.is_some()
+        && !case
+            .position_budget
+            .map(|budget| budget.0)
+            .or(value.max_positions)
+            .is_some_and(|positions| (1..=3).contains(&positions))
+    {
+        vec![
+            "work partitions require max_positions in 1..=3; Survey does not own idle/hover checks"
+                .into(),
+        ]
+    } else {
+        Vec::new()
     }
 }

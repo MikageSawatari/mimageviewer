@@ -220,6 +220,14 @@ fn export_complete(app: &mut App, _: &egui::Context) {
         },
     ));
 }
+fn export_complete_ready(app: &App, snapshot: &probe::Snapshot) -> bool {
+    matches!(app.settings_restore_state.preferences_transfer.as_deref(),
+        Some(crate::ui_dialogs::preferences::PreferencesTransferState::Exported { item_count: 42, issues }) if issues.is_empty())
+        && snapshot
+            .widgets
+            .iter()
+            .any(|widget| widget.role == Role::Button && widget.text == "閉じる" && widget.enabled)
+}
 pub(super) fn cases() -> Vec<Case> {
     let mut result = Vec::new();
     result.push(make(
@@ -546,6 +554,7 @@ pub(super) fn cases() -> Vec<Case> {
     for case in &mut result {
         if case.name == "preferences_transfer_exporting" {
             case.phases.push(Phase {
+                condition: Some(export_complete_ready),
                 name: "export complete",
                 marker: "42",
                 apply: export_complete,

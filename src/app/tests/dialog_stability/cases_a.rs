@@ -12,6 +12,8 @@ fn case(
 ) -> Case {
     Case {
         declaration_errors: Vec::new(),
+        origin: name,
+        screen_exceptions: Vec::new(),
         execution: None,
         before_frame: None,
         ordered_choices: false,
@@ -194,6 +196,7 @@ pub(super) fn cases() -> Vec<Case> {
     );
     help.phases = vec![
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             name: "Thinking",
@@ -201,11 +204,12 @@ pub(super) fn cases() -> Vec<Case> {
             marker: "マニュアルから答えを作っています…",
             apply: help_thinking,
             anchors: vec![
-                Anchor::Widget("知りたいことを書いてください"),
-                Anchor::Widget("閉じる"),
+                Anchor::Widget(Role::Label, "知りたいことを書いてください"),
+                Anchor::Widget(Role::Button, "閉じる"),
             ],
         },
         Phase {
+            condition: None,
             idle_frames: 0,
             expect_disabled: None,
             name: "Answer",
@@ -213,8 +217,8 @@ pub(super) fn cases() -> Vec<Case> {
             marker: "検査用の回答です。マニュアルを参照してください。",
             apply: help_answer,
             anchors: vec![
-                Anchor::Widget("知りたいことを書いてください"),
-                Anchor::Widget("閉じる"),
+                Anchor::Widget(Role::Label, "知りたいことを書いてください"),
+                Anchor::Widget(Role::Button, "閉じる"),
             ],
         },
     ];
@@ -296,13 +300,14 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.folder_target_request.is_some(),
     );
     folder.phases = vec![Phase {
+        condition: None,
         idle_frames: 0,
         expect_disabled: None,
         exercise_choices: true,
         name: "Confirm",
         marker: "既にタグがある画像は飛ばします。動画・音声は対象外です。",
         apply: folder_confirm,
-        anchors: vec![Anchor::Row("中止", "タグを付ける")],
+        anchors: vec![Anchor::Row(Role::Button, "中止", "タグを付ける")],
     }];
 
     let mut caption = case(
@@ -315,13 +320,14 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.caption_delete.is_some(),
     );
     caption.phases = vec![Phase {
+        condition: None,
         idle_frames: 0,
         expect_disabled: None,
         exercise_choices: true,
         name: "Confirm",
         marker: "AI 説明文を 1 件削除します。この操作は元に戻せません。",
         apply: caption_confirm,
-        anchors: vec![Anchor::Footer("キャンセル")],
+        anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
     }];
 
     let mut video = case(
@@ -333,13 +339,17 @@ pub(super) fn cases() -> Vec<Case> {
         |app| app.video_upscale.is_some(),
     );
     video.phases = vec![Phase {
+        condition: None,
         idle_frames: 0,
         expect_disabled: None,
         exercise_choices: true,
         name: "Configure",
         marker: "音声は最終出力時に元動画からコピーします。",
         apply: video_configure,
-        anchors: vec![Anchor::Widget("入力: dialog-stability-video.mp4")],
+        anchors: vec![Anchor::Widget(
+            Role::Label,
+            "入力: dialog-stability-video.mp4",
+        )],
     }];
     let mut video_choices = case(
         "video_upscale_choices",

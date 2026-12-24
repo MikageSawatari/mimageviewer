@@ -547,10 +547,11 @@ function Read-MivDialogInventory {
 function Get-MivDialogCases {
     param($Inventory, [string] $Path)
     if ($null -eq $Inventory -or $Path -match '(^|/)(tests/|tests\.rs$)|_tests\.rs$') { return @() }
-    if ($Path -in @('src/ui_dialogs/mod.rs', 'src/ui_dialogs/modal_backdrop.rs', 'src/ui_dialogs/measured_footer.rs')) { return $Inventory.Stage1 }
     $owners = @($Path)
     if ($Path -match '^src/ui_dialogs/([^/]+)/.+\.rs$') { $owners += 'src/ui_dialogs/' + $Matches[1] + '.rs' }
-    return @($Inventory.Rows | Where-Object { $owners -ccontains $_.File } | ForEach-Object { $_.Cases } | Sort-Object -Unique)
+    $cases = @($Inventory.Rows | Where-Object { $owners -ccontains $_.File } | ForEach-Object { $_.Cases })
+    if ($Path -in @('src/ui_dialogs/mod.rs', 'src/ui_dialogs/modal_backdrop.rs', 'src/ui_dialogs/measured_footer.rs')) { $cases += $Inventory.Stage1 }
+    return @($cases | Sort-Object -Unique)
 }
 
 function Get-MivFocusedPlan {
@@ -561,6 +562,7 @@ function Get-MivFocusedPlan {
     $entries = New-Object 'System.Collections.Generic.List[object]'
     $broad = New-Object 'System.Collections.Generic.List[string]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $entryByKey = @{}
     $dialogInventory = Read-MivDialogInventory $RepoRoot
     $dialogCases = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
     $dialogFilters = New-Object 'System.Collections.Generic.List[string]'
@@ -568,7 +570,9 @@ function Get-MivFocusedPlan {
         $path = $original.Replace('\', '/') -replace '^\./', ''
         $absolute = [IO.Path]::GetFullPath((Join-Path $RepoRoot $path))
         if (-not $absolute.StartsWith(($RepoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) { throw "Path outside repository: $original" }
-        foreach ($dialogCase in @(Get-MivDialogCases $dialogInventory $path)) { [void] $dialogCases.Add($dialogCase) }
+        $pathDialogs = @(Get-MivDialogCases $dialogInventory $path)
+        $dialogCovered = $pathDialogs.Count -gt 0
+        foreach ($dialogCase in $pathDialogs) { [void] $dialogCases.Add($dialogCase) }
         if ($path -match '^src/app/tests/dialog_stability/') {
             $dialogCommon = 'test(/^app::tests::dialog_stability::/) - test(/^app::tests::dialog_stability::cases_stage2_/) - test(/^app::tests::dialog_stability::cases_preferences::/)'
             if ($seen.Add('dialog-stability-common')) {
@@ -591,7 +595,10 @@ function Get-MivFocusedPlan {
         if (Test-MivTypingSource $path $absolute) {
             $typingFilter = 'test(/(^|::)typing_/)'
             if ($seen.Add('typing-1832')) {
-                $entries.Add([pscustomobject]@{ Path = $path; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $typingFilter })
+                $entry = [pscustomobject]@{ Path = $path; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $typingFilter; AllowEmptyLegacy = $dialogCovered }
+                $entries.Add($entry); $entryByKey['typing-1832'] = $entry
+            } else {
+                $entryByKey['typing-1832'].AllowEmptyLegacy = $entryByKey['typing-1832'].AllowEmptyLegacy -and $dialogCovered
             }
             # The probe and facet debounce/cache module have no inline tests.
             # Their coverage belongs to the common typing family.
@@ -604,8 +611,12 @@ function Get-MivFocusedPlan {
                 if ($packageName -eq 'mimageviewer') { $selection += '--lib' }
                 if ($packageName -eq 'help-index') { $selection += @('--features', 'help-index/build') }
                 $filter = if ($packageName -eq 'mimageviewer') { 'test(/help_/)' } else { 'all()' }
-                if ($seen.Add(($selection -join '|') + '|' + $filter)) {
-                    $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter })
+                $key = ($selection -join '|') + '|' + $filter
+                if ($seen.Add($key)) {
+                    $entry = [pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter; AllowEmptyLegacy = $dialogCovered }
+                    $entries.Add($entry); $entryByKey[$key] = $entry
+                } else {
+                    $entryByKey[$key].AllowEmptyLegacy = $entryByKey[$key].AllowEmptyLegacy -and $dialogCovered
                 }
             }
             continue
@@ -639,7 +650,13 @@ function Get-MivFocusedPlan {
             $broad.Add($path); continue
         } else { $broad.Add($path); continue }
         $key = ($selection -join '|') + '|' + $filter
-        if ($seen.Add($key)) { $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter }) }
+        if ($seen.Add($key)) {
+            $entry = [pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter; AllowEmptyLegacy = $dialogCovered }
+            $entries.Add($entry); $entryByKey[$key] = $entry
+        } else {
+            # Every changed path sharing this filter needs replacement coverage.
+            $entryByKey[$key].AllowEmptyLegacy = $entryByKey[$key].AllowEmptyLegacy -and $dialogCovered
+        }
     }
     if ($dialogCases.Count) {
         $names = @($dialogCases | Sort-Object)
@@ -649,7 +666,7 @@ function Get-MivFocusedPlan {
     if ($dialogFilters.Count) {
         # A single union also deduplicates shared-renderer + harness changes.
         $filter = (@($dialogFilters | ForEach-Object { '(' + $_ + ')' }) -join ' | ')
-        $entries.Add([pscustomobject]@{ Path = 'dialog construction inventory'; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $filter })
+        $entries.Add([pscustomobject]@{ Path = 'dialog construction inventory'; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $filter; AllowEmptyLegacy = $false })
     }
     Write-Host "[test-focused] dialog inventory selected cases: $($dialogCases.Count)"
     return [pscustomobject]@{ Entries = $entries.ToArray(); BroadPaths = $broad.ToArray(); DialogCaseCount = $dialogCases.Count }

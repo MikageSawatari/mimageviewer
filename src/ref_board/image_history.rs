@@ -62,6 +62,10 @@ fn resolution() -> &'static Arc<crate::clipboard_capture::DestinationResolution>
 pub(crate) fn default_destination() -> Option<PathBuf> {
     resolution().resolved()
 }
+#[cfg(test)]
+pub(crate) fn prepare_destination_for_dialog_stability(path: PathBuf) {
+    resolution().prepare_for_dialog_stability(path);
+}
 pub(crate) fn start_default_destination_resolution(ctx: &eframe::egui::Context) {
     let ctx = ctx.clone();
     resolution().start(
