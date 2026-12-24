@@ -2644,9 +2644,40 @@ impl PreferencesState {
             state.settings.thumb_cover_auto_crop = true;
             state.settings.details_name_colors.enabled = true;
         }
+        if page == PreferencesPage::SusiePlugins {
+            // pages.rs:14532 gates the draft parallel checkbox on enabled.
+            state.settings.susie_enabled = true;
+        }
+        if page == PreferencesPage::ContextMenuLayout {
+            for &item in crate::context_menu_model::ContextMenuItemId::ALL {
+                state.settings.context_menu_layout.set_visible(item, true);
+            }
+        }
+        if page == PreferencesPage::Video {
+            // audio_output.rs:222: rate exists only in exclusive mode. Synthetic
+            // Ready devices above keep this draft selection free of enumeration.
+            state.settings.audio_output_mode = crate::settings::AudioOutputMode::WasapiExclusive;
+            // controls::for_page ends rate sampling at None, before mode radios.
+            state.settings.audio_output_sample_rate = None;
+            state.settings.video_speed_cycle = crate::video::clock::PLAYBACK_SPEED_CHOICES.to_vec();
+            for showing in crate::video::seek_strip_layout::SEEK_STRIP_SHOWING_ORDER {
+                state.settings.video_seek_strip_cycle.set(showing, true);
+            }
+        }
         if page == PreferencesPage::SpreadMode {
             state.settings.fullscreen_specified_scale.width.enabled = true;
             state.settings.fullscreen_specified_scale.height.enabled = true;
+            // Unit samples finish at percent before their gate is disabled.
+            state.settings.fullscreen_specified_scale.width.value =
+                crate::settings::SpecifiedScaleAxis::PercentTenths(800);
+            state.settings.fullscreen_specified_scale.height.value =
+                crate::settings::SpecifiedScaleAxis::PercentTenths(800);
+            state.settings.still_seek_strip_visible = true;
+            // pages.rs:11923: the parent disables height. All five presets are
+            // sampled, ending at Smallest so no post-gate combo return is needed.
+            state.settings.still_seek_strip_height =
+                crate::settings::StillSeekStripHeight::Smallest;
+            state.settings.fullscreen_fit_cycle_excluded.clear();
         }
         if page == PreferencesPage::ExifDisplay {
             state.exif_collapsed_groups = crate::exif_reader::TagGroup::ordered()

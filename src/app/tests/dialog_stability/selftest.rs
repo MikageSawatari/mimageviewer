@@ -660,7 +660,10 @@ fn exception(component: &'static str) -> super::known::Exception {
         screen: None,
         rule: "1",
         component,
-        limit: 180.0,
+        limit: super::known::Limit {
+            position: 180.0,
+            size: 180.0,
+        },
         amount: "grows every frame",
         operation: "redraw",
         backlog: "§1.1249",
@@ -672,7 +675,10 @@ fn exception(component: &'static str) -> super::known::Exception {
 #[test]
 fn dialog_stability_selftest_known_limit_exact() {
     let mut known = exception("window");
-    known.limit = 14.0;
+    known.limit = super::known::Limit {
+        position: 14.0,
+        size: 14.0,
+    };
     let report = Report {
         findings: vec![finding("window", 1, [14.5, -14.5, 14.5, -14.5])],
     };
@@ -686,7 +692,10 @@ fn dialog_stability_selftest_known_limit_exact() {
 #[test]
 fn dialog_stability_selftest_known_limit_exceeded() {
     let mut known = exception("window");
-    known.limit = 14.0;
+    known.limit = super::known::Limit {
+        position: 14.0,
+        size: 14.0,
+    };
     let report = Report {
         findings: vec![finding("window", 1, [0.0, -14.5001, 0.0, 0.0])],
     };
@@ -701,7 +710,10 @@ fn dialog_stability_selftest_known_limit_exceeded() {
 #[test]
 fn dialog_stability_selftest_known_zero_limit_moves() {
     let mut known = exception("hidden");
-    known.limit = 0.0;
+    known.limit = super::known::Limit {
+        position: 0.0,
+        size: 0.0,
+    };
     let report = Report {
         findings: vec![finding("hidden", 1, [0.0, 0.0, 1.0, 0.0])],
     };
@@ -711,6 +723,27 @@ fn dialog_stability_selftest_known_zero_limit_moves() {
             .len(),
         1
     );
+}
+
+#[test]
+fn dialog_stability_selftest_known_position_size_independent() {
+    let mut known = exception("window");
+    known.limit = super::known::Limit {
+        position: 5.0,
+        size: 52.0,
+    };
+    assert!(super::known::matches(
+        &known,
+        &finding("window", 1, [5.5, -5.5, 52.5, -52.5])
+    ));
+    assert!(!super::known::matches(
+        &known,
+        &finding("window", 1, [6.0, 0.0, 0.0, 0.0])
+    ));
+    assert!(!super::known::matches(
+        &known,
+        &finding("window", 1, [0.0, 0.0, 53.0, 0.0])
+    ));
 }
 
 #[test]

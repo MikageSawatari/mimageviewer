@@ -9,8 +9,178 @@ enum Coverage {
 use Coverage::{Cases, NotWindow, Unavailable};
 
 #[test]
+fn dialog_stability_partition_position_owners() {
+    let cases = super::cases();
+    let mut owners = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let partition = regex::Regex::new(r"_part[0-9]+[a-z]?$").unwrap();
+    for case in &cases {
+        assert!(
+            case.position_checks || case.position_owner.is_some(),
+            "idle/hover checks have no owner: {}",
+            case.name
+        );
+        if partition.is_match(case.name) {
+            assert!(
+                case.position_owner.is_some(),
+                "partition has no idle/hover declaration: {}",
+                case.name
+            );
+        }
+        if let Some(owner) = case.position_owner {
+            owners.entry(owner).or_default().push(case);
+        }
+    }
+    assert!(!owners.is_empty());
+    for (owner, members) in owners {
+        let active: Vec<_> = members.iter().filter(|case| case.position_checks).collect();
+        assert_eq!(active.len(), 1, "exactly one idle/hover owner: {owner}");
+        assert_eq!(active[0].name, owner);
+        assert!(cases.iter().any(|case| case.name == owner));
+    }
+}
+
+#[test]
 fn dialog_stability_combine_partition_action_coverage() {
     super::cases_stage2_extra::assert_combine_partitions_preserve_every_action();
+}
+
+fn case_test_names(source: &str) -> Vec<String> {
+    // Keep byte offsets while removing comments and literals, so examples and
+    // stringify! arguments cannot masquerade as emitted tests.
+    let code = super::super::typing::source_code_only_for_inventory(source);
+    let functions = regex::Regex::new(
+        r"#\[\s*test\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?fn\s+(dialog_stability_\w+)\s*\(",
+    ).unwrap();
+    let mut names: Vec<_> = functions
+        .captures_iter(&code)
+        .map(|c| c[1].to_owned())
+        .collect();
+    fn end(code: &str, open: usize) -> usize {
+        let mut stack = Vec::new();
+        for (at, byte) in code.bytes().enumerate().skip(open) {
+            match byte {
+                b'{' => stack.push(b'}'),
+                b'(' => stack.push(b')'),
+                b'[' => stack.push(b']'),
+                b'}' | b')' | b']' => {
+                    assert_eq!(stack.pop(), Some(byte), "unbalanced test wrapper");
+                    if stack.is_empty() {
+                        return at;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unterminated test wrapper");
+    }
+    let definitions = regex::Regex::new(r"\bmacro_rules!\s+(\w+)\s*([\{\(\[])").unwrap();
+    fn fields(code: &str, separator: char) -> Vec<&str> {
+        let mut depth = 0;
+        let mut start = 0;
+        let mut result = Vec::new();
+        for (at, ch) in code.char_indices() {
+            match ch {
+                '{' | '(' | '[' => depth += 1,
+                '}' | ')' | ']' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 && ch == separator {
+                result.push(code[start..at].trim());
+                start = at + 1;
+            }
+        }
+        if !code[start..].trim().is_empty() {
+            result.push(code[start..].trim());
+        }
+        result
+    }
+    let emitted_test = regex::Regex::new(r"#\[\s*test\s*\]\s*fn\s*\$(\w+)").unwrap();
+    let binding = regex::Regex::new(r"\$(\w+)\s*:\s*(?:ident|literal|expr)\b").unwrap();
+    let argument = regex::Regex::new(r"^(dialog_stability_\w+)(?:\s*=>\s*)?$").unwrap();
+    for definition in definitions.captures_iter(&code) {
+        let open = definition.get(2).unwrap().start();
+        let body = &code[open..=end(&code, open)];
+        let Some(emitted) = emitted_test.captures(body) else {
+            continue;
+        };
+        let bindings: Vec<_> = binding
+            .captures_iter(body)
+            .map(|c| c[1].to_owned())
+            .collect();
+        let index = bindings
+            .iter()
+            .position(|name| name == &emitted[1])
+            .expect("test wrapper binding");
+        // Read the metavariable actually emitted as #[test], including the
+        // positional slots!/contexts!/group_cases! tuples (test is field 2).
+        let invocation =
+            regex::Regex::new(&format!(r"\b{}!\s*([\{{\(\[])", &definition[1])).unwrap();
+        for call in invocation.captures_iter(&code) {
+            let open = call.get(1).unwrap().start();
+            let tuple = bindings.len() > 2;
+            for row in fields(
+                &code[open + 1..end(&code, open)],
+                if tuple { ';' } else { ',' },
+            ) {
+                let columns = fields(row, ',');
+                let item = if tuple {
+                    *columns.get(index).expect("test wrapper tuple field")
+                } else {
+                    row
+                };
+                let capture = argument.captures(item).unwrap_or_else(|| {
+                    panic!(
+                        "unsupported test wrapper {} argument: {item}",
+                        &definition[1]
+                    )
+                });
+                names.push(capture[1].to_owned());
+            }
+        }
+    }
+    names
+}
+
+#[test]
+fn dialog_stability_test_declarations_read_all_wrapper_forms() {
+    let source = r###"
+        // #[test] fn dialog_stability_comment() {}
+        const EXAMPLE: &str = "#[test] fn dialog_stability_literal() {}";
+        fn dialog_stability_helper() {}
+        #[test] fn dialog_stability_direct() {}
+        macro_rules! tests { ($($name:ident),* $(,)?) => {
+            $(#[test] fn $name() { super::run(stringify!($name)); })*
+        }; }
+        tests! { dialog_stability_about, dialog_stability_worker, }
+        macro_rules! mapped { ($($test:ident => $name:literal),* $(,)?) => {
+            $(#[test] fn $test() { super::run($name); })*
+        }; }
+        mapped! { dialog_stability_page => "page", dialog_stability_part => "part", }
+        macro_rules! tuples { ($($open:ident, $test:ident, $name:literal, $choices:expr);* $(;)?) => {
+            $(fn $open() {} #[test] fn $test() { super::run($name); })*
+        }; }
+        tuples! { open, dialog_stability_tuple, "tuple", choices(1, 2); }
+        macro_rules! data { ($name:ident) => { fn $name() {} }; }
+        data! { dialog_stability_not_a_test }
+    "###;
+    assert_eq!(
+        case_test_names(source),
+        [
+            "dialog_stability_direct",
+            "dialog_stability_about",
+            "dialog_stability_worker",
+            "dialog_stability_page",
+            "dialog_stability_part",
+            "dialog_stability_tuple",
+        ]
+    );
+    let duplicate =
+        "#[test] fn dialog_stability_duplicate() {} #[test] fn dialog_stability_duplicate() {}";
+    assert_eq!(
+        case_test_names(duplicate).len(),
+        2,
+        "duplicates must survive until exact-one validation"
+    );
 }
 
 pub(super) fn case_test_declarations() -> std::collections::BTreeMap<String, Vec<String>> {
@@ -29,7 +199,6 @@ pub(super) fn case_test_declarations() -> std::collections::BTreeMap<String, Vec
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();
-            let code = super::super::typing::source_code_only_for_inventory(&source);
             let relative = path
                 .strip_prefix(base)
                 .unwrap()
@@ -41,14 +210,9 @@ pub(super) fn case_test_declarations() -> std::collections::BTreeMap<String, Vec
             } else {
                 format!("::{}", suffix.replace('/', "::"))
             };
-            let pattern = regex::Regex::new(
-                r"\bfn\s+(dialog_stability_\w+)\s*\(|(?m)^\s*(dialog_stability_\w+)\s*=>",
-            )
-            .unwrap();
-            for capture in pattern.captures_iter(&code) {
-                let name = capture.get(1).or_else(|| capture.get(2)).unwrap().as_str();
+            for name in case_test_names(&source) {
                 found
-                    .entry(name.into())
+                    .entry(name.clone())
                     .or_default()
                     .push(format!("app::tests::dialog_stability{module}::{name}"));
             }
@@ -76,9 +240,27 @@ fn dialog_stability_routine_and_release_cases_match() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let declarations = case_test_declarations();
-    for case in super::cases() {
+    let registered_cases = super::cases();
+    let case_declarations: usize = registered_cases
+        .iter()
+        .map(|case| {
+            declarations
+                .get(&format!("dialog_stability_{}", case.name))
+                .map_or(0, Vec::len)
+        })
+        .sum();
+    eprintln!(
+        "dialog case declarations: cases={} case_declarations={} all_test_declarations={} unique_names={}",
+        registered_cases.len(),
+        case_declarations,
+        declarations.values().map(Vec::len).sum::<usize>(),
+        declarations.len()
+    );
+    for case in registered_cases {
         let name = format!("dialog_stability_{}", case.name);
-        let tests = declarations.get(&name).expect("case has no test");
+        let tests = declarations
+            .get(&name)
+            .unwrap_or_else(|| panic!("case has no test: {} ({name})", case.name));
         assert_eq!(tests.len(), 1, "duplicate case test: {name}");
         let matches = entries
             .iter()

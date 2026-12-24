@@ -125,6 +125,10 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
             for handling in crate::settings::ArchiveFileHandling::all_user_visible() {
                 result.push(Choice::click(Role::RadioButton, handling.label()));
             }
+            // pages.rs:9597: EPUB has a separate Ignore radio after archive Ignore.
+            let mut ignore = Choice::click(Role::RadioButton, "無視する");
+            ignore.occurrence = 1;
+            result.push(ignore);
             // pages.rs:9394: passed as a function pointer to anchored(), draft only.
             result.push(Choice::click(
                 Role::CheckBox,
@@ -142,6 +146,15 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
             ));
         }
         PreferencesPage::SpreadMode => {
+            // ui_helpers.rs:382: four independent draft suppression flags.
+            for label in [
+                "上部バー",
+                "下部バーとストリップ",
+                "左右のパネル",
+                "ナビゲータ",
+            ] {
+                result.push(Choice::click(Role::CheckBox, label));
+            }
             // pages.rs:12437/12457: independent image/video RGB draft presets.
             for occurrence in 0..2 {
                 for label in ["黒", "灰", "白"] {
@@ -202,11 +215,33 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
             }
         }
         PreferencesPage::Video => {
-            // audio_output.rs:115-143: radios edit draft; constructor supplies Ready(empty).
+            // audio_output.rs:115-143: radios edit draft; constructor supplies Ready(synthetic).
             result.extend([
                 Choice::click(Role::RadioButton, "Windows の共有"),
                 Choice::click(Role::RadioButton, "WASAPI 排他"),
             ]);
+            // pages.rs:2823/10085/11711/10171: draft selectors, no media opens.
+            result.push(combo(
+                "動画・音声の通常ホイール",
+                crate::ring_shortcut::VideoNormalWheelActionId::available()
+                    .iter()
+                    .map(|v| v.label().to_owned()),
+            ));
+            for speed in crate::video::clock::PLAYBACK_SPEED_CHOICES {
+                result.push(Choice::click(
+                    Role::CheckBox,
+                    leak(crate::video::clock::format_playback_speed(speed)),
+                ));
+            }
+            result.push(combo(
+                "シークストリップの高さ",
+                crate::video::seek_strip_layout::SeekStripHeight::ALL
+                    .iter()
+                    .map(|v| v.label().to_owned()),
+            ));
+            for showing in crate::video::seek_strip_layout::SEEK_STRIP_SHOWING_ORDER {
+                result.push(Choice::click(Role::CheckBox, showing.label()));
+            }
             result.extend([
                 Choice::combo("出力機器:", &["検査用出力", "Windows の既定"]),
                 Choice::combo("サンプルレート:", &["44.1 kHz", "48 kHz", "機器の既定"]),
@@ -233,6 +268,13 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
                 ));
             }
         }
+        PreferencesPage::IndexerSpeed => {
+            // pages.rs:9674 / ui_helpers.rs:523: next-start draft flag only.
+            result.push(Choice::click(
+                Role::CheckBox,
+                crate::ui_helpers::OFFLINE_CHANGE_SCAN_SETTING_LABEL,
+            ));
+        }
         PreferencesPage::AiBackend => {
             // pages.rs:8965-8978: backend radios change the draft; install buttons untouched.
             result.push(Choice::click(Role::RadioButton, "TensorRT"));
@@ -244,7 +286,9 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
                 ));
             }
             result.extend(super::backend::rule_choices(None));
-            // pages.rs:8200: process-size caps edit draft only.
+        }
+        PreferencesPage::Prefetch => {
+            // pages.rs:8200: process-size caps are on Prefetch, edit draft only.
             for label in ["アップスケール:", "ノイズ除去:", "白黒漫画モデル:"] {
                 result.push(Choice::combo(
                     label,

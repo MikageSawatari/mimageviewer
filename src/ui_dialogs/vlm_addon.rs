@@ -240,6 +240,32 @@ impl VlmSetup {
 }
 
 impl App {
+    /// Assemble settled add-on owners before the first real fixture App frame.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare_model_addons(&mut self) {
+        // Existing fixture supplies a scanned Missing model and fixed Ready GPU.
+        // ensure_checked (vlm_addon.rs:154) cannot start scan or vlm-gpu-probe.
+        self.vlm_setup =
+            VlmSetup::for_caption_menu_test(crate::data_dir::get().join("fixture-vlm"));
+        self.asr_setup.dialog_stability_prepare();
+        self.tagger_setup.dialog_stability_prepare();
+        self.depth_setup.dialog_stability_prepare();
+        // Manga poll starts Startup for Unstarted even with a settled snapshot;
+        // set_state_for_test also puts its worker in Idle before that poll.
+        self.mangajanai_addon
+            .set_state_for_test(crate::mangajanai_addon::InstallationState::Missing);
+        self.mangajanai_addon.set_engine_state_for_test(
+            crate::mangajanai_trt_addon::TrtEngineState::Unusable(
+                crate::mangajanai_trt_addon::TrtEngineUnavailable::Missing,
+            ),
+        );
+        // Both request_scan implementations return before starting a worker when
+        // the published state is not Checking (including their startup poll).
+        self.sana_colorize_addon
+            .set_state_for_test(crate::sana_colorize_addon::InstallationState::Missing);
+        self.light_v6_colorize_addon
+            .set_state_for_test(crate::light_v6_colorize_addon::InstallationState::Missing);
+    }
     /// V1-3c calls this with the selected paths captured at the input boundary.
     /// A second request during installation is rejected; it never replaces/adds targets.
     /// Success calls `on_vlm_caption_targets_ready` exactly once with the original paths.

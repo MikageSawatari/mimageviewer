@@ -58,6 +58,11 @@ pub(crate) struct DepthPreferencesView {
 }
 
 impl DepthSetup {
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare(&mut self) {
+        // refresh_depth_preferences calls request_scan on this owner.
+        self.addon.set_status_for_test(AddonStatus::Missing);
+    }
     /// Inert UI fixture: bypasses probing, downloads, and mode entry.
     #[cfg(test)]
     pub(crate) fn dialog_stability_confirm(&mut self) {

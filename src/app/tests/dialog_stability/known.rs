@@ -2,12 +2,18 @@
 use super::probe::{Finding, Report};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limit {
+    pub position: f32,
+    pub size: f32,
+}
+
 pub(super) struct Exception {
     pub case: &'static str,
     pub rule: &'static str,
     pub component: &'static str,
     pub screen: Option<&'static str>,
-    pub limit: f32,
+    pub limit: Limit,
     pub amount: &'static str,
     pub operation: &'static str,
     pub backlog: &'static str,
@@ -17,25 +23,32 @@ pub(super) struct Exception {
 
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    // preferences/pages.rs:1240-1270: Single removes the first-column threshold label.
+    Exception {
+        case: "preferences_external_tools",
+        rule: "3",
+        component: "ComboBox:複数選択#0",
+        screen: None,
+        limit: Limit {
+            position: 0.875,
+            size: 9.40625,
+        },
+        amount: "サブ PC の出力 t1249h: dx -0.875, dw -9.40625 on both screens",
+        operation: "click Button:1 件#0",
+        backlog: "§1.1249",
+        opening_growth: None,
+        reason: "Removing the threshold label changes the Grid first-column width and shifts the selector left.",
+    },
     // preferences/pages.rs:7591: wrapped 104x42 preview buttons grow the row.
     Exception {
         case: "operation_pad_grid",
         rule: "3",
         component: "ComboBox:↑ 上#0",
         screen: None,
-        limit: 16.0,
-        amount: "サブ PC の出力 t1249g: dy ±16 / ±14; larger screen bound",
-        operation: "select assignment / return",
-        backlog: "§1.1249 (利用者の判断待ち)",
-        opening_growth: None,
-        reason: "The preview button above wraps and grows from 42 to 58/56pt.",
-    },
-    Exception {
-        case: "operation_pad_video",
-        rule: "3",
-        component: "ComboBox:↑ 上#0",
-        screen: None,
-        limit: 16.0,
+        limit: Limit {
+            position: 16.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249g: dy ±16 / ±14; larger screen bound",
         operation: "select assignment / return",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -47,7 +60,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:↓ 下#0",
         screen: None,
-        limit: 16.0,
+        limit: Limit {
+            position: 16.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249g: peak dy -16 / -14; smaller-screen settled -7; larger bound",
         operation: "select None / return",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -59,8 +75,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:→ 右#0",
         screen: None,
-        limit: 16.0,
-        amount: "サブ PC の出力 t1249f: dy +16 / +14; larger screen bound",
+        limit: Limit {
+            position: 16.0,
+            size: 0.0,
+        },
+        amount: "サブ PC の出力 t1249h: dy +16 / +14; larger screen bound",
         operation: "click Button:本棚に追加 (フレーム)#0",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -72,7 +91,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:リサイズ#0",
         screen: Some("1600x900@1"),
-        limit: 21.0,
+        limit: Limit {
+            position: 21.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249g: dy +21",
         operation: "click Button:割合#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -85,7 +107,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: Some("1093x614@1.5"),
-        limit: 17.3125,
+        limit: Limit {
+            position: 17.3125,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249g: dy -17.3125; window top 32.7 -> 15.3",
         operation: "click Button:JPEG 95#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -97,7 +122,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "DisclosureTriangle:対象の一覧#0",
         screen: None,
-        limit: 14.0,
+        limit: Limit {
+            position: 14.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249d settled: 1600x900@1 dy ±14.00、1093x614@1.5 dy ±13.34 (開くと負、閉じると正)、dw +0.00",
         operation: "click DisclosureTriangle:対象の一覧#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -109,7 +137,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "window",
         screen: None,
-        limit: 63.0,
+        limit: Limit {
+            position: 31.0,
+            size: 63.0,
+        },
         amount: "1600x900@1: dy -31 dh +63、1093x614@1.5: dy -30.7 dh +62.0",
         operation: "phase Confirm",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -121,7 +152,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "window",
         screen: None,
-        limit: 37.6,
+        limit: Limit {
+            position: 19.0,
+            size: 37.6,
+        },
         amount: "1600x900@1: dy +19 dh -37.2、1093x614@1.5: dy +18.7 dh -37.6",
         operation: "phase synthetic export running",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -133,8 +167,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "row: 中止 -> タグを付ける",
         screen: None,
-        limit: 45.0,
-        amount: "1600x900@1: dy +45、1093x614@1.5: dy +44.0",
+        limit: Limit {
+            position: 45.0,
+            size: 52.0,
+        },
+        amount: "サブ PC の出力 t1249h: dy +45 / +44.03125; dw +52",
         operation: "phase Confirm",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -145,8 +182,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "row: エクスポート -> キャンセル",
         screen: None,
-        limit: 5.8,
-        amount: "1600x900@1: dy -4.8、1093x614@1.5: dy -5.8",
+        limit: Limit {
+            position: 5.75,
+            size: 13.0,
+        },
+        amount: "サブ PC の出力 t1249h: dy -4.78125 / -5.75; dw -13",
         operation: "phase synthetic export running",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -157,8 +197,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "row: キャンセル -> 閉じる",
         screen: None,
-        limit: 37.6,
-        amount: "1600x900@1: dy -37.2、1093x614@1.5: dy -37.6",
+        limit: Limit {
+            position: 37.6,
+            size: 26.0,
+        },
+        amount: "サブ PC の出力 t1249h: dy -37.21875 / -37.5625; dw -26",
         operation: "phase synthetic export result",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -169,8 +212,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "row: エクスポート -> 閉じる",
         screen: None,
-        limit: 40.7,
-        amount: "1600x900@1: dy -40、1093x614@1.5: dy -40.7",
+        limit: Limit {
+            position: 40.7,
+            size: 39.0,
+        },
+        amount: "サブ PC の出力 t1249h: dy -40 / -40.65625; dw -39",
         operation: "phase synthetic export result",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -181,8 +227,11 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:サイズ:#0",
         screen: None,
-        limit: 28.0,
-        amount: "サブ PC の出力 t1249d settled: 範囲指定 1600x900@1 dy -28.00、1093x614@1.5 dy -27.34、dw -2.44。すべてへ戻すと dy +28.00 / +27.34、dw +0.00",
+        limit: Limit {
+            position: 28.0,
+            size: 76.53125,
+        },
+        amount: "サブ PC の出力 t1249h: dy +/-28 / +/-27.34375; dw down to -76.53125",
         operation: "click Button:範囲指定#0",
         backlog: "§1.1249 (利用者の判断待ち)",
         opening_growth: None,
@@ -193,7 +242,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:日付:#0",
         screen: None,
-        limit: 84.75,
+        limit: Limit {
+            position: 28.0,
+            size: 84.75,
+        },
         amount: "サブ PC の出力 t1249d settled: 両画面とも日数 dy -14.00 dw +0.00、期間へ dy -14.00 dw +84.75、すべてへ戻すと dy +28.00 dw -28.88",
         operation: "日数を指定/期間を指定",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -206,7 +258,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 76.0,
+        limit: Limit {
+            position: 76.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -76 / -75.1",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -218,7 +273,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 76.0,
+        limit: Limit {
+            position: 76.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -76 / -75.1",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -230,7 +288,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 76.0,
+        limit: Limit {
+            position: 76.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -76 / -75.1",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -242,7 +303,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 76.0,
+        limit: Limit {
+            position: 76.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -76 / -75.1",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -254,7 +318,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 76.0,
+        limit: Limit {
+            position: 76.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -76 / -75.1",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -266,7 +333,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 52.0,
+        limit: Limit {
+            position: 52.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -52 / -51.5",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -278,7 +348,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:元と同じフォルダ#0",
         screen: None,
-        limit: 52.0,
+        limit: Limit {
+            position: 52.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -52 / -51.5",
         operation: "click RadioButton:元と同じフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -290,7 +363,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: None,
-        limit: 17.65625,
+        limit: Limit {
+            position: 17.65625,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: JPEG dy +17 / +17.65625; return inverse; larger screen bound 17.65625. WebP to PNG +52 was classified scroll-end in t1249g and is excluded from KNOWN.",
         operation: "click Button:JPEG#0 / return format",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -302,7 +378,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
         screen: None,
-        limit: 0.0,
+        limit: Limit {
+            position: 0.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: pressed control becomes hidden.",
         operation: "click RadioButton:指定のフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -314,7 +393,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: None,
-        limit: 17.65625,
+        limit: Limit {
+            position: 17.65625,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: JPEG dy +17 / +17.65625; return inverse; larger screen bound 17.65625. WebP to PNG +52 was classified scroll-end in t1249g and is excluded from KNOWN.",
         operation: "click Button:JPEG#0 / return format",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -326,7 +408,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
         screen: None,
-        limit: 0.0,
+        limit: Limit {
+            position: 0.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: pressed control becomes hidden.",
         operation: "click RadioButton:指定のフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -338,7 +423,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: None,
-        limit: 17.65625,
+        limit: Limit {
+            position: 17.65625,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: JPEG dy +17 / +17.65625; return inverse; larger screen bound 17.65625. WebP to PNG +52 was classified scroll-end in t1249g and is excluded from KNOWN.",
         operation: "click Button:JPEG#0 / return format",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -350,7 +438,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
         screen: None,
-        limit: 0.0,
+        limit: Limit {
+            position: 0.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: pressed control becomes hidden.",
         operation: "click RadioButton:指定のフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -362,7 +453,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: None,
-        limit: 17.65625,
+        limit: Limit {
+            position: 17.65625,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: JPEG dy +17 / +17.65625; return inverse; larger screen bound 17.65625. WebP to PNG +52 was classified scroll-end in t1249g and is excluded from KNOWN.",
         operation: "click Button:JPEG#0 / return format",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -374,7 +468,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
         screen: None,
-        limit: 0.0,
+        limit: Limit {
+            position: 0.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: pressed control becomes hidden.",
         operation: "click RadioButton:指定のフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -386,7 +483,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:形式#0",
         screen: None,
-        limit: 17.65625,
+        limit: Limit {
+            position: 17.65625,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: JPEG dy +17 / +17.65625; return inverse; larger screen bound 17.65625. WebP to PNG +52 was classified scroll-end in t1249g and is excluded from KNOWN.",
         operation: "click Button:JPEG#0 / return format",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -398,7 +498,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "RadioButton:指定のフォルダ#0",
         screen: None,
-        limit: 0.0,
+        limit: Limit {
+            position: 0.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: pressed control becomes hidden.",
         operation: "click RadioButton:指定のフォルダ#0",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -410,7 +513,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "3",
         component: "ComboBox:全体の比率#0",
         screen: None,
-        limit: 28.0,
+        limit: Limit {
+            position: 28.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: dy -28 / +28.",
         operation: "click overall ratio choices",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -422,7 +528,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1093x614@1.5"),
-        limit: 37.16,
+        limit: Limit {
+            position: 0.0,
+            size: 37.16,
+        },
         amount: "サブ PC の出力 t1249f: small-screen total +37.16 (raw peak 37.15625)",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -434,11 +543,14 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 177.0,
-        amount: "サブ PC の出力 t1249f: height starts at 494, +37 per frame, total +177; t1249f: 1600x900@1 peak [0.0, 0.0, 0.0, 144.0]",
+        limit: Limit {
+            position: 0.0,
+            size: 144.0,
+        },
+        amount: "サブ PC の出力 t1249h: height 494 -> 638, total +144",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
-        opening_growth: Some(177.0),
+        opening_growth: Some(144.0),
         reason: "The window moves or grows during the first opening frames.",
     },
     Exception {
@@ -446,7 +558,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1093x614@1.5"),
-        limit: 6.84,
+        limit: Limit {
+            position: 0.0,
+            size: 6.84,
+        },
         amount: "サブ PC の出力 t1249f: small-screen total +6.84 (raw peak 6.84375)",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -458,7 +573,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 293.0,
+        limit: Limit {
+            position: 0.0,
+            size: 293.0,
+        },
         amount: "サブ PC の出力 t1249f: +37 per frame, total +293; t1249f: 1600x900@1 peak [0.0, 0.0, 0.0, 148.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -470,7 +588,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 137.0,
+        limit: Limit {
+            position: 0.0,
+            size: 137.0,
+        },
         amount: "サブ PC の出力 t1249f: 1600x900@1 peak [0.0, 0.0, 0.0, 137.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -482,7 +603,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1093x614@1.5"),
-        limit: 18.09375,
+        limit: Limit {
+            position: 0.0,
+            size: 18.09375,
+        },
         amount: "サブ PC の出力 t1249f: 1093x614@1.5 peak [0.0, 0.0, 0.0, 18.09375]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -494,7 +618,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 22.0,
+        limit: Limit {
+            position: 0.0,
+            size: 22.0,
+        },
         amount: "サブ PC の出力 t1249f: 1600x900@1 peak [0.0, 0.0, 0.0, 22.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -506,7 +633,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1093x614@1.5"),
-        limit: 0.6875,
+        limit: Limit {
+            position: 0.6875,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: 1093x614@1.5 peak [0.6875, 0.0, 0.0, 0.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -518,7 +648,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 1.0,
+        limit: Limit {
+            position: 1.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: 1600x900@1 peak [1.0, 0.0, 0.0, 0.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -530,7 +663,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1093x614@1.5"),
-        limit: 0.6875,
+        limit: Limit {
+            position: 0.6875,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: 1093x614@1.5 peak [0.6875, 0.0, 0.0, 0.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -542,7 +678,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "opening",
         component: "window",
         screen: Some("1600x900@1"),
-        limit: 1.0,
+        limit: Limit {
+            position: 1.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f: 1600x900@1 peak [1.0, 0.0, 0.0, 0.0]",
         operation: "open",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -554,7 +693,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "キャンセル",
         screen: None,
-        limit: 21.0,
+        limit: Limit {
+            position: 21.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy +21 / +20.6875",
         operation: "phase Confirm",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -566,7 +708,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "キャンセル",
         screen: None,
-        limit: 21.0,
+        limit: Limit {
+            position: 21.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy +21 / +20.6875",
         operation: "phase Confirm",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -578,7 +723,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "キャンセル",
         screen: None,
-        limit: 45.0,
+        limit: Limit {
+            position: 45.0,
+            size: 0.0,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy -45 / -44.65625",
         operation: "phase converting",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -590,7 +738,10 @@ pub(super) const KNOWN: &[Exception] = &[
         rule: "4",
         component: "window",
         screen: None,
-        limit: 161.3125,
+        limit: Limit {
+            position: 81.0,
+            size: 161.3125,
+        },
         amount: "サブ PC の出力 t1249f (1600x900 / 1093x614): dy +81 / +80.65625; dh -161 / -161.3125",
         operation: "phase export complete",
         backlog: "§1.1249 (利用者の判断待ち)",
@@ -612,11 +763,14 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
-    e.limit.is_finite()
-        && e.limit >= 0.0
-        && f.delta
-            .iter()
-            .all(|value| value.is_finite() && value.abs() <= e.limit + super::probe::EPSILON)
+    let bound = |values: &[f32], limit: f32| {
+        limit.is_finite()
+            && limit >= 0.0
+            && values
+                .iter()
+                .all(|value| value.is_finite() && value.abs() <= limit + super::probe::EPSILON)
+    };
+    bound(&f.delta[..2], e.limit.position) && bound(&f.delta[2..], e.limit.size)
 }
 
 pub(super) fn classify(
@@ -655,7 +809,7 @@ pub(super) fn classify(
         eprintln!("{kind}: {} entries", list.len());
         for e in list.iter().filter(|e| cases.contains(&e.case)) {
             eprintln!(
-                "{kind}: {} / {} / {} / screen={:?} / amount={} / limit={} / operation={} / backlog={} / {}",
+                "{kind}: {} / {} / {} / screen={:?} / amount={} / limit={:?} / operation={} / backlog={} / {}",
                 e.case,
                 e.rule,
                 e.component,

@@ -45,6 +45,11 @@ pub(crate) struct TaggerPreferencesView {
 
 impl TaggerSetup {
     #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare(&mut self) {
+        // addon.rs::request_scan returns immediately once scanned is true.
+        self.addon.set_status_for_test(AddonStatus::Missing);
+    }
+    #[cfg(test)]
     pub(super) fn set_confirmation_for_test(&mut self, remove: bool) {
         self.dialog = Some(if remove {
             Dialog::RemoveConfirm

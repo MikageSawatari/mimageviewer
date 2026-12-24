@@ -3,7 +3,7 @@
 use super::phase_c_support::AppTestEnv;
 use super::*;
 use egui::accesskit;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::time::Instant;
 mod cases_a;
 mod cases_b;
@@ -45,8 +45,13 @@ struct Representative {
     max_hover_centers: Option<usize>,
 }
 
+#[derive(Clone)]
 struct Case {
     before_frame: Option<fn(&mut App, &egui::Context)>,
+    ordered_choices: bool,
+    position_checks: bool,
+    position_owner: Option<&'static str>,
+    position_budget: Option<(usize, usize)>,
     representative: Option<fn(&mut App) -> Representative>,
     name: &'static str,
     reason: Option<&'static str>,
@@ -57,12 +62,14 @@ struct Case {
     choices: Vec<Choice>,
     phases: Vec<Phase>,
 }
+#[derive(Clone)]
 struct Choice {
     role: accesskit::Role,
     text: &'static str,
     occurrence: usize,
     action: ChoiceAction,
 }
+#[derive(Clone)]
 enum ChoiceAction {
     Click,
     ClickWitness(&'static str),
@@ -149,6 +156,7 @@ impl ChoiceCoverage {
         }
     }
 }
+#[derive(Clone)]
 struct Phase {
     name: &'static str,
     marker: &'static str,
@@ -158,6 +166,7 @@ struct Phase {
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
 }
+#[derive(Clone)]
 enum Anchor {
     Widget(&'static str),
     Footer(&'static str),
@@ -227,7 +236,6 @@ struct Harness {
     diagnostics: Vec<String>,
     click_baseline: Option<probe::Snapshot>,
     hidden_in_click: bool,
-    scroll_ends: BTreeMap<(usize, String), String>,
     timing: [(u64, f64); 6],
     setup_s: f64,
     positions_checked: usize,
@@ -273,6 +281,7 @@ impl Harness {
     fn new(screen: Screen) -> Self {
         let setup_started = Instant::now();
         let mut env = super::typing::fixture();
+        env.app.dialog_stability_prepare_model_addons();
         env.settings.ui_theme = crate::settings::UiTheme::Light;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -314,7 +323,6 @@ impl Harness {
             diagnostics: Vec::new(),
             click_baseline: None,
             hidden_in_click: false,
-            scroll_ends: BTreeMap::new(),
             timing: [(0, 0.0); 6],
             setup_s: setup_started.elapsed().as_secs_f64(),
             positions_checked: 0,
@@ -463,6 +471,27 @@ impl Harness {
             self.frame,
             &self.operation,
         );
+        if rule == "2"
+            && baseline
+                .rect
+                .zip(self.snapshot.rect)
+                .is_some_and(|(a, b)| (a.height() - b.height()).abs() > probe::EPSILON)
+        {
+            let pointer = self.ctx.input(|i| i.pointer.hover_pos());
+            let hits: Vec<_> = self
+                .snapshot
+                .widgets
+                .iter()
+                .filter(|w| pointer.is_some_and(|point| w.interact.contains(point)))
+                .map(|w| format!("{} {:?} rect={:?}", w.name(), w.id, w.rect))
+                .collect();
+            eprintln!(
+                "hover-hit case={} screen={} frame={} pointer={pointer:?} hits={hits:?}",
+                case.name,
+                self.screen.label(),
+                self.frame
+            );
+        }
     }
     fn clicked_position(&mut self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
         if let Some(now) = self.snapshot.find_any(old).cloned() {
@@ -512,17 +541,6 @@ impl Harness {
                     explanation
                 );
                 if scroll_end {
-                    self.scroll_ends.insert(
-                        (self.pressed, old.name()),
-                        format!(
-                            "{} / {} / shift=({:.2},{:.2}) / {}",
-                            old.name(),
-                            self.operation,
-                            shift.x,
-                            shift.y,
-                            explanation
-                        ),
-                    );
                     return;
                 }
                 operation = format!("{} / {}", self.operation, explanation);
@@ -588,12 +606,29 @@ impl Harness {
         self.tick(case, vec![pointer(pos, false)], report);
         self.clicked_position(case, report, tracked);
         self.last_click_state = None;
+        let mut postpress = None;
         for frame in 0..12 {
             self.tick(case, Vec::new(), report);
             if frame == 0 {
                 self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
             }
             self.clicked_position(case, report, tracked);
+            if !case.position_checks {
+                if frame == 3 {
+                    postpress = Some(self.snapshot.clone());
+                }
+                if let Some(baseline) = &postpress {
+                    report.stable(
+                        case.name,
+                        &self.screen.label(),
+                        "postpress",
+                        baseline,
+                        &self.snapshot,
+                        self.frame,
+                        &self.operation,
+                    );
+                }
+            }
         }
         if let Some(after) = self.snapshot.find_any(tracked) {
             let explanation = movement::explain(
@@ -725,6 +760,9 @@ impl Harness {
         self.check_position(case, report);
     }
     fn check_position(&mut self, case: &Case, report: &mut probe::Report) {
+        if !case.position_checks {
+            return;
+        }
         let position = self.snapshot.position_key();
         if self
             .checked_positions
@@ -735,11 +773,15 @@ impl Harness {
         }
         self.checked_positions.push(position);
         let limits = case.representative.map(|make| make(&mut self.env.app));
-        if limits
-            .as_ref()
-            .and_then(|limits| limits.max_positions)
-            .is_some_and(|limit| self.positions_checked >= limit)
-        {
+        let position_limit = case
+            .position_budget
+            .map(|v| v.0)
+            .or_else(|| limits.as_ref().and_then(|v| v.max_positions));
+        let hover_limit = case
+            .position_budget
+            .map(|v| v.1)
+            .or_else(|| limits.as_ref().and_then(|v| v.max_hover_centers));
+        if position_limit.is_some_and(|limit| self.positions_checked >= limit) {
             eprintln!(
                 "omitted case={} kind=static-hover-position total={} pressed=0 omitted=1 names={:?}",
                 case.name,
@@ -761,7 +803,7 @@ impl Harness {
                 .filter(|w| w.clickable && w.enabled)
                 .collect();
             let mut indices: Vec<usize> = (0..clickable.len()).collect();
-            if let Some(limit) = limits.as_ref().and_then(|limits| limits.max_hover_centers) {
+            if let Some(limit) = hover_limit {
                 assert!(limit >= 3);
                 indices = vec![0, clickable.len().saturating_sub(1)];
                 if let Some((index, _)) = clickable
@@ -1174,11 +1216,18 @@ impl Harness {
                 }
             }
             candidates.sort_by_key(|(w, _)| {
-                candidate_priority(
-                    w,
-                    !self.snapshot.widgets.iter().any(|v| v.id == w.id),
-                    &previous,
-                )
+                let hidden = !self.snapshot.widgets.iter().any(|v| v.id == w.id);
+                let priority = candidate_priority(w, hidden, &previous);
+                if case.ordered_choices {
+                    (
+                        usize::from(priority.0 != 0),
+                        usize::from(w.selected),
+                        case.choices.iter().position(|c| w.matches(c)).unwrap(),
+                        usize::from(hidden),
+                    )
+                } else {
+                    (priority.0 as usize, priority.1 as usize, 0, 0)
+                }
             });
             let Some((widget, choice)) = candidates.into_iter().next() else {
                 break;
@@ -1267,10 +1316,15 @@ impl Harness {
                     }
                 }
                 ChoiceAction::Combo(items) => {
-                    if items.contains(&widget.value.as_str()) {
+                    self.combo_samples(case, report, &widget, items);
+                    if items.contains(&widget.value.as_str())
+                        && self
+                            .snapshot
+                            .find_any(&widget)
+                            .is_none_or(|current| current.value != widget.value)
+                    {
                         returns.push((widget.clone(), Some(widget.value.clone())));
                     }
-                    self.combo_samples(case, report, &widget, items);
                     if self.activated.contains(&choice.name()) {
                         witnessed.insert(choice.name());
                     }
@@ -1701,6 +1755,16 @@ fn run(name: &str) {
         },
     ] {
         let mut harness = Harness::new(screen);
+        if let Some(owner) = case.position_owner {
+            eprintln!(
+                "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                case.name,
+                screen.label(),
+                owner,
+                case.position_checks,
+                case.position_budget
+            );
+        }
         harness.run(&case, &mut report);
         harness.set_operation(harness.operation.clone());
         let t = &harness.timing;
@@ -1723,13 +1787,6 @@ fn run(name: &str) {
             t[5].1,
             harness.pressed,
             harness.positions_checked
-        );
-        eprintln!(
-            "scroll-end case={} screen={} count={} {:?}",
-            case.name,
-            screen.label(),
-            harness.scroll_ends.len(),
-            harness.scroll_ends
         );
         coverage.seen.extend(harness.seen.iter().cloned());
         coverage.pressed.extend(harness.activated.iter().cloned());

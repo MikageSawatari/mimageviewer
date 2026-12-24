@@ -17,6 +17,10 @@ fn case(
 ) -> Case {
     Case {
         before_frame: None,
+        ordered_choices: false,
+        position_checks: true,
+        position_owner: None,
+        position_budget: None,
         representative: None,
         name,
         reason: Some(name),

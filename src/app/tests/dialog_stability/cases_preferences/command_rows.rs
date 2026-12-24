@@ -8,8 +8,8 @@ fn inventory(app: &mut App, overview: bool) -> Representative {
         .expect("open operation dialog draft");
     let (all, selected) = state.dialog_stability_command_inventory(overview);
     Representative {
-        max_positions: None,
-        max_hover_centers: None,
+        max_positions: Some(3),
+        max_hover_centers: Some(3),
         kind: if overview {
             "command overview rows"
         } else {

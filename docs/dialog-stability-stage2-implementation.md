@@ -1,5 +1,84 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## t1249h の修正 (f1076d631上、未実行)
+
+出どころはサブ PC の出力 t1249h (`095b4f6e6`、並列10、300秒打切り)。503件中464成功・37失敗・2時間切れ。
+以下はソースからの修正と見込みであり、修正後の成功記録ではない。以前の1個の数値limitの説明はこの節で更新する。
+
+- KNOWNのlimitを必須の `Limit { position, size }` へ変更。位置はdx/dy、大きさはdw/dhを別々に0.5pt以内で照合する。
+  サイズ欄は位置28・大きさ76.53125、folder_targets行は45・52、metadataの実行中行は5.75・13。
+  幅が大きいことを根拠に位置の許容を広げない。独立した二つの上限の自己テストを追加。
+- clipboard_capture_selection大画面は494→638、総量144へ訂正。小37.16とreopen_missingの293/6.84は維持。
+  operation_pad_videoの誤った上欄のKNOWNを削除し、右欄だけを残した。
+- 外部ツールの複数選択をKNOWNへ追加。`preferences/pages.rs:1240..1270` のSingleで閾値のラベル行が消え、
+  Grid第1列幅が変わる。位置0.875、大きさ9.40625を別上限にする。
+- scroll-endの操作別説明・判定は残し、意味が合っていなかったcount=0の集計行と専用収集フィールドを削除。
+- GPU準備は `ui_dialogs/vlm_addon.rs::dialog_stability_prepare_model_addons` をHarnessで一度呼ぶ。
+  既存VLM fixtureの固定Ready GPU、scan済みMissingを利用し、ASR/Tagger/Depth/Manga/Sana/LightV6も未確認状態へ戻さない。
+  ASRはfixtureがUncheckedへ戻していた経路も修正。MangaはUnstartedを無条件pollするのでIdleとMissing engineの両方を固定。
+  Sana/LightV6はMissingでscanを開始しない。TRTはhandle無しの固定状態で、実installは未押下のactionに限定される。
+  GPU検出、モデル走査、index取得、外部プロセスを始める条件をソースで照合した。実行による副作用監視は未実施。
+
+### 注釈窓の未確定な1点縮小
+
+`ui_text.rs:1933..1937` は選択色のボタンだけstroke2を指定する。
+`egui/theme/default_style.rs:54..70` はhoverの標準stroke1で先にinner_marginを計算し、
+`widgets/button.rs:354..355` が後から明示strokeへ置換しても余白を補正しない。
+`frame.rs:361..364` と `container_atom.rs:255..257` から、最小26pt境界で実高が1pt変わる機構は確認できる。
+ただしサブ PC の出力 t1249h の座標が赤ボタンの実rect内かは旧ログに情報がなく、確定できない。
+そのためKNOWNを追加せず、窓と32部品の失敗を残す。窓の-1だけで内部部品を包括許可する方法も採用しない。
+次回のrule2で窓の高さが変わる場合、`hover-hit` にポインタ直下の部品名・id・rectを出し、命中先を確認できるようにする。
+
+### choicesと一覧
+
+menuの行Checkboxを実名「表示」へ修正。Settings aggregateは必須のPreferencesが残り自身は外せないため理由付きSkip。
+Context separatorはAvailableだけComboで、First/Hidden/Unavailableはdisabled Buttonである。
+全項目visibleの下書きから、全separatorを先、visibility checkboxを後に操作する。子→親の宣言順を使うcaseだけordered_choicesを指定する。
+新しく有効になったものの優先と選択済みの後回しは維持する。
+Contextの分割は操作順でなく製品のrowラベルで割り当て、separatorとcheckboxを同じ担当にする。
+既定場面でUnavailable/Firstの20欄は、場面や下書きの順番を変えると押せるため、
+containers/stack/surfaces/first（後ろ2つは各part2も）の6補完ケースで9種類の場面を分担する。
+適用phaseは計15。全20欄と製品モデルの非Available集合の完全一致、
+各欄が担当場面でAvailableになることを照合し、実行側でも全欄のactivatedを要求する。
+静止・ホバーは既定場面の先頭partが担当し、補完ケースも押下後静止・段階・送りの外側比較を残す。
+
+Spreadのchrome4欄を分類し、実在しない旧名を削除。幅/高さと単位、strip高さは対応軸とstripを先に有効にした下書きで子を先に押す。
+Susieは有効な下書きでparallelを先に押す。Videoのexclusive rateもmodeを戻す前に押し、復帰時のrate欄を残す。
+Spreadの単位/strip高さ、Videoのrateはサンプル末尾が初期値になる下書きにする。
+サンプルで初期値に戻っているComboは復帰を予約しない。まだ値が違うものの最後の復帰は維持する。
+Videoの速度は最低2つを残す制約があるため、全11個を2ケースへ交互に分担し、各下書きで相方の速度を有効のまま残す。
+Cacheの同名Ignoreの出現番号、indexerのoffline条件、Videoの追加選択欄、Thumbnailのcrop依存を製品ソースへ合わせた。
+アップスケール/ノイズ除去/白黒漫画モデルの欄は実際に描かれるPrefetchへ移し、AI backend側のnever seen宣言から除いた。
+全26件のchoices/selection/missing-item行を読み、固定のSkipと試験データで有効にできる部品を区別した。各根拠はケースの英語コメントに記載。
+
+case_test_declarationsの旧見落としは、name-only tests!の51件とtuple型slots/contexts/group_casesの30件、計81件。
+#[test] fnを実際に生成するmatcherの変数位置を読み、引数を対応づける。コメント・文字列・非testマクロは除く。
+HEAD当初は288ケース＝直接176＋=>型31＋旧漏れ81。追加のpart3b2件、video_part2、separator補完6件を含む現在は297ケース・297宣言。
+静的集計は直接185＋=>型31＋wrapper81、297名・重複0。実行時にも登録と宣言の完全一致を要求する。
+欠落の失敗文にはケース名を出し、複数書式と重複保持の自己テストを追加した。Rustでの検査自体はまだ流していない。
+
+### 時間の担当と見込み
+
+ふだんの17ケースの検査回数・画面数は減らしていない。
+番号付きpartはposition_ownerを宣言し、静止・ホバーの担当がちょうど1つであることをinventoryで検査する。
+後続partは押下のみ、ただし既存12描画中の4コマ後を基準として残り8コマの全体静止も確認する。
+先頭partとcontext_scenario、commands/keyboardは3位置・中央3部品の上限を宣言し、省いた位置と名前はomittedへ出す。
+SpreadはBの宣言増減に合わせて実際の宣言コストを均等配分。Spread/Thumbnailのpart3が重いため各part3bを追加し、Videoも2分割する。
+分割前後の操作multiset一致を検査し、source対応一覧・理由一覧・wrapperも追加した。
+担当を変えることで省くのは同じページで繰り返す長い静止・ホバーであり、押下対象は減らしていない。
+
+各件の秒とframes/fpsは [時間表](dialog-stability-h-timing.md)。既存完了分は見込み16.7～54.9秒、
+新しい分割はSpread各約42.8秒、Thumbnail各約36.3秒、Video上側約54.9/43.3秒。
+補完separator6件は約59.0/24.1/残り4件各49.4～51.4秒。phaseと単価を揃えると60秒を超える2件を再分割した。
+59秒のcontainersは余裕が少なく、実測の保証ではない。
+Videoは新操作31～35押し/画面を個別加算した。他ページの操作増加約4%、再配分の偏り、追加した比較のCPU時間は未測定。
+commands/keyboardは打切りでtiming行がなく、位置数か単価かの実測切分けはできない。
+上限後のコマ予算と必要fpsを表に示し、60秒以内を成功扱いにしていない。
+
+everything_searchとui_history_field.rsは変更せず、KNOWNにも入れていない。
+コンパイル・cargo・テスト・fmt・commit・製品起動は未実施。差分の静的照合のみで、choices全件のactivated、
+GPU確認が実行時にも始まらないこと、KNOWNのstale、新しい各件の実時間は未確認。
+
 ## t1249g の修正 (impl4作業ツリー上、未実行)
 
 サブ PC の出力t1249g (`89f5b821b`) は83件中77成功・6失敗。missing readyとbegin-passの失敗は無くなった。
@@ -25,7 +104,7 @@ JPEG形式欄はt1249gの小画面17.65625が大きい。hidden等の量0の記�
 WebP→PNG +52、「置き方」なし +14、about閉じる +67はt1249gでscroll-endと分類された事実として記録し、KNOWNへは加えない。
 
 小画面のopening-growth印はclipboard_capture_selection=37.16、image_combine_reopen_missing=6.84を追加した。
-元の出力の精度は37.15625と6.84375。従来どおり0.5ptの許容差で比較し、大画面177/293も維持する。
+元の出力の精度は37.15625と6.84375。従来どおり0.5ptの許容差で比較し、大画面144/293も維持する。
 
 ### aboutの見込みと追加の省略
 
@@ -66,7 +145,7 @@ image_combineの5ケースは各2分割し、`*_labels_output`を追加。invent
 形式と指定先の既存KNOWNは、その操作を担当する新ケースへ移した。新しい移動は登録していない。
 
 伸びて止まる窓の内部GenericContainer番号やadded ButtonのKNOWNを削除した。
-100%画面のclipboard_capture_selection (177pt) とimage_combine_reopen_missing (293pt) はopening/windowに印と総量を置く。
+100%画面のclipboard_capture_selection (144pt) とimage_combine_reopen_missing (293pt) はopening/windowに印と総量を置く。
 opening findingsは印があっても残す。最初の可視コマから最大60コマ、5コマ連続の寸法不変を確認し、総量の増加・減少・無伸長は0.5ptを境に失敗する。
 その後は通常の検査へ戻す。小画面の印の総量は次の実測待ち。止まる/止まらない/印なし/古い印/総量上下限の自己テストを追加した。
 以下の以前の96区間・内部番号KNOWN・19部品未登録の説明は過去の記録で、現在の方式はこの節が優先する。

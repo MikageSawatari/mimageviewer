@@ -6,6 +6,7 @@ use crate::context_menu_model::{
 };
 use crate::exif_reader::TagGroup;
 use crate::keymap::TopMenuId;
+mod context_separators;
 
 pub(super) fn exif_choices(group: TagGroup) -> Vec<Choice> {
     let mut result = Vec::new();
@@ -46,7 +47,17 @@ pub(super) fn menu_choices(group: TopMenuId) -> Vec<Choice> {
     let mut result = Vec::new();
     // pages.rs:5976/6000/6023: visibility and expansion change only the menu draft.
     for &top in TopMenuId::ALL {
-        result.push(Choice::click(Role::CheckBox, top.label()));
+        result.push(if top == TopMenuId::Settings {
+            // keymap.rs:3723/3916: SettingsPreferences cannot be hidden, so
+            // SetTopVisible(false) leaves this aggregate checkbox selected.
+            Choice::skip(
+                Role::CheckBox,
+                top.label(),
+                "Mandatory Preferences entry keeps the Settings aggregate visible",
+            )
+        } else {
+            Choice::click(Role::CheckBox, top.label())
+        });
         let text = leak(format!("{} の項目", top.label()));
         result.push(if top == group {
             Choice::click(Role::DisclosureTriangle, text)
@@ -60,15 +71,23 @@ pub(super) fn menu_choices(group: TopMenuId) -> Vec<Choice> {
     }
     for (occurrence, command) in crate::keymap::menu_commands_for_parent(group).enumerate() {
         let mut choice = if crate::keymap::menu_command_can_be_hidden(command.id) {
-            Choice::click(Role::CheckBox, "")
+            Choice::click(Role::CheckBox, "表示")
         } else {
             Choice::skip(
                 Role::CheckBox,
-                "",
+                "環境設定への入口なので非表示にできません",
                 "pages.rs:6023: Preferences entry is deliberately disabled",
             )
         };
-        choice.occurrence = occurrence;
+        // pages.rs:6006: the non-hideable entry has its own hover label.
+        choice.occurrence = if crate::keymap::menu_command_can_be_hidden(command.id) {
+            crate::keymap::menu_commands_for_parent(group)
+                .take(occurrence)
+                .filter(|spec| crate::keymap::menu_command_can_be_hidden(spec.id))
+                .count()
+        } else {
+            0
+        };
         result.push(choice);
     }
     result
@@ -76,7 +95,12 @@ pub(super) fn menu_choices(group: TopMenuId) -> Vec<Choice> {
 
 pub(super) fn context_choices(group: ContextMenuParentId) -> Vec<Choice> {
     let mut result = Vec::new();
-    let layout = ContextMenuLayoutSettings::default();
+    let mut layout = ContextMenuLayoutSettings::default();
+    // Same draft as for_dialog_stability; default-hidden rows must be enabled
+    // before checking their separator rather than hidden by an earlier click.
+    for &item in crate::context_menu_model::ContextMenuItemId::ALL {
+        layout.set_visible(item, true);
+    }
     let scenario = ContextMenuPreviewScenario::default();
     let preview = context_menu_layout_preview(scenario, &layout);
     // pages.rs:6125: scenario previews use immutable pure model data.
@@ -95,7 +119,6 @@ pub(super) fn context_choices(group: ContextMenuParentId) -> Vec<Choice> {
     }
     for item in layout.resolved_order(group) {
         // pages.rs:6280: item checkbox edits visibility only, never invokes that command.
-        result.push(Choice::click(Role::CheckBox, item.label()));
         let label = leak(format!("{}の前の区切り線", item.label()));
         let action = preview.state(item);
         if matches!(action, ContextMenuPreviewItemState::Available { .. }) {
@@ -105,15 +128,29 @@ pub(super) fn context_choices(group: ContextMenuParentId) -> Vec<Choice> {
             result.push(Choice::skip(
                 Role::ComboBox,
                 label,
-                "Disabled/non-combo separator in this fixed preview scenario",
+                match action {
+                    ContextMenuPreviewItemState::First => "pages.rs:6478: First is a disabled Button here; context_separators covers reordered/dynamic-app fixtures",
+                    ContextMenuPreviewItemState::Hidden => "pages.rs:6498: hidden row has no combo here; context_separators covers all-visible fixtures",
+                    ContextMenuPreviewItemState::Unavailable => "pages.rs:6518: no combo in this scene; context_separators covers eligible scenes",
+                    ContextMenuPreviewItemState::Available { .. } => unreachable!(),
+                },
             ));
         }
+        // ordered_choices keeps this row's separator ahead of visibility: once
+        // hidden, pages.rs:6498 renders a disabled Button instead of its ComboBox.
+        result.push(Choice::click(Role::CheckBox, item.label()));
     }
+    // pages.rs:6478: hiding an earlier row can make a later separator First.
+    // Finish every separator before changing any row's visibility.
+    result.sort_by_key(|choice| choice.role == Role::CheckBox);
     result
 }
 
 fn scenario_open(app: &mut App, _: &egui::Context) {
     grouped(app, PreferencesPage::ContextMenuLayout, "context", 0);
+}
+pub(super) fn separator_cases() -> Vec<Case> {
+    context_separators::cases()
 }
 pub(super) fn scenario_case() -> Case {
     let mut case = make(
@@ -123,6 +160,7 @@ pub(super) fn scenario_case() -> Case {
         "右クリックメニュー",
         scenario_open,
     );
+    case.position_budget = Some((3, 3));
     case.choices = navigation();
     let mut choices = context_choices(ContextMenuParentId::Root);
     for choice in &mut choices {
@@ -192,7 +230,9 @@ macro_rules! group_cases {
         #[test] fn $test() { super::super::run($name); })*
         pub(super) fn cases() -> Vec<Case> { vec![$({
             let mut case = make($name, "preferences", || super::super::window("環境設定"), "環境設定", $open);
-            case.choices = navigation(); case.choices.extend($choices); case
+            case.choices = navigation(); case.choices.extend($choices);
+            if PreferencesPage::$page == PreferencesPage::ContextMenuLayout { case.ordered_choices = true; }
+            case
         }),*] }
     }
 }

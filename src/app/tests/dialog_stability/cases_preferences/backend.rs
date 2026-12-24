@@ -101,13 +101,7 @@ fn switch_case() -> Case {
             "Backend has base-page coverage",
         ));
     }
-    for label in ["アップスケール:", "ノイズ除去:", "白黒漫画モデル:"] {
-        case.choices.push(Choice::skip(
-            Role::ComboBox,
-            label,
-            "Caps have base-page coverage",
-        ));
-    }
+    // pages.rs:8200: process caps are drawn by Prefetch, not this page.
     case
 }
 #[test]
@@ -122,10 +116,10 @@ macro_rules! slots {
             let mut case = make($name, "preferences", || super::super::window("環境設定"), "AI バックエンド", $open);
             case.choices = navigation();
             case.choices.extend(rule_choices(Some($image)));
-            // Gates/backend/caps are clicked in the base-page case. Keep this rule present.
+            // Gates/backend are clicked in the base-page case. Keep this rule present.
             for index in 1..=5 { case.choices.push(Choice::skip(Role::CheckBox, leak(format!("選択 {index} を使う")), "Gate has base-page coverage")); }
             for text in ["DirectML (デフォルト)", "TensorRT"] { case.choices.push(Choice::skip(Role::RadioButton, text, "Backend has base-page coverage")); }
-            for label in ["アップスケール:", "ノイズ除去:", "白黒漫画モデル:"] { case.choices.push(Choice::skip(Role::ComboBox, label, "Caps have base-page coverage")); }
+            // pages.rs:8200: process caps are drawn by Prefetch, not this page.
             case
         }),*]; cases.push(switch_case()); cases }
     }

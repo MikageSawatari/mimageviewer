@@ -30,6 +30,10 @@ fn make(
         choices: Vec::new(),
         phases: Vec::new(),
         before_frame: None,
+        ordered_choices: false,
+        position_checks: true,
+        position_owner: None,
+        position_budget: None,
         representative: None,
     }
 }
@@ -42,6 +46,20 @@ fn preferences(app: &mut App, page: PreferencesPage) {
 }
 fn leak(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
+}
+// Explicit source dependencies, not widget discovery: keep children enabled until
+// their checks finish. The common harness preserves declaration order for these.
+fn dependency_order(case: &mut Case, children: &[&str], parents: &[&str]) {
+    case.ordered_choices = true;
+    case.choices.sort_by_key(|choice| {
+        if let Some(index) = children.iter().position(|label| *label == choice.text) {
+            (0, index)
+        } else if let Some(index) = parents.iter().position(|label| *label == choice.text) {
+            (2, index)
+        } else {
+            (1, 0)
+        }
+    });
 }
 fn navigation() -> Vec<Choice> {
     let mut result = Vec::new();
@@ -611,6 +629,12 @@ fn preferences_thumbnail_case() -> Case {
     }
     case.choices
         .extend(controls::for_page(PreferencesPage::Thumbnail));
+    // pages.rs:1724: crop binding/folder controls require auto-crop enabled.
+    dependency_order(
+        &mut case,
+        &["右綴じ", "左綴じ", "画像フォルダの本も対象にする"],
+        &["つながった表紙から表表紙を自動で切り出す (書庫・PDF の本)"],
+    );
     case
 }
 fn preferences_slideshow(app: &mut App, _: &egui::Context) {
@@ -774,6 +798,7 @@ fn preferences_context_menu_layout_case() -> Case {
     case.choices = navigation();
     case.choices
         .extend(controls::for_page(PreferencesPage::ContextMenuLayout));
+    case.ordered_choices = true;
     case
 }
 fn preferences_parallelism(app: &mut App, _: &egui::Context) {
@@ -1470,7 +1495,6 @@ fn preferences_spread_mode_case() -> Case {
                 "見開き 左→右（表紙あり）",
                 "見開き 右→左",
                 "見開き 右→左（表紙あり）",
-                "縦読み（旧）",
                 "横長分割 左→右",
                 "横長分割 右→左",
             ],
@@ -1496,7 +1520,6 @@ fn preferences_spread_mode_case() -> Case {
             "ズーム/フィット",
             &[
                 "ページ全体",
-                "ページ全体（余白カットフィット）",
                 "横幅フィット",
                 "縦幅フィット",
                 "100%原寸",
@@ -1658,6 +1681,16 @@ fn preferences_spread_mode_case() -> Case {
     }
     case.choices
         .extend(controls::for_page(PreferencesPage::SpreadMode));
+    // pages.rs:12169/11923: unit/height controls become disabled after their gates.
+    dependency_order(
+        &mut case,
+        &["幅 / 単位", "高さ / 単位", "サムネイル列の高さ"],
+        &[
+            "幅を指定する",
+            "高さを指定する",
+            "ページシークバーにサムネイル列を表示",
+        ],
+    );
     case
 }
 fn preferences_playback_resume(app: &mut App, _: &egui::Context) {
@@ -1717,6 +1750,12 @@ fn preferences_susie_plugins_case() -> Case {
     }
     case.choices
         .extend(controls::for_page(PreferencesPage::SusiePlugins));
+    // pages.rs:14532: the parallel draft flag requires susie_enabled.
+    dependency_order(
+        &mut case,
+        &["プラグインを並列実行する (推奨: ON)"],
+        &["Susie 画像プラグインを有効にする"],
+    );
     case
 }
 fn preferences_raw_develop(app: &mut App, _: &egui::Context) {
@@ -1992,6 +2031,13 @@ fn preferences_video_case() -> Case {
     }
     case.choices
         .extend(controls::for_page(PreferencesPage::Video));
+    // audio_output.rs:145/222: keep exclusive mode after both radio samples so
+    // the sample-rate combo still exists when the harness restores combo values.
+    dependency_order(
+        &mut case,
+        &["サンプルレート:"],
+        &["Windows の共有", "WASAPI 排他"],
+    );
     case
 }
 fn preferences_vst3(app: &mut App, _: &egui::Context) {
@@ -2126,6 +2172,7 @@ pub(super) fn cases() -> Vec<Case> {
     result.extend(children::cases());
     result.extend(operation::cases());
     result.extend(structured::cases());
+    result.extend(structured::separator_cases());
     result.push(structured::scenario_case());
     result.push(structured::expansion_case());
     result.extend(backend::cases());
@@ -2191,12 +2238,20 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "preferences_exif_gps_part2",
             "preferences_context_menu_layout_part5",
             "preferences_context_scenario",
+            "preferences_context_separators_containers",
+            "preferences_context_separators_stack",
+            "preferences_context_separators_surfaces",
+            "preferences_context_separators_surfaces_part2",
+            "preferences_context_separators_first",
+            "preferences_context_separators_first_part2",
             "preferences_upscale_rule_kind",
             "preferences_thumbnail_part2",
             "preferences_thumbnail_part3",
+            "preferences_thumbnail_part3b",
             "preferences_thumbnail_part4",
             "preferences_spread_mode_part2",
             "preferences_spread_mode_part3",
+            "preferences_spread_mode_part3b",
             "preferences_spread_mode_part4",
             "preferences_context_menu_layout_part2",
             "preferences_context_menu_layout_part3",
@@ -2262,6 +2317,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "preferences_rating",
             "preferences_update_check",
             "preferences_video",
+            "preferences_video_part2",
             "preferences_vst3",
             "preferences_editing_addon",
             "preferences_operation_script",
