@@ -4,7 +4,7 @@
 actual Image `canonical` result. Existing aliases are excluded only when that
 alias executes on Image; the presence of a canonical match arm is insufficient.
 `assigned_image_inventory_uses_actual_screen_canonical_results` checks this document.
-The source-derived inventory contains 184 operations: 146 use existing bodies;
+The source-derived inventory contains 186 operations: 148 use existing bodies;
 38 use extracted bodies (21 extracted families, with shared geometry/admission helpers).
 The authoritative Rust enumeration and tests have been written, not executed.
 
@@ -24,6 +24,8 @@ rejected for stills. Video is connected by A4; overview and inherited edit Key i
 
 | KeyAction ini name | Body | Implementation |
 | --- | --- | --- |
+| `FsCopyEditBundle` | `execute_d2_key_action` | existing menu dispatcher (D2) |
+| `FsPasteEditBundle` | `execute_d2_key_action` | existing menu dispatcher (D2) |
 | `ToggleAlwaysOnTop` | `toggle_always_on_top` | existing |
 | `ViewCvdSimToggle` | `execute_cvd_sim_action` | existing |
 | `ViewCvdSimCycle` | `execute_cvd_sim_action` | existing |

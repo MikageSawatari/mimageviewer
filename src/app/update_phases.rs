@@ -1645,6 +1645,9 @@ impl App {
                     crate::ui_main::AddressBarNav::HistoryBack => {
                         self.dispatch_main_folder_history_input(FolderHistoryDirection::Back)
                     }
+                    crate::ui_main::AddressBarNav::ContextJump(request) => {
+                        self.begin_context_jump_to_folder(*request)
+                    }
                     crate::ui_main::AddressBarNav::HistoryForward => {
                         self.dispatch_main_folder_history_input(FolderHistoryDirection::Forward)
                     }
@@ -1772,6 +1775,9 @@ impl App {
                             }
                             crate::ui_main::AddressBarNav::HistoryBack => self
                                 .dispatch_main_folder_history_input(FolderHistoryDirection::Back),
+                            crate::ui_main::AddressBarNav::ContextJump(request) => {
+                                self.begin_context_jump_to_folder(*request)
+                            }
                             crate::ui_main::AddressBarNav::HistoryForward => self
                                 .dispatch_main_folder_history_input(
                                     FolderHistoryDirection::Forward,
@@ -1991,6 +1997,9 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::SavedGroupReady(_)) => None,
+                    Some(crate::ui_main::AddressBarNav::ContextJump(request)) => {
+                        self.begin_context_jump_to_folder(*request)
+                    }
                     Some(
                         crate::ui_main::AddressBarNav::HistoryBack
                         | crate::ui_main::AddressBarNav::HistoryForward,

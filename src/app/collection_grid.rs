@@ -14052,6 +14052,78 @@ mod tests {
     }
 
     #[test]
+    fn d2_collection_folder_jump_returns_same_owner_and_selection_before_arbitration() {
+        use crate::keymap::{KeyAction, Keymap};
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        let _serial = crate::key_input::lock_test_input();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::key_input::clear_test_frame();
+            }
+        }
+        let _cleanup = Cleanup;
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child.png");
+        std::fs::write(&child, b"child").unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot =
+            collection_with_sources(&client, &[(child.clone(), CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        app.selected = Some(0);
+        app.checked.clear();
+        app.select_after_load = None;
+        app.keymap = Keymap::from_ini_str("[Grid]\nGridJumpToFolder = F16\n");
+        let ctx = egui::Context::default();
+        crate::key_input::install_operation_input_plugin(&ctx);
+        let before = app.current_folder.clone();
+        let mut requests = Vec::new();
+        let mut failures = Vec::new();
+        for entry in 0..3 {
+            crate::test_ui::run_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F16,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .drop_without_applying_deltas();
+            crate::test_ui::run_1212_pass(&ctx, egui::RawInput {focused:true,events:if entry==1 {vec![egui::Event::Key {key:egui::Key::F16,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}]} else {vec![]},..Default::default()},|ctx| {
+                let request=match entry {
+                    0=>match app.d2_menu_dispatch_for_test(ctx,0,crate::context_menu_model::ContextMenuSurface::Grid,crate::context_menu_model::MenuCommand::JumpToFolder) {Some(crate::ui_dialogs::context_menu::ContextMenuAction::JumpToFolder(request))=>Some(request),_=>None},
+                    _=>{let nav=if entry==1 {app.handle_keyboard(ctx)} else {app.apply_ring_action(ctx,RingShortcutContext::Grid,RingActionId::Key(KeyAction::GridJumpToFolder),"d2-collection").navigation};match nav {Some(crate::ui_main::AddressBarNav::ContextJump(request))=>Some(*request),_=>None}}
+                };
+                if let Some(request)=request {
+                    if request.destination.path()!=temp.path() || request.selection!=crate::ui_dialogs::context_menu::JumpToFolderSelection::ExactPath(child.clone()) || request.origin.is_none() {failures.push(format!("entry={entry}: wrong resolved request {request:?}"));}
+                    requests.push(request);
+                } else {failures.push(format!("entry={entry}: no collection request"));}
+            }).drop_without_applying_deltas();
+            if app.current_folder != before || app.select_after_load.is_some() {
+                failures.push(format!(
+                    "entry={entry}: navigation started before arbitration"
+                ));
+            }
+            crate::key_input::clear_test_frame();
+        }
+        if requests.windows(2).any(|pair| pair[0] != pair[1]) {
+            failures.push(format!(
+                "collection owner or selection changed: {requests:?}"
+            ));
+        }
+        app.shutdown_collection_runtime_for_exit();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
     fn stamped_remove_and_delete_invalidation_stay_with_the_owning_collection_surface() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();

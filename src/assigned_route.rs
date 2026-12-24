@@ -383,6 +383,11 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridHelpAskManual
         | GridCopyImage
         | GridCopyEditedImage
+        | GridOpenFolderInExplorer
+        | GridJumpToFolder
+        | GridJumpToBookFolder
+        | GridCopyEditBundle
+        | GridPasteEditBundle
         | GridRefBoardPlaceImage
         | GridOrganizeFiles
         | GridToggleCheck
@@ -587,6 +592,8 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsAddToActiveBook
         | FsAddToCollectionTarget
         | FsCopyEditedImage
+        | FsCopyEditBundle
+        | FsPasteEditBundle
         | FsRefBoardPlaceImage
         | FsCopyFiles
         | FsCopyPath
@@ -809,6 +816,7 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoToggleAudioMode
         | VideoNextAudioTrack => &[Screen::Video],
         FsToggleMetadata
+        | FsOpenFolderInExplorer
         | FsBackToList
         | FsDisplayMirrorToggle
         | FsJumpFirst
@@ -1171,6 +1179,9 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         KeyAction::FsCopyImage => Some(RingActionId::ImageCopyToClipboard),
         KeyAction::GridCopyEditedImage => Some(RingActionId::CopyEditedImage),
         KeyAction::FsCopyEditedImage => Some(RingActionId::CopyEditedImage),
+        KeyAction::FsOpenFolderInExplorer if screen == Screen::Image => {
+            Some(RingActionId::ImageOpenFolder)
+        }
         KeyAction::GridParentFolder => Some(RingActionId::GridParentFolder),
         KeyAction::GridPhysicalParentFolder => Some(RingActionId::GridPhysicalParentFolder),
         KeyAction::GridTreeFolderPrev => Some(RingActionId::TreeFolderPrev),

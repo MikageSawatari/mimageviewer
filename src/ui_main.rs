@@ -868,6 +868,7 @@ pub(crate) enum LocationJumpTarget {
 
 #[derive(Debug)]
 pub(crate) enum AddressBarNav {
+    ContextJump(Box<crate::ui_dialogs::context_menu::JumpToFolderRequest>),
     DriveJump(crate::app::DriveJumpInput),
     LocationJump(LocationJumpTarget),
     AddressInput(LocationJumpTarget),
@@ -19982,6 +19983,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | AddressBarNav::AddressInput(_)
                                         | AddressBarNav::AddressEnterPhysical(_)
                                         | AddressBarNav::Breadcrumb(_)
+                                        | AddressBarNav::ContextJump(_)
                                         | AddressBarNav::WorkerFavorite(_)
                                         | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),

@@ -1127,10 +1127,11 @@ fn get_operations_with_screens(
                             .is_none_or(|screen| keymap::action_active_on_screen(*action, screen))
                         && terms.iter().all(|term| {
                             format!(
-                                "{} {} {}",
+                                "{} {} {} {}",
                                 action.ini_name(),
                                 keymap::compact_key_action_label(*action),
-                                action.context().description()
+                                action.context().description(),
+                                action.menu_search_alias()
                             )
                             .to_lowercase()
                             .contains(term)

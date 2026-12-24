@@ -13894,6 +13894,14 @@ impl App {
             initial.repeat = false;
         }
         let key = if plain_arrow { &initial } else { key };
+        if !video_audio_vst_active
+            && !key.repeat
+            && self
+                .keymap
+                .matches_vk_action(KeyAction::FsOpenFolderInExplorer, key)
+        {
+            return Some(KeyAction::FsOpenFolderInExplorer);
+        }
         if video_audio_vst_active {
             if key.virtual_key == 0x1B && !key.repeat && !key.shift && !key.ctrl && !key.alt {
                 return None;
@@ -14201,6 +14209,10 @@ impl App {
             return NativeVideoKeyOutcome::FixedAction(
                 NativeVideoFixedKeyAction::CloseDetachedSession,
             );
+        }
+        if resolved_action == Some(KeyAction::FsOpenFolderInExplorer) {
+            let _ = self.execute_d2_key_action(ctx, KeyAction::FsOpenFolderInExplorer);
+            return NativeVideoKeyOutcome::Action(KeyAction::FsOpenFolderInExplorer);
         }
         let mut hud_activity = true;
         if let Some(rating_key) = rating_key {

@@ -10405,7 +10405,7 @@ impl App {
             }
             RingActionId::ImageOpenFolder if context == RingShortcutContext::ImageFullscreen => {
                 if let Some(fs_idx) = self.fullscreen_idx
-                    && !self.open_item_folder_in_explorer(fs_idx)
+                    && !self.open_context_folder_in_explorer(fs_idx)
                 {
                     self.show_feedback_warning("フォルダを開けません".to_string());
                 }

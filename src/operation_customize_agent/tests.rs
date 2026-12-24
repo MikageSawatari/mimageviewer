@@ -1119,3 +1119,78 @@ fn operations_key_inputs_use_the_shared_ring_button_and_gesture_mapping() {
     assert!(row.inputs.contains(&"gesture.image".into()));
     assert!(row.keys.is_empty() && row.default.is_empty());
 }
+
+#[test]
+fn d2_operations_catalog_includes_all_unbound_context_commands() {
+    let bundle = OperationCustomizeBundle::defaults();
+    let mut failures = Vec::new();
+    for name in [
+        "GridOpenFolderInExplorer",
+        "GridJumpToFolder",
+        "GridJumpToBookFolder",
+        "GridCopyEditBundle",
+        "GridPasteEditBundle",
+        "FsOpenFolderInExplorer",
+        "FsCopyEditBundle",
+        "FsPasteEditBundle",
+    ] {
+        let rows = match get_operations(&bundle, &query(json!({"actions":[name]}))) {
+            Ok(result) => key_rows(result),
+            Err(error) => {
+                failures.push(format!("{name}: {error:?}"));
+                continue;
+            }
+        };
+        if rows.len() != 1 {
+            failures.push(format!("{name}: {} rows", rows.len()));
+            continue;
+        }
+        if rows[0].action != name || !rows[0].keys.is_empty() || !rows[0].default.is_empty() {
+            failures.push(format!("{name}: unexpected defaults"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn d2_menu_search_names_and_saved_explorer_inputs_use_existing_operations() {
+    let mut bundle = OperationCustomizeBundle::defaults();
+    bundle
+        .ring_shortcuts
+        .image
+        .slots
+        .fill(RingActionId::ImageOpenFolder);
+    bundle.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ImageOpenFolder;
+    bundle.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
+        parse_pattern("DR").unwrap(),
+        RingActionId::ImageOpenFolder,
+    )];
+    let mut failures = Vec::new();
+    for (name, alias) in [
+        ("GridOpenFolderInExplorer", "フォルダを開く"),
+        ("FsOpenFolderInExplorer", "フォルダを開く"),
+        ("GridCopyFileName", "ページ名をコピー"),
+        ("FsCopyFileName", "ページ名をコピー"),
+        ("GridCopyPath", "代表画像のパスをコピー"),
+    ] {
+        match get_operations(&bundle, &query(json!({"actions":[name],"query":alias}))) {
+            Ok(page) => {
+                let rows = key_rows(page);
+                if rows.len() != 1 || rows[0].action != name {
+                    failures.push(format!("{name}/{alias}: alias not found"));
+                }
+                if name == "FsOpenFolderInExplorer" {
+                    if let Some(row) = rows.first() {
+                        for slot in ["ring.image.up", "mouse.image.middle", "gesture.image"] {
+                            if !row.inputs.contains(&slot.to_owned()) {
+                                failures.push(format!("{name}: missing {slot}"));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

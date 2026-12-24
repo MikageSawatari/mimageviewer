@@ -324,6 +324,7 @@ impl App {
                 ToggleAlwaysOnTop
                     | ToggleDetachedViewerMode
                     | HelpShowContextShortcuts
+                    | FsOpenFolderInExplorer
                     | ClearVideoMediaMemory
                     | ClearBookResumePositions
             )

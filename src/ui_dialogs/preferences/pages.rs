@@ -5853,6 +5853,11 @@ fn is_win32_modifier_key(virtual_key: u32) -> bool {
 }
 
 fn command_action_matches_filter(action: KeyAction, filter: &str) -> bool {
+    if !action.menu_search_alias().is_empty()
+        && operation_text_matches_filter(action.menu_search_alias(), "", "", filter)
+    {
+        return true;
+    }
     operation_text_matches_filter(
         &compact_key_action_label(action),
         key_action_detail_label(action),
@@ -5866,6 +5871,24 @@ fn command_action_matches_filter(action: KeyAction, filter: &str) -> bool {
         )),
         filter,
     )
+}
+
+#[cfg(test)]
+#[test]
+fn d2_menu_names_find_existing_and_unified_command_rows() {
+    let mut failures = Vec::new();
+    for (action, alias) in [
+        (KeyAction::GridOpenFolderInExplorer, "フォルダを開く"),
+        (KeyAction::FsOpenFolderInExplorer, "フォルダを開く"),
+        (KeyAction::GridCopyFileName, "ページ名をコピー"),
+        (KeyAction::FsCopyFileName, "ページ名をコピー"),
+        (KeyAction::GridCopyPath, "代表画像のパスをコピー"),
+    ] {
+        if !command_action_matches_filter(action, alias) {
+            failures.push(format!("{action:?}: {alias}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 fn operation_text_matches_filter(

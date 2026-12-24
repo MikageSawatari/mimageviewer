@@ -955,7 +955,7 @@ fn assigned_grid_inventory_uses_screen_canonical_results() {
                     .map(str::to_owned)
             })
             .collect();
-    assert_eq!(expected.len(), 150);
+    assert_eq!(expected.len(), 155);
     assert_eq!(expected, documented);
 }
 

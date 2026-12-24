@@ -1352,20 +1352,22 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
     assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
 }
 
-#[test]
-fn assigned_native_canonical_table_never_returns_detached_close_owner() {
+crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27]);
+fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 83);
-    for action in keys {
+    assert_eq!(keys.len(), 84);
+    let mut failures = Vec::new();
+    for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(
             crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
             crate::app::external_open::MainReturn::Keep,
         );
-        assert!(
-            app.projected_detached_close_owner(crate::app::ViewerCloseCause::User)
-                .is_some(),
-            "{action:?}: missing detached owner in fixture"
-        );
+        if app
+            .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+            .is_none()
+        {
+            failures.push(format!("{action:?}: missing detached owner in fixture"));
+        }
         let ctx = egui::Context::default();
         let (result, _) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
             app.run_assigned_native_video_action(
@@ -1375,12 +1377,12 @@ fn assigned_native_canonical_table_never_returns_detached_close_owner() {
             )
         });
         if let AssignedOutcome::Executed { close_results, .. } = result {
-            assert!(
-                close_results.detached.is_empty(),
-                "{action:?}: canonical83 close owner"
-            );
+            if !close_results.detached.is_empty() {
+                failures.push(format!("{action:?}: canonical Video close owner"));
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

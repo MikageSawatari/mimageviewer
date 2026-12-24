@@ -1,3 +1,6 @@
+#[cfg(all(test, windows))]
+#[path = "app/d2_action_tests.rs"]
+mod d2_action_tests;
 mod main_window_dialog;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
 pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
@@ -27353,6 +27356,17 @@ impl App {
                 if let Some(path) =
                     self.dispatch_main_folder_history_input(FolderHistoryDirection::Back)
                 {
+                    self.dispatch_main_input_nav_immediate(
+                        crate::ui_main::AddressBarNav::Direct(
+                            path,
+                            StartupListIntent::ExplicitList,
+                        ),
+                        fullscreen_close_origin,
+                    );
+                }
+            }
+            crate::ui_main::AddressBarNav::ContextJump(request) => {
+                if let Some(path) = self.begin_context_jump_to_folder(*request) {
                     self.dispatch_main_input_nav_immediate(
                         crate::ui_main::AddressBarNav::Direct(
                             path,
@@ -66021,6 +66035,16 @@ impl App {
             return None;
         }
 
+        if self.grid_item_input_allowed()
+            && !self.detached_viewer_editing_blocks_grid_input()
+            && self.fullscreen_idx.is_none()
+        {
+            for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {
+                if self.keymap.consume_action_no_repeat(ctx, action) {
+                    return self.run_d2_grid_key_action(ctx, action).ok().flatten();
+                }
+            }
+        }
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::mark_action_pass_eligible(ctx);
 
@@ -71200,6 +71224,15 @@ impl App {
             }
         }
         self.handle_copy_action_keys(ctx, false);
+        for action in [
+            KeyAction::GridOpenFolderInExplorer,
+            KeyAction::GridCopyEditBundle,
+            KeyAction::GridPasteEditBundle,
+        ] {
+            if self.keymap.consume_action_no_repeat(ctx, action) {
+                let _ = self.run_d2_grid_key_action(ctx, action);
+            }
+        }
 
         if ctrl_v {
             self.handle_clipboard_paste_with(

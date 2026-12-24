@@ -2050,7 +2050,7 @@ impl RingActionId {
             Self::CopyFiles => "実ファイル/実フォルダをコピー",
             Self::CopyEditedImage => "編集を反映した画像をコピー",
             Self::ImageCopyToClipboard => "画像をクリップボードにコピー",
-            Self::ImageOpenFolder => "フォルダを開く",
+            Self::ImageOpenFolder => "このフォルダをエクスプローラで開く",
             Self::ImageCopyPath => "パスをコピー",
             Self::ImageCopyFileName => "ファイル名をコピー",
             Self::VideoCapture => "キャプチャ保存",
@@ -2405,6 +2405,15 @@ pub fn ring_bindings_for_key_action(
     action: crate::keymap::KeyAction,
 ) -> Vec<(RingShortcutContext, RingActionId)> {
     let mut out = Vec::new();
+    if action == crate::keymap::KeyAction::FsOpenFolderInExplorer {
+        push_ring_binding_if_available(
+            &mut out,
+            RingShortcutContext::ImageFullscreen,
+            RingActionId::ImageOpenFolder,
+        );
+        return out;
+    }
+
     if let Some(ring_action) = RingActionId::for_script_slot_key_action(action)
         .or_else(|| RingActionId::for_saved_group_key_action(action))
     {
