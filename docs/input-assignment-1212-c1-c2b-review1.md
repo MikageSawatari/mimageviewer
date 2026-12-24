@@ -7,7 +7,7 @@
 | Astra P2-2、agy 1-1・1-3・2-1・2-3・2-4 | 確認。`RightDragCommand` に `AssignmentOrigin::Own/Legacy(OperationScreenId)` を保持。認識 owner の context を読み、共通欄は従来の画面で受付。自画面の欄だけ実行直前の画面照合と共有キー本体へ送る。raw ID は変換せず保持。ボタンも同じ origin 解決を使用 | owner resolution、parked owner、closed overview command、C2b recognized gesture の検査 |
 | Astra P3-1、agy 1-2・2-2 | 確認。ジェスチャ行は各 `binding.action` と origin からラベルを生成。先頭一致の実行規則は維持。案内と結果トーストは同じ raw ID を使う | duplicate rows、legacy Key 非 None、継承された無効操作のトースト |
 | Astra P2-1、agy 3-1・4-2 | root の先行排出を確認。追加画面の receiver を viewport identity で先に決定する。担当でない root は排出せず、担当の modal/text 拒否時に排出・破棄。現時点の focus を要求するのは画像のマウス配送と同じであり、キーの discrete permit には変更しない | pending atomic への記録→root→viewer の順序を PageOverview／Erase と受理／文字入力拒否で比較 |
-| agy 4-1 | A3 にも同じ問題がある。`assigned_image_owner_allowed` は root `ctx` の `keyboard_owner_for_pass`、`keymap_owner_blocks_shortcuts`、popup を参照する。指定に従い A3 を変更せず、ページ一覧だけ別方式にもしない。root に残る編集フォーカスでパッドの Key 操作が拒否され得る制約は残る | パッド fixture の前面窓・Viewer 入力先は準備。root 所有者を無条件に無視する変更はしない |
+| agy 4-1 | 当時は指定に従い A3 を変更せず制約を報告した。後の利用者の決定で A3・C1 の両方を対象 viewport の既存所有者で判定する形へ修正した。詳細は [C2b レビュー1対応](input-assignment-1212-c2b-review1.md) | ROOT の検索・ボタン focus・Popup と専用全画面／F12、対象側の拒否を追加 |
 | agy 4-4 | 確認。ページ一覧の実行本体が返す「変化なし」を Rejected にしない。実行可能集合の普通の利用不能もキー同様に無通知で終了 | 全操作比較、端の操作の本体共有 |
 | Astra P2-3、agy 5-1 | 確認。A2/A3 の検査は接続表との一致、画像 Key の継承禁止、閉鎖時の候補禁止を別々に検査。C2b の接続も含む | assigned grid/image connection の既存2検査 |
 | Astra P2-4、agy 5章 | 確認。96ページへの差し替え前に generation 更新。projection の96件を明示的に検査。C2b の新しい listing も generation 更新 | C1/C2b の全操作表 |

@@ -2303,7 +2303,9 @@ fn gamepad_text_input_active(
     let viewer_active = viewer_viewport.is_some_and(|viewport_id| {
         crate::ime_focus::ime_input_active_in_viewport(ctx, viewport_id)
     });
-    root_active || viewer_active || presenter.wants_keyboard_input
+    (viewer_viewport.is_none_or(|viewport| viewport == egui::ViewportId::ROOT) && root_active)
+        || viewer_active
+        || presenter.wants_keyboard_input
 }
 
 #[cfg(not(windows))]
@@ -2320,7 +2322,8 @@ fn gamepad_text_input_active(
     let viewer_active = viewer_viewport.is_some_and(|viewport_id| {
         crate::ime_focus::ime_input_active_in_viewport(ctx, viewport_id)
     });
-    root_active || viewer_active
+    (viewer_viewport.is_none_or(|viewport| viewport == egui::ViewportId::ROOT) && root_active)
+        || viewer_active
 }
 
 fn ring_location_action_for_key_action(action: KeyAction) -> Option<RingActionId> {
@@ -2950,13 +2953,13 @@ pub(crate) enum RingScriptPhase {
 impl App {
     /// Resolve the mounted viewer surface once at recognition.
     fn assignment_screen(&self, context: RingShortcutContext) -> crate::keymap::OperationScreenId {
-        if context == RingShortcutContext::ImageFullscreen && self.assigned_edit_screen().is_some()
-        {
-            self.assigned_edit_screen().unwrap()
-        } else if context == RingShortcutContext::ImageFullscreen
-            && self.page_overview.session().is_some()
+        if context == RingShortcutContext::ImageFullscreen && self.page_overview.session().is_some()
         {
             crate::keymap::OperationScreenId::PageOverview
+        } else if context == RingShortcutContext::ImageFullscreen
+            && let Some(screen) = self.assigned_edit_screen()
+        {
+            screen
         } else {
             crate::assigned_route::screen_for_context(context)
         }
@@ -3039,26 +3042,25 @@ impl App {
                 #[cfg(windows)]
                 {
                     let (id, _) = self.locate_window_context(window)?;
+                    let context_screen =
+                        self.with_viewer_context_ref(id, |context| context.assignment_screen())?;
+                    if context_screen == crate::keymap::OperationScreenId::PageOverview {
+                        return Some(context_screen);
+                    }
                     if self.foreground_viewer_context_id() == Some(id) {
-                        use crate::keymap::OperationScreenId as Screen;
-                        let draft = if self.erase_mode {
-                            Some(Screen::Erase)
-                        } else if self.text_mode {
-                            Some(Screen::Text)
-                        } else if self.conceal_mode {
-                            Some(Screen::Conceal)
-                        } else if self.export_crop_mode {
-                            Some(Screen::Crop)
-                        } else if self.sns_split.is_some() {
-                            Some(Screen::SnsSplit)
-                        } else {
-                            None
-                        };
+                        let draft = Self::edit_screen_from_flags([
+                            self.erase_mode,
+                            self.text_mode,
+                            self.conceal_mode,
+                            context_screen == crate::keymap::OperationScreenId::LocalAdjust,
+                            self.export_crop_mode,
+                            self.sns_split.is_some(),
+                        ]);
                         if draft.is_some() {
                             return draft;
                         }
                     }
-                    self.with_viewer_context_ref(id, |context| context.assignment_screen())
+                    Some(context_screen)
                 }
                 #[cfg(not(windows))]
                 {
@@ -3101,6 +3103,7 @@ impl App {
         action: &RingActionId,
         context: RingShortcutContext,
         actions: Option<&[KeyAction]>,
+        input: crate::assigned_route::AssignmentInput,
     ) -> String {
         if matches!(origin, crate::assigned_route::AssignmentOrigin::Legacy(_)) {
             return Self::ring_runtime_label_for_actions(context, action, actions);
@@ -3111,6 +3114,16 @@ impl App {
         let executable = matches!(action, RingActionId::None)
             || actions.is_none_or(|a| key.is_some_and(|k| a.contains(&k)));
         let label = action.label_for_context(context);
+        if let Err(reason) = crate::assigned_route::assigned_route(
+            action,
+            origin.screen(),
+            input,
+            &[origin.screen()],
+        )
+        .execution
+        {
+            return format!("無効: {label} ({})", reason.message());
+        }
         if executable {
             label.to_owned()
         } else {
@@ -3131,7 +3144,18 @@ impl App {
             crate::assigned_route::screen_for_context(context),
             opened,
         );
-        self.assignment_action_label(origin, &action, context, actions)
+        let input = match slot {
+            crate::assigned_route::AssignmentSlot::Gesture(_) => {
+                crate::assigned_route::AssignmentInput::Gesture
+            }
+            crate::assigned_route::AssignmentSlot::Ring(_) => {
+                crate::assigned_route::AssignmentInput::Ring
+            }
+            crate::assigned_route::AssignmentSlot::Button(_) => {
+                crate::assigned_route::AssignmentInput::MouseButton
+            }
+        };
+        self.assignment_action_label(origin, &action, context, actions, input)
     }
 
     fn assignment_gesture_bindings(
@@ -3577,6 +3601,7 @@ impl App {
                                 &binding.action,
                                 action_context,
                                 overview_actions,
+                                crate::assigned_route::AssignmentInput::Gesture,
                             ),
                         })
                         .collect(),
@@ -4032,6 +4057,27 @@ impl App {
         secondary_down: bool,
         secondary_released: bool,
     ) -> RightDragRecognition {
+        self.recognize_mouse_gesture_with_pos_and_screens(
+            ctx,
+            owner,
+            context,
+            pointer_pos,
+            secondary_down,
+            secondary_released,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        )
+    }
+
+    pub(crate) fn recognize_mouse_gesture_with_pos_and_screens(
+        &mut self,
+        ctx: &egui::Context,
+        owner: RightDragOwner,
+        context: RightDragContext,
+        pointer_pos: egui::Pos2,
+        secondary_down: bool,
+        secondary_released: bool,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> RightDragRecognition {
         let (moved, elapsed, pattern, armed) = {
             let Some(gesture) = self.mouse_gesture.as_mut() else {
                 return RightDragRecognition::outcome(MouseFlickOutcome::None);
@@ -4071,10 +4117,7 @@ impl App {
                 request_ring_overlay_repaint(ctx);
                 return RightDragRecognition::command(
                     self.right_drag_mouse_gesture_command_for_owner_with_screens(
-                        owner,
-                        context,
-                        &pattern,
-                        crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+                        owner, context, &pattern, opened,
                     ),
                 );
             }
@@ -4439,10 +4482,17 @@ impl App {
         repeat: bool,
         phase: RingScriptPhase,
         close_results: &mut super::ViewerCloseResults,
-    ) -> Option<AddressBarNav> {
-        let key = action
-            .page_overview_key_action()
-            .or_else(|| crate::assigned_route::row_key(&action, screen));
+    ) -> (Option<AddressBarNav>, bool) {
+        if matches!(action, RingActionId::None) {
+            return (None, false);
+        }
+        let key = if screen == crate::keymap::OperationScreenId::PageOverview {
+            action
+                .page_overview_key_action()
+                .or_else(|| crate::assigned_route::row_key(&action, screen))
+        } else {
+            crate::assigned_route::row_key(&action, screen)
+        };
         if let Some(key) = key {
             let press = self.assigned_press(
                 ctx,
@@ -4458,23 +4508,26 @@ impl App {
                     close_results: closed,
                 } => {
                     close_results.merge(closed);
-                    return navigation;
+                    return (navigation, true);
                 }
                 super::assigned_action::AssignedOutcome::Rejected(reason) => crate::logger::log(
                     format!("Assigned action rejected: {}: {reason}", key.ini_name()),
                 ),
                 super::assigned_action::AssignedOutcome::Fullscreen { .. } => {}
             }
-            return None;
+            return (None, false);
         }
-        self.apply_ring_action_in_phase(
-            ctx,
-            crate::assigned_route::legacy_context(screen),
-            action,
-            source,
-            phase,
-            close_results,
-            repeat,
+        (
+            self.apply_ring_action_in_phase(
+                ctx,
+                crate::assigned_route::legacy_context(screen),
+                action,
+                source,
+                phase,
+                close_results,
+                repeat,
+            ),
+            true,
         )
     }
 
@@ -4513,15 +4566,17 @@ impl App {
                     return None;
                 }
                 if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
-                    return self.apply_own_assigned_input(
-                        ctx,
-                        screen,
-                        action,
-                        source,
-                        false,
-                        phase,
-                        close_results,
-                    );
+                    return self
+                        .apply_own_assigned_input(
+                            ctx,
+                            screen,
+                            action,
+                            source,
+                            false,
+                            phase,
+                            close_results,
+                        )
+                        .0;
                 }
                 self.apply_right_drag_action_in_phase(
                     ctx,
@@ -4549,6 +4604,20 @@ impl App {
                     &action,
                     crate::assigned_route::AssignmentInput::Gesture,
                 ) {
+                    if show_result_toast
+                        && matches!(origin, crate::assigned_route::AssignmentOrigin::Own(_))
+                    {
+                        self.show_feedback_toast(format!(
+                            "[Gesture: {pattern_label} {}]",
+                            self.assignment_action_label(
+                                origin,
+                                &action,
+                                action_context,
+                                None,
+                                crate::assigned_route::AssignmentInput::Gesture
+                            )
+                        ));
+                    }
                     crate::logger::log(format!(
                         "mouse gesture ignored invalid action={} context={context:?}",
                         action.as_str()
@@ -4570,20 +4639,23 @@ impl App {
                             action_context,
                             (self.page_overview.session().is_some())
                                 .then(|| self.page_overview_executable_actions())
-                                .as_deref()
+                                .as_deref(),
+                            crate::assigned_route::AssignmentInput::Gesture
                         )
                     ));
                 }
                 if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
-                    return self.apply_own_assigned_input(
-                        ctx,
-                        screen,
-                        action,
-                        "mouse-gesture",
-                        false,
-                        phase,
-                        close_results,
-                    );
+                    return self
+                        .apply_own_assigned_input(
+                            ctx,
+                            screen,
+                            action,
+                            "mouse-gesture",
+                            false,
+                            phase,
+                            close_results,
+                        )
+                        .0;
                 }
                 self.apply_right_drag_action_in_phase(
                     ctx,
@@ -5532,7 +5604,16 @@ impl App {
             return false;
         }
         let targets_viewer = self.gamepad_targets_viewer();
-        let viewer_ime_viewport = targets_viewer.then(|| self.fullscreen_viewport_id());
+        let viewer_ime_viewport = targets_viewer.then(|| {
+            if matches!(
+                self.viewer_chrome_surface(),
+                crate::ui_helpers::ViewerChromeSurface::MainEmbedded
+            ) {
+                egui::ViewportId::ROOT
+            } else {
+                self.fullscreen_viewport_id()
+            }
+        });
         #[cfg(windows)]
         let presenter_input = self.gamepad_native_overlay_input_routing();
         #[cfg(not(windows))]
@@ -9234,8 +9315,8 @@ impl App {
         }
         if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
             let mut result = MouseButtonDispatchResult::default();
-            result.dispatched_action = Some(action.clone());
-            result.navigation = self.apply_own_assigned_input(
+            let dispatched = action.clone();
+            let (navigation, executed) = self.apply_own_assigned_input(
                 ctx,
                 screen,
                 action,
@@ -9244,6 +9325,8 @@ impl App {
                 RingScriptPhase::BeforeRender,
                 &mut result.close_results,
             );
+            result.navigation = navigation;
+            result.dispatched_action = executed.then_some(dispatched);
             return result;
         }
         if !self.page_overview_ring_action_executable(context, &action) {
@@ -15221,7 +15304,7 @@ mod tests {
         deprecated,
         reason = "Exercise retained IME compatibility notifications and cancellation ordering"
     )]
-    fn gamepad_text_input_gate_unions_all_three_surfaces() {
+    fn gamepad_text_input_gate_uses_target_viewport_and_native_presenter() {
         let no_presenter_input =
             crate::video::native_presenter::NativeOverlayInputRouting::default();
         let presenter_input = crate::video::native_presenter::NativeOverlayInputRouting {
@@ -15242,10 +15325,20 @@ mod tests {
                 }),
             ],
         ));
-        assert!(gamepad_text_input_active(
+        assert!(!gamepad_text_input_active(
             &root_ctx,
             Some(viewer_viewport),
             no_presenter_input,
+        ));
+        assert!(gamepad_text_input_active(
+            &root_ctx,
+            Some(egui::ViewportId::ROOT),
+            no_presenter_input
+        ));
+        assert!(gamepad_text_input_active(
+            &root_ctx,
+            None,
+            no_presenter_input
         ));
         root_ctx.end_pass().drop_without_applying_deltas();
 

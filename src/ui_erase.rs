@@ -873,13 +873,7 @@ impl App {
     /// 消しゴムモード中のキー入力を処理する。
     /// 通常のフルスクリーンショートカットをブロックし、消しゴム専用キーのみ有効にする。
     pub(crate) fn handle_erase_keys(&mut self, ctx: &egui::Context, fs_idx: usize) -> FsKeyAction {
-        let drawing_in_progress = self.erase_drawing_in_progress();
-        self.erase_preview_hold.read_before_keys(
-            ctx,
-            &self.keymap,
-            KeyAction::ErasePreviewHold,
-            drawing_in_progress,
-        );
+        self.prepare_edit_key_pass(ctx);
         if self.erase_input_blocked() {
             return Default::default();
         }

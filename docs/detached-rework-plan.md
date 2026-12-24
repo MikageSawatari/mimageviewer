@@ -1464,6 +1464,16 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 C2b の編集所有者・配送結果と A3／C1 のパッド受付
+
+正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[C2b レビュー1対応](input-assignment-1212-c2b-review1.md)。
+編集画面の解決・実行で `page_edit_tools_owned_by_projected_context` と既存の active mount を照合し、別 context の一時投影に foreground の下書きを貸さない。
+追加画面の戻る・進むからの移動先と閉じる所有者を、FsKeyAction／既存のナビ・close dispatcher へ返す。画面・対象の変更後は古い fs_idx で続けない。
+パッドの Key は、対象 viewport の既存 keyboard owner・IME・Popup とアプリのモーダルを読み、非 ROOT の操作を ROOT の残存 focus で断らない。再描画も対象へ要求する。
+窓別の新しい記録・待ち・持ち越しは追加しない。物理キー・マウスの viewport 判定、窓の生成・配置・寿命、フォルダ・本の移動本体は変更しない。
+LocalAdjust 自画面ジェスチャの順序は同じ pass のローカル値で直し、common の順序は維持する。入力の所有境界と結果の返却を揃える構造的な修正である。
+設計担当の今回の決定に従う。受領した C2b レビューの detached 判定は **AGREE**。今回の修正の再レビュー・コンパイル・試験・実機は未実施。
+
 ### 2026-12-24: §1.1212 C1・C2b の割り当て元と対象窓の所有境界
 
 正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[レビュー1対応](input-assignment-1212-c1-c2b-review1.md)。

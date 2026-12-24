@@ -111,6 +111,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
         key: KeyAction,
+        remote_pad: bool,
     ) -> bool {
         use KeyAction::*;
         let music = self.fs_music_view_active(idx);
@@ -128,7 +129,13 @@ impl App {
             return false;
         }
         #[cfg(windows)]
-        if music && self.music_fullscreen_editor_or_modal_blocks_input(ctx, idx) {
+        if music
+            && if remote_pad {
+                self.music_bookmark_modal_open() || self.music_normalize_modal_active(idx)
+            } else {
+                self.music_fullscreen_editor_or_modal_blocks_input(ctx, idx)
+            }
+        {
             if matches!(
                 key,
                 ToggleAlwaysOnTop
@@ -144,7 +151,13 @@ impl App {
             ) {
                 return true;
             }
-            return self.music_normalize_file_nav_allowed(ctx, idx, key);
+            return if remote_pad {
+                self.music_normalize_modal_active(idx)
+                    && !self.music_bookmark_modal_open()
+                    && matches!(key, VideoPrevFile | VideoNextFile)
+            } else {
+                self.music_normalize_file_nav_allowed(ctx, idx, key)
+            };
         }
         if music
             && (matches!(
@@ -173,7 +186,8 @@ impl App {
             return false;
         }
         if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)
-            && (self.fs_context_menu_idx.is_some() || (music && ctx.egui_wants_keyboard_input()))
+            && (self.fs_context_menu_idx.is_some()
+                || (music && (!remote_pad && ctx.egui_wants_keyboard_input())))
         {
             return false;
         }
@@ -192,7 +206,7 @@ impl App {
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
             if self.normalize_scan_is_modal_for_current_player(idx)
-                || ctx.egui_wants_keyboard_input()
+                || (!remote_pad && ctx.egui_wants_keyboard_input())
             {
                 return false;
             }

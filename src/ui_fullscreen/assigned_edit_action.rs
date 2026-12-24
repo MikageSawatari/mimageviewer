@@ -4,21 +4,70 @@ use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhas
 use crate::keymap::OperationScreenId as Screen;
 
 impl App {
+    pub(crate) fn edit_screen_from_flags(flags: [bool; 6]) -> Option<Screen> {
+        [
+            Screen::Erase,
+            Screen::Text,
+            Screen::Conceal,
+            Screen::LocalAdjust,
+            Screen::Crop,
+            Screen::SnsSplit,
+        ]
+        .into_iter()
+        .zip(flags)
+        .find_map(|(screen, active)| active.then_some(screen))
+    }
     pub(crate) fn assigned_edit_screen(&self) -> Option<Screen> {
-        if self.erase_mode {
-            Some(Screen::Erase)
-        } else if self.text_mode {
-            Some(Screen::Text)
+        if !self.page_edit_tools_owned_by_projected_context() {
+            return None;
+        }
+        Self::edit_screen_from_flags([
+            self.erase_mode,
+            self.text_mode,
+            self.conceal_mode,
+            self.local_adjust_mode,
+            self.export_crop_mode,
+            self.sns_split.is_some(),
+        ])
+    }
+    pub(crate) fn prepare_edit_key_pass(&mut self, ctx: &egui::Context) {
+        let screen = if self.erase_mode {
+            Screen::Erase
         } else if self.conceal_mode {
-            Some(Screen::Conceal)
-        } else if self.local_adjust_mode {
-            Some(Screen::LocalAdjust)
-        } else if self.export_crop_mode {
-            Some(Screen::Crop)
-        } else if self.sns_split.is_some() {
-            Some(Screen::SnsSplit)
+            Screen::Conceal
         } else {
-            None
+            return;
+        };
+        let id = egui::Id::unique((
+            "edit-preview-before-keys",
+            screen,
+            self.edit_request_owner_context(),
+            ctx.viewport_id(),
+        ));
+        let pass = ctx.cumulative_pass_nr();
+        if ctx.data_mut(|d| {
+            let done = d.get_temp::<u64>(id) == Some(pass);
+            d.insert_temp(id, pass);
+            done
+        }) {
+            return;
+        }
+        if self.erase_mode {
+            let drawing = self.erase_drawing_in_progress();
+            self.erase_preview_hold.read_before_keys(
+                ctx,
+                &self.keymap,
+                KeyAction::ErasePreviewHold,
+                drawing,
+            );
+        } else if self.conceal_mode {
+            let drawing = self.conceal_drawing_in_progress();
+            self.conceal_preview_hold.read_before_keys(
+                ctx,
+                &self.keymap,
+                KeyAction::ConcealPreviewHold,
+                drawing,
+            );
         }
     }
 
@@ -35,6 +84,14 @@ impl App {
         let Some(idx) = self.fullscreen_idx else {
             return AssignedOutcome::Rejected("viewer closed");
         };
+        if !self.page_edit_tools_owned_by_projected_context()
+            || !matches!(
+                self.resolve_fs_key_surface_route(ctx, idx).disposition,
+                FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
+            )
+        {
+            return AssignedOutcome::Rejected("edit owner or foreground surface");
+        }
         let key = press.action;
         self.keyboard_owner_for_pass(ctx);
         if !crate::assigned_route::action_screens(key).contains(&screen) {
@@ -67,23 +124,7 @@ impl App {
             Screen::LocalAdjust => self.local_adjust_mask_input_blocked(),
             _ => self.book_structural_op.is_some(),
         };
-        if screen == Screen::Erase {
-            let drawing = self.erase_drawing_in_progress();
-            self.erase_preview_hold.read_before_keys(
-                ctx,
-                &self.keymap,
-                KeyAction::ErasePreviewHold,
-                drawing,
-            );
-        } else if screen == Screen::Conceal {
-            let drawing = self.conceal_drawing_in_progress();
-            self.conceal_preview_hold.read_before_keys(
-                ctx,
-                &self.keymap,
-                KeyAction::ConcealPreviewHold,
-                drawing,
-            );
-        }
+        self.prepare_edit_key_pass(ctx);
         if blocked {
             return AssignedOutcome::Rejected("editor blocked");
         }
@@ -95,7 +136,10 @@ impl App {
                 if let Some(error) = self.sns_split_rotation_error(idx) {
                     self.reset_sns_split_mode();
                     self.show_feedback_error(error.message().to_string());
-                    return AssignedOutcome::Rejected("SNS rotation");
+                    return AssignedOutcome::Executed {
+                        navigation: None,
+                        close_results: crate::app::ViewerCloseResults::default(),
+                    };
                 }
                 if key != KeyAction::HelpShowContextShortcuts {
                     self.service_sns_split_drag(ctx, &Default::default());

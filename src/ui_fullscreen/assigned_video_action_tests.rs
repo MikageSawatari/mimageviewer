@@ -146,7 +146,7 @@ fn assigned_video_music_rejects_video_only_tools_and_preserves_no_repeat_policy(
         KeyAction::VideoAnime4kRemeasure,
     ] {
         assert!(
-            !app.assigned_egui_video_owner_allowed(&ctx, 1, action),
+            !app.assigned_egui_video_owner_allowed(&ctx, 1, action, false),
             "{action:?}: surface=music entry=owner"
         );
     }

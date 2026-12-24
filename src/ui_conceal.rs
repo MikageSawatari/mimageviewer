@@ -799,13 +799,7 @@ impl App {
         ctx: &egui::Context,
         _fs_idx: usize,
     ) -> FsKeyAction {
-        let drawing_in_progress = self.conceal_drawing_in_progress();
-        self.conceal_preview_hold.read_before_keys(
-            ctx,
-            &self.keymap,
-            KeyAction::ConcealPreviewHold,
-            drawing_in_progress,
-        );
+        self.prepare_edit_key_pass(ctx);
         if self.conceal_input_blocked() {
             return Default::default();
         }

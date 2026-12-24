@@ -191,7 +191,7 @@ fn c1_deliver_with_screens(
                 "c1-ring",
                 opened,
             );
-            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         }
         7 => {
             let command = app.right_drag_mouse_gesture_command_with_screens(
@@ -199,7 +199,7 @@ fn c1_deliver_with_screens(
                 &[MouseGestureDirection::Up],
                 opened,
             );
-            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         }
         _ => unreachable!(),
     }
@@ -646,12 +646,15 @@ fn assigned_c1_xbutton_and_browser_same_pass_coalesce_with_forward_precedence() 
                 count: 1,
                 has_non_repeat: true,
             };
-            assert!(app.dispatch_added_screen_mouse_navigation_with_screens(
-                ctx,
-                presses,
-                presses,
-                &[Screen::PageOverview]
-            ));
+            assert!(
+                app.dispatch_added_screen_mouse_navigation_with_screens(
+                    ctx,
+                    presses,
+                    presses,
+                    &[Screen::PageOverview]
+                )
+                .is_some()
+            );
             assert_eq!(
                 app.page_overview_view().unwrap().preferred_columns,
                 before + 1
@@ -703,7 +706,10 @@ fn assigned_added_screens_browser_root_then_viewer_preserves_or_discards_at_rece
                 );
                 ctx.run_pass(root, |ctx| {
                     app.handle_fullscreen_root_key_input(ctx);
-                    assert!(!app.drain_added_screen_navigation_with_screens(ctx, &[screen]));
+                    assert!(
+                        !app.drain_added_screen_navigation_with_screens(ctx, &[screen])
+                            .is_some()
+                    );
                 })
                 .drop_without_applying_deltas();
                 let columns = app.page_overview_view().map(|v| v.preferred_columns);
@@ -720,7 +726,11 @@ fn assigned_added_screens_browser_root_then_viewer_preserves_or_discards_at_rece
                             },
                         );
                     }
-                    assert!(app.drain_added_screen_navigation_with_screens(ctx, &[screen]));
+                    assert_eq!(
+                        app.drain_added_screen_navigation_with_screens(ctx, &[screen])
+                            .is_some(),
+                        blocked == 0
+                    );
                     assert_eq!(crate::take_pending_mouse_nav(), Default::default());
                 })
                 .drop_without_applying_deltas();
@@ -762,7 +772,7 @@ fn assigned_c1_owner_resolution_retains_origin_and_drops_closed_overview_command
         app.close_page_overview_with_ctx(ctx);
         let input = viewer_input(app, vec![]);
         ctx.run_pass(input, |ctx| {
-            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
             assert!(app.page_overview.session().is_none());
         })
         .drop_without_applying_deltas();
@@ -888,7 +898,8 @@ fn assigned_c1_duplicate_rows_keep_their_ids_and_legacy_key_is_not_none() {
                     AssignmentOrigin::Legacy(Screen::Image),
                     &row.action,
                     RingShortcutContext::ImageFullscreen,
-                    Some(&actions)
+                    Some(&actions),
+                    crate::assigned_route::AssignmentInput::Gesture
                 ),
                 App::ring_runtime_label_for_actions(
                     RingShortcutContext::ImageFullscreen,
@@ -912,7 +923,7 @@ fn assigned_c1_duplicate_rows_keep_their_ids_and_legacy_key_is_not_none() {
         ));
         let input = viewer_input(app, vec![]);
         ctx.run_pass(input, |ctx| {
-            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         })
         .drop_without_applying_deltas();
         assert!(app.page_overview.session().is_some());
@@ -961,5 +972,225 @@ fn assigned_c1_edge_noop_is_an_executed_outcome_without_rejection_log() {
             assert_eq!(c1_snapshot(app), before);
         })
         .drop_without_applying_deltas();
+    });
+}
+
+crate::test_parts::in_parts!(assigned_pad_target_owner_parts => assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12 [p0 p1 p2 p3 p4 p5 p6 p7]);
+fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usize, parts: usize) {
+    use crate::keyboard_input::{KeyboardOwner, TextInputPhase, cache_keyboard_owner};
+    use crate::keymap::OperationScreenId as Screen;
+    let cases = [Mode::Fullscreen, Mode::Detached]
+        .into_iter()
+        .flat_map(|mode| {
+            (0..4).flat_map(move |surface_kind| {
+                (0..3).flat_map(move |root_owner| {
+                    (0..4).map(move |target_block| (mode, surface_kind, root_owner, target_block))
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    for (mode, surface_kind, root_owner, target_block) in
+        crate::test_parts::rows_of(cases, part, parts)
+    {
+        fixture(mode, |app, ctx| {
+            let key = if surface_kind == 1 {
+                KeyAction::FsPageOverviewColumnsMore
+            } else if surface_kind == 0 {
+                KeyAction::FsZoomIn
+            } else {
+                KeyAction::HelpShowContextShortcuts
+            };
+            if surface_kind != 1 {
+                app.close_page_overview_with_ctx(ctx);
+            }
+            if surface_kind >= 2 {
+                let path = app.items[0]
+                    .file_operation_path()
+                    .unwrap()
+                    .with_extension(if surface_kind == 2 { "mp4" } else { "flac" });
+                app.items[0] = if surface_kind == 2 {
+                    GridItem::Video(path)
+                } else {
+                    GridItem::Audio(path)
+                };
+                app.fs_cache.remove(&0); // disconnected egui media owner; no native presenter
+            }
+            let target = app.fullscreen_viewport_id();
+            assert_ne!(target, egui::ViewportId::ROOT);
+            app.note_viewer_input_surface_for_test();
+            app.settings.ring_shortcuts.image.slots[RingDirection::Up.slot_index()] =
+                RingActionId::Key(key);
+            app.settings.ring_shortcuts.video.slots[RingDirection::Up.slot_index()] =
+                RingActionId::Key(key);
+            app.settings.ring_shortcuts.screens.insert(
+                Screen::PageOverview.name().into(),
+                crate::assigned_route::ScreenAssignments {
+                    ring: [("up".into(), RingActionId::Key(key))]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+            let target_input = viewer_input(app, vec![]);
+            ctx.run_pass(target_input, |ctx| {
+                if target_block == 1 {
+                    cache_keyboard_owner(
+                        ctx,
+                        KeyboardOwner::TextInput {
+                            viewport: target,
+                            widget_id: egui::Id::unique("pad-target-text"),
+                            phase: TextInputPhase::Focused,
+                        },
+                    );
+                } else {
+                    app.keyboard_owner_for_pass(ctx);
+                }
+                if target_block == 2 {
+                    egui::Popup::open_id(ctx, egui::Id::unique("pad-target-popup"));
+                }
+            })
+            .drop_without_applying_deltas();
+            let before = (
+                app.fs_zoom,
+                app.page_overview_view().map(|v| v.preferred_columns),
+                app.show_context_shortcuts_help,
+            );
+            let mut root_input = viewer_input(app, vec![]);
+            root_input.viewport_id = egui::ViewportId::ROOT;
+            root_input.viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    focused: Some(false),
+                    ..Default::default()
+                },
+            );
+            let output = ctx.run_pass(root_input, |ctx| {
+                match root_owner {
+                    0 => cache_keyboard_owner(
+                        ctx,
+                        KeyboardOwner::TextInput {
+                            viewport: egui::ViewportId::ROOT,
+                            widget_id: egui::Id::unique("main-search"),
+                            phase: TextInputPhase::Focused,
+                        },
+                    ),
+                    1 => cache_keyboard_owner(
+                        ctx,
+                        KeyboardOwner::FocusedUi {
+                            viewport: egui::ViewportId::ROOT,
+                            widget_id: egui::Id::unique("main-button"),
+                        },
+                    ),
+                    _ => {
+                        egui::Popup::open_id(ctx, egui::Id::unique("main-only-popup"));
+                    }
+                }
+                app.show_preferences = target_block == 3;
+                app.trigger_gamepad_ring_action_with_screens(
+                    ctx,
+                    RingDirection::Up,
+                    &[Screen::PageOverview],
+                );
+            });
+            let after = (
+                app.fs_zoom,
+                app.page_overview_view().map(|v| v.preferred_columns),
+                app.show_context_shortcuts_help,
+            );
+            assert_eq!(
+                before != after,
+                target_block == 0,
+                "{mode:?} surface={surface_kind} root={root_owner} target={target_block}"
+            );
+            if target_block == 0 {
+                assert!(output.viewport_output[&target].repaint_delay.is_zero());
+            }
+            output.drop_without_applying_deltas();
+        });
+    }
+}
+
+#[test]
+fn assigned_edit_guide_and_result_share_own_unavailability_but_keep_common_labels() {
+    use crate::assigned_route::{AssignmentInput, AssignmentOrigin, AssignmentSlot};
+    use crate::keymap::OperationScreenId as Screen;
+    fixture(Mode::MainWindow, |app, ctx| {
+        app.close_page_overview_with_ctx(ctx);
+        app.erase_mode = true;
+        let invalid = RingActionId::Key(KeyAction::FsZoomIn);
+        app.settings.ring_shortcuts.screens.insert(
+            Screen::Erase.name().into(),
+            crate::assigned_route::ScreenAssignments {
+                gestures: vec![crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Up],
+                    invalid.clone(),
+                )],
+                ..Default::default()
+            },
+        );
+        let label = app.assignment_guide_label(
+            Screen::Erase,
+            AssignmentSlot::Gesture(&[MouseGestureDirection::Up]),
+            RingShortcutContext::ImageFullscreen,
+            None,
+            &[Screen::Erase],
+        );
+        assert!(label.starts_with("無効:"));
+        let reason = crate::assigned_route::Unavailable::WrongScreen(Screen::Erase).message();
+        assert!(label.contains(reason.as_str()));
+        let command = app.right_drag_mouse_gesture_command_with_screens(
+            RightDragContext::EditMode,
+            &[MouseGestureDirection::Up],
+            &[Screen::Erase],
+        );
+        app.settings
+            .ring_shortcuts
+            .mouse_gesture_result_toast_visible = true;
+        let command = if let RightDragCommand::MouseGesture {
+            context,
+            origin,
+            action,
+            pattern_label,
+            ..
+        } = command
+        {
+            RightDragCommand::MouseGesture {
+                context,
+                origin,
+                action,
+                pattern_label,
+                show_result_toast: true,
+            }
+        } else {
+            panic!("gesture command");
+        };
+        ctx.run_pass(Default::default(), |ctx| {
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some(format!("[Gesture: ↑ {label}]").as_str())
+        );
+        for action in [
+            invalid,
+            RingActionId::ScriptSlot1,
+            RingActionId::ImagePixelGrid,
+        ] {
+            assert_eq!(
+                app.assignment_action_label(
+                    AssignmentOrigin::Legacy(Screen::Erase),
+                    &action,
+                    RingShortcutContext::ImageFullscreen,
+                    None,
+                    AssignmentInput::Gesture
+                ),
+                App::ring_runtime_label_for_actions(
+                    RingShortcutContext::ImageFullscreen,
+                    &action,
+                    None
+                )
+            );
+        }
     });
 }

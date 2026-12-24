@@ -3472,21 +3472,18 @@ impl<'a> ContextRef<'a> {
         use crate::keymap::OperationScreenId as Screen;
         match self.source {
             ContextRefSource::Mounted(app) => app
-                .assigned_edit_screen()
-                .filter(|_| app.page_edit_tools_owned_by_projected_context())
+                .page_overview
+                .session()
+                .is_some()
+                .then_some(Screen::PageOverview)
+                .or_else(|| app.assigned_edit_screen())
                 .or_else(|| app.local_adjust_mode.then_some(Screen::LocalAdjust))
-                .unwrap_or_else(|| {
-                    if app.page_overview.session().is_some() {
-                        Screen::PageOverview
-                    } else {
-                        Screen::Image
-                    }
-                }),
+                .unwrap_or(Screen::Image),
             ContextRefSource::AtRest(bundle) => {
-                if bundle.local_adjust_mode {
-                    Screen::LocalAdjust
-                } else if bundle.page_overview.session().is_some() {
+                if bundle.page_overview.session().is_some() {
                     Screen::PageOverview
+                } else if bundle.local_adjust_mode {
+                    Screen::LocalAdjust
                 } else {
                     Screen::Image
                 }
@@ -7551,7 +7548,7 @@ impl App {
         id
     }
 
-    pub(in crate::app) fn build_active_context_for_test(
+    pub(crate) fn build_active_context_for_test(
         &mut self,
         window_id: Option<u64>,
         source: DetachedSource,

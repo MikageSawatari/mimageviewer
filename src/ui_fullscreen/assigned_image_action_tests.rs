@@ -929,6 +929,28 @@ fn assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page(
 
 #[test]
 fn assigned_image_connection_includes_video_and_keeps_inherited_surfaces_closed() {
+    // C2b's own fields are connected for all six editors; inherited Key remains refused below.
+    for screen in Screen::all().filter(|screen| screen.is_edit()) {
+        for input in AssignmentInput::all() {
+            let route = crate::assigned_route::assigned_route(
+                &RingActionId::Key(KeyAction::HelpShowContextShortcuts),
+                screen,
+                input,
+                &[screen],
+            );
+            if input == AssignmentInput::Ring {
+                assert_eq!(
+                    route.execution,
+                    Err(crate::assigned_route::Unavailable::EditRing)
+                );
+            } else {
+                assert_eq!(
+                    route.execution.unwrap().connection,
+                    crate::assigned_route::Connection::Connected
+                );
+            }
+        }
+    }
     assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
     for key in image_keys() {
         for input in AssignmentInput::all() {

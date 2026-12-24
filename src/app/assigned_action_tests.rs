@@ -742,6 +742,28 @@ fn assigned_grid_after_delivery_admission_matches_handlers() {
 
 #[test]
 fn assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_keys() {
+    // C2b's own fields are connected for all six editors; inherited Key remains refused below.
+    for screen in Screen::all().filter(|screen| screen.is_edit()) {
+        for input in AssignmentInput::all() {
+            let route = crate::assigned_route::assigned_route(
+                &RingActionId::Key(KeyAction::HelpShowContextShortcuts),
+                screen,
+                input,
+                &[screen],
+            );
+            if input == AssignmentInput::Ring {
+                assert_eq!(
+                    route.execution,
+                    Err(crate::assigned_route::Unavailable::EditRing)
+                );
+            } else {
+                assert_eq!(
+                    route.execution.unwrap().connection,
+                    crate::assigned_route::Connection::Connected
+                );
+            }
+        }
+    }
     for action in grid_keys() {
         assert_eq!(
             RingActionId::Key(action).label_for_context(RingShortcutContext::Grid),

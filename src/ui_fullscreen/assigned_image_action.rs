@@ -318,8 +318,19 @@ impl App {
         {
             return AssignedOutcome::Rejected("viewer screen");
         }
-        if !self.assigned_image_owner_allowed(ctx, idx, press.action, press.surface)
-            || (video && !self.assigned_egui_video_owner_allowed(ctx, idx, press.action))
+        if !self.assigned_image_owner_allowed(
+            ctx,
+            idx,
+            press.action,
+            press.surface,
+            self.assigned_pad_target(ctx, press).is_some(),
+        ) || (video
+            && !self.assigned_egui_video_owner_allowed(
+                ctx,
+                idx,
+                press.action,
+                self.assigned_pad_target(ctx, press).is_some(),
+            ))
         {
             return AssignedOutcome::Rejected("keyboard owner");
         }
@@ -441,23 +452,34 @@ impl App {
         idx: usize,
         key: KeyAction,
         surface: crate::app::assigned_action::AssignedSurface,
+        remote_pad: bool,
     ) -> bool {
-        // Producer ownership/focus is already resolved. Reuse the physical handler's
-        // state-only prefix, without requiring a discrete keyboard edge for pointer input.
-        if !matches!(
-            self.resolve_fs_key_surface_route(ctx, idx).disposition,
-            FsKeyDisposition::Continue(_)
-        ) || self.ime_input_active(ctx)
-            || ctx.text_edit_focused()
-        {
-            return false;
-        }
-        self.keyboard_owner_for_pass(ctx);
-        if key == KeyAction::UndoLastAction {
-            return self.edit_history_key_permit(ctx).is_some();
-        }
-        if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
-            return false;
+        if remote_pad {
+            if self.assigned_edit_screen().is_some()
+                || self.page_overview.session().is_some()
+                || self.capture_region_selection.is_some()
+                || self.any_modal_dialog_open_for_fullscreen_keys()
+            {
+                return false;
+            }
+        } else {
+            // Producer ownership/focus is already resolved. Reuse the physical handler's
+            // state-only prefix, without requiring a discrete keyboard edge for pointer input.
+            if !matches!(
+                self.resolve_fs_key_surface_route(ctx, idx).disposition,
+                FsKeyDisposition::Continue(_)
+            ) || self.ime_input_active(ctx)
+                || ctx.text_edit_focused()
+            {
+                return false;
+            }
+            self.keyboard_owner_for_pass(ctx);
+            if key == KeyAction::UndoLastAction {
+                return self.edit_history_key_permit(ctx).is_some();
+            }
+            if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
+                return false;
+            }
         }
         use KeyAction::*;
         if matches!(
@@ -490,17 +512,32 @@ impl App {
         if (key == FsDisplayMirrorToggle
             || (key == VideoPlayPause
                 && surface != crate::app::assigned_action::AssignedSurface::EguiVideo))
+            && !remote_pad
             && ctx.egui_wants_keyboard_input()
         {
             return false;
         }
         #[cfg(windows)]
-        let normalize_nav = self.music_normalize_file_nav_allowed(ctx, idx, key);
+        let normalize_nav = if remote_pad {
+            self.fs_music_view_active(idx)
+                && self.music_normalize_modal_active(idx)
+                && !self.music_bookmark_modal_open()
+                && matches!(key, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
+        } else {
+            self.music_normalize_file_nav_allowed(ctx, idx, key)
+        };
         #[cfg(not(windows))]
         let normalize_nav = false;
         if image_action_is_navigation(key)
             && !normalize_nav
-            && self.fs_navigation_front_menu_presented(ctx)
+            && if remote_pad {
+                self.fs_context_menu_idx.is_some()
+                    || self.spread_popup_open
+                    || self.fit_popup_open
+                    || self.fs_overflow_panel_state.is_open()
+            } else {
+                self.fs_navigation_front_menu_presented(ctx)
+            }
         {
             return false;
         }

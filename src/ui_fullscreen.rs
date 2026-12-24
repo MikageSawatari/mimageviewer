@@ -21302,6 +21302,7 @@ impl PartialEq<FsPageNavRequest> for FsPageNav {
 
 #[derive(Default)]
 struct FsWheelFrameResult {
+    edit_gesture_after_canvas: Option<(FsSecondaryAction, FullscreenSidePanelClickChrome)>,
     close_results: crate::app::ViewerCloseResults,
     script_slot: Option<FsScriptRequest>,
     script_feedback: Vec<ScriptFeedback>,
@@ -31939,6 +31940,16 @@ impl App {
                             ctx.request_repaint();
                         }
 
+                        if let Some((gesture, chrome)) = wheel_result.edit_gesture_after_canvas.take() {
+                            match self.apply_fs_secondary_input(ctx, gesture, chrome) {
+                                FsSecondaryInputOutcome::Continue => {},
+                                FsSecondaryInputOutcome::ScriptSlot(request) => self.collect_fs_script_request_value(&mut script_frame, request),
+                                FsSecondaryInputOutcome::CompletedClose(results) => { outcome.record_closes(results); frame_exited = true; return; },
+                                FsSecondaryInputOutcome::ViewerReplaced => { frame_exited = true; return; },
+                                FsSecondaryInputOutcome::CloseRequested => { close_fs = true; frame_exited = true; return; },
+                            }
+                        }
+
                         if let Some((w, h)) = state.image_dims {
                             let image_size = [w as usize, h as usize];
                             if self.sns_split.is_some()
@@ -37472,11 +37483,14 @@ impl App {
             && self.added_screen_has_navigation_assignments()
             && self.added_screen_navigation_receiver(ctx)
         {
-            if self.drain_added_screen_navigation_with_screens(
+            let before = self.added_screen_navigation_identity();
+            if let Some(result) = self.drain_added_screen_navigation_with_screens(
                 ctx,
                 crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
             ) {
-                return true;
+                if self.finish_added_screen_navigation(ctx, before, result) {
+                    return true;
+                }
             }
         }
         if self.page_overview.session().is_some() {
@@ -37485,11 +37499,14 @@ impl App {
             if self.added_screen_has_navigation_assignments()
                 && self.added_screen_navigation_receiver(ctx)
             {
-                if self.drain_added_screen_navigation_with_screens(
+                let before = self.added_screen_navigation_identity();
+                if let Some(result) = self.drain_added_screen_navigation_with_screens(
                     ctx,
                     crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
                 ) {
-                    return true;
+                    if self.finish_added_screen_navigation(ctx, before, result) {
+                        return true;
+                    }
                 }
             }
             self.handle_page_overview_keys(ctx);
@@ -39582,6 +39599,23 @@ impl App {
         is_spread_double: bool,
         navigation_operation: &mut Option<ViewerOperationId>,
     ) -> FsKeyAction {
+        self.handle_fs_key_input_with_operation_and_screens(
+            ctx,
+            fs_idx,
+            is_spread_double,
+            navigation_operation,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        )
+    }
+
+    fn handle_fs_key_input_with_operation_and_screens(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        is_spread_double: bool,
+        navigation_operation: &mut Option<ViewerOperationId>,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> FsKeyAction {
         let route = self.resolve_fs_key_prefix_route(ctx, fs_idx);
         let initial_page_key = self
             .page_path_key(fs_idx)
@@ -39590,7 +39624,7 @@ impl App {
         // drain** する。フォーカス無し / モーダル表示中で早期 return すると pending が
         // 次フレームに持ち越されて誤発火するため (Codex P2)。ブロック中は count を捨てる。
         let (browser_back_presses, browser_forward_presses) = if self
-            .added_screen_has_navigation_assignments()
+            .added_screen_has_navigation_assignments_with_screens(opened)
             && !self.added_screen_navigation_receiver(ctx)
         {
             Default::default()
@@ -39685,30 +39719,38 @@ impl App {
         if matches!(
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
-        ) && self.added_screen_has_navigation_assignments()
-            && self.dispatch_added_screen_mouse_navigation_with_screens(
+        ) && self.added_screen_has_navigation_assignments_with_screens(opened)
+        {
+            let before = self.added_screen_navigation_identity();
+            if let Some(result) = self.dispatch_added_screen_mouse_navigation_with_screens(
                 ctx,
                 browser_back_presses,
                 browser_forward_presses,
-                crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
-            )
-        {
-            return action;
+                opened,
+            ) {
+                self.merge_added_screen_navigation(before, result, &mut action);
+                if action.navigation_already_accepted() {
+                    return action;
+                }
+            }
         }
         if matches!(
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
         ) {
-            if self.added_screen_has_navigation_assignments()
-                && self.dispatch_added_screen_mouse_navigation_with_screens(
+            if self.added_screen_has_navigation_assignments_with_screens(opened) {
+                let before = self.added_screen_navigation_identity();
+                if let Some(result) = self.dispatch_added_screen_mouse_navigation_with_screens(
                     ctx,
                     browser_back_presses,
                     browser_forward_presses,
-                    crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
-                )
-            {
-                action.page_transition = self.fs_page_transition_after_overview_input(fs_idx);
-                return action;
+                    opened,
+                ) {
+                    self.merge_added_screen_navigation(before, result, &mut action);
+                    if action.navigation_already_accepted() {
+                        return action;
+                    }
+                }
             }
             self.handle_page_overview_keys(ctx);
             action.page_transition = self.fs_page_transition_after_overview_input(fs_idx);
@@ -46589,6 +46631,7 @@ impl App {
                 wheel_navigation_produced,
                 music_background_click_allowed,
                 deferred: Some(proposal),
+                edit_gesture_after_canvas: None,
             }
         } else {
             let mut result = self.apply_fs_wheel_frame_proposal_in_phase(
@@ -47345,7 +47388,13 @@ impl App {
         let mut script_feedback = Vec::new();
         let mut viewer_replaced = false;
         let mut close_results = crate::app::ViewerCloseResults::default();
-        match self.apply_fs_secondary_input(ctx, secondary_action, side_panel_click_chrome) {
+        let (secondary_outcome, edit_gesture_after_canvas) = self.apply_fs_secondary_before_canvas(
+            ctx,
+            secondary_action,
+            side_panel_click_chrome,
+            script_owner_available,
+        );
+        match secondary_outcome {
             FsSecondaryInputOutcome::Continue => {}
             FsSecondaryInputOutcome::CloseRequested => close = true,
             FsSecondaryInputOutcome::ScriptSlot(request) => {
@@ -47398,6 +47447,7 @@ impl App {
             wheel_navigation_produced,
             music_background_click_allowed: false,
             deferred: None,
+            edit_gesture_after_canvas,
         }
     }
 
@@ -48430,6 +48480,42 @@ impl App {
             prev_foreground_hwnd,
             overflow_pointer_input,
         )
+    }
+
+    /// Only a gesture from the LocalAdjust field follows this pass's canvas press.
+    /// The returned value is local to FsWheelFrameResult and is consumed before leaving paint.
+    fn apply_fs_secondary_before_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        action: FsSecondaryAction,
+        chrome: FullscreenSidePanelClickChrome,
+        before_canvas: bool,
+    ) -> (
+        FsSecondaryInputOutcome,
+        Option<(FsSecondaryAction, FullscreenSidePanelClickChrome)>,
+    ) {
+        if before_canvas
+            && self.local_adjust_mode
+            && matches!(
+                &action,
+                FsSecondaryAction::Recognized {
+                    recognition: crate::ring_shortcut::RightDragRecognition {
+                        command: Some(crate::ring_shortcut::RightDragCommand::MouseGesture {
+                            origin: crate::assigned_route::AssignmentOrigin::Own(
+                                crate::keymap::OperationScreenId::LocalAdjust
+                            ),
+                            ..
+                        }),
+                        ..
+                    },
+                    ..
+                }
+            )
+        {
+            (FsSecondaryInputOutcome::Continue, Some((action, chrome)))
+        } else {
+            (self.apply_fs_secondary_input(ctx, action, chrome), None)
+        }
     }
 
     fn apply_fs_secondary_input(

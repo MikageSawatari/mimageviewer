@@ -796,7 +796,71 @@ impl App {
         }
         !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
     }
+    pub(crate) fn assigned_pad_target(
+        &self,
+        ctx: &egui::Context,
+        press: AssignedPress,
+    ) -> Option<egui::ViewportId> {
+        if press.source != "gamepad-ring"
+            || matches!(
+                press.surface,
+                AssignedSurface::Grid | AssignedSurface::Edit(_)
+            )
+        {
+            return None;
+        }
+        let target = if matches!(
+            self.viewer_chrome_surface(),
+            crate::ui_helpers::ViewerChromeSurface::MainEmbedded
+        ) {
+            egui::ViewportId::ROOT
+        } else {
+            self.fullscreen_viewport_id()
+        };
+        (target != ctx.viewport_id()).then_some(target)
+    }
+    pub(crate) fn assigned_pad_owner_allowed(
+        &self,
+        ctx: &egui::Context,
+        target: egui::ViewportId,
+        action: KeyAction,
+    ) -> bool {
+        !self.any_modal_dialog_open_for_fullscreen_keys()
+            && !crate::ime_focus::ime_input_active_in_viewport(ctx, target)
+            && egui::Popup::current_open_id_for(ctx, target).is_none()
+            && crate::keyboard_input::recorded_keyboard_owner_for_viewport(ctx, target).is_none_or(
+                |owner| {
+                    !matches!(owner, crate::keyboard_input::KeyboardOwner::Modal)
+                        && (!owner.blocks_legacy_keymap_shortcuts()
+                            || (action == KeyAction::UndoLastAction
+                                && matches!(
+                                    owner,
+                                    crate::keyboard_input::KeyboardOwner::FocusedUi { .. }
+                                )))
+                },
+            )
+    }
     pub(crate) fn run_assigned_action(
+        &mut self,
+        ctx: &egui::Context,
+        press: AssignedPress,
+        phase: super::gamepad_input::RingScriptPhase,
+    ) -> AssignedOutcome {
+        let target = self.assigned_pad_target(ctx, press);
+        if target
+            .is_some_and(|viewport| !self.assigned_pad_owner_allowed(ctx, viewport, press.action))
+        {
+            return AssignedOutcome::Rejected("target viewport owner");
+        }
+        let result = self.run_assigned_action_inner(ctx, press, phase);
+        if let Some(viewport) = target {
+            if !matches!(result, AssignedOutcome::Rejected(_)) {
+                ctx.request_repaint_of(viewport);
+            }
+        }
+        result
+    }
+    fn run_assigned_action_inner(
         &mut self,
         ctx: &egui::Context,
         press: AssignedPress,
@@ -819,7 +883,22 @@ impl App {
                         close_results: ViewerCloseResults::default(),
                     };
                 }
-                if !self.page_overview_assignment_allowed(ctx, press.action, press.repeat) {
+                if !(if self.assigned_pad_target(ctx, press).is_some() {
+                    self.page_overview.session().is_some()
+                        && (!press.repeat
+                            || matches!(
+                                press.action,
+                                KeyAction::FsCtrlNavPrev
+                                    | KeyAction::FsCtrlNavNext
+                                    | KeyAction::FsSiblingPrev
+                                    | KeyAction::FsSiblingNext
+                            ))
+                        && self
+                            .page_overview_executable_actions()
+                            .contains(&press.action)
+                } else {
+                    self.page_overview_assignment_allowed(ctx, press.action, press.repeat)
+                }) {
                     return AssignedOutcome::Rejected("page overview owner or repeat");
                 }
                 self.execute_page_overview_key_action(ctx, &press.action);

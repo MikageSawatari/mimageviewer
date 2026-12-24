@@ -45,10 +45,10 @@ fn select_screen(app: &mut App, screen: Screen) {
         count: 2,
         seam_permille: 17,
         group: crate::export_crop::CropRect {
-            min_x: 0.1,
-            min_y: 0.1,
-            max_x: 0.9,
-            max_y: 0.9,
+            min_x: 1.0,
+            min_y: 1.0,
+            max_x: 7.0,
+            max_y: 7.0,
         },
     });
 }
@@ -84,6 +84,13 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
             load_seq,
             animation: crate::fs_animation::StaticAnimationState::Still,
         },
+    );
+    app.page_identity_index = Arc::new(
+        crate::app::file_type_resume::PreparedPageIdentityIndex::prepare(
+            &app.items,
+            None,
+            app.settings.file_type_visibility.clone(),
+        ),
     );
     select_screen(&mut app, screen);
     app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
@@ -144,7 +151,7 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
     };
     app.local_adjust_page_layers.insert(
         0,
-        vec![local_adjust_core::LocalAdjustmentLayer::new(
+        Arc::new(vec![local_adjust_core::LocalAdjustmentLayer::new(
             "test",
             local_adjust_core::LocalMask::RasterVector(local_adjust_core::RasterVectorMask {
                 width: 8,
@@ -159,13 +166,13 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
                 }],
             }),
             local_adjust_core::LocalEffect::None,
-        )],
+        )]),
     );
     if key == KeyAction::UndoLastAction {
         let before = app.local_adjust_page_layers[&0].clone();
-        app.local_adjust_page_layers.get_mut(&0).unwrap()[0].opacity = 0.5;
+        Arc::make_mut(app.local_adjust_page_layers.get_mut(&0).unwrap())[0].opacity = 0.5;
         let after = app.local_adjust_page_layers[&0].clone();
-        app.capture_local_adjustment_undo(0, before, after, "c2b".into());
+        app.capture_local_adjustment_undo(0, (*before).clone(), (*after).clone(), "c2b".into());
     }
     app.settings
         .ring_shortcuts
@@ -191,11 +198,22 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
         (2.0, 2.0),
         Default::default(),
     )];
+    let redo_objects = vec![comic_core::AnnotationObject::new_text(
+        2,
+        (6.0, 6.0),
+        Default::default(),
+    )];
     app.comic_docs.insert(page_key.clone(), objects.clone());
     app.comic_undo_key = Some(page_key);
     app.comic_undo_baseline = objects.clone();
     app.comic_undo_stack = vec![Vec::new()];
-    app.comic_redo_stack = vec![objects];
+    app.comic_redo_stack = vec![redo_objects];
+    for slot in 0..4 {
+        app.settings.conceal_presets[slot] = Some(crate::conceal::ConcealPreset {
+            fill_opacity_percent: 10 + slot as u8,
+            ..Default::default()
+        });
+    }
     app
 }
 
@@ -217,7 +235,8 @@ fn snapshot(app: &App) -> String {
             app.conceal_tool,
             &app.conceal_lasso_points,
             app.conceal_paint_mode,
-            app.settings.conceal_type
+            app.settings.conceal_type,
+            app.settings.conceal_fill_opacity_percent
         ),
         (
             &app.comic_undo_stack,
@@ -228,7 +247,7 @@ fn snapshot(app: &App) -> String {
             app.local_adjust_show_mask,
             app.local_adjust_mask_paint_add,
             app.show_context_shortcuts_help,
-            app.fs_feedback_toast.as_ref().map(|toast| &toast.0),
+            app.comic_docs.values().collect::<Vec<_>>(),
             app.book_append_undo_revision,
             app.fullscreen_idx
         ),
@@ -305,7 +324,7 @@ fn deliver(app: &mut App, ctx: &egui::Context, screen: Screen, entry: usize, ope
                 &[MouseGestureDirection::Up],
                 opened,
             );
-            app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+            app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         }
         _ => unreachable!(),
     }
@@ -345,7 +364,21 @@ fn assigned_c2b_all_table_actions_match_initial_key_across_six_inputs(part: usiz
             )
             .drop_without_applying_deltas();
             let after = snapshot(&app);
-            if before == after {
+            // Retire the submitted worker before its disposable source and database disappear.
+            for pending in app.erase_inpaint_pending.values() {
+                pending
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            app.erase_inpaint_pending.clear();
+            // The physical SNS FsExport intentionally refuses the generic export entrance.
+            // Its unchanged document/dialog state is a refusal, never a positive editing effect.
+            let expected_refusal = screen == Screen::SnsSplit && key == KeyAction::FsExport;
+            if expected_refusal {
+                if app.export_dialog.is_some() || before != after {
+                    failures.push(format!("generic export escaped SNS refusal: entry={entry}"));
+                }
+            } else if before == after {
                 failures.push(format!("no effect: {screen:?} {key:?} entry={entry}"));
             }
             if entry == 0 {
@@ -367,10 +400,10 @@ fn assigned_c2b_table_covers_63_editor_press_actions() {
         .lines()
         .filter(|line| line.starts_with("| `"))
         .collect::<Vec<_>>();
-    let cases = cases();
-    assert_eq!(rows.len(), cases.len());
+    let table_cases = cases();
+    assert_eq!(rows.len(), table_cases.len());
     assert_eq!(
-        cases
+        table_cases
             .iter()
             .filter(|(_, k)| matches!(
                 k.context(),
@@ -384,7 +417,7 @@ fn assigned_c2b_table_covers_63_editor_press_actions() {
             .count(),
         63
     );
-    for (screen, key) in cases {
+    for (screen, key) in table_cases {
         assert!(
             rows.iter()
                 .any(|line| line.starts_with(&format!("| `{screen:?}` | `{}` |", key.ini_name())))
@@ -394,6 +427,7 @@ fn assigned_c2b_table_covers_63_editor_press_actions() {
 
 crate::test_parts::in_parts!(assigned_c2b_stale_surface_text_ime_and_modal_are_rejected_parts => assigned_c2b_stale_surface_text_ime_and_modal_are_rejected [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
 fn assigned_c2b_stale_surface_text_ime_and_modal_are_rejected(part: usize, parts: usize) {
+    let _guard = crate::key_input::lock_test_input();
     use crate::keyboard_input::{KeyboardOwner, TextInputPhase, cache_keyboard_owner};
     for (screen, key) in crate::test_parts::rows_of(cases(), part, parts) {
         for state in 0..4 {
@@ -443,10 +477,16 @@ fn assigned_c2b_absent_none_explicit_gesture_two_levels_and_closed_gate() {
     use crate::assigned_route::{AssignmentSlot, AssignmentSource, resolve};
     for screen in Screen::all().filter(|s| s.is_edit()) {
         let mut settings = crate::ring_shortcut::RingShortcutSettings::default();
-        settings.mouse_buttons_image.middle = RingActionId::ImageZoomIn;
+        settings.mouse_buttons_image.middle = RingActionId::ImagePixelGrid;
         settings.mouse_gestures_edit.bindings = vec![
-            MouseGestureBinding::new(vec![MouseGestureDirection::Up], RingActionId::ImageZoomOut),
-            MouseGestureBinding::new(vec![MouseGestureDirection::Down], RingActionId::ImageZoomIn),
+            MouseGestureBinding::new(
+                vec![MouseGestureDirection::Up],
+                RingActionId::ImageToggleMetadata,
+            ),
+            MouseGestureBinding::new(
+                vec![MouseGestureDirection::Down],
+                RingActionId::ImagePixelGrid,
+            ),
         ];
         for state in 0..3 {
             let key = cases()
@@ -482,11 +522,11 @@ fn assigned_c2b_absent_none_explicit_gesture_two_levels_and_closed_gate() {
                     ),
                     (
                         AssignmentSlot::Button(MouseButtonSlot::Middle),
-                        RingActionId::ImageZoomIn,
+                        RingActionId::ImagePixelGrid,
                     ),
                     (
                         AssignmentSlot::Gesture(&[MouseGestureDirection::Up]),
-                        RingActionId::ImageZoomOut,
+                        RingActionId::ImageToggleMetadata,
                     ),
                 ] {
                     let result = resolve(&settings, screen, slot, opened);
@@ -501,7 +541,7 @@ fn assigned_c2b_absent_none_explicit_gesture_two_levels_and_closed_gate() {
                         opened
                     )
                     .action,
-                    RingActionId::ImageZoomIn
+                    RingActionId::ImagePixelGrid
                 );
             }
         }
@@ -577,77 +617,302 @@ fn assigned_c2b_polygon_vertex_undo_and_drawing_keep_keyboard_history_boundaries
     }
 }
 
-#[test]
-fn assigned_c2b_local_polygon_confirm_then_gesture_keeps_the_completed_mask() {
-    let ctx = egui::Context::default();
-    let mut app = ready(&ctx, Screen::LocalAdjust, KeyAction::LaConfirmPolygon);
-    install(
-        &mut app,
-        Screen::LocalAdjust,
-        RingActionId::Key(KeyAction::LaShowMask),
-    );
-    ctx.run_pass(Default::default(), |ctx| {
-        // The unmodified local canvas right-click path commits before release recognition.
-        assert!(app.commit_local_adjust_polygon_from_shortcut(0));
-        let layers = app.local_adjust_page_layers[&0].clone();
-        let mask_visible = app.local_adjust_show_mask;
-        deliver(
-            &mut app,
-            ctx,
-            Screen::LocalAdjust,
-            6,
-            &[Screen::LocalAdjust],
-        );
-        assert!(app.local_adjust_mask_lasso_points.is_empty());
-        assert_eq!(app.local_adjust_page_layers[&0], layers);
-        assert_ne!(app.local_adjust_show_mask, mask_visible);
-    })
+fn canvas_rect() -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))
+}
+fn canvas_transform() -> DisplayedImageTransform {
+    use crate::displayed_image_transform::*;
+    DisplayedImageTransform::from_resolved_rect(
+        DisplayedImageTransformInput {
+            mirror_x: false,
+            page_idx: 0,
+            viewport_rect: canvas_rect(),
+            source_size: egui::vec2(8.0, 8.0),
+            texture_size: egui::vec2(8.0, 8.0),
+            rotation: crate::rotation_db::Rotation::None,
+            free_rotation_rad: 0.0,
+            content_bbox: None,
+            fit_mode: FullscreenFitInput::legacy(FullscreenFitMode::Page),
+            fit_scale_limits: FullscreenFitScaleLimits::default(),
+            pixels_per_point: 1.0,
+            placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
+            pixel_fit: RectPixelFit::Texels,
+        },
+        egui::Rect::from_min_size(egui::pos2(380.0, 100.0), egui::vec2(400.0, 400.0)),
+    )
+    .unwrap()
+}
+fn pointer(button: egui::PointerButton, pressed: bool, pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+fn pointer_frame(ctx: &egui::Context, events: Vec<egui::Event>, run: impl FnMut(&egui::Context)) {
+    ctx.run_pass(
+        egui::RawInput {
+            screen_rect: Some(canvas_rect()),
+            events,
+            focused: true,
+            ..Default::default()
+        },
+        run,
+    )
     .drop_without_applying_deltas();
 }
 
 #[test]
-fn assigned_c2b_detached_editor_only_changes_the_mounted_window() {
+fn assigned_c2b_local_polygon_press_before_own_gesture_in_same_or_separate_pass() {
+    let _guard = crate::key_input::lock_test_input();
+    for separate in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::LocalAdjust, KeyAction::LaConfirmPolygon);
+        install(
+            &mut app,
+            Screen::LocalAdjust,
+            RingActionId::Key(KeyAction::LaToolBrush),
+        );
+        app.settings.ring_shortcuts.set_right_drag_mode(
+            RightDragContext::EditMode,
+            crate::ring_shortcut::RightDragMode::MouseGesture,
+        );
+        let transform = canvas_transform();
+        let start = egui::pos2(600.0, 350.0);
+        let end = start + egui::vec2(0.0, -100.0);
+        let before_layers = app.local_adjust_page_layers[&0].clone();
+        let before_history = app.meta_undo.undo_len();
+        let mut passes = vec![vec![
+            egui::Event::PointerMoved(start),
+            pointer(egui::PointerButton::Secondary, true, start),
+        ]];
+        let release = vec![
+            egui::Event::PointerMoved(end),
+            pointer(egui::PointerButton::Secondary, false, end),
+        ];
+        if separate {
+            passes.push(release);
+        } else {
+            passes[0].extend(release);
+        }
+        let mut recognized = false;
+        for events in passes {
+            pointer_frame(&ctx, events, |ctx| {
+                // Use the actual pointer edge/origin and production recognizer, opening only the test screen.
+                let events = ctx.input(|i| i.events.clone());
+                let mut command = None;
+                for event in events {
+                    match event {
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Secondary,
+                            pressed: true,
+                            pos,
+                            ..
+                        } => app.start_mouse_gesture(
+                            ctx,
+                            crate::ring_shortcut::RightDragOwner::Root,
+                            RightDragContext::EditMode,
+                            pos,
+                            None,
+                        ),
+                        egui::Event::PointerButton {
+                            button: egui::PointerButton::Secondary,
+                            pressed: false,
+                            pos,
+                            ..
+                        } => {
+                            command = app
+                                .recognize_mouse_gesture_with_pos_and_screens(
+                                    ctx,
+                                    crate::ring_shortcut::RightDragOwner::Root,
+                                    RightDragContext::EditMode,
+                                    pos,
+                                    false,
+                                    true,
+                                    &[Screen::LocalAdjust],
+                                )
+                                .command;
+                        }
+                        _ => {}
+                    }
+                }
+                let action = if let Some(command) = command {
+                    recognized = true;
+                    FsSecondaryAction::Recognized {
+                        context: RightDragContext::EditMode,
+                        pos: end,
+                        egui_click: false,
+                        recognition: crate::ring_shortcut::RightDragRecognition::command(command),
+                    }
+                } else {
+                    FsSecondaryAction::None
+                };
+                let (_, deferred) =
+                    app.apply_fs_secondary_before_canvas(ctx, action, Default::default(), true);
+                if deferred.is_some() {
+                    assert_eq!(
+                        app.local_adjust_mask_tool,
+                        crate::app::LocalAdjustMaskTool::Polygon
+                    );
+                }
+                app.handle_local_adjust_canvas_input(
+                    ctx,
+                    canvas_rect(),
+                    &transform,
+                    Default::default(),
+                );
+                if let Some((action, chrome)) = deferred {
+                    app.apply_fs_secondary_input(ctx, action, chrome);
+                }
+            });
+        }
+        assert!(recognized);
+        assert!(app.local_adjust_mask_lasso_points.is_empty());
+        assert_eq!(
+            app.local_adjust_mask_tool,
+            crate::app::LocalAdjustMaskTool::Brush
+        );
+        assert_ne!(app.local_adjust_page_layers[&0], before_layers);
+        assert_eq!(app.meta_undo.undo_len(), before_history + 1);
+        let local_adjust_core::LocalMask::RasterVector(mask) =
+            &app.local_adjust_page_layers[&0][0].mask
+        else {
+            panic!("raster vector mask");
+        };
+        assert!(
+            mask.alpha.iter().any(|alpha| *alpha > 0.0),
+            "filled polygon survived the subsequent tool switch"
+        );
+        assert_eq!(
+            mask.shapes.len(),
+            1,
+            "existing editable ellipse is retained"
+        );
+    }
+}
+
+fn source_pixels(app: &App) -> Arc<egui::ColorImage> {
+    let FsCacheEntry::Static { pixels, .. } = &app.fs_cache[&0] else {
+        panic!("static source");
+    };
+    pixels.clone()
+}
+
+#[cfg(windows)]
+#[test]
+fn assigned_c2b_detached_editor_only_changes_the_foreground_mask_and_history() {
+    let _guard = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
-    let mut app = ready(&ctx, Screen::Erase, KeyAction::ErasePaintMode);
-    select_screen(&mut app, Screen::Image);
-    let main_before = (app.fullscreen_idx, app.fs_zoom);
+    let mut app = ready(&ctx, Screen::Image, KeyAction::EraseUndo);
+    let main = app.edit_request_owner_context();
+    let main_before = (
+        app.fullscreen_idx,
+        app.page_path_key(0),
+        source_pixels(&app),
+    );
+    let child_path = app.tmp.path().join("detached-editor.png");
+    image::RgbImage::new(8, 8).save(&child_path).unwrap();
     let target =
         app.build_active_context_for_test(Some(1212), crate::app::DetachedSource::Image, |owner| {
-            owner.items = vec![GridItem::Image(std::path::PathBuf::from(
-                "c2b-disposable.png",
-            ))];
+            owner.items = vec![GridItem::Image(child_path)];
             owner.visible_indices = vec![0];
             owner.fullscreen_idx = Some(0);
-            owner.erase_mode = true;
-            owner.erase_paint_mode = false;
-            install(
-                owner,
-                Screen::Erase,
-                RingActionId::Key(KeyAction::ErasePaintMode),
-            );
+            owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
         });
     app.with_window_context_for_test(target, |owner| {
-        ctx.run_pass(Default::default(), |ctx| {
+        select_screen(owner, Screen::Erase);
+        owner.erase_shapes.clear();
+        owner.erase_undo_stack.clear();
+        owner.erase_mask = Some(vec![false; 64]);
+        owner.push_undo_snapshot();
+        owner.erase_mask.as_mut().unwrap()[7] = true;
+        install(
+            owner,
+            Screen::Erase,
+            RingActionId::Key(KeyAction::EraseUndo),
+        );
+        assert!(owner.page_edit_tools_owned_by_projected_context());
+        // A service projection of main must not borrow the foreground draft, even with the same index.
+        owner.with_window_context_for_test(main, |other| {
+            assert!(other.assigned_edit_screen().is_none());
+            ctx.run_pass(Default::default(), |ctx| {
+                let press = other.assigned_press(
+                    ctx,
+                    Screen::Erase,
+                    KeyAction::EraseUndo,
+                    None,
+                    false,
+                    "c2b-owner",
+                );
+                assert!(matches!(
+                    other.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                    AssignedOutcome::Rejected(_)
+                ));
+            })
+            .drop_without_applying_deltas();
+        });
+        assert!(owner.erase_mask.as_ref().unwrap()[7]);
+        pointer_frame(&ctx, vec![], |ctx| {
             deliver(owner, ctx, Screen::Erase, 1, &[Screen::Erase])
-        })
-        .drop_without_applying_deltas();
-        assert!(owner.erase_paint_mode);
-        assert_eq!(owner.fullscreen_idx, Some(0));
+        });
+        assert!(!owner.erase_mask.as_ref().unwrap().iter().any(|v| *v));
+        assert!(owner.erase_undo_stack.is_empty());
+        assert_eq!(owner.erase_redo_stack.len(), 1);
     });
-    assert_eq!((app.fullscreen_idx, app.fs_zoom), main_before);
+    assert_eq!(
+        (
+            app.fullscreen_idx,
+            app.page_path_key(0),
+            source_pixels(&app)
+        ),
+        main_before
+    );
 }
 
 #[test]
 fn assigned_c2b_three_strokes_undo_once_per_mouse_press_without_page_navigation() {
+    let _guard = crate::key_input::lock_test_input();
     for entry in 0..=6 {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx, Screen::Erase, KeyAction::EraseUndo);
         app.erase_undo_stack.clear();
         app.erase_mask = Some(vec![false; 64]);
+        app.erase_shapes.clear();
+        app.erase_tool = crate::app::EraseTool::Brush;
+        app.erase_brush_radius = 0.8;
+        app.erase_paint_mode = true;
+        let transform = canvas_transform();
+        let mut masks = vec![app.erase_mask.clone()];
         for pixel in 0..3 {
-            app.push_undo_snapshot();
-            app.erase_mask.as_mut().unwrap()[pixel] = true;
+            let pos = egui::pos2(455.0 + 100.0 * pixel as f32, 275.0);
+            pointer_frame(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    pointer(egui::PointerButton::Primary, true, pos),
+                ],
+                |ctx| {
+                    app.handle_erase_paint(ctx, &transform, Default::default());
+                },
+            );
+            assert!(app.erase_last_paint_pos.is_some());
+            pointer_frame(
+                &ctx,
+                vec![pointer(egui::PointerButton::Primary, false, pos)],
+                |ctx| {
+                    app.handle_erase_paint(ctx, &transform, Default::default());
+                },
+            );
+            assert!(app.erase_last_paint_pos.is_none());
+            assert_ne!(
+                app.erase_mask,
+                *masks.last().unwrap(),
+                "actual brush press painted a new stroke"
+            );
+            masks.push(app.erase_mask.clone());
         }
+        assert_eq!(app.erase_undo_stack.len(), 3);
         install(
             &mut app,
             Screen::Erase,
@@ -670,15 +935,8 @@ fn assigned_c2b_three_strokes_undo_once_per_mouse_press_without_page_navigation(
                 },
             )
             .drop_without_applying_deltas();
-            assert_eq!(
-                app.erase_mask
-                    .as_ref()
-                    .unwrap()
-                    .iter()
-                    .filter(|&&v| v)
-                    .count(),
-                remaining
-            );
+            assert_eq!(app.erase_mask, masks[remaining]);
+            assert_eq!(app.erase_undo_stack.len(), remaining);
             assert_eq!(app.fullscreen_idx, Some(0));
         }
     }
@@ -686,6 +944,7 @@ fn assigned_c2b_three_strokes_undo_once_per_mouse_press_without_page_navigation(
 
 #[test]
 fn assigned_c2b_recognized_gesture_does_not_follow_a_different_editor() {
+    let _guard = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, Screen::Text, KeyAction::TextConfirm);
     install(
@@ -708,8 +967,605 @@ fn assigned_c2b_recognized_gesture_does_not_follow_a_different_editor() {
     select_screen(&mut app, Screen::Erase);
     let before = snapshot(&app);
     ctx.run_pass(Default::default(), |ctx| {
-        app.execute_right_drag_command_before_fullscreen_render(ctx, command);
+        app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
     })
     .drop_without_applying_deltas();
     assert_eq!(snapshot(&app), before);
+}
+
+fn key_event(repeat: bool) -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::F16,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn assigned_c2b_focused_button_undo_matches_keys_through_browser_and_xbutton() {
+    use crate::keyboard_input::{KeyboardOwner, cache_keyboard_owner};
+    let _guard = crate::key_input::lock_test_input();
+    for screen in [Screen::Erase, Screen::Conceal, Screen::Text] {
+        let key = match screen {
+            Screen::Erase => KeyAction::EraseUndo,
+            Screen::Conceal => KeyAction::ConcealUndo,
+            _ => KeyAction::TextUndo,
+        };
+        let mut expected = None;
+        for entry in 0..=6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, screen, key);
+            install(&mut app, screen, RingActionId::Key(key));
+            let before = snapshot(&app);
+            pointer_frame(&ctx, vec![key_event(false)], |ctx| {
+                cache_keyboard_owner(
+                    ctx,
+                    KeyboardOwner::FocusedUi {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::unique("edit-slider"),
+                    },
+                );
+                deliver(&mut app, ctx, screen, entry, &[screen]);
+            });
+            let after = snapshot(&app);
+            assert_ne!(
+                before, after,
+                "history must work with focused non-text UI: {screen:?} entry={entry}"
+            );
+            if entry == 0 {
+                expected = Some(after);
+            } else {
+                assert_eq!(Some(after), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_c2b_none_and_rejected_navigation_keep_physical_key_processing() {
+    use crate::keyboard_input::{KeyboardOwner, cache_keyboard_owner};
+    let _guard = crate::key_input::lock_test_input();
+    for rejected in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::Erase, KeyAction::EraseUndo);
+        install(
+            &mut app,
+            Screen::Erase,
+            if rejected {
+                RingActionId::Key(KeyAction::EraseToolBrush)
+            } else {
+                RingActionId::None
+            },
+        );
+        pointer_frame(
+            &ctx,
+            vec![
+                pointer(egui::PointerButton::Extra1, true, egui::pos2(600.0, 300.0)),
+                key_event(false),
+            ],
+            |ctx| {
+                if rejected {
+                    cache_keyboard_owner(
+                        ctx,
+                        KeyboardOwner::FocusedUi {
+                            viewport: ctx.viewport_id(),
+                            widget_id: egui::Id::unique("reject-tool-allow-undo"),
+                        },
+                    );
+                }
+                let action = app.handle_fs_key_input_with_operation_and_screens(
+                    ctx,
+                    0,
+                    false,
+                    &mut None,
+                    &[Screen::Erase],
+                );
+                assert!(!action.navigation_already_accepted());
+            },
+        );
+        assert!(!app.erase_mask.as_ref().unwrap().iter().any(|value| *value));
+        assert!(app.erase_undo_stack.is_empty());
+        assert_eq!(app.erase_redo_stack.len(), 1);
+    }
+}
+
+#[test]
+fn assigned_c2b_navigation_returns_location_and_ends_old_frame() {
+    let _guard = crate::key_input::lock_test_input();
+    for overview in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::Erase, KeyAction::ErasePaintMode);
+        let screen = if overview {
+            select_screen(&mut app, Screen::Image);
+            assert!(app.open_page_overview_for_viewer(&ctx));
+            Screen::PageOverview
+        } else {
+            Screen::Erase
+        };
+        install(
+            &mut app,
+            screen,
+            if overview {
+                RingActionId::ImagePageOverview
+            } else {
+                RingActionId::GridHistoryBack
+            },
+        );
+        pointer_frame(
+            &ctx,
+            vec![pointer(
+                egui::PointerButton::Extra1,
+                true,
+                egui::pos2(600.0, 300.0),
+            )],
+            |ctx| {
+                let action = app.handle_fs_key_input_with_operation_and_screens(
+                    ctx,
+                    0,
+                    false,
+                    &mut None,
+                    &[screen],
+                );
+                if overview {
+                    assert!(app.page_overview.session().is_none());
+                    assert!(action.mouse_nav.is_none());
+                } else {
+                    assert!(matches!(
+                        action.mouse_nav,
+                        Some(crate::ui_main::AddressBarNav::HistoryBack)
+                    ));
+                }
+                assert!(action.navigation_already_accepted());
+            },
+        );
+    }
+}
+
+#[test]
+fn assigned_c2b_front_surfaces_reject_background_editor_key() {
+    let _guard = crate::key_input::lock_test_input();
+    for front in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::Erase, KeyAction::EraseUndo);
+        let before = app.erase_mask.clone();
+        pointer_frame(&ctx, vec![], |ctx| {
+            let press = app.assigned_press(
+                ctx,
+                Screen::Erase,
+                KeyAction::EraseUndo,
+                None,
+                false,
+                "c2b-front",
+            );
+            match front {
+                0 => {
+                    assert!(
+                        !app.open_page_overview_for_viewer(ctx),
+                        "overview entry refuses an active editor"
+                    );
+                    return;
+                }
+                1 => egui::Popup::open_id(
+                    ctx,
+                    egui::Id::unique(FULLSCREEN_STILL_SEEK_STRIP_BUTTON_ID).with("popup"),
+                ),
+                _ => app.capture_region_selection = Some(CaptureRegionSelection::new(0, false)),
+            }
+            assert!(matches!(
+                app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                AssignedOutcome::Rejected(_)
+            ));
+        });
+        assert_eq!(app.erase_mask, before);
+    }
+}
+
+#[test]
+fn assigned_c2b_closed_editor_origin_never_falls_back_to_erase_common_route() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, Screen::Text, KeyAction::TextConfirm);
+    install(
+        &mut app,
+        Screen::Text,
+        RingActionId::Key(KeyAction::TextConfirm),
+    );
+    let command = app.right_drag_mouse_gesture_command_with_screens(
+        RightDragContext::EditMode,
+        &[MouseGestureDirection::Up],
+        &[Screen::Text],
+    );
+    select_screen(&mut app, Screen::Image);
+    let before = snapshot(&app);
+    pointer_frame(&ctx, vec![], |ctx| {
+        app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
+    });
+    assert_eq!(snapshot(&app), before);
+}
+
+crate::test_parts::in_parts!(assigned_c2b_brush_preview_repeat_parts => assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys [p0 p1 p2 p3 p4 p5 p6 p7]);
+fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
+    part: usize,
+    parts: usize,
+) {
+    let _guard = crate::key_input::lock_test_input();
+    let scenarios = [Screen::Erase, Screen::Conceal]
+        .into_iter()
+        .flat_map(|screen| {
+            [false, true].into_iter().flat_map(move |preview| {
+                [false, true]
+                    .into_iter()
+                    .map(move |repeat| (screen, preview, repeat))
+            })
+        })
+        .collect::<Vec<_>>();
+    for (screen, preview, repeat) in crate::test_parts::rows_of(scenarios, part, parts) {
+        let key = if screen == Screen::Erase {
+            KeyAction::EraseUndo
+        } else {
+            KeyAction::ConcealUndo
+        };
+        let mut expected = None;
+        for entry in 0..=6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, screen, key);
+            app.erase_tool = crate::app::EraseTool::Brush;
+            app.conceal_tool = crate::conceal::ConcealTool::Brush;
+            app.erase_shapes.clear();
+            app.conceal_shapes.clear();
+            app.erase_brush_radius = 0.8;
+            app.settings.conceal_brush_radius = 0.8;
+            let transform = canvas_transform();
+            let start = egui::pos2(600.0, 300.0);
+            pointer_frame(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    pointer(egui::PointerButton::Primary, true, start),
+                ],
+                |ctx| {
+                    if screen == Screen::Erase {
+                        app.handle_erase_paint(ctx, &transform, Default::default());
+                    } else {
+                        app.handle_conceal_paint(ctx, &transform, Default::default());
+                    }
+                },
+            );
+            assert!(if screen == Screen::Erase {
+                app.erase_last_paint_pos.is_some()
+            } else {
+                app.conceal_last_paint_pos.is_some()
+            });
+            app.erase_preview_active = preview;
+            app.conceal_preview_active = preview;
+            install(&mut app, screen, RingActionId::Key(key));
+            pointer_frame(&ctx, vec![key_event(repeat)], |ctx| {
+                if entry == 0 {
+                    deliver(&mut app, ctx, screen, 0, &[screen]);
+                } else if entry <= 3 {
+                    app.dispatch_mouse_button_with_repeat_and_screens(
+                        ctx,
+                        [
+                            MouseButtonSlot::Back,
+                            MouseButtonSlot::Forward,
+                            MouseButtonSlot::Middle,
+                        ][entry - 1],
+                        crate::app::ActionSurface::Viewer,
+                        "c2b-drawing-repeat",
+                        repeat,
+                        &[screen],
+                    );
+                } else if entry <= 5 {
+                    let presses = crate::MouseNavPresses {
+                        count: 1,
+                        has_non_repeat: !repeat,
+                    };
+                    app.dispatch_added_screen_mouse_navigation_with_screens(
+                        ctx,
+                        if entry == 4 {
+                            presses
+                        } else {
+                            Default::default()
+                        },
+                        if entry == 5 {
+                            presses
+                        } else {
+                            Default::default()
+                        },
+                        &[screen],
+                    );
+                } else {
+                    deliver(&mut app, ctx, screen, 6, &[screen]);
+                }
+                if screen == Screen::Erase {
+                    app.handle_erase_paint(ctx, &transform, Default::default());
+                } else {
+                    app.handle_conceal_paint(ctx, &transform, Default::default());
+                }
+            });
+            let observed = (
+                snapshot(&app),
+                app.erase_undo_stack.len(),
+                app.conceal_undo_stack.len(),
+                app.erase_preview_hold,
+                app.conceal_preview_hold,
+            );
+            if entry == 0 {
+                expected = Some(observed);
+            } else {
+                assert_eq!(
+                    Some(observed),
+                    expected,
+                    "{screen:?} preview={preview} repeat={repeat} entry={entry}"
+                );
+            }
+            pointer_frame(
+                &ctx,
+                vec![pointer(egui::PointerButton::Primary, false, start)],
+                |ctx| {
+                    if screen == Screen::Erase {
+                        app.handle_erase_paint(ctx, &transform, Default::default());
+                    } else {
+                        app.handle_conceal_paint(ctx, &transform, Default::default());
+                    }
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn assigned_c2b_crop_and_sns_execute_during_real_handle_drag_match_keys() {
+    let _guard = crate::key_input::lock_test_input();
+    for screen in [Screen::Crop, Screen::SnsSplit] {
+        let key = if screen == Screen::Crop {
+            KeyAction::CropExecute
+        } else {
+            KeyAction::SnsSplitExecute
+        };
+        let mut expected = None;
+        for entry in 0..=6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, screen, key);
+            let transform = canvas_transform();
+            let start = if screen == Screen::Crop {
+                egui::pos2(380.0, 100.0)
+            } else {
+                egui::pos2(430.0, 150.0)
+            };
+            let end = start + egui::vec2(50.0, 50.0);
+            for events in [
+                vec![
+                    egui::Event::PointerMoved(start),
+                    pointer(egui::PointerButton::Primary, true, start),
+                ],
+                vec![egui::Event::PointerMoved(end)],
+            ] {
+                pointer_frame(&ctx, events, |ctx| {
+                    ctx.root_ui(|root| {
+                        egui::CentralPanel::default().show(root, |ui| {
+                            if screen == Screen::Crop {
+                                app.draw_export_crop_overlay(
+                                    ui,
+                                    &transform,
+                                    0,
+                                    [8, 8],
+                                    true,
+                                    Default::default(),
+                                );
+                            } else {
+                                app.draw_sns_split_overlay(
+                                    ui,
+                                    &transform,
+                                    [8, 8],
+                                    true,
+                                    Default::default(),
+                                );
+                            }
+                        });
+                    })
+                });
+            }
+            assert!(
+                if screen == Screen::Crop {
+                    app.export_crop_drag.is_some()
+                } else {
+                    app.sns_split_drag.is_some()
+                },
+                "real handle owned by {screen:?}"
+            );
+            let crop_draft = app.export_crop_page_settings.get(&0).copied();
+            let split_draft = app.sns_split.clone();
+            install(&mut app, screen, RingActionId::Key(key));
+            pointer_frame(&ctx, vec![key_event(false)], |ctx| {
+                deliver(&mut app, ctx, screen, entry, &[screen])
+            });
+            assert!(
+                app.export_dialog.is_some(),
+                "execute opened export: {screen:?} entry={entry}"
+            );
+            assert!(app.export_crop_drag.is_none() && app.sns_split_drag.is_none());
+            if screen == Screen::Crop {
+                assert_eq!(app.export_crop_page_settings.get(&0).copied(), crop_draft);
+            } else {
+                assert_eq!(app.sns_split, split_draft);
+            }
+            let observed = (
+                app.export_crop_page_settings.get(&0).copied(),
+                app.sns_split.clone(),
+                app.meta_undo.undo_len(),
+                app.export_crop_mode,
+            );
+            if entry == 0 {
+                expected = Some(observed);
+            } else {
+                assert_eq!(Some(observed), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_c2b_sns_rotation_refusal_matches_keys_without_export() {
+    let _guard = crate::key_input::lock_test_input();
+    for entry in 0..=6 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::SnsSplit, KeyAction::SnsSplitExecute);
+        app.fs_free_rotation = 0.25;
+        install(
+            &mut app,
+            Screen::SnsSplit,
+            RingActionId::Key(KeyAction::SnsSplitExecute),
+        );
+        let crop_before = app.export_crop_page_settings.clone();
+        pointer_frame(&ctx, vec![key_event(false)], |ctx| {
+            deliver(&mut app, ctx, Screen::SnsSplit, entry, &[Screen::SnsSplit])
+        });
+        assert!(app.sns_split.is_none());
+        assert!(app.export_dialog.is_none());
+        assert_eq!(app.export_crop_page_settings, crop_before);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn assigned_c2b_detached_close_result_rejoins_existing_close_dispatch() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, Screen::Image, KeyAction::EraseUndo);
+    let close_path = app.tmp.path().join("close-only.png");
+    image::RgbImage::new(8, 8).save(&close_path).unwrap();
+    let target =
+        app.build_active_context_for_test(Some(1213), crate::app::DetachedSource::Image, |owner| {
+            owner.items = vec![GridItem::Image(close_path)];
+            owner.visible_indices = vec![0];
+            owner.fullscreen_idx = Some(0);
+            owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+        });
+    let mut closes = crate::app::ViewerCloseResults::default();
+    app.with_window_context_for_test(target, |owner| {
+        select_screen(owner, Screen::Text); // no uncommitted text editor dialog
+        install(owner, Screen::Text, RingActionId::CloseFullscreen);
+        let viewport = owner.fullscreen_viewport_id();
+        let mut input = egui::RawInput {
+            viewport_id: viewport,
+            screen_rect: Some(canvas_rect()),
+            events: vec![pointer(
+                egui::PointerButton::Extra1,
+                true,
+                egui::pos2(600.0, 300.0),
+            )],
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        ctx.run_pass(input, |ctx| {
+            let result = owner.handle_fs_key_input_with_operation_and_screens(
+                ctx,
+                0,
+                false,
+                &mut None,
+                &[Screen::Text],
+            );
+            assert!(result.navigation_already_accepted());
+            assert!(result.detached_close_owner.is_some());
+            assert_eq!(result.page_transition, FsKeyPageTransition::Closed);
+            assert!(owner.fullscreen_idx.is_none());
+            closes.detached.extend(result.detached_close_owner);
+        })
+        .drop_without_applying_deltas();
+    });
+    assert_eq!(closes.detached.len(), 1);
+    app.apply_detached_close_batch(&ctx, &closes.detached, "c2b-close-test");
+}
+
+#[test]
+fn assigned_c2b_executed_undo_and_independent_physical_key_both_run() {
+    let _guard = crate::key_input::lock_test_input();
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, Screen::Erase, KeyAction::EraseUndo);
+    app.erase_mask = Some(vec![false; 64]);
+    app.erase_shapes.clear();
+    app.erase_undo_stack.clear();
+    for pixel in 0..3 {
+        app.push_undo_snapshot();
+        app.erase_mask.as_mut().unwrap()[pixel] = true;
+    }
+    install(
+        &mut app,
+        Screen::Erase,
+        RingActionId::Key(KeyAction::EraseUndo),
+    );
+    pointer_frame(
+        &ctx,
+        vec![
+            pointer(egui::PointerButton::Extra1, true, egui::pos2(600.0, 300.0)),
+            key_event(false),
+        ],
+        |ctx| {
+            let action = app.handle_fs_key_input_with_operation_and_screens(
+                ctx,
+                0,
+                false,
+                &mut None,
+                &[Screen::Erase],
+            );
+            assert!(!action.navigation_already_accepted());
+        },
+    );
+    assert_eq!(
+        app.erase_mask
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|value| **value)
+            .count(),
+        1
+    );
+    assert_eq!(app.erase_undo_stack.len(), 1);
+    assert_eq!(app.erase_redo_stack.len(), 2);
+}
+
+#[test]
+fn assigned_c2b_text_finish_respects_open_editor_dialog_then_commits_once() {
+    let _guard = crate::key_input::lock_test_input();
+    for dialog in [false, true] {
+        let mut expected = None;
+        for entry in 0..=6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, Screen::Text, KeyAction::TextConfirm);
+            app.text_font_dialog = dialog;
+            let documents = app.comic_docs.clone();
+            install(
+                &mut app,
+                Screen::Text,
+                RingActionId::Key(KeyAction::TextConfirm),
+            );
+            pointer_frame(&ctx, vec![key_event(false)], |ctx| {
+                deliver(&mut app, ctx, Screen::Text, entry, &[Screen::Text])
+            });
+            assert_eq!(app.text_mode, dialog);
+            assert_eq!(app.text_font_dialog, dialog);
+            assert_eq!(app.comic_docs, documents);
+            let observed = (
+                app.text_mode,
+                app.comic_undo_stack.len(),
+                app.comic_redo_stack.len(),
+                app.fullscreen_idx,
+            );
+            if entry == 0 {
+                expected = Some(observed);
+            } else {
+                assert_eq!(Some(observed), expected);
+            }
+        }
+    }
 }
