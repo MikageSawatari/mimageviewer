@@ -484,6 +484,24 @@
 - `assigned_grid_real_entry_boundaries_preserve_delivery_rules` はroot keyboard・マウス/Browser/中クリック・一覧の右ドラッグ開始・パッド物理入力/通常配送を通す。コピーは解決済みtarget、外部ツールは実列挙後のlocatorsを記録。空表示は項目/選択を残し、外部プレーヤーは選択済み動画の本体拒否を検査。比較のモーダルはApp状態と所有者を揃え、所有者残留は別試験にする。
 - 指示により check/test/build/nextest・実機確認・独立レビューは未実施。試験成功を示す記録ではない。
 
+### 実装の記録 — A3
+
+- [画像の対象表](input-assignment-1212-a3-actions.md): Image の実際の canonical から184操作。既存本体146、切り出し38（21操作群）。手書きの対象配列を実行の正本にしない。
+- `run_assigned_action` の Image を接続し、`apply_fullscreen_shared_key_action` を拡張。大きい切り出しと所有者での実行は `ui_fullscreen/assigned_image_action.rs` に置く。
+- キーの問い合わせ順・consume/no-repeat・早期 return を保ち、本体だけを共有。編集の利用可否などキー側の計算済みの値も同じ位置から渡す。
+- NoDiscreteKey の入口判定と、それ以降の状態だけの prefix 判定を分離し、後者をキーと割り当てで共有。モーダル・範囲選択・編集・ページ一覧・シーク Popup・スライドショーの入力所有を維持する。
+- 文字/IME/Popup は画像キーの所有者・述語を使う。Undo は共通禁止の後で既存 permit。3D/360 の制限・編集入場の小判定・単独ページ設定・AI巡回・フィルタ巡回・補正標準・チェック・スクロール量を共有する。
+- BeforeRender は既存 finisher、DrawOwned は既存 `FsScriptRequest` の slot を `FsScriptInput`、返す `script_slot` をその要求へ広げる。同じ field と既存の追加 slot 領域を同じ pass 内で消費し、App の待機状態や次の pass への持ち越しは足さない。
+- 認識時の `fs_script_display_identity` を実行直前に照合。スクリプトだけ1 pass の追加スロットを拒否し、Key は追加分も順に実行。既存の移動・閉じるの結果を上書きしない。
+- ある入力識別だけを使う。ボタンは coalesce 前の既存 pointer 配送と元イベントを対応付け、別ボタンを流用しない。パッドX・Browser・parkedの命令はNone。
+- Browser の no-repeat はキーと同じ。スクロールは1回分で、scroll-or-turn の Browser repeat は既存 AutoRepeat の端の規則を使う。ほかの入口は初回押下1回分。
+- FsClose と一覧へ戻る終了は既存の `FsKeyAction` / `ViewerCloseResults` のまま。parked は既存の確認・mount 後に即時実行し、命令型・配送先・前面判定・時限・再試行を変更しない。
+- 今回の追加接続はImageだけ。Video・ページ一覧・編集は未接続、`NEW_ASSIGNMENT_SCREENS` は空のまま。候補・保存・共有・AI連携は開放しない。案内は既存の操作名を使う。
+- フォルダ/本への移動の既存分岐・キーの受付・回数は変更しない。`detached-rework-plan.md` は未変更で、触れた範囲は所有者での入力実行とその試験に限る。
+- 試験名の全件は対象表の末尾。`assigned_image_table_has_no_unknown_execution_body`、`assigned_image_after_delivery_effects_match_physical_key_handler`、`assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context` を追加。
+- 実入口・F12・parked の試験は `assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entries`、`assigned_image_parked_command_executes_once_only_in_its_validated_mounted_window` ほか。スクリプト既存試験は型の機械変更だけ。
+- 指示により試験・check/build/nextest・exe起動・commit・独立レビューは未実施。最後の cargo fmt 1回だけを行う。実行成功を示す記録ではない。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)

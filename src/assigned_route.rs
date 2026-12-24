@@ -908,6 +908,7 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
             }
         }
         RouteKind::Grid => Connection::Connected,
+        RouteKind::Image if screen == Screen::Image => Connection::Connected,
         RouteKind::Image
         | RouteKind::Video
         | RouteKind::PageOverview

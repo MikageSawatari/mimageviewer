@@ -284,7 +284,10 @@ fn fullscreen_browser_repeat_is_rejected_when_collecting_slot_but_navigation_sti
         crate::inject_browser_keydown_for_test(false, repeat);
         frame(&ctx, vec![], |ctx| {
             let action = app.handle_fs_key_input(ctx, 0, false);
-            assert_eq!(action.script_slot, (script && !repeat).then_some(1));
+            assert_eq!(
+                action.script_slot.as_ref().map(|request| request.slot),
+                (script && !repeat).then_some(FsScriptInput::Script(1))
+            );
             assert_eq!(action.mouse_nav.is_some(), !script);
         });
         crate::key_input::clear_test_frame();

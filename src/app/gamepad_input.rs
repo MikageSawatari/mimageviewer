@@ -2924,7 +2924,7 @@ pub(crate) struct MouseButtonDispatchResult {
     pub(crate) close_results: super::ViewerCloseResults,
     pub(crate) dispatched_action: Option<RingActionId>,
     /// Draw-owned fullscreen input returns the request to its key/render owner.
-    pub(crate) script_slot: Option<u8>,
+    pub(crate) script_slot: Option<crate::ui_fullscreen::FsScriptRequest>,
 }
 
 #[derive(Debug, Default)]
@@ -4068,7 +4068,10 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         command: RightDragCommand,
-    ) -> (RingActionOutcome, Option<u8>) {
+    ) -> (
+        RingActionOutcome,
+        Option<crate::ui_fullscreen::FsScriptRequest>,
+    ) {
         let mut slot = None;
         let mut result = RingActionOutcome::default();
         result.navigation = self.execute_right_drag_command_in_phase(
@@ -4102,7 +4105,7 @@ impl App {
         ctx: &egui::Context,
         command: RightDragCommand,
         phase: RingScriptPhase,
-        script_slot: &mut Option<u8>,
+        script_slot: &mut Option<crate::ui_fullscreen::FsScriptRequest>,
         close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         match command {
@@ -8752,11 +8755,31 @@ impl App {
             action.as_str()
         ));
         let dispatched_action = action.clone();
+        if context == RingShortcutContext::ImageFullscreen
+            && let RingActionId::Key(key) = &action
+        {
+            let button = match slot {
+                MouseButtonSlot::Back => egui::PointerButton::Extra1,
+                MouseButtonSlot::Forward => egui::PointerButton::Extra2,
+                MouseButtonSlot::Middle => egui::PointerButton::Middle,
+            };
+            return MouseButtonDispatchResult {
+                dispatched_action: Some(dispatched_action),
+                script_slot: Some(self.assigned_image_draw_input(
+                    *key,
+                    self.page_turn_button_navigation_operation(ctx, button),
+                    repeat,
+                    source,
+                )),
+                ..Default::default()
+            };
+        }
         let script_slot = (context != RingShortcutContext::Grid
             && !self.operation_script_uses_native_video())
         .then(|| action.script_slot_key_action())
         .flatten()
-        .and_then(super::operation_script_runtime::script_slot_number);
+        .and_then(super::operation_script_runtime::script_slot_number)
+        .map(|slot| self.fullscreen_script_input(slot));
         let mut result = RingActionOutcome::default();
         result.navigation = self.apply_ring_action_in_phase(
             ctx,
@@ -9128,12 +9151,19 @@ impl App {
         source: &'static str,
     ) -> RingActionOutcome {
         let mut result = RingActionOutcome::default();
+        let phase = if context == RingShortcutContext::ImageFullscreen
+            && matches!(action, RingActionId::Key(_))
+        {
+            RingScriptPhase::BeforeRender
+        } else {
+            RingScriptPhase::DrawOwned
+        };
         result.navigation = self.apply_ring_action_in_phase(
             ctx,
             context,
             action,
             source,
-            RingScriptPhase::DrawOwned,
+            phase,
             &mut result.close_results,
             false,
         );
@@ -9268,11 +9298,13 @@ impl App {
 
         match action {
             RingActionId::Key(action) => {
-                if context == RingShortcutContext::Grid {
+                if context == RingShortcutContext::Grid
+                    || context == RingShortcutContext::ImageFullscreen
+                {
                     let outcome = self.run_assigned_action(
                         ctx,
                         super::assigned_action::AssignedPress {
-                            screen: crate::keymap::OperationScreenId::Grid,
+                            screen: crate::assigned_route::screen_for_context(context),
                             action,
                             operation_id: None,
                             repeat,
@@ -9294,6 +9326,9 @@ impl App {
                                 action.ini_name()
                             ));
                             None
+                        }
+                        super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
+                            unreachable!("draw-owned image actions return through script_slot")
                         }
                     };
                 }
@@ -9914,7 +9949,7 @@ impl App {
         action: RingActionId,
         source: &'static str,
         phase: RingScriptPhase,
-        script_slot: &mut Option<u8>,
+        script_slot: &mut Option<crate::ui_fullscreen::FsScriptRequest>,
         close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
         if matches!(phase, RingScriptPhase::DrawOwned)
@@ -9924,7 +9959,19 @@ impl App {
                 .script_slot_key_action()
                 .and_then(super::operation_script_runtime::script_slot_number)
         {
-            *script_slot = Some(slot);
+            *script_slot = Some(self.fullscreen_script_input(slot));
+            return None;
+        }
+        if matches!(phase, RingScriptPhase::DrawOwned)
+            && context == RingShortcutContext::ImageFullscreen
+            && let RingActionId::Key(key) = &action
+        {
+            *script_slot = Some(self.assigned_image_draw_input(
+                *key,
+                self.page_turn_button_navigation_operation(ctx, egui::PointerButton::Secondary),
+                false,
+                source,
+            ));
             return None;
         }
         self.apply_ring_action_in_phase(ctx, context, action, source, phase, close_results, false)
@@ -17232,7 +17279,10 @@ mod script_slot_assignment_stage_tests {
                     "browser-image-script-repeat-test",
                     repeat,
                 );
-                assert_eq!(result.script_slot, (!repeat).then_some(1));
+                assert_eq!(
+                    result.script_slot.as_ref().map(|request| request.slot),
+                    (!repeat).then_some(crate::ui_fullscreen::FsScriptInput::Script(1))
+                );
                 assert_eq!(
                     result.dispatched_action,
                     (!repeat).then_some(RingActionId::ScriptSlot1)
@@ -17421,7 +17471,10 @@ mod script_slot_assignment_stage_tests {
             "script-image-mouse-request-test",
         );
         assert!(result.navigation.is_none());
-        assert_eq!(result.script_slot, Some(1));
+        assert_eq!(
+            result.script_slot.as_ref().map(|request| request.slot),
+            Some(crate::ui_fullscreen::FsScriptInput::Script(1))
+        );
         assert_eq!(result.dispatched_action, Some(RingActionId::ScriptSlot1));
         assert_eq!(app.fullscreen_idx, Some(0));
     }

@@ -1,0 +1,964 @@
+//! A3: resolved dispatch, owner-pass arbitration and physical ingress.
+use super::*;
+use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
+use crate::assigned_route::{AssignmentInput, action_screens, canonical};
+use crate::keyboard_input::{KeyboardOwner, TextInputPhase};
+use crate::keymap::{KeyTrigger, OperationScreenId as Screen};
+use crate::ring_shortcut::{
+    MouseButtonSlot, RightDragCommand, RightDragContext, RingActionId, RingDirection,
+    RingShortcutContext,
+};
+
+fn image_keys() -> Vec<KeyAction> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|key| {
+            key.is_user_facing()
+                && key.trigger() == KeyTrigger::Press
+                && action_screens(*key).contains(&Screen::Image)
+                && matches!(
+                    canonical(
+                        RingActionId::Key(*key),
+                        Screen::Image,
+                        AssignmentInput::Ring
+                    ),
+                    RingActionId::Key(_)
+                )
+        })
+        .collect()
+}
+
+pub(crate) fn ready(ctx: &egui::Context, key: KeyAction) -> crate::app::AppTestEnvForTest {
+    install_fs_navigator_input_tracking(ctx);
+    crate::key_input::install_operation_input_plugin(ctx);
+    let mut app = page_turn_submission_tests::ready_app(ctx, SpreadMode::Single);
+    app.settings.page_turn_animation_enabled = false;
+    app.settings.video_in_window_mode = true;
+    app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
+    #[cfg(windows)]
+    {
+        app.native_video_in_window_active = true;
+    }
+    app.fullscreen_idx = Some(1);
+    app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+        "[{}]\n{} = F16\n",
+        key.context().ini_name(),
+        key.ini_name()
+    ));
+    // Use disposable paths, including for rating writes and bookmark requests.
+    for idx in 0..app.items.len() {
+        app.items[idx] = GridItem::Image(app.tmp.path().join(format!("{idx}.png")));
+        app.rotation_cache
+            .insert(idx, crate::rotation_db::Rotation::None);
+    }
+    app
+}
+
+fn raw(events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
+        focused: true,
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600.0, 400.0),
+        )),
+        events,
+        ..Default::default()
+    }
+}
+fn key(repeat: bool) -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::F16,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+fn press(action: KeyAction, repeat: bool) -> AssignedPress {
+    AssignedPress {
+        screen: Screen::Image,
+        action,
+        operation_id: None,
+        repeat,
+        source: "assigned-image-test",
+    }
+}
+
+fn finish(app: &mut App, ctx: &egui::Context, frame: &mut FsScriptFrame, action: &mut FsKeyAction) {
+    app.finish_fs_script_frame(
+        ctx,
+        app.page_turn_destination(),
+        frame,
+        action,
+        &mut None,
+        false,
+        false,
+    );
+}
+
+fn recognized(action: KeyAction, gesture: bool) -> FsSecondaryAction {
+    let action = RingActionId::Key(action);
+    let command = if gesture {
+        RightDragCommand::MouseGesture {
+            context: RightDragContext::ImageFullscreen,
+            action,
+            pattern_label: "R".into(),
+            show_result_toast: false,
+        }
+    } else {
+        RightDragCommand::RingShortcut {
+            context: RingShortcutContext::ImageFullscreen,
+            action,
+            direction: RingDirection::Right,
+            source: "assigned-image-test",
+        }
+    };
+    FsSecondaryAction::Recognized {
+        context: RightDragContext::ImageFullscreen,
+        pos: egui::pos2(300.0, 200.0),
+        egui_click: false,
+        recognition: crate::ring_shortcut::RightDragRecognition::command(command),
+    }
+}
+
+fn delivered(
+    app: &mut App,
+    ctx: &egui::Context,
+    key: KeyAction,
+    route: usize,
+    repeat: bool,
+) -> FsKeyAction {
+    let mut frame = FsScriptFrame::default();
+    let input = match route {
+        0..=2 => {
+            let slot = [
+                MouseButtonSlot::Back,
+                MouseButtonSlot::Forward,
+                MouseButtonSlot::Middle,
+            ][route];
+            match slot {
+                MouseButtonSlot::Back => {
+                    app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::Key(key)
+                }
+                MouseButtonSlot::Forward => {
+                    app.settings.ring_shortcuts.mouse_buttons_image.forward = RingActionId::Key(key)
+                }
+                MouseButtonSlot::Middle => {
+                    app.settings.ring_shortcuts.mouse_buttons_image.middle = RingActionId::Key(key)
+                }
+            }
+            app.dispatch_mouse_button_with_repeat(
+                ctx,
+                slot,
+                crate::app::ActionSurface::Viewer,
+                "assigned-image-test",
+                repeat,
+            )
+            .script_slot
+        }
+        3 | 4 => {
+            let FsSecondaryInputOutcome::ScriptSlot(request) = app.apply_fs_secondary_input(
+                ctx,
+                recognized(key, route == 4),
+                FullscreenSidePanelClickChrome::default(),
+            ) else {
+                return FsKeyAction::default();
+            };
+            app.collect_fs_script_request_value(&mut frame, request);
+            None
+        }
+        _ => unreachable!(),
+    };
+    app.collect_fs_script_slot(&mut frame, input, FsScriptEntry::Pointer);
+    let mut action = FsKeyAction::default();
+    finish(app, ctx, &mut frame, &mut action);
+    action
+}
+
+fn snapshot(app: &mut App, action: &FsKeyAction) -> String {
+    let ratings = (app.get_rating(1), app.get_rating(2), app.get_rating(3));
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        (
+            action.page_transition,
+            action.close,
+            action.close_to_page_list,
+            action.page_nav,
+            action.ctrl_nav,
+            &action.book_nav,
+            action.jump_to
+        ),
+        (
+            app.fullscreen_idx,
+            app.spread_mode,
+            app.reading_flow,
+            app.reading_direction,
+            app.page_alone_preferences
+        ),
+        (
+            app.fs_zoom,
+            app.fs_pan,
+            app.fs_vertical_scroll,
+            app.analysis_mode,
+            app.analysis_mosaic_grid,
+            app.fs_loupe_locked
+        ),
+        (
+            app.settings.fullscreen_navigator_visible,
+            app.settings.page_turn_animation_enabled,
+            app.fs_pixel_grid_enabled
+        ),
+        (
+            app.erase_mode,
+            app.local_adjust_mode,
+            app.conceal_mode,
+            app.text_mode,
+            app.sns_split.is_some(),
+            app.show_context_shortcuts_help
+        ),
+        app.checked
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        app.effective_params(1),
+        ratings,
+        app.fs_feedback_toast.as_ref().map(|t| &t.0),
+        (
+            app.fs_exclusive_view.is_depth(),
+            app.fs_exclusive_view.is_plane_view(),
+            app.compare_view_mode,
+            app.slideshow_playing,
+            app.fs_exclusive_view
+                .panorama_state()
+                .map(|p| (p.yaw, p.pitch, p.fov_y, p.projection))
+        )
+    )
+}
+
+#[test]
+fn assigned_image_inventory_uses_actual_screen_canonical_results() {
+    let actual = image_keys()
+        .into_iter()
+        .map(|k| k.ini_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    let documented = include_str!("../../docs/input-assignment-1212-a3-actions.md")
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("| `")
+                .and_then(|line| line.split('`').next())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(actual, documented);
+    assert_eq!(actual.len(), 184);
+    for input in AssignmentInput::all() {
+        let per_input = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|key| {
+                key.is_user_facing()
+                    && key.trigger() == KeyTrigger::Press
+                    && action_screens(*key).contains(&Screen::Image)
+                    && matches!(
+                        canonical(RingActionId::Key(*key), Screen::Image, input),
+                        RingActionId::Key(_)
+                    )
+            })
+            .map(|key| key.ini_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(actual, per_input, "{input:?}");
+    }
+}
+
+#[test]
+fn assigned_image_table_has_no_unknown_execution_body() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key in image_keys() {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, key);
+        // Exit Depth without acquiring a model or starting a depth worker.
+        if key == KeyAction::FsDepthParallax {
+            app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+            ));
+        }
+        root_key_effect_probe::capture(|| {
+            ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
+                let result =
+                    app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned);
+                assert!(
+                    !matches!(result, AssignedOutcome::Rejected("unknown action")),
+                    "{key:?}"
+                );
+                assert!(
+                    !matches!(result, AssignedOutcome::Rejected("keyboard owner")),
+                    "fixture owner: {key:?}"
+                );
+            })
+            .drop_without_applying_deltas();
+        });
+        #[cfg(windows)]
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[test]
+fn assigned_image_after_delivery_effects_match_physical_key_handler() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key in image_keys() {
+        let mut expected = None;
+        let mut expected_effects = None;
+        for route in 0..6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, key);
+            if key == KeyAction::FsDepthParallax {
+                app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                    crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+                ));
+            }
+            let (_, effects) = root_key_effect_probe::capture(|| {
+                ctx.run_pass(
+                    raw(if route == 0 {
+                        vec![self::key(false)]
+                    } else {
+                        vec![]
+                    }),
+                    |ctx| {
+                        let action = if route == 0 {
+                            app.handle_fs_key_input(ctx, 1, false)
+                        } else {
+                            delivered(&mut app, ctx, key, route - 1, false)
+                        };
+                        let value = snapshot(&mut app, &action);
+                        if let Some(expected) = &expected {
+                            assert_eq!(&value, expected, "{key:?} route={route}");
+                        } else {
+                            expected = Some(value);
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+            });
+            // Target locators contain each test environment's own disposable root.
+            let resolved_effects = effects
+                .into_iter()
+                .map(|effect| effect.replace(app.tmp.path().to_string_lossy().as_ref(), "<root>"))
+                .collect::<Vec<_>>();
+            if let Some(expected) = &expected_effects {
+                assert_eq!(
+                    &resolved_effects, expected,
+                    "{key:?} route={route} requests"
+                );
+            } else {
+                expected_effects = Some(resolved_effects);
+            }
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
+
+#[test]
+fn assigned_image_text_ime_modal_edit_and_overview_reject_all_image_keys() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key in image_keys() {
+        for mode in 0..6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, key);
+            ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
+                match mode {
+                    0 | 1 => crate::keyboard_input::cache_keyboard_owner(
+                        ctx,
+                        KeyboardOwner::TextInput {
+                            viewport: ctx.viewport_id(),
+                            widget_id: egui::Id::new("image-input"),
+                            phase: if mode == 0 {
+                                TextInputPhase::Focused
+                            } else {
+                                TextInputPhase::ImeComposing
+                            },
+                        },
+                    ),
+                    2 => {
+                        app.show_preferences = true;
+                        crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::Modal);
+                    }
+                    3 => app.erase_mode = true,
+                    4 => {
+                        assert!(app.open_page_overview_for_viewer(ctx));
+                    }
+                    5 => app.capture_region_selection = Some(CaptureRegionSelection::new(1, false)),
+                    _ => unreachable!(),
+                }
+                let before = snapshot(&mut app, &FsKeyAction::default());
+                if mode < 3 {
+                    let action = app.handle_fs_key_input(ctx, 1, false);
+                    assert_eq!(
+                        snapshot(&mut app, &action),
+                        before,
+                        "physical key: {key:?} mode={mode}"
+                    );
+                }
+                assert!(
+                    matches!(
+                        app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned),
+                        AssignedOutcome::Rejected(_)
+                    ),
+                    "{key:?} mode={mode}"
+                );
+                assert_eq!(
+                    snapshot(&mut app, &FsKeyAction::default()),
+                    before,
+                    "{key:?} mode={mode}"
+                );
+            })
+            .drop_without_applying_deltas();
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
+
+#[test]
+fn assigned_image_same_pass_inputs_do_not_repeat_or_replace_earlier_navigation() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsZoomIn);
+    ctx.run_pass(raw(vec![]), |ctx| {
+        let mut frame = FsScriptFrame::default();
+        for _ in 0..2 {
+            let input =
+                app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "same-pass");
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
+        }
+        let mut action = FsKeyAction::default();
+        let zoom = app.fs_zoom;
+        finish(&mut app, ctx, &mut frame, &mut action);
+        let twice = app.fs_zoom;
+        assert!((twice - zoom * 1.25 * 1.25).abs() < 0.0001);
+        let mut empty = FsKeyAction::default();
+        finish(&mut app, ctx, &mut frame, &mut empty);
+        assert_eq!(app.fs_zoom, twice);
+        let request =
+            app.assigned_image_draw_input(KeyAction::FsPageNext, None, false, "same-pass");
+        app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+        action.page_nav = FsPageNav::Delta(-1).into();
+        finish(&mut app, ctx, &mut frame, &mut action);
+        assert_eq!(action.page_nav, FsPageNav::Delta(-1));
+        for to_list in [false, true] {
+            let input =
+                app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "same-pass-close");
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
+            let mut close = FsKeyAction {
+                close: !to_list,
+                close_to_page_list: to_list,
+                ..Default::default()
+            };
+            finish(&mut app, ctx, &mut frame, &mut close);
+            assert_eq!(app.fs_zoom, twice);
+            assert_eq!((close.close, close.close_to_page_list), (!to_list, to_list));
+        }
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_recognition_identity_expires_before_owner_execution() {
+    for changed in 0..5 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsZoomIn);
+        ctx.run_pass(raw(vec![]), |ctx| {
+            let input = app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "identity");
+            let mut frame = FsScriptFrame::default();
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
+            match changed {
+                0 => app.items_generation += 1,
+                1 => app.fullscreen_idx = Some(2),
+                2 => app.fullscreen_idx = None,
+                3 => app.fullscreen_page_slice = crate::page_split::PageSlice::Left,
+                4 => {
+                    let before = app.page_turn_destination();
+                    app.settings.video_in_window_mode = false;
+                    #[cfg(windows)]
+                    {
+                        app.native_video_in_window_active = false;
+                    }
+                    app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+                    assert_ne!(app.page_turn_destination(), before);
+                }
+                _ => unreachable!(),
+            }
+            let before = app.fs_zoom;
+            finish(&mut app, ctx, &mut frame, &mut FsKeyAction::default());
+            assert_eq!(app.fs_zoom, before, "changed={changed}");
+            assert!(!matches!(frame.request, FsScriptRequestState::Pending(_)));
+        })
+        .drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn assigned_image_representatives_have_observable_page_value_and_target_effects() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for key in [
+        KeyAction::FsPageNext,
+        KeyAction::FsFixedJumpNextNoRtl,
+        KeyAction::FsZoomIn,
+        KeyAction::FsSpreadSplitLtr,
+        KeyAction::FsReadingDirectionToggle,
+        KeyAction::FsSpaceCheck,
+        KeyAction::RatingItem3,
+        KeyAction::FsAdjustSlot1,
+        KeyAction::FsPostFilterSepia,
+        KeyAction::FsCompareWipe,
+        KeyAction::FsNavigatorToggle,
+        KeyAction::FsPageTurnAnimationToggle,
+        KeyAction::HelpShowContextShortcuts,
+        KeyAction::FsEraseMode,
+        KeyAction::FsBackToList,
+        KeyAction::FsAiModelAuto,
+        KeyAction::FsBookBookmark,
+        KeyAction::FsLoupeLockToggle,
+        KeyAction::FsPlaneTiltReset,
+        KeyAction::FsPageNScrollNext,
+        KeyAction::FsContinuousScrollForward,
+    ] {
+        for route in 0..6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, key);
+            app.checked.extend([2, 3]);
+            app.settings.fullscreen_jump_mode = crate::settings::FullscreenJumpMode::FixedPages;
+            app.settings.fullscreen_fixed_jump_count = 2;
+            let mut params = crate::adjustment::AdjustParams::default();
+            params.brightness = 35.0;
+            app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
+                name: "A3".into(),
+                params,
+            });
+            let initial_navigator = app.settings.fullscreen_navigator_visible;
+            let initial_direction = app.reading_direction;
+            if key == KeyAction::FsAiModelAuto {
+                let mut params = app.effective_params(1).clone();
+                params.upscale_model = None;
+                app.adjustment_page_params.insert(1, params);
+                assert!(app.effective_params(1).upscale_model.is_none());
+            }
+            if key == KeyAction::FsPlaneTiltReset {
+                let mut state =
+                    crate::plane_view::PlaneViewState::new(crate::plane_view::PlaneViewPose {
+                        anchor: app.plane_view_anchor(1),
+                        strength: 0.4,
+                        lens_center: egui::Vec2::ZERO,
+                    });
+                state.tilt = crate::plane_view::PlaneTilt::from_rotation_vector([0.2, 0.0, 0.0]);
+                app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::PlaneView(state);
+            }
+            if key == KeyAction::FsContinuousScrollForward {
+                app.reading_flow = ReadingFlow::Vertical;
+            }
+            if key == KeyAction::FsPageNScrollNext {
+                app.fs_zoom = 2.0;
+                ctx.run_ui(raw(vec![]), |ui| {
+                    let ctx = ui.ctx().clone();
+                    page_turn_submission_tests::draw_current_without_sources(&mut app, ui, &ctx);
+                })
+                .drop_without_applying_deltas();
+            }
+            let pan_before = app.fs_pan;
+            if key == KeyAction::FsCompareWipe {
+                let pixels = Arc::new(egui::ColorImage::filled(
+                    [80, 120],
+                    egui::Color32::LIGHT_BLUE,
+                ));
+                app.pinned_compare_slot = Some(crate::app::PinnedCompareSlot {
+                    original_source: crate::app::PinnedOriginalSource::SameAsProcessed,
+                    pixels: pixels.clone(),
+                    indicator_pixels: pixels,
+                    indicator_texture: None,
+                    display_name: "pinned".into(),
+                    source_idx: 2,
+                    external_item_key: None,
+                    source_size: [80, 120],
+                });
+            }
+            let (_, effects) = root_key_effect_probe::capture(|| {
+                ctx.run_pass(raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
+                    let action = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
+                        else { delivered(&mut app, ctx, key, route - 1, false) };
+                    match key {
+                        KeyAction::FsPageNext => assert_eq!(action.page_nav, FsPageNav::Delta(1)),
+                        KeyAction::FsFixedJumpNextNoRtl => assert_eq!(action.jump_to, Some(3)),
+                        KeyAction::FsZoomIn => assert!(app.fs_zoom > 1.0),
+                        KeyAction::FsSpreadSplitLtr => assert_eq!(app.spread_mode, SpreadMode::SplitLtr),
+                        KeyAction::FsReadingDirectionToggle => assert_ne!(app.reading_direction, initial_direction),
+                        KeyAction::FsSpaceCheck => assert!(app.checked.contains(&1)),
+                        KeyAction::RatingItem3 => {
+                            assert_eq!(app.get_rating(1), 3);
+                            assert_eq!(app.get_rating(2), 0);
+                            assert_eq!(app.get_rating(3), 0);
+                        }
+                        KeyAction::FsAdjustSlot1 => {
+                            assert_eq!(app.effective_params(1).brightness, 35.0);
+                            assert_eq!(app.effective_params(2).brightness, 0.0);
+                            assert_eq!(app.effective_params(3).brightness, 0.0);
+                        }
+                        KeyAction::FsPostFilterSepia => assert_eq!(app.effective_params(1).post_filter, PostFilter::Sepia),
+                        KeyAction::FsCompareWipe => assert!(matches!(app.compare_view_mode, crate::app::CompareViewMode::Wipe { .. })),
+                        KeyAction::FsNavigatorToggle => assert_ne!(app.settings.fullscreen_navigator_visible, initial_navigator),
+                        KeyAction::FsPageTurnAnimationToggle => assert!(app.settings.page_turn_animation_enabled),
+                        KeyAction::HelpShowContextShortcuts => assert!(app.show_context_shortcuts_help),
+                        KeyAction::FsEraseMode => assert!(app.erase_mode),
+                        KeyAction::FsBackToList => assert!(action.close || action.close_to_page_list),
+                        KeyAction::FsAiModelAuto => assert_eq!(app.effective_params(1).upscale_model.as_deref(), Some("auto")),
+                        KeyAction::FsBookBookmark => assert_eq!(app.items[1].drag_source_path().unwrap().file_name().unwrap().to_string_lossy(), "1.png"),
+                        KeyAction::FsLoupeLockToggle => assert!(app.fs_loupe_locked),
+                        KeyAction::FsPlaneTiltReset => assert!(matches!(&app.fs_exclusive_view,
+                            crate::fs_exclusive_view::FsExclusiveView::PlaneView(state) if state.tilt == crate::plane_view::PlaneTilt::default())),
+                        KeyAction::FsPageNScrollNext => assert_ne!(app.fs_pan, pan_before),
+                        KeyAction::FsContinuousScrollForward => assert!(app.fs_vertical_scroll > 0.0),
+                        _ => unreachable!(),
+                    }
+                }).drop_without_applying_deltas();
+            });
+            if key == KeyAction::FsBookBookmark {
+                assert_eq!(effects, vec!["bookmark_add:1"]);
+            }
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
+
+#[test]
+fn assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for action in image_keys() {
+        let mut expected = None;
+        let mut expected_effects = None;
+        for route in 0..3 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, action);
+            if action == KeyAction::FsDepthParallax {
+                app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                    crate::depth_parallax::DepthViewState::new(app.edit_request_owner_context()),
+                ));
+            }
+            let mut states = Vec::new();
+            let (_, effects) = root_key_effect_probe::capture(|| {
+                for repeat in [false, true] {
+                    ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+                        assert_eq!(
+                            ctx.input(|i| i.events.iter().find_map(|e| {
+                                if let egui::Event::Key { repeat, .. } = e {
+                                    Some(*repeat)
+                                } else {
+                                    None
+                                }
+                            })),
+                            Some(repeat),
+                            "egui repeat: {action:?}"
+                        );
+                        let outcome = if route == 0 {
+                            app.handle_fs_key_input(ctx, 1, false)
+                        } else {
+                            delivered(&mut app, ctx, action, route - 1, repeat)
+                        };
+                        states.push(snapshot(&mut app, &outcome));
+                    })
+                    .drop_without_applying_deltas();
+                    #[cfg(windows)]
+                    crate::key_input::clear_test_frame();
+                }
+            });
+            if let Some(expected) = &expected {
+                assert_eq!(&states, expected, "{action:?} browser route={route}");
+            } else {
+                expected = Some(states);
+            }
+            let effects = effects
+                .into_iter()
+                .map(|e| e.replace(app.tmp.path().to_string_lossy().as_ref(), "<root>"))
+                .collect::<Vec<_>>();
+            if let Some(expected) = &expected_effects {
+                assert_eq!(&effects, expected, "{action:?} browser repeat requests");
+            } else {
+                expected_effects = Some(effects);
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for panorama in [false, true] {
+        for action in image_keys() {
+            let mut expected = None;
+            for assigned in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, action);
+                app.fs_exclusive_view = if panorama {
+                    crate::fs_exclusive_view::FsExclusiveView::Panorama(
+                        crate::panorama::PanoramaState::new(
+                            0.0,
+                            0.0,
+                            crate::panorama::PanoProjection::Perspective,
+                        ),
+                    )
+                } else {
+                    crate::fs_exclusive_view::FsExclusiveView::Depth(Box::new(
+                        crate::depth_parallax::DepthViewState::new(
+                            app.edit_request_owner_context(),
+                        ),
+                    ))
+                };
+                root_key_effect_probe::capture(|| {
+                    ctx.run_pass(
+                        raw(if assigned { vec![] } else { vec![key(false)] }),
+                        |ctx| {
+                            let outcome = if assigned {
+                                delivered(&mut app, ctx, action, 0, false)
+                            } else {
+                                app.handle_fs_key_input(ctx, 1, false)
+                            };
+                            let state = snapshot(&mut app, &outcome);
+                            if let Some(expected) = &expected {
+                                assert_eq!(&state, expected, "projection={panorama}: {action:?}");
+                            } else {
+                                expected = Some(state);
+                            }
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                });
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for animated in [false, true] {
+        for route in 0..6 {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, KeyAction::VideoPlayPause);
+            if animated {
+                let pixels = Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+                let tex = ctx.load_texture(
+                    "assigned-animation",
+                    pixels.clone(),
+                    egui::TextureOptions::LINEAR,
+                );
+                app.fs_cache.insert(
+                    1,
+                    FsCacheEntry::Animated {
+                        frames: vec![(tex.clone(), 0.1), (tex, 0.1)],
+                        frame_pixels: vec![pixels.clone(), pixels],
+                        current_frame: 0,
+                        playback: crate::fs_animation::AnimationPlayback::Paused,
+                        stream: None,
+                        source_dims: Some([2, 2]),
+                        load_seq: 1,
+                    },
+                );
+            }
+            ctx.run_pass(
+                raw(if route == 0 { vec![key(false)] } else { vec![] }),
+                |ctx| {
+                    if route == 0 {
+                        app.handle_fs_key_input(ctx, 1, false);
+                    } else {
+                        delivered(&mut app, ctx, KeyAction::VideoPlayPause, route - 1, false);
+                    }
+                    assert_eq!(
+                        matches!(
+                            app.fs_cache.get(&1),
+                            Some(FsCacheEntry::Animated {
+                                playback: crate::fs_animation::AnimationPlayback::Playing { .. },
+                                ..
+                            })
+                        ),
+                        animated
+                    );
+                    assert!(!app.fs_entry_is_animated(2));
+                    assert_eq!(app.fullscreen_idx, Some(1));
+                },
+            )
+            .drop_without_applying_deltas();
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
+
+#[test]
+fn assigned_image_connection_leaves_video_and_inherited_surfaces_closed() {
+    assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
+    for key in image_keys() {
+        for input in AssignmentInput::all() {
+            assert!(crate::assigned_route::runtime_action_allowed(
+                &RingActionId::Key(key),
+                Screen::Image,
+                input
+            ));
+            for screen in Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image)) {
+                assert!(!crate::assigned_route::runtime_action_allowed(
+                    &RingActionId::Key(key),
+                    screen,
+                    input
+                ));
+            }
+        }
+        assert_eq!(
+            RingActionId::Key(key).label_for_context(RingShortcutContext::ImageFullscreen),
+            key.description()
+        );
+    }
+}
+
+#[test]
+fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    for route in 0..3 {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsPageScrollOrTurnNext);
+        ctx.run_ui(raw(vec![]), |ui| {
+            let ctx = ui.ctx().clone();
+            page_turn_submission_tests::draw_current_without_sources(&mut app, ui, &ctx);
+        })
+        .drop_without_applying_deltas();
+        for repeat in [false, true] {
+            ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+                assert_eq!(
+                    ctx.input(|i| i.events.iter().find_map(|e| match e {
+                        egui::Event::Key { repeat, .. } => Some(*repeat),
+                        _ => None,
+                    })),
+                    Some(repeat)
+                );
+                let action = if route == 0 {
+                    app.handle_fs_key_input(ctx, 1, false)
+                } else {
+                    delivered(
+                        &mut app,
+                        ctx,
+                        KeyAction::FsPageScrollOrTurnNext,
+                        route - 1,
+                        repeat,
+                    )
+                };
+                if repeat {
+                    assert!(action.page_nav.is_none());
+                } else {
+                    assert_eq!(action.page_nav, FsPageNav::Delta(1));
+                }
+            })
+            .drop_without_applying_deltas();
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+}
+
+#[test]
+fn assigned_image_pointer_identity_is_its_own_delivery_including_a_fast_click() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsPageNext);
+    app.settings.page_turn_animation_enabled = true;
+    let button = |button, pressed| egui::Event::PointerButton {
+        pos: egui::pos2(100.0, 100.0),
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    ctx.run_pass(
+        raw(vec![
+            button(egui::PointerButton::Extra2, true),
+            button(egui::PointerButton::Middle, true),
+            button(egui::PointerButton::Middle, false),
+        ]),
+        |ctx| {
+            app.page_turn_pre_draw(ctx);
+            let forward = app
+                .page_turn_button_navigation_operation(ctx, egui::PointerButton::Extra2)
+                .unwrap();
+            let middle = app
+                .page_turn_button_navigation_operation(ctx, egui::PointerButton::Middle)
+                .unwrap();
+            assert!(matches!(
+                forward,
+                ViewerOperationId::Pointer { ordinal: 0, .. }
+            ));
+            assert!(matches!(
+                middle,
+                ViewerOperationId::Pointer { ordinal: 1, .. }
+            ));
+            assert_ne!(forward, middle);
+            assert!(
+                app.page_turn_button_navigation_operation(ctx, egui::PointerButton::Extra1)
+                    .is_none()
+            );
+            assert!(
+                app.page_turn_button_navigation_operation(ctx, egui::PointerButton::Secondary)
+                    .is_none()
+            );
+        },
+    )
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsZoomIn);
+    app.settings.operation_script_enabled = true;
+    app.operation_script.state = crate::operation_script::OperationScriptState::Ready(Box::new(
+        crate::operation_script::CompiledOperationScript::compile(
+            "fn slots() { [#{slot:1,label:\"A3\",run:\"entry\"}] } fn entry(s) { [\"FsZoomIn\"] }",
+        )
+        .unwrap(),
+    ));
+    ctx.run_pass(raw(vec![]), |ctx| {
+        let mut frame = FsScriptFrame::default();
+        for slot in [None, Some(1), None, Some(2)] {
+            let input = slot
+                .map(|slot| app.fullscreen_script_input(slot))
+                .unwrap_or_else(|| {
+                    app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "mixed-pass")
+                });
+            app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
+        }
+        let before = app.fs_zoom;
+        finish(&mut app, ctx, &mut frame, &mut FsKeyAction::default());
+        assert!((app.fs_zoom - before * 1.25 * 1.25 * 1.25).abs() < 0.0001);
+        app.notify_fs_script_frame(&mut frame);
+        assert!(
+            app.fs_feedback_toast
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("スクリプト操作 2")
+        );
+        let after = app.fs_zoom;
+        assert!(matches!(
+            app.run_assigned_action(
+                ctx,
+                press(KeyAction::FsImageScriptSlot1, false),
+                RingScriptPhase::BeforeRender
+            ),
+            AssignedOutcome::Rejected("noncanonical script")
+        ));
+        assert_eq!(app.fs_zoom, after);
+    })
+    .drop_without_applying_deltas();
+}

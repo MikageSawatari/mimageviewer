@@ -751,7 +751,7 @@ fn assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_ke
         );
     }
     for &action in KeyAction::all() {
-        for screen in Screen::all().filter(|s| *s != Screen::Grid) {
+        for screen in Screen::all().filter(|s| !matches!(s, Screen::Grid | Screen::Image)) {
             for input in AssignmentInput::all() {
                 assert!(!crate::assigned_route::runtime_action_allowed(
                     &RingActionId::Key(action),

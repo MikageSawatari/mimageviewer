@@ -8,7 +8,7 @@ impl App {
     pub(super) fn dispatch_viewer_middle_short_click(
         &mut self,
         ctx: &egui::Context,
-    ) -> (Option<u8>, crate::app::ViewerCloseResults) {
+    ) -> (Option<FsScriptRequest>, crate::app::ViewerCloseResults) {
         let result = self.dispatch_mouse_button(
             ctx,
             crate::ring_shortcut::MouseButtonSlot::Middle,

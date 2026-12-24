@@ -1,9 +1,11 @@
-//! Immediate resolved assignment execution; no stored or deferred input.
+//! Resolved assignment execution; no input is retained across passes.
+pub(crate) use super::gamepad_input::RingScriptPhase;
 use super::operation_script_runtime::ScriptRunResult;
 use super::*;
 use crate::keymap::OperationScreenId as Screen;
 use crate::ui_fullscreen::ViewerOperationId;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AssignedPress {
     pub(crate) screen: Screen,
     pub(crate) action: KeyAction,
@@ -13,6 +15,10 @@ pub(crate) struct AssignedPress {
 }
 
 pub(crate) enum AssignedOutcome {
+    Fullscreen {
+        action: crate::ui_fullscreen::FsKeyAction,
+        operation_id: Option<ViewerOperationId>,
+    },
     Executed {
         navigation: Option<crate::ui_main::AddressBarNav>,
         close_results: ViewerCloseResults,
@@ -660,6 +666,9 @@ impl App {
         press: AssignedPress,
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
+        if press.screen == Screen::Image {
+            return self.run_assigned_image_action(ctx, press, phase);
+        }
         let AssignedPress {
             screen,
             action,
@@ -667,7 +676,7 @@ impl App {
             repeat,
             source,
         } = press;
-        // Grid has no presentation operation; later viewer routes use these call-local values.
+        // Grid has no presentation operation; the viewer route was handled above.
         let _ = (operation_id, phase);
         if screen != Screen::Grid {
             return AssignedOutcome::Rejected("unconnected screen");
@@ -773,3 +782,7 @@ impl App {
 #[cfg(test)]
 #[path = "assigned_action_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "assigned_image_window_tests.rs"]
+mod image_window_tests;

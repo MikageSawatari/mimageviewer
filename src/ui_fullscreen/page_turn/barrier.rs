@@ -120,6 +120,60 @@ impl App {
             })
             .map(|fact| fact.operation_id)
     }
+
+    /// Bind only this button's existing raw delivery, including a click release's
+    /// original press. Missing/filtered deliveries have no attributable operation.
+    pub(crate) fn page_turn_button_navigation_operation(
+        &self,
+        ctx: &egui::Context,
+        button: egui::PointerButton,
+    ) -> Option<ViewerOperationId> {
+        let buttons = ctx.input(|input| {
+            input
+                .raw
+                .events
+                .iter()
+                .filter_map(|event| {
+                    if let egui::Event::PointerButton { button, .. } = event {
+                        Some(*button)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        // Use the pre-coalescing deliveries: a fast click can contain Down/Up
+        // with the same operation, which the presentation facts deliberately merge.
+        let transaction = ctx.data(|data| {
+            data.get_temp::<PointerTransaction>(egui::Id::unique((
+                "page_turn_pointer_transaction",
+                ctx.viewport_id(),
+            )))
+        })?;
+        if transaction.frame != ctx.cumulative_frame_nr() {
+            return None;
+        }
+        let facts = transaction
+            .facts
+            .iter()
+            .filter_map(|(delivery, _, cause)| match delivery {
+                PointerDelivery::Routed(id, destination)
+                    if *cause == "pointer" && *destination == self.page_turn_destination() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if buttons.len() != facts.len() {
+            return None;
+        }
+        buttons
+            .into_iter()
+            .zip(facts)
+            .rev()
+            .find_map(|(actual, operation)| (actual == button).then_some(operation))
+    }
     pub(crate) fn page_turn_presentation_pending(&self) -> bool {
         matches!(
             self.page_turn_presentation.state,
