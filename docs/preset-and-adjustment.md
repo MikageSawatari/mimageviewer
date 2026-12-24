@@ -928,8 +928,8 @@ PDF の選択寸法はラスタの native、ベクターは元のポイント値
 | `conceal_cache` | `HashMap<idx, ConcealCacheEntry>` | 隠蔽加工合成画素と任意のtexture。現在の隠蔽世代を照合する |
 | `edit_result_cache` | `HashMap<EditResultKey, EditResultEntry>` | `raw -> erase -> local_adjust -> conceal` の source 解像度 edit 結果。AdjustParams / AI / post_filter / crop は含めない |
 | `final_ai_cache` | `HashMap<FinalAiKey, FinalAiEntry>` | 色調補正後の edit 結果へ AI アップスケール / デノイズを適用した結果。`FinalAiEntry` は `pixels` と smart sharpen 判定用の `used_upscale` を持つ |
-| `retained_final_ai_cache` | `HashMap<RetainedFinalAiKey, RetainedFinalAiEntry>` | fullscreen session をまたいで保持する final AI entry。`metadata_cache_key(idx) + edit_size + color_ai_hash + bg` で識別し、PDF retained page cache と合算した枚数 / MiB の LRU で退去。PDF display job は session close / keep-set eviction 時に最大 1 件だけ retained store 目的で完走を許可できる |
-| PDF retained page cache | `HashMap<item_key, Raster \| FinalAi>` | PDF ページ専用の保持スロット。PDF レンダリング後は `Raster`、final AI 完了後は同じスロットを `FinalAi` に昇格するため、同一ページのラスタ結果とAI結果を二重保持しない。`FinalAi` は `pixels` と `used_upscale` を保持する。容量は `retained_final_ai_cache` と同じ設定枠に合算する。`FinalAi` hit 時は raw PDF レンダリングを待たずに final composite を直接復元できる |
+| `retained_final_ai_cache` | `HashMap<RetainedFinalAiKey, RetainedFinalAiEntry>` | fullscreen session をまたいで保持する final AI entry。`metadata_cache_key(idx) + source_stamp + edit_size + color_ai_hash + bg` で識別し、PDF retained page cache と合算した枚数 / MiB の LRU で退去。PDF display job は session close / keep-set eviction 時に最大 1 件だけ retained store 目的で完走を許可できる |
+| PDF retained page cache | `HashMap<RetainedPdfPageKey, Raster \| FinalAi>` | `item_key + source_stamp` で識別する PDF ページ専用の保持スロット。PDF レンダリング後は `Raster`、final AI 完了後は同じスロットを `FinalAi` に昇格するため、同じ stamp の同一ページではラスタ結果とAI結果を二重保持しない。`FinalAi` は `pixels` と `used_upscale` を保持する。容量は `retained_final_ai_cache` と同じ設定枠に合算する。`FinalAi` hit 時は raw PDF レンダリングを待たずに final composite を直接復元できる |
 | `final_composite_cache` | `HashMap<FinalCompositeKey, FinalCompositeEntry>` | edit 結果に AdjustParams の色調、final AI、スマートシャープ、カラー化、Creative LUT、post_filter を適用した通常表示用テクスチャ |
 | Sana のメモリ結果 | サービス共有の 64 件 LRU | `AiColorizeKey` → モデル寸法の RGB 結果。viewer context や表示の世代には属さない |
 | Sana のディスク結果 | `<data_dir>/cache/ai-colorize/` の可逆 WebP、上限 1 GiB | メモリと同じ内容アドレス。読み書き・容量退去・全削除は worker I/O と共通 mutex で直列化 |
@@ -1134,6 +1134,15 @@ AI 完了時は未完了の final composite を表示用に残したまま AI �
 再合成結果は同じ `FinalCompositeKey` へ `insert` され、暫定 entry を上書きするため、キャッシュ
 欠落による黒画面を挟まない。`complete=false` は表示だけに利用でき、コピー / 書き出しと nav lock
 解除は従来どおり `complete=true` を待つ。
+
+保持キーの `source_stamp` は、一覧の `image_metas[idx]` が持つ元ファイルの更新時刻・大きさ
+(`Option<(i64, i64)>`) を共通の `RetainedSourceStamp` に包んだもの。UI で stat・read・DB 読込みは
+追加しない。`None` はそのままキーに使い、`Some` とは一致しない。更新時刻は秒単位なので、
+同じ秒・同じ大きさで中身だけ替わった場合は見分けない。全画面のまま、または一覧を読み直さずに
+上書きされた場合は、一覧を読み直すまで古い値を使う。旧 stamp の entry は既存の合算 LRU で退去する。
+AI job は開始時の stamp を retained key と一緒に運び、保存時の idx から作り直さない。
+RAW の `raw_source` (現像の明るさを含む) は併用する。
+
 `final_ai_cache` が miss しても `retained_final_ai_cache` が hit した場合は、その entry を
 `final_ai_cache` に戻してから同じ合成経路に入る。保持 LRU は `close_fullscreen()` や
 keep-set eviction では消さず、AI 入力が変わる編集 (`clear_final_pipeline_caches_for_idx`)
@@ -1143,7 +1152,7 @@ keep-set eviction では消さず、AI 入力が変わる編集 (`clear_final_pi
 texture 群は対象 unit の新しい final composite が揃うまで display-only holdover として使う。PDF ページは
 `retained_final_ai_cache` へ重複保存せず、PDF 専用の
 ページ保持スロットで `Raster` と `FinalAi` を同じ容量枠として扱う。PDF レンダリング後は
-`Raster` を保持し、final AI 完了後は同じ item_key のスロットを `FinalAi` に昇格して
+`Raster` を保持し、final AI 完了後は同じ `item_key + source_stamp` のスロットを `FinalAi` に昇格して
 ラスタ結果を解放する。PDF ページ保持スロットと通常の保持AIは、同じ設定値
 (`retained_final_ai_cache_max_entries` / `retained_final_ai_cache_max_mib`) の合算 LRU で
 退去する。`FinalAi` が現在の `edit_size + color_ai_hash + bg` と一致する場合は、`fs_cache` の
@@ -1307,6 +1316,7 @@ Ready で受付確定後に着色なしとなった出力は今回の受け渡�
 (ポストフィルタ / シャープ化は final 専用項目で、単独変更なら上記の
 `clear_final_stage_only_caches` 行の扱い。色系と同時に変わった場合は色系変更として扱う)
 
+保持キーの stamp は一覧の再読込みで更新される。以下の既存の消去条件は変えない。
 `retained_final_ai_cache` は、上表で `final_ai_cache` をクリアする idx 単位の変更では同じ
 ページキーの entry を削除する。`clear_all_final_pipeline_caches()` は fullscreen close /
 folder nav close でも呼ばれるため保持 LRU には触らない。AI 機能モードや通常／ノイズ除去／白黒漫画の処理サイズ上限の

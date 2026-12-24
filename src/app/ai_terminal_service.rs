@@ -264,6 +264,7 @@ mod tests {
         } = &mut cancelled_ready
         {
             *retained_key = Some(RetainedFinalAiKey {
+                source_stamp: crate::app::RetainedSourceStamp(None),
                 raw_source: None,
                 item_key: "c:/books/cancelled.pdf::page_0".into(),
                 edit_size: [1, 1],
@@ -325,6 +326,7 @@ mod tests {
         app.final_ai_rx = Some(rx);
         let key = key();
         let retained_key = RetainedFinalAiKey {
+            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/orphan.pdf::page_0".into(),
             edit_size: [1, 1],

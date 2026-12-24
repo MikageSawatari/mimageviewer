@@ -204,6 +204,7 @@ mod ai_size_limit_context_tests {
             let bytes = entry.pixels.as_raw().len() as u64;
             owner.retained_final_ai_cache.insert(
                 RetainedFinalAiKey {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     raw_source: None,
                     item_key: item_key.to_owned(),
                     edit_size: entry.source_size,
@@ -222,6 +223,7 @@ mod ai_size_limit_context_tests {
             );
             owner.retained_pdf_page_cache.insert(
                 RetainedPdfPageKey {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     item_key: format!("{item_key}/pdf-final"),
                 },
                 RetainedPdfPageEntry {
@@ -242,6 +244,7 @@ mod ai_size_limit_context_tests {
             );
             owner.retained_pdf_page_cache.insert(
                 RetainedPdfPageKey {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     item_key: format!("{item_key}/pdf-raster"),
                 },
                 RetainedPdfPageEntry {

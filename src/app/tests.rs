@@ -63021,6 +63021,7 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
+            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/scan.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63080,6 +63081,7 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
+            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/old.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63147,6 +63149,7 @@ mod pipeline_cache_refactor_tests {
             bg: 0,
         };
         let retained_key = RetainedFinalAiKey {
+            source_stamp: crate::app::RetainedSourceStamp(None),
             raw_source: None,
             item_key: "c:/books/scan.pdf::page_0".to_string(),
             edit_size: [2848, 4095],
@@ -63303,6 +63306,7 @@ mod pipeline_cache_refactor_tests {
         assert!(
             app.retained_pdf_page_cache
                 .contains_key(&crate::app::RetainedPdfPageKey {
+                    source_stamp: retained_key.source_stamp,
                     item_key: retained_key.item_key.clone(),
                 }),
             "it belongs to the page it was computed for"
@@ -66243,6 +66247,253 @@ ar{n}.png"
         );
         assert!(app.fs_page_load_state(left).is_display_ready());
         assert!(app.fs_page_load_state(right).is_display_ready());
+    }
+
+    #[test]
+    fn retained_pdf_raster_and_final_ai_require_listing_source_stamp() {
+        for stamp in [None, Some((10, 20))] {
+            for final_ai in [false, true] {
+                let mut app = setup_app();
+                enable_pdf_final_ai_params(&mut app);
+                let idx = push_pdf_page(&mut app, "C:/books/stamped.pdf", 0);
+                app.image_metas = vec![stamp];
+                let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+                let key = pdf_final_ai_key(&app, idx, [4, 6]);
+                if final_ai {
+                    store_matching_pdf_final_ai(&mut app, idx, [4, 6], pixels);
+                } else {
+                    assert!(app.insert_retained_pdf_page_raster(idx, [4, 6], pixels));
+                }
+                app.fullscreen_idx = Some(idx);
+                app.close_fullscreen();
+                app.bump_items_generation();
+                let key = FinalAiKey {
+                    edit_key: dummy_edit_key(&app, idx),
+                    ..key
+                };
+                for current in [stamp, Some((11, 20)), Some((10, 21)), None, stamp] {
+                    app.image_metas[idx] = current;
+                    let hit = if final_ai {
+                        app.lookup_retained_final_ai(idx, key, [4, 6]).is_some()
+                    } else {
+                        app.lookup_retained_pdf_page_raster(idx, 6, "source_stamp_test")
+                            .is_some()
+                    };
+                    assert_eq!(
+                        hit,
+                        current == stamp,
+                        "final_ai={final_ai} {stamp:?} -> {current:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_image_and_zip_ai_require_listing_source_stamp() {
+        for zip in [false, true] {
+            for stamp in [None, Some((10, 20))] {
+                let mut app = setup_app();
+                enable_pdf_final_ai_params(&mut app);
+                let idx = push_image(&mut app, "C:/books/stamped.png");
+                if zip {
+                    app.items[idx] = GridItem::ZipImage {
+                        zip_path: PathBuf::from("C:/books/stamped.zip"),
+                        entry_name: "page.png".into(),
+                    };
+                }
+                app.image_metas = vec![stamp];
+                let key = pdf_final_ai_key(&app, idx, [4, 6]);
+                assert!(app.insert_retained_final_ai(
+                    idx,
+                    key,
+                    [4, 6],
+                    Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+                ));
+                let retained_key = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+                app.retained_final_ai_cache
+                    .get_mut(&retained_key)
+                    .unwrap()
+                    .canonical_dims = Some(crate::page_dims::CanonicalPageDimensions::new(40, 60));
+                app.fullscreen_idx = Some(idx);
+                app.close_fullscreen();
+                app.bump_items_generation();
+                let key = FinalAiKey {
+                    edit_key: dummy_edit_key(&app, idx),
+                    ..key
+                };
+                for current in [stamp, Some((11, 20)), Some((10, 21)), None, stamp] {
+                    app.image_metas[idx] = current;
+                    assert_eq!(
+                        app.canonical_source_dimensions(idx).is_some(),
+                        current == stamp
+                    );
+
+                    assert_eq!(
+                        app.lookup_retained_final_ai(idx, key, [4, 6]).is_some(),
+                        current == stamp
+                    );
+                    assert_eq!(
+                        app.retained_final_ai_matches_current(idx, app.effective_params(idx))
+                            .is_some(),
+                        current == stamp
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_ai_book_name_swap_does_not_restore_previous_page() {
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        for (name, stamp, color) in [
+            ("A", (10, 20), egui::Color32::BLACK),
+            ("B", (10, 30), egui::Color32::WHITE),
+        ] {
+            let idx = push_image(&mut app, &format!("C:/books/{name}.png"));
+            app.image_metas.push(Some(stamp));
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            assert!(app.insert_retained_final_ai(
+                idx,
+                key,
+                [4, 6],
+                Arc::new(egui::ColorImage::filled([4, 6], color))
+            ));
+        }
+        app.image_metas.swap(0, 1);
+        app.bump_items_generation();
+        for idx in 0..2 {
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_ai_late_job_keeps_captured_stamp_and_preserves_newer_entry() {
+        for pdf in [false, true] {
+            let mut app = setup_app();
+            enable_pdf_final_ai_params(&mut app);
+            let idx = if pdf {
+                push_pdf_page(&mut app, "C:/books/job.pdf", 0)
+            } else {
+                push_image(&mut app, "C:/books/job.png")
+            };
+            app.image_metas = vec![Some((10, 20))];
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            let captured = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+            let epoch = app.retained_final_ai_epoch;
+            app.image_metas[idx] = Some((11, 20));
+            let current = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+            let old = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::BLACK));
+            let new = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+            assert!(app.insert_retained_final_ai_with_key(
+                idx,
+                captured.clone(),
+                epoch,
+                Arc::clone(&old),
+                true
+            ));
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
+            assert!(app.insert_retained_final_ai_with_key(
+                idx,
+                current,
+                epoch,
+                Arc::clone(&new),
+                true
+            ));
+            assert!(app.insert_retained_final_ai_with_key(
+                idx,
+                captured,
+                epoch,
+                Arc::clone(&old),
+                true
+            ));
+            assert!(Arc::ptr_eq(
+                &app.lookup_retained_final_ai(idx, key, [4, 6])
+                    .unwrap()
+                    .pixels,
+                &new
+            ));
+            app.image_metas[idx] = Some((10, 20));
+            assert!(Arc::ptr_eq(
+                &app.lookup_retained_final_ai(idx, key, [4, 6])
+                    .unwrap()
+                    .pixels,
+                &old
+            ));
+        }
+    }
+
+    #[test]
+    fn retained_pdf_raster_listing_change_retires_pending_and_queued_results() {
+        let mut app = setup_app();
+        let idx = push_pdf_page(&mut app, "C:/books/raster.pdf", 0);
+        app.image_metas = vec![Some((10, 20))];
+        let generation = app.items_generation;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        app.fs_pending.insert(
+            idx,
+            FsPendingValue::new(Arc::clone(&cancel), rx, 0, FsLoadPurpose::Prefetch),
+        );
+        let result = || FsLoadResult::Static {
+            ci: egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
+            source_dims: [4, 6],
+            animation: StaticAnimationState::Still,
+        };
+        assert!(app.enqueue_fs_upload_result_for_generation(
+            generation,
+            idx,
+            result(),
+            0,
+            FsLoadPurpose::Prefetch,
+            None
+        ));
+        let items = app.items.clone();
+        app.install_new_items(items, vec![Some((11, 20))]);
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(app.fs_pending.is_empty());
+        assert!(app.fs_upload_backlog.is_empty());
+        assert!(tx.send(result()).is_err());
+        assert!(!app.enqueue_fs_upload_result_for_generation(
+            generation,
+            idx,
+            result(),
+            0,
+            FsLoadPurpose::Prefetch,
+            None
+        ));
+        app.poll_prefetch(&egui::Context::default(), PollPrefetchOrigin::TopLevel);
+        assert!(app.retained_pdf_page_cache.is_empty());
+    }
+
+    #[test]
+    fn retained_pdf_ai_invalidation_clears_all_stamps_but_keeps_rasters() {
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        let idx = push_pdf_page(&mut app, "C:/books/invalidate.pdf", 0);
+        let other = push_pdf_page(&mut app, "C:/books/other.pdf", 0);
+        app.image_metas = vec![None; 2];
+        let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+        for stamp in [None, Some((10, 20)), Some((11, 20))] {
+            app.image_metas[idx] = stamp;
+            store_matching_pdf_final_ai(&mut app, idx, [4, 6], Arc::clone(&pixels));
+        }
+        app.image_metas[idx] = Some((12, 20));
+        assert!(app.insert_retained_pdf_page_raster(idx, [4, 6], Arc::clone(&pixels)));
+        store_matching_pdf_final_ai(&mut app, other, [4, 6], pixels);
+        app.clear_retained_final_ai_for_idx(idx);
+        assert_eq!(app.retained_pdf_page_cache.len(), 2);
+        assert!(
+            app.lookup_retained_pdf_page_raster(idx, 6, "invalidation_test")
+                .is_some()
+        );
+        assert!(app.has_retained_pdf_final_ai_for_current_params(other));
+        for stamp in [None, Some((10, 20)), Some((11, 20))] {
+            app.image_metas[idx] = stamp;
+            assert!(!app.has_retained_pdf_final_ai_for_current_params(idx));
+        }
     }
 
     #[test]

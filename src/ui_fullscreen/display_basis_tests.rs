@@ -1619,6 +1619,7 @@ fn pdf_thumbnails_without_metadata(ctx: &egui::Context) -> crate::app::AppTestEn
 
 fn retain_pdf_metadata_snapshot(app: &mut App, idx: usize) {
     let key = crate::app::RetainedPdfPageKey {
+        source_stamp: app.retained_source_stamp_for(idx),
         item_key: app.metadata_cache_key(idx).unwrap(),
     };
     app.retained_pdf_page_cache.insert(

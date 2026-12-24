@@ -11807,8 +11807,13 @@ pub(crate) struct FinalAiKey {
     pub(crate) bg: u8,
 }
 
+/// Listing metadata only; constructing a retained key must not perform source I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RetainedSourceStamp(pub(crate) Option<(i64, i64)>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedFinalAiKey {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) raw_source: Option<(RawSourceIdentity, crate::raw::RawBrightness)>,
     pub(crate) item_key: String,
     pub(crate) edit_size: [usize; 2],
@@ -11839,6 +11844,7 @@ pub(crate) struct RetainedFinalAiEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedPdfPageKey {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) item_key: String,
 }
 
@@ -98601,6 +98607,10 @@ impl App {
             .sum()
     }
 
+    pub(crate) fn retained_source_stamp_for(&self, idx: usize) -> RetainedSourceStamp {
+        RetainedSourceStamp(self.image_metas.get(idx).copied().flatten())
+    }
+
     fn retained_final_ai_key_for(
         &self,
         idx: usize,
@@ -98616,6 +98626,7 @@ impl App {
             None
         };
         Some(RetainedFinalAiKey {
+            source_stamp: self.retained_source_stamp_for(idx),
             raw_source,
             item_key: self.metadata_cache_key(idx)?,
             edit_size,
@@ -98648,6 +98659,7 @@ impl App {
             return None;
         }
         Some(RetainedPdfPageKey {
+            source_stamp: self.retained_source_stamp_for(idx),
             item_key: self.metadata_cache_key(idx)?,
         })
     }
@@ -99104,9 +99116,10 @@ impl App {
         used_upscale: bool,
     ) -> bool {
         let canonical_dims = (self.metadata_cache_key(idx).as_ref()
-            == Some(&retained_key.item_key))
-        .then(|| self.canonical_source_dimensions(idx))
-        .flatten();
+            == Some(&retained_key.item_key)
+            && self.retained_source_stamp_for(idx) == retained_key.source_stamp)
+            .then(|| self.canonical_source_dimensions(idx))
+            .flatten();
         self.insert_retained_pdf_final_ai_with_dimensions(
             idx,
             retained_key,
@@ -99154,6 +99167,7 @@ impl App {
         // in - it is deliberately harvested after cancellation - and deriving the location from
         // the index put one document's page under another's key. `idx` is kept for the log only.
         let key = RetainedPdfPageKey {
+            source_stamp: retained_key.source_stamp,
             item_key: retained_key.item_key.clone(),
         };
         if let Some(current) = self.retained_pdf_page_key_for(idx)
@@ -100132,9 +100146,10 @@ impl App {
         used_upscale: bool,
     ) -> bool {
         let canonical_dims = (self.metadata_cache_key(idx).as_ref()
-            == Some(&retained_key.item_key))
-        .then(|| self.canonical_source_dimensions(idx))
-        .flatten();
+            == Some(&retained_key.item_key)
+            && self.retained_source_stamp_for(idx) == retained_key.source_stamp)
+            .then(|| self.canonical_source_dimensions(idx))
+            .flatten();
         self.insert_retained_final_ai_with_key_and_dimensions(
             idx,
             retained_key,
@@ -100487,15 +100502,13 @@ impl App {
 
     fn clear_retained_final_ai_for_idx(&mut self, idx: usize) {
         if let Some(page_key) = self.retained_pdf_page_key_for(idx) {
-            let removed = self
-                .retained_pdf_page_cache
-                .get(&page_key)
-                .is_some_and(|entry| {
-                    matches!(entry.kind, RetainedPdfPageCacheKind::FinalAi { .. })
-                });
-            if removed {
-                let before_bytes = self.retained_pdf_page_cache_bytes();
-                self.retained_pdf_page_cache.remove(&page_key);
+            let before_bytes = self.retained_pdf_page_cache_bytes();
+            let before_entries = self.retained_pdf_page_cache.len();
+            self.retained_pdf_page_cache.retain(|key, entry| {
+                key.item_key != page_key.item_key
+                    || !matches!(entry.kind, RetainedPdfPageCacheKind::FinalAi { .. })
+            });
+            if self.retained_pdf_page_cache.len() != before_entries {
                 crate::logger::log(format!(
                     "[PDF] Retained page clear idx={idx} item={} kind=final_ai \
                      entries={} total_bytes={} removed_bytes={} reason=idx_final_pipeline_invalidation",
@@ -102779,6 +102792,7 @@ impl App {
                         let current =
                             self.final_ai_key_for_pixels(edit_key, key.edit_size, params)?;
                         (key.item_key == item_key
+                            && key.source_stamp == self.retained_source_stamp_for(idx)
                             && key.raw_source.is_none()
                             && key.color_ai_hash == current.color_ai_hash
                             && key.bg == current.bg)

@@ -1297,6 +1297,7 @@ fn original_material_orphan_ai_carries_capture_dimensions_without_current_index_
         .unwrap();
     let retained_key = app.retained_final_ai_key_for(0, key, [4, 6]).unwrap();
     let page_key = RetainedPdfPageKey {
+        source_stamp: retained_key.source_stamp,
         item_key: retained_key.item_key.clone(),
     };
     let captured = CanonicalPageDimensions::new(1200, 1800);
