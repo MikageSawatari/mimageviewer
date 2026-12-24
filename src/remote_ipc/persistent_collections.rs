@@ -728,6 +728,7 @@ impl PersistentCollectionEngine {
                             }
                         },
                         &tried,
+                        None,
                     )
                 }
                 PersistentCollectionNavigationDirection::First
@@ -1943,6 +1944,7 @@ fn prepared_navigation_target(
     };
     let matches = resolved_kind_matches_target(kind, target_kind);
     matches.then(|| CollectionPreparedNavigationTarget {
+        shuffle_round: None,
         entry_id: entry.entry_id,
         source_key: entry.source_key.clone(),
         source_path: entry.source_path.clone(),

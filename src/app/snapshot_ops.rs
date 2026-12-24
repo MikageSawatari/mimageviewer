@@ -73,10 +73,37 @@ pub(crate) struct SnapshotEntryOpenContinuation {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum SnapshotSlideshowResume {
+    No,
+    WhilePlaying,
+    HandedOff,
+}
+
+impl SnapshotSlideshowResume {
+    fn for_admission(requested: bool, shuffle_active: bool) -> Self {
+        if !requested {
+            Self::No
+        } else if shuffle_active {
+            Self::HandedOff
+        } else {
+            Self::WhilePlaying
+        }
+    }
+
+    fn should_resume(self, playing: bool) -> bool {
+        match self {
+            Self::No => false,
+            Self::WhilePlaying => playing,
+            Self::HandedOff => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum SnapshotEntryMove {
     Fullscreen {
         request_id: u64,
-        resume_slideshow: bool,
+        resume_slideshow: SnapshotSlideshowResume,
         history_trigger: super::HistoryTrigger,
     },
     GridToLeaf {
@@ -96,7 +123,12 @@ impl SnapshotEntryOpenContinuation {
         match self.move_kind {
             SnapshotEntryMove::Fullscreen {
                 resume_slideshow, ..
-            } => ("fullscreen", "open", resume_slideshow, self.rescans),
+            } => (
+                "fullscreen",
+                "open",
+                !matches!(resume_slideshow, SnapshotSlideshowResume::No),
+                self.rescans,
+            ),
             SnapshotEntryMove::GridToLeaf { .. } => ("grid", "open", false, self.rescans),
             SnapshotEntryMove::GridOnly => ("grid", "grid", false, self.rescans),
         }
@@ -144,7 +176,7 @@ impl SnapshotArchiveCacheOpen {
 
 enum SnapshotArchiveCacheDestination {
     Entry {
-        resume_slideshow: bool,
+        resume_slideshow: SnapshotSlideshowResume,
         history_trigger: crate::app::HistoryTrigger,
     },
     Grid,
@@ -228,7 +260,10 @@ impl App {
         let move_kind = if let Some(presentation) = presentation.as_ref() {
             SnapshotEntryMove::Fullscreen {
                 request_id: presentation.request_id,
-                resume_slideshow,
+                resume_slideshow: SnapshotSlideshowResume::for_admission(
+                    resume_slideshow,
+                    self.slideshow_shuffle_active(),
+                ),
                 history_trigger,
             }
         } else if grid_only {
@@ -258,6 +293,15 @@ impl App {
         }
         if let Some(presentation) = presentation {
             self.begin_snapshot_entry_navigation_sequence(&presentation);
+        }
+        if matches!(
+            move_kind,
+            SnapshotEntryMove::Fullscreen {
+                resume_slideshow: SnapshotSlideshowResume::HandedOff,
+                ..
+            }
+        ) {
+            self.retire_slideshow_playback();
         }
         true
     }
@@ -302,7 +346,7 @@ impl App {
                 resume_slideshow,
                 history_trigger,
             } => {
-                let resume_slideshow = resume_slideshow && self.slideshow_playing;
+                let resume_slideshow = resume_slideshow.should_resume(self.slideshow_playing);
                 self.adopt_snapshot_entry_navigation_sequence(request_id);
                 self.snapshot_load_and_open_with_scan(
                     path,
@@ -2267,6 +2311,13 @@ impl App {
         path: PathBuf,
         destination: SnapshotArchiveCacheDestination,
     ) -> bool {
+        let handed_off = matches!(
+            &destination,
+            SnapshotArchiveCacheDestination::Entry {
+                resume_slideshow: SnapshotSlideshowResume::HandedOff,
+                ..
+            }
+        );
         let Some(snapshot) = self.snapshot.as_ref() else {
             return false;
         };
@@ -2286,7 +2337,12 @@ impl App {
             path,
             super::ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request),
         ) {
-            super::OpenAdmission::Accepted => true,
+            super::OpenAdmission::Accepted => {
+                if handed_off {
+                    self.retire_slideshow_playback();
+                }
+                true
+            }
             super::OpenAdmission::Refused(reason) => {
                 self.show_open_admission_refusal(reason);
                 false
@@ -2322,11 +2378,13 @@ impl App {
                 SnapshotArchiveCacheDestination::Entry {
                     resume_slideshow,
                     history_trigger,
-                } if self.fullscreen_idx.is_some() || *resume_slideshow => {
+                } if self.fullscreen_idx.is_some()
+                    || !matches!(resume_slideshow, SnapshotSlideshowResume::No) =>
+                {
                     Some(super::PhysicalHistoryDfsContinuation {
                         target: None,
                         queued_steps: 0,
-                        mode: if *resume_slideshow {
+                        mode: if !matches!(resume_slideshow, SnapshotSlideshowResume::No) {
                             super::FolderNavMode::SlideshowNext
                         } else {
                             super::FolderNavMode::Fullscreen {
@@ -2335,7 +2393,7 @@ impl App {
                         },
                         history_trigger: *history_trigger,
                         restore_video_tile: false,
-                        resume_slideshow: *resume_slideshow,
+                        resume_slideshow: !matches!(resume_slideshow, SnapshotSlideshowResume::No),
                         fullscreen: true,
                     })
                 }
@@ -2344,7 +2402,12 @@ impl App {
             let reading = dfs.is_some();
             if self.start_snapshot_archive_cache_transition(path, cached, navigation, dfs) {
                 if reading {
-                    self.accept_snapshot_navigation(Some(ctx), true);
+                    if let SnapshotArchiveCacheDestination::Entry {
+                        resume_slideshow, ..
+                    } = request.destination
+                    {
+                        self.accept_snapshot_archive_navigation(ctx, resume_slideshow);
+                    }
                 }
             } else if request.opens_entry() {
                 self.release_fs_nav_lock();
@@ -2356,10 +2419,10 @@ impl App {
                 resume_slideshow,
                 history_trigger,
             } => {
-                self.accept_snapshot_navigation(Some(ctx), true);
+                self.accept_snapshot_archive_navigation(ctx, resume_slideshow);
                 match self.snapshot_load_and_open(
                     cached,
-                    resume_slideshow,
+                    !matches!(resume_slideshow, SnapshotSlideshowResume::No),
                     None,
                     history_trigger,
                     Some(super::OpenPathKind::File),
@@ -2386,6 +2449,23 @@ impl App {
                     | super::FolderOpenOutcome::Refused(_) => {}
                 }
             }
+        }
+    }
+
+    fn accept_snapshot_archive_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        resume: SnapshotSlideshowResume,
+    ) {
+        if matches!(resume, SnapshotSlideshowResume::HandedOff)
+            && let Some(fs_idx) = self.fullscreen_idx
+            && let Some(super::FsHoldover::FolderNavigation(previous, _)) =
+                self.fs_holdover_tex.as_deref()
+        {
+            let previous = previous.clone();
+            self.begin_fs_folder_navigation_sequence_from_previous(ctx, fs_idx, previous);
+        } else {
+            self.accept_snapshot_navigation(Some(ctx), true);
         }
     }
 
@@ -2494,6 +2574,9 @@ impl App {
             );
             if accepted {
                 self.accept_snapshot_navigation(ctx, true);
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
             }
             return accepted;
         }
@@ -2510,6 +2593,9 @@ impl App {
         ) {
             super::OpenAdmission::Accepted => {
                 self.accept_snapshot_navigation(ctx, true);
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
                 true
             }
             super::OpenAdmission::Refused(reason) => {
@@ -2553,7 +2639,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.slideshow_playing = true;
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2600,7 +2686,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.slideshow_playing = true;
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2639,7 +2725,7 @@ impl App {
                     self.accept_snapshot_navigation(ctx, false);
                     self.open_fullscreen(idx, history_trigger);
                     if resume_slideshow {
-                        self.slideshow_playing = true;
+                        self.begin_slideshow_playback(idx);
                     }
                     return SnapshotEntryOpen::OpenedHere;
                 }
@@ -2736,7 +2822,10 @@ impl App {
                     entry_idx,
                     path,
                     SnapshotArchiveCacheDestination::Entry {
-                        resume_slideshow,
+                        resume_slideshow: SnapshotSlideshowResume::for_admission(
+                            resume_slideshow,
+                            self.slideshow_shuffle_active(),
+                        ),
                         history_trigger,
                     },
                 ))
@@ -2885,10 +2974,15 @@ impl App {
                     )
                 })
             });
+        let open_idx = self.slideshow_folder_entry_candidate_with_notice(
+            open_idx,
+            resume_slideshow,
+            target.is_some(),
+        );
         if let Some(idx) = open_idx {
             self.open_fullscreen(idx, history_trigger);
             if resume_slideshow {
-                self.slideshow_playing = true;
+                self.begin_slideshow_playback(idx);
             }
             SnapshotEntryOpen::OpenedHere
         } else {
@@ -3435,7 +3529,11 @@ impl App {
                 }
             }
             SnapshotEntryOpen::Refused => self.finish_required_fullscreen_folder_scan_failure(),
-            SnapshotEntryOpen::HandedOff => {}
+            SnapshotEntryOpen::HandedOff => {
+                if resume_slideshow && self.slideshow_shuffle_active() {
+                    self.retire_slideshow_playback();
+                }
+            }
         }
         opened.accepted()
     }
@@ -3643,6 +3741,30 @@ impl App {
         }
     }
 
+    fn snapshot_slideshow_outer_anchor(&self, owner: Option<usize>) -> Option<usize> {
+        use crate::snapshot::SnapshotEntryKind;
+        let is_still = |kind| {
+            matches!(
+                kind,
+                SnapshotEntryKind::Image | SnapshotEntryKind::ZipImage | SnapshotEntryKind::PdfPage
+            )
+        };
+        if self.slideshow_shuffle_active()
+            && let Some(snapshot) = self.snapshot.as_ref()
+            && owner
+                .and_then(|index| snapshot.items.get(index))
+                .is_some_and(|entry| is_still(entry.kind))
+        {
+            // Pinned outer order ignores later filter changes, as in list order. Starting
+            // after every still also keeps a filtered-out leaf from being reopened here.
+            return snapshot
+                .items
+                .iter()
+                .rposition(|entry| is_still(entry.kind));
+        }
+        owner
+    }
+
     /// snapshot navigation のスライドショー版 (末尾で slideshow 停止)。
     ///
     /// Codex P2-2 修正: resolver semantics 統一。snapshot_next_arrow_entry (= 全 entry)
@@ -3687,7 +3809,34 @@ impl App {
                     .and_then(|p| self.snapshot_navigation_owner_entry(&p))
             });
         // P2-2 fix: 全 entry を対象に巡回 (= Ctrl+↑↓ と同じ semantics)
-        let next = self.snapshot_next_arrow_entry(current_owner, forward);
+        let current_owner = self.snapshot_slideshow_outer_anchor(current_owner);
+        let mut next = self.snapshot_next_arrow_entry(current_owner, forward);
+        // Random playback already consumed the root's still leaves. Crossing a media
+        // leaf would restart that same root sequence instead of advancing outward.
+        // Media owners reached by a separate operation retain their released routing.
+        let skip_media = self.slideshow_shuffle_active()
+            && current_owner
+                .and_then(|index| self.snapshot.as_ref()?.items.get(index))
+                .is_some_and(|entry| {
+                    !matches!(
+                        entry.kind,
+                        crate::snapshot::SnapshotEntryKind::Video
+                            | crate::snapshot::SnapshotEntryKind::Audio
+                    )
+                });
+        while skip_media
+            && next
+                .and_then(|index| self.snapshot.as_ref()?.items.get(index))
+                .is_some_and(|entry| {
+                    matches!(
+                        entry.kind,
+                        crate::snapshot::SnapshotEntryKind::Video
+                            | crate::snapshot::SnapshotEntryKind::Audio
+                    )
+                })
+        {
+            next = self.snapshot_next_arrow_entry(next, forward);
+        }
         if let Some(idx) = next {
             // スライドショー自動送りも fullscreen から holdover を取って呼ばれるので、直接 open
             // 後は nav lock を解除する (= 手動 Ctrl+↑↓ と共有の wrapper、Codex follow-up)。
@@ -3701,10 +3850,7 @@ impl App {
         } else {
             // 末尾: 次 entry 無し → slideshow 停止 + nav lock 解除
             self.release_fs_nav_lock();
-            self.slideshow_playing = false;
-            self.slideshow_anchor_idx = None;
-            self.continuous_reading_scroll_transition = None;
-            self.slideshow_scroll_range_cache = None;
+            self.retire_slideshow_playback();
             self.show_feedback_toast(
                 if forward {
                     "★固定リスト末尾です (スライドショー停止)"
@@ -3808,6 +3954,212 @@ mod tests {
         app.visible_indices = (0..app.items.len()).collect();
         app.current_folder = Some(PathBuf::from(r"E:\test"));
         app
+    }
+
+    #[test]
+    fn shuffled_snapshot_leaves_exit_from_original_last_still_leaf() {
+        let mut app = test_app_with_items(vec![
+            GridItem::Image(PathBuf::from("E:/test/a.jpg")),
+            GridItem::Image(PathBuf::from("E:/test/b.jpg")),
+            GridItem::Folder(PathBuf::from("E:/test/child")),
+            GridItem::Video(PathBuf::from("E:/test/c.mp4")),
+        ]);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        app.fullscreen_idx = Some(0);
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.begin_slideshow_playback(0);
+        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(1));
+        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(2)), Some(2));
+        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(3)), Some(3));
+        app.retire_slideshow_playback();
+        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(0));
+    }
+
+    #[test]
+    fn slideshow_random_snapshot_repeated_advance_visits_all_three_next_folder_pages() {
+        let mut app = test_app_with_items(Vec::new());
+        let root = app.tmp.path().join("random-snapshot");
+        let child = root.join("D");
+        std::fs::create_dir_all(&child).unwrap();
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]));
+        let a = root.join("A.png");
+        let b = root.join("B.png");
+        let child_pages: Vec<_> = (0..3).map(|n| child.join(format!("D{n}.png"))).collect();
+        for path in [&a, &b].into_iter().chain(child_pages.iter()) {
+            image.save(path).unwrap();
+        }
+        let video = root.join("V.mp4");
+        std::fs::write(&video, []).unwrap();
+        app.items = vec![
+            GridItem::Image(a.clone()),
+            GridItem::Image(b.clone()),
+            GridItem::Video(video),
+            GridItem::Folder(child.clone()),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.current_folder = Some(root);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        app.fullscreen_idx = Some(0);
+        app.spread_mode = crate::settings::SpreadMode::Single;
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+        app.begin_slideshow_playback(0);
+        let ctx = egui::Context::default();
+        let mut displayed = Vec::new();
+        for _ in 0..10 {
+            if !app.slideshow_playing {
+                break;
+            }
+            displayed.push(app.snapshot_current_fullscreen_path().expect("landed page"));
+            let current = app.fullscreen_idx.unwrap();
+            app.advance_slideshow(&ctx, current);
+            if displayed.len() == 2 {
+                assert!(
+                    !app.slideshow_playing,
+                    "accepted outer scan owns resumption"
+                );
+                assert!(app.fs_nav_is_locked());
+                assert!(app.fs_holdover_tex.is_some());
+            }
+            app.finish_snapshot_entry_scan_for_test();
+            drain_snapshot_identity_preparation(&mut app);
+            if app.fs_nav_is_locked() {
+                // No frame is painted here. Check that the landed page owns the wait, then
+                // release it as presenting that page does before the next automatic move.
+                app.bind_fs_navigation_sequence_to_current_target();
+                let sequence = app
+                    .fs_holdover_tex
+                    .as_deref()
+                    .and_then(crate::app::FsHoldover::navigation_sequence)
+                    .expect("landed navigation sequence");
+                assert!(matches!(
+                    &sequence.target,
+                    crate::app::FsNavigationSequenceTarget::Display(target)
+                        if Some(target.anchor_idx) == app.fullscreen_idx
+                            && target.items_generation == app.items_generation
+                ));
+                app.release_fs_nav_lock();
+            }
+        }
+        assert!(!app.slideshow_playing, "outer progression must terminate");
+        assert_eq!(&displayed[..2], &[a, b]);
+        let mut landed_child_pages = displayed[2..].to_vec();
+        landed_child_pages.sort();
+        assert_eq!(landed_child_pages, child_pages);
+        assert_eq!(app.current_folder.as_ref(), Some(&child));
+        assert_eq!(
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(message, _)| message
+                    == "表示できる画像が無いため、スライドショーを停止しました")
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn slideshow_snapshot_video_only_child_stops_random_but_list_opens_video() {
+        use crate::settings::SlideshowOrder;
+        for order in [SlideshowOrder::Random, SlideshowOrder::List] {
+            let mut app = test_app_with_items(Vec::new());
+            let root = app.tmp.path().join("video-only-snapshot");
+            let child = root.join("child");
+            std::fs::create_dir_all(&child).unwrap();
+            let image = root.join("A.png");
+            image::RgbImage::new(2, 3).save(&image).unwrap();
+            let video = child.join("V.mp4");
+            std::fs::write(&video, []).unwrap();
+            app.items = vec![GridItem::Image(image), GridItem::Folder(child.clone())];
+            app.visible_indices = vec![0, 1];
+            app.thumbnails = vec![ThumbnailState::Pending; 2];
+            app.current_folder = Some(root);
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            app.fullscreen_idx = Some(0);
+            app.settings.slideshow_order = order;
+            app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+            app.begin_slideshow_playback(0);
+            let ctx = egui::Context::default();
+            app.advance_slideshow(&ctx, 0);
+            app.finish_snapshot_entry_scan_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&child));
+            assert_eq!(
+                app.feedback_toasts_for_test
+                    .iter()
+                    .filter(|(message, _)| message
+                        == "表示できる画像が無いため、スライドショーを停止しました")
+                    .count(),
+                usize::from(order == SlideshowOrder::Random)
+            );
+            if order == SlideshowOrder::Random {
+                assert!(!app.slideshow_playing);
+                assert_eq!(app.fullscreen_idx, None);
+                assert!(!app.fs_nav_is_locked());
+                assert!(app.fs_holdover_tex.is_none());
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some("表示できる画像が無いため、スライドショーを停止しました")
+                );
+            } else {
+                assert!(app.fullscreen_idx.is_some_and(
+                    |idx| matches!(&app.items[idx], GridItem::Video(path) if path == &video)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn random_snapshot_filtered_root_never_reopens_a_hidden_still() {
+        // B is pinned but filtered out later: with or without a folder around it, the
+        // slideshow must not land on B.
+        for (rows, lands) in [("AB", false), ("ADB", false), ("ABD", true)] {
+            let mut app = test_app_with_items(Vec::new());
+            let root = app.tmp.path().join(rows);
+            let child = root.join("D");
+            std::fs::create_dir_all(&child).unwrap();
+            let page = child.join("page.png");
+            image::RgbImage::new(2, 3).save(&page).unwrap();
+            app.items = rows
+                .chars()
+                .map(|row| {
+                    if row == 'D' {
+                        return GridItem::Folder(child.clone());
+                    }
+                    let path = root.join(format!("{row}.png"));
+                    image::RgbImage::new(2, 3).save(&path).unwrap();
+                    GridItem::Image(path)
+                })
+                .collect();
+            let count = app.items.len();
+            app.visible_indices = (0..count).collect();
+            app.thumbnails = vec![ThumbnailState::Pending; count];
+            app.current_folder = Some(root.clone());
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            app.visible_indices = (0..count)
+                .filter(|&idx| rows.as_bytes()[idx] != b'B')
+                .collect();
+            app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+            app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+            app.fullscreen_idx = Some(0);
+            app.begin_slideshow_playback(0);
+            app.advance_slideshow(&egui::Context::default(), 0);
+            if lands {
+                app.finish_snapshot_entry_scan_for_test();
+                assert_eq!(app.snapshot_current_fullscreen_path(), Some(page), "{rows}");
+            } else {
+                assert!(!app.slideshow_playing, "{rows}");
+                assert_eq!(app.fullscreen_idx, Some(0), "{rows}");
+                assert_eq!(app.current_folder, Some(root), "{rows}");
+                assert!(!app.fs_nav_is_locked(), "{rows}");
+            }
+        }
     }
 
     #[test]
@@ -4048,6 +4400,42 @@ mod tests {
             assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
             pool.take().complete(2);
         }
+    }
+
+    #[test]
+    fn slideshow_snapshot_pdf_enumeration_wait_does_not_report_empty_folder() {
+        let mut app = test_app_with_items(Vec::new());
+        let pdf = app.tmp.path().join("slideshow-pending.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        let outcome = app.snapshot_load_and_open_with_scan(
+            pdf.clone(),
+            true,
+            None,
+            crate::app::HistoryTrigger::AutoAdvance,
+            None,
+            None,
+            Some(super::super::OpenPathKind::File),
+        );
+        assert_eq!(outcome, SnapshotEntryOpen::HandedOff);
+        assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+        assert!(
+            app.fs_nav_after_pdf_enumerate
+                .as_ref()
+                .unwrap()
+                .resume_slideshow
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(message, _)| message
+                    == "表示できる画像が無いため、スライドショーを停止しました")
+                .count(),
+            0
+        );
+        pool.take().complete(2);
     }
 
     #[test]
@@ -4707,6 +5095,82 @@ mod tests {
         format: crate::archive_converter::ArchiveFormat,
     ) -> (PathBuf, PathBuf) {
         snapshot_convertible_cache_fixture_with_pages(app, format, &["page.png"])
+    }
+
+    #[test]
+    fn random_snapshot_zip_history_and_cache_keep_single_page_texture_through_handoff() {
+        use crate::app::FsHoldover;
+        use crate::settings::{SlideshowOrder, SpreadMode};
+        for converted in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app =
+                crate::ui_fullscreen::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+            let ready_pages = [0, 1].map(|idx| (idx, app.fs_cache.remove(&idx).unwrap()));
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.page_turn_animation_enabled = false;
+            let format = crate::archive_converter::ArchiveFormat::SevenZ;
+            let (source, cached) = snapshot_convertible_cache_fixture(&app, format);
+            let root = app.tmp.path().to_path_buf();
+            let pages = [root.join("A.png"), root.join("B.png")];
+            for page in &pages {
+                image::RgbImage::new(2, 3).save(page).unwrap();
+            }
+            app.items = vec![
+                GridItem::Image(pages[0].clone()),
+                GridItem::Image(pages[1].clone()),
+                if converted {
+                    GridItem::ConvertibleArchive {
+                        path: source,
+                        format,
+                    }
+                } else {
+                    GridItem::ZipFile(cached.clone())
+                },
+            ];
+            app.visible_indices = vec![0, 1, 2];
+            app.thumbnails = vec![ThumbnailState::Pending; 3];
+            app.current_folder = Some(root);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            // Pinning replaces the rows and drops their decoded pages; restore the two
+            // stills as if they were opened from the pinned list.
+            for (idx, page) in ready_pages {
+                app.fs_cache.insert(idx, page);
+            }
+            app.settings.slideshow_order = SlideshowOrder::Random;
+            app.fullscreen_idx = Some(0);
+            app.begin_slideshow_playback(0);
+            // Only stills join the order and A is pinned first, so B is always last.
+            assert_eq!(app.viewer_sequence_order(), &[0, 1]);
+            let current = 1;
+            app.fullscreen_idx = Some(current);
+            let expected = app.capture_fs_display_unit(current).unwrap().pages[0]
+                .texture
+                .id();
+            assert!(app.try_start_slideshow_next_folder(&ctx, current));
+            assert!(!app.slideshow_playing);
+            let assert_hold = |app: &App| {
+                let hold = app
+                    .fs_holdover_tex
+                    .as_deref()
+                    .expect("accepted move retains pixels");
+                let previous = match hold {
+                    FsHoldover::FolderNavigation(previous, _) => previous.as_ref(),
+                    FsHoldover::NavigationSequence(sequence) => sequence.previous.as_ref(),
+                    _ => panic!("navigation owner"),
+                }
+                .unwrap();
+                assert_eq!(previous.pages.len(), 1, "converted={converted}");
+                assert_eq!(hold.primary_texture_id(), expected, "converted={converted}");
+            };
+            assert_hold(&app);
+            drain_snapshot_archive_classification(&mut app);
+            assert_hold(&app);
+            drain_snapshot_archive_adoption(&mut app);
+            assert_hold(&app);
+            assert_eq!(app.current_folder.as_ref(), Some(&cached));
+        }
     }
 
     fn snapshot_convertible_cache_fixture_with_pages(

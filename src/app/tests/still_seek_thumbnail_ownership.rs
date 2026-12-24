@@ -760,8 +760,12 @@ fn cached_all_items_are_images(app: &mut App) -> bool {
     let items_generation = app.items_generation;
     let reading_flow = app.reading_flow;
     let items = app.items.clone();
-    app.viewer_navigation_caches
-        .all_items_are_images(items_generation, reading_flow, &items)
+    app.viewer_navigation_caches.all_items_are_images(
+        items_generation,
+        reading_flow,
+        app.slideshow_sequence_revision,
+        &items,
+    )
 }
 
 fn navigation_sequence(items_generation: u64, pages: Vec<usize>) -> FsHoldover {

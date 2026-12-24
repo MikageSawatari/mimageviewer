@@ -1586,6 +1586,12 @@ F12 の別ウィンドウでは、固定したままのシークで欄と映像�
 - 症状パッチではなく、既存の動画→音声モードと同じ handoff への統一。presenter を先に捨ててメインへ入力所有権が戻る遷移自体を変更する。時間窓・retry・追加 repaint・detached 状態/geometry の変更は追加しない。detached の描画先・所有権・音声モード自体の段階遷移は変更しない。
 - 構造的修正へのレビューの合意: Codex (Astra、4 回目で ACCEPT) と設計担当 ClaudeCode が合意。agy も 1 回目で合意 (直した版は見ていない)。実機は未確認。順序の詳細は [music-integration-plan.md](music-integration-plan.md) §5.9。
 
+### 2026-12-23: §1.1198 ランダム再生の context 所有
+
+- `SlideshowShuffle` と再生列 revision は全 viewer 共通の再生状態として bundle の swap・fork・park に従う。detached 専用 flag・pending は追加しない。退役は再生状態だけを片付け、利用者停止だけが投影中 context の全画面内のページ移動を取り消す。別フォルダ移動・DFS・外側の保持とlockは残す。
+- active viewer の mount 直後、先読み・ゲームパッドより前に列を更新する。`Resume::Context` は `begin_retained_shift_readoption` の先頭で更新される。通常の fullscreen 準備・retained shift poll では重ねて比較しない。
+- 開始入口は開始画像 idx を渡す。シャッフル列の間だけ単ページの組を派生し、保存された見開き・表紙・ずらしの設定を変更しない。viewport の述語・生成・配置・focus・host 判定は変更しない。全 viewer 共通の構造変更であり症状パッチではない。
+
 ### 2026-12-21: §1.1168 `--view` の大きさ・位置の保存 (実装済み・独立レビュー ACCEPT・構造的修正に合意)
 
 - 設計担当 ClaudeCode の [設計](view-placement-1168-plan.md) と実装指示に基づき、生成時の位置指定の有無を enum で seed → runtime → close owner に運ぶ。媒体から静止画への窓交換でも同じ値を引き継ぐ。

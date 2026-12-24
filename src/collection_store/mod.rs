@@ -23,14 +23,14 @@ pub use model::*;
 pub use path::{CollectionImportPathPolicy, CollectionSourcePath};
 pub(crate) use prepare::{
     CollectionNavigationAnchor, CollectionNavigationAnchorResolution,
-    CollectionNavigationDirection, CollectionNavigationEntryIdentity, CollectionNavigationTail,
-    CollectionNavigationTargetKind, CollectionPrepareError, CollectionPrepareReuseKey,
-    CollectionPreparedNavigationCandidates, CollectionPreparedNavigationTarget,
-    CollectionPreparedRegistration, CollectionPreparedSnapshot, CollectionRemovableMissingEntry,
-    CollectionSourcePreparation, PreparedCollectionEntry, inspect_collection_source,
-    prepare_collection_export, prepare_collection_registrations, prepare_collection_snapshot,
-    prepare_collection_snapshot_while, resolve_prepared_collection_navigation,
-    write_collection_export_atomic,
+    CollectionNavigationDirection, CollectionNavigationEntryIdentity, CollectionNavigationShuffle,
+    CollectionNavigationTail, CollectionNavigationTargetKind, CollectionPrepareError,
+    CollectionPrepareReuseKey, CollectionPreparedNavigationCandidates,
+    CollectionPreparedNavigationTarget, CollectionPreparedRegistration, CollectionPreparedSnapshot,
+    CollectionRemovableMissingEntry, CollectionSourcePreparation, PreparedCollectionEntry,
+    inspect_collection_source, prepare_collection_export, prepare_collection_registrations,
+    prepare_collection_snapshot, prepare_collection_snapshot_while,
+    resolve_prepared_collection_navigation, write_collection_export_atomic,
 };
 pub(crate) use read_lease::{CollectionReadLease, CollectionReadScope};
 pub(crate) use runtime::{
