@@ -526,6 +526,19 @@
 - `NEW_ASSIGNMENT_SCREENS` は空。ページ一覧・編集への接続や候補・保存の開放はしない。`detached-rework-plan.md` は未変更（既存の実行所有者を利用し、Browserの既存IDはnavigation-onlyへ復元）。
 - 最後の cargo fmt 1回以外の cargo、exe 起動、git mutation は行わない。ここは検証成功の記録ではない。
 
+### 実装の記録 — C1
+
+- [対象操作表](input-assignment-1212-c1-actions.md) と、キー初回押下対各入力の比較試験を追加（未実行）。
+- A1 の `assigned_route::resolve` を再利用し、欄なし・なし・指定とジェスチャの一致なしを実行・案内で共有する。
+- `AssignedSurface::PageOverview` を追加。画面固有の Key と既存7 ID は `execute_page_overview_key_action` を即時に呼ぶ。描画への新たな受け渡しは不要。
+- キー側の所有者述語を共有し、Browser repeat は既存の4移動だけ許す。既存 ID の継承は従来の許可集合を維持する。
+- 戻る・進むは、開放済みで該当欄がある場合だけページ一覧の早期 return 前で配送。Browser の排出・XButton との合流・進む優先は既存方式。
+- 画像から継承した Key は実行せず、許可外の既存 ID も背景画像へ流さない。ジェスチャの明示なしは画像側の同じ並びを隠す。
+- PageOverview の route と Legacy を Connected に変更。以前の「未接続」の試験はページ一覧の接続を明示して更新する。
+- フォルダ・本移動の本体・受付分岐は未変更。通常表示・別表示・F12 の fixture と context 所有の試験を追加。
+- `NEW_ASSIGNMENT_SCREENS` は空。C2b の実行接続、detached 設計書、他作業フォルダは変更しない。
+- 指示により check/test/build/nextest、exe、commit、独立レビューは未実施。最後の cargo fmt 1回のみ。コンパイルと実機確認は未了。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)

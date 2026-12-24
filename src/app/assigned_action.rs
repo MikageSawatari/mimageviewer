@@ -8,6 +8,7 @@ use crate::ui_fullscreen::ViewerOperationId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AssignedSurface {
     Grid,
+    PageOverview,
     Image,
     EguiVideo,
     Music,
@@ -67,6 +68,7 @@ impl App {
     pub(crate) fn assigned_surface_for_screen(&self, screen: Screen) -> AssignedSurface {
         match screen {
             Screen::Grid => AssignedSurface::Grid,
+            Screen::PageOverview => AssignedSurface::PageOverview,
             Screen::Video => {
                 #[cfg(windows)]
                 if self
@@ -106,7 +108,9 @@ impl App {
         }
     }
     pub(crate) fn current_assigned_viewer_surface(&self, ctx: &egui::Context) -> AssignedSurface {
-        let screen = if self
+        let screen = if self.page_overview.session().is_some() {
+            Screen::PageOverview
+        } else if self
             .fullscreen_idx
             .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
         {
@@ -799,6 +803,18 @@ impl App {
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
         match press.surface {
+            AssignedSurface::PageOverview => {
+                if !self.page_overview_assignment_allowed(ctx, press.action, press.repeat) {
+                    return AssignedOutcome::Rejected("page overview owner or repeat");
+                }
+                if !self.execute_page_overview_key_action(ctx, &press.action) {
+                    return AssignedOutcome::Rejected("page overview action unavailable");
+                }
+                return AssignedOutcome::Executed {
+                    navigation: None,
+                    close_results: ViewerCloseResults::default(),
+                };
+            }
             #[cfg(windows)]
             AssignedSurface::NativeVideo => {
                 return self.run_assigned_native_video_action(ctx, press, phase);

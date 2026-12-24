@@ -902,7 +902,7 @@ pub enum AssignmentScope {
 pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Connection {
     match kind {
         RouteKind::Legacy => {
-            if screen.is_added() {
+            if screen.is_added() && screen != Screen::PageOverview {
                 Connection::Unconnected
             } else {
                 Connection::Connected
@@ -921,12 +921,11 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
                 Connection::Connected
             }
         }
-        RouteKind::Grid => Connection::Connected,
+        RouteKind::Grid | RouteKind::PageOverview => Connection::Connected,
         RouteKind::Image if screen == Screen::Image => Connection::Connected,
         RouteKind::Video if screen == Screen::Video => Connection::Connected,
         RouteKind::Image
         | RouteKind::Video
-        | RouteKind::PageOverview
         | RouteKind::Erase
         | RouteKind::Conceal
         | RouteKind::Crop

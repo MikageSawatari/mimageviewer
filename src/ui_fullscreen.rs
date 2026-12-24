@@ -37462,6 +37462,17 @@ impl App {
         if self.page_overview.session().is_some() {
             // The overview owns root forwarding too, including user-remapped chords.
             // Its shared handler applies the runtime finite set and keyboard-owner gates.
+            if self.page_overview_has_navigation_assignments() {
+                let (back, forward) = crate::take_pending_mouse_nav();
+                if self.dispatch_page_overview_mouse_navigation_with_screens(
+                    ctx,
+                    back,
+                    forward,
+                    crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+                ) {
+                    return true;
+                }
+            }
             self.handle_page_overview_keys(ctx);
             return true;
         }
@@ -39539,6 +39550,17 @@ impl App {
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
         ) {
+            if self.page_overview_has_navigation_assignments()
+                && self.dispatch_page_overview_mouse_navigation_with_screens(
+                    ctx,
+                    browser_back_presses,
+                    browser_forward_presses,
+                    crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+                )
+            {
+                action.page_transition = self.fs_page_transition_after_overview_input(fs_idx);
+                return action;
+            }
             self.handle_page_overview_keys(ctx);
             action.page_transition = self.fs_page_transition_after_overview_input(fs_idx);
             return action;

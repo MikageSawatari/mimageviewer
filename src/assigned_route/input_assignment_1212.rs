@@ -208,7 +208,8 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
                 if let Ok(route) = r.execution {
                     let connected = route.kind == RouteKind::Grid
                         || (s == Screen::Image && route.kind == RouteKind::Image)
-                        || (s == Screen::Video && route.kind == RouteKind::Video);
+                        || (s == Screen::Video && route.kind == RouteKind::Video)
+                        || (s == Screen::PageOverview && route.kind == RouteKind::PageOverview);
                     assert_eq!(
                         route.connection,
                         if connected {
@@ -719,8 +720,13 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             for input in AssignmentInput::all() {
                 let own = assigned_route(&action, screen, input, &open);
                 if let Ok(route) = own.execution {
-                    assert_eq!(route.connection, Connection::Unconnected);
-                    assert!(own.selectable.is_err());
+                    if screen == Screen::PageOverview {
+                        assert_eq!(route.connection, Connection::Connected);
+                        assert!(own.selectable.is_ok());
+                    } else {
+                        assert_eq!(route.connection, Connection::Unconnected);
+                        assert!(own.selectable.is_err());
+                    }
                 } else {
                     assert!(!own.retain && own.selectable.is_err());
                 }

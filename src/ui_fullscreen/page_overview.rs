@@ -749,6 +749,106 @@ impl App {
         changed
     }
 
+    pub(crate) fn page_overview_has_navigation_assignments(&self) -> bool {
+        use crate::assigned_route::{AssignmentSlot, AssignmentSource};
+        use crate::keymap::OperationScreenId as Screen;
+        use crate::ring_shortcut::MouseButtonSlot;
+        let opened = crate::assigned_route::NEW_ASSIGNMENT_SCREENS;
+        opened.contains(&Screen::PageOverview)
+            && [MouseButtonSlot::Back, MouseButtonSlot::Forward]
+                .into_iter()
+                .any(|slot| {
+                    crate::assigned_route::resolve(
+                        &self.settings.ring_shortcuts,
+                        Screen::PageOverview,
+                        AssignmentSlot::Button(slot),
+                        opened,
+                    )
+                    .source
+                        == AssignmentSource::Screen
+                })
+    }
+
+    /// Same forward precedence and Browser/XButton coalescing as the image path.
+    pub(crate) fn dispatch_page_overview_mouse_navigation_with_screens(
+        &mut self,
+        ctx: &egui::Context,
+        back: crate::MouseNavPresses,
+        forward: crate::MouseNavPresses,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> bool {
+        use crate::assigned_route::{AssignmentSlot, AssignmentSource};
+        use crate::keymap::OperationScreenId as Screen;
+        use crate::ring_shortcut::MouseButtonSlot;
+        let mouse_back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
+        let mouse_forward = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2));
+        let (slot, repeat) = if mouse_forward || forward.count > 0 {
+            (
+                MouseButtonSlot::Forward,
+                !(mouse_forward || forward.has_non_repeat),
+            )
+        } else if mouse_back || back.count > 0 {
+            (MouseButtonSlot::Back, !(mouse_back || back.has_non_repeat))
+        } else {
+            return false;
+        };
+        let resolved = crate::assigned_route::resolve(
+            &self.settings.ring_shortcuts,
+            Screen::PageOverview,
+            AssignmentSlot::Button(slot),
+            opened,
+        );
+        if resolved.source != AssignmentSource::Screen {
+            return false;
+        }
+        if crate::keyboard_input::keyboard_input_permits(ctx)
+            .current_level
+            .is_none()
+            || self.ime_input_active(ctx)
+            || self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_legacy_keymap_shortcuts()
+        {
+            return true;
+        }
+        self.dispatch_mouse_button_with_repeat_and_screens(
+            ctx,
+            slot,
+            crate::app::ActionSurface::Viewer,
+            "page-overview-mouse",
+            repeat,
+            opened,
+        );
+        true
+    }
+
+    fn page_overview_key_owner_allowed(&self, ctx: &egui::Context) -> bool {
+        !self.ime_input_active(ctx)
+            && !self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_legacy_keymap_shortcuts()
+    }
+
+    /// The assignment path uses the same owner and no-repeat policy as the key consumer.
+    pub(crate) fn page_overview_assignment_allowed(
+        &self,
+        ctx: &egui::Context,
+        action: KeyAction,
+        repeat: bool,
+    ) -> bool {
+        self.page_overview.session().is_some()
+            && self.page_overview_key_owner_allowed(ctx)
+            && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+            && self.fullscreen_idx.is_some_and(|idx| {
+                matches!(
+                    self.resolve_fs_key_surface_route(ctx, idx).disposition,
+                    FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
+                )
+            })
+            && (!repeat || overview_folder_navigation_action(action))
+            && self.page_overview_executable_actions().contains(&action)
+    }
+
     pub(crate) fn execute_page_overview_key_action(
         &mut self,
         ctx: &egui::Context,
@@ -871,7 +971,7 @@ impl App {
 
     pub(super) fn handle_page_overview_keys(&mut self, ctx: &egui::Context) {
         let owner = self.keyboard_owner_for_pass(ctx);
-        if self.ime_input_active(ctx) || owner.blocks_legacy_keymap_shortcuts() {
+        if !self.page_overview_key_owner_allowed(ctx) {
             return;
         }
         #[cfg(all(windows, feature = "test-script"))]
