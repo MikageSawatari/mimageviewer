@@ -1464,6 +1464,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 再レビュー D1 r3・C r2
+
+正本: [対応記録](input-assignment-1212-d1r3-cr2.md)、入力割り当て計画 §15。
+設計変更に従い、別 viewport のパッドは keyboard owner の過去の記録を使わず、対象の現在の TextEdit focus・IME・Popup とアプリ modal のみで受付する。
+既存 egui Memory の focus を読み、窓別記録は追加しない。viewport 退役時の focus 削除も既存処理を利用する。
+LocalAdjust の描画後ジェスチャもページ番号を含む既存 identity で前後を比較し、変更時は旧描画を終了する。
+窓の生成・配置・寿命、フォルダ・本の移動本体は変更しない。既存の所有境界・描画終了へ揃える構造的な修正である。
+受領した detached の判定は AGREE。今回の修正のコンパイル・試験・実機・再レビューは未実施。
+
 ### 2026-12-24: §1.1212 C2b の編集所有者・配送結果と A3／C1 のパッド受付
 
 正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[C2b レビュー1対応](input-assignment-1212-c2b-review1.md)。

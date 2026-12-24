@@ -485,7 +485,7 @@ impl App {
     ) -> Vec<(String, String)> {
         if screen == crate::keymap::OperationScreenId::PageOverview {
             self.keymap
-                .arrow_help_rows_with(screen, keys, description, |_, action| {
+                .arrow_help_rows_with(keys, description, |_, action| {
                     crate::keymap::page_overview_action_allowed(action)
                 })
         } else {
@@ -493,7 +493,7 @@ impl App {
                 .fullscreen_idx
                 .map(|idx| self.arrow_route(idx))
                 .unwrap_or(crate::ui_fullscreen::arrow_owner::ArrowRoute::Image);
-            self.arrow_help_for_viewer(screen, keys, description, route)
+            self.arrow_help_for_viewer(keys, description, route)
         }
     }
 }

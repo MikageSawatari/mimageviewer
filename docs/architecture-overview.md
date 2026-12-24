@@ -851,7 +851,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/folder_order_drag.rs` | サムネイル一覧の手動並べ替え。開始時の identity・可視選択・context・世代・revision・表示条件を固定し、変更時は取消す。挿入位置・挿入線・端数を保持する row 単位の外部スクロールを処理し、成功時は既存 sort refresh へ渡す。未確定操作は egui temporary data が所有し、App の inline field を増やさない |
 | `app/canvas_gesture.rs` | 補正・消しゴム・隠蔽 canvas の順序付き pointer transport。所有 viewport の press/move/release と frame 内の一度だけの消費を扱い、文書・Undo・保存は各編集 owner へ渡す（§1.679） |
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
-| `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽・ページ一覧・編集6種のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す。パッドの Key は対象 viewport の既存 keyboard owner・IME・Popup を読み、その viewport へ再描画を要求する。追加画面の欄・継承・なしは既存の `assigned_route::resolve` で解決する（開放定数は空） |
+| `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽・ページ一覧・編集6種のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す。パッドの Key は対象 viewport の既存 TextEdit focus・IME・Popup を読み、その viewport へ再描画を要求する。追加画面の欄・継承・なしは既存の `assigned_route::resolve` で解決する（開放定数は空） |
 | `ui_fullscreen/assigned_edit_action.rs` | 受付時の編集画面を `AssignedSurface::Edit` に保持し、実行直前の画面変更と既存の foreground／projected 編集所有者を照合する。C2a の5本体と補正レイヤーの共有本体へ配送し、履歴の FocusedUi 例外・drag owner・pass ごとに1回の preview 前処理を共有する |
 | `ui_fullscreen/assigned_navigation.rs` | 追加画面の戻る・進むの受付。Browser の排出前に receiver viewport を決める。移動・閉じる結果を既存の `FsKeyAction`／root の dispatcher へ返し、同じ面・対象の後続キーは処理する。右ドラッグは `AssignmentOrigin::Own/Legacy(OperationScreenId)` を認識時に保持。自画面 LocalAdjust のジェスチャだけ、同じ描画 pass のキャンバス処理後へローカル値で渡す |
 | `app/assigned_video_action.rs` | native 動画の解決済み操作の本体・受付。物理キーの照合順は `native_video.rs` に残し、★・パネルも共有する |

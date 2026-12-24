@@ -1238,8 +1238,48 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
             } else {
                 app.conceal_last_paint_pos.is_some()
             });
-            app.erase_preview_active = preview;
-            app.conceal_preview_active = preview;
+            if preview {
+                crate::key_input::install_synthetic_input_plugin(&ctx);
+                crate::key_input::arm_test_synthetic_input(0xC2B, egui::ViewportId::ROOT);
+                crate::key_input::enqueue_test_synthetic_command(
+                    crate::key_input::SyntheticKeyCommand::down(
+                        std::time::Instant::now(),
+                        crate::key_input::SyntheticNavigationKey::Tab,
+                        Default::default(),
+                    ),
+                );
+                let hold = if screen == Screen::Erase {
+                    "ErasePreviewHold"
+                } else {
+                    "ConcealPreviewHold"
+                };
+                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                    "[{}]\n{} = F16\n{} = Tab\n",
+                    key.context().ini_name(),
+                    key.ini_name(),
+                    hold
+                ));
+                pointer_frame(&ctx, vec![], |ctx| {
+                    assert!(
+                        ctx.input(|input| input.key_pressed(egui::Key::Tab)
+                            && input.key_down(egui::Key::Tab))
+                    );
+                    app.prepare_edit_key_pass(ctx);
+                    if screen == Screen::Erase {
+                        app.handle_erase_paint(ctx, &transform, Default::default());
+                    } else {
+                        app.handle_conceal_paint(ctx, &transform, Default::default());
+                    }
+                });
+                assert_eq!(
+                    if screen == Screen::Erase {
+                        app.erase_preview_hold
+                    } else {
+                        app.conceal_preview_hold
+                    },
+                    crate::edit_preview::EditPreviewHoldState::BlockedUntilRelease
+                );
+            }
             install(&mut app, screen, RingActionId::Key(key));
             pointer_frame(&ctx, vec![key_event(repeat)], |ctx| {
                 if entry == 0 {
@@ -1301,6 +1341,48 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
                     "{screen:?} preview={preview} repeat={repeat} entry={entry}"
                 );
             }
+            if preview {
+                pointer_frame(&ctx, vec![], |ctx| {
+                    app.prepare_edit_key_pass(ctx);
+                    if screen == Screen::Erase {
+                        app.handle_erase_paint(ctx, &transform, Default::default());
+                    } else {
+                        app.handle_conceal_paint(ctx, &transform, Default::default());
+                    }
+                });
+                assert_eq!(
+                    if screen == Screen::Erase {
+                        app.erase_preview_hold
+                    } else {
+                        app.conceal_preview_hold
+                    },
+                    crate::edit_preview::EditPreviewHoldState::BlockedUntilRelease
+                );
+                assert!(!app.erase_preview_active && !app.conceal_preview_active);
+                crate::key_input::enqueue_test_synthetic_command(
+                    crate::key_input::SyntheticKeyCommand::up(
+                        std::time::Instant::now(),
+                        crate::key_input::SyntheticNavigationKey::Tab,
+                    ),
+                );
+                pointer_frame(&ctx, vec![], |ctx| {
+                    assert!(!ctx.input(|input| input.key_down(egui::Key::Tab)));
+                    app.prepare_edit_key_pass(ctx);
+                    if screen == Screen::Erase {
+                        app.handle_erase_paint(ctx, &transform, Default::default());
+                    } else {
+                        app.handle_conceal_paint(ctx, &transform, Default::default());
+                    }
+                });
+                assert_eq!(
+                    if screen == Screen::Erase {
+                        app.erase_preview_hold
+                    } else {
+                        app.conceal_preview_hold
+                    },
+                    crate::edit_preview::EditPreviewHoldState::Released
+                );
+            }
             pointer_frame(
                 &ctx,
                 vec![pointer(egui::PointerButton::Primary, false, start)],
@@ -1312,6 +1394,7 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
                     }
                 },
             );
+            crate::key_input::clear_test_synthetic_input();
         }
     }
 }
@@ -1567,5 +1650,63 @@ fn assigned_c2b_text_finish_respects_open_editor_dialog_then_commits_once() {
                 assert_eq!(Some(observed), expected);
             }
         }
+    }
+}
+
+#[test]
+fn assigned_c2b_after_canvas_home_end_end_the_old_page() {
+    let _guard = crate::key_input::lock_test_input();
+    for (action, destination) in [(RingActionId::ImageHome, 0), (RingActionId::ImageEnd, 2)] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, Screen::LocalAdjust, KeyAction::LaShowMask);
+        app.settings.page_turn_animation_enabled = false;
+        let pixels = source_pixels(&app);
+        for idx in 1..3 {
+            let path = app.tmp.path().join(format!("page-{idx}.png"));
+            image::RgbImage::new(8, 8).save(&path).unwrap();
+            app.items.push(GridItem::Image(path));
+            app.fs_cache.insert(
+                idx,
+                FsCacheEntry::Static {
+                    pdf_metadata: None,
+                    pdf_rerender_failures: Vec::new(),
+                    tex: ctx.load_texture(
+                        format!("page-{idx}"),
+                        pixels.clone(),
+                        Default::default(),
+                    ),
+                    pixels: pixels.clone(),
+                    source_dims: Some([8, 8]),
+                    load_seq: 0,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+        }
+        app.visible_indices = vec![0, 1, 2];
+        app.image_metas = vec![Some((8, 8)); 3];
+        app.details_order = app.visible_indices.clone();
+        app.items_generation = app.items_generation.wrapping_add(1);
+        app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 3];
+        app.fullscreen_idx = Some(1);
+        install(&mut app, Screen::LocalAdjust, action);
+        pointer_frame(&ctx, vec![], |ctx| {
+            let command = app.right_drag_mouse_gesture_command_with_screens(
+                RightDragContext::EditMode,
+                &[MouseGestureDirection::Up],
+                &[Screen::LocalAdjust],
+            );
+            let result = app.apply_fs_secondary_after_canvas(
+                ctx,
+                FsSecondaryAction::Recognized {
+                    context: RightDragContext::EditMode,
+                    pos: egui::pos2(600., 300.),
+                    egui_click: false,
+                    recognition: crate::ring_shortcut::RightDragRecognition::command(command),
+                },
+                Default::default(),
+            );
+            assert!(matches!(result, FsSecondaryInputOutcome::ViewerReplaced));
+            assert_eq!(app.fullscreen_idx, Some(destination));
+        });
     }
 }

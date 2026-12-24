@@ -823,22 +823,13 @@ impl App {
         &self,
         ctx: &egui::Context,
         target: egui::ViewportId,
-        action: KeyAction,
     ) -> bool {
         !self.any_modal_dialog_open_for_fullscreen_keys()
             && !crate::ime_focus::ime_input_active_in_viewport(ctx, target)
             && egui::Popup::current_open_id_for(ctx, target).is_none()
-            && crate::keyboard_input::recorded_keyboard_owner_for_viewport(ctx, target).is_none_or(
-                |owner| {
-                    !matches!(owner, crate::keyboard_input::KeyboardOwner::Modal)
-                        && (!owner.blocks_legacy_keymap_shortcuts()
-                            || (action == KeyAction::UndoLastAction
-                                && matches!(
-                                    owner,
-                                    crate::keyboard_input::KeyboardOwner::FocusedUi { .. }
-                                )))
-                },
-            )
+            && !ctx
+                .memory(|memory| memory.focused_in(target))
+                .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
     }
     pub(crate) fn run_assigned_action(
         &mut self,
@@ -847,9 +838,7 @@ impl App {
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
         let target = self.assigned_pad_target(ctx, press);
-        if target
-            .is_some_and(|viewport| !self.assigned_pad_owner_allowed(ctx, viewport, press.action))
-        {
+        if target.is_some_and(|viewport| !self.assigned_pad_owner_allowed(ctx, viewport)) {
             return AssignedOutcome::Rejected("target viewport owner");
         }
         let result = self.run_assigned_action_inner(ctx, press, phase);

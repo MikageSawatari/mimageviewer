@@ -835,18 +835,6 @@ pub(crate) fn cached_keyboard_owner(ctx: &egui::Context) -> Option<KeyboardOwner
     })
 }
 
-/// Global pad polling can precede the target viewport's pass. Read its existing
-/// last published owner; physical keyboard consumers still require this pass's cache.
-pub(crate) fn recorded_keyboard_owner_for_viewport(
-    ctx: &egui::Context,
-    viewport: egui::ViewportId,
-) -> Option<KeyboardOwner> {
-    ctx.data(|data| {
-        data.get_temp::<CachedKeyboardOwner>(owner_cache_id(viewport))
-            .map(|cached| cached.owner)
-    })
-}
-
 pub(crate) fn cache_keyboard_owner(ctx: &egui::Context, owner: KeyboardOwner) {
     let viewport = ctx.viewport_id();
     let pass = ctx.cumulative_pass_nr();

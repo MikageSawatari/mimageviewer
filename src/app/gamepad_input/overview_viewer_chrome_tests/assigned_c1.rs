@@ -1034,14 +1034,10 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
             let target_input = viewer_input(app, vec![]);
             ctx.run_pass(target_input, |ctx| {
                 if target_block == 1 {
-                    cache_keyboard_owner(
-                        ctx,
-                        KeyboardOwner::TextInput {
-                            viewport: target,
-                            widget_id: egui::Id::unique("pad-target-text"),
-                            phase: TextInputPhase::Focused,
-                        },
-                    );
+                    ctx.root_ui(|ui| {
+                        let mut text = String::from("target text");
+                        ui.text_edit_singleline(&mut text).request_focus();
+                    });
                 } else {
                     app.keyboard_owner_for_pass(ctx);
                 }
@@ -1192,5 +1188,41 @@ fn assigned_edit_guide_and_result_share_own_unavailability_but_keep_common_label
                 )
             );
         }
+    });
+}
+
+#[test]
+fn assigned_pad_live_text_focus_changes_and_retirement_need_no_owner_record() {
+    fixture(Mode::Fullscreen, |app, ctx| {
+        let target = app.fullscreen_viewport_id();
+        let target_input = viewer_input(app, vec![]);
+        ctx.run_pass(target_input, |ctx| {
+            ctx.root_ui(|ui| {
+                let mut text = String::from("text");
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+        })
+        .drop_without_applying_deltas();
+        assert!(!app.assigned_pad_owner_allowed(ctx, target));
+        let target_input = viewer_input(app, vec![]);
+        ctx.run_pass(target_input, |ctx| {
+            crate::keyboard_input::cache_keyboard_owner(
+                ctx,
+                crate::keyboard_input::KeyboardOwner::Modal,
+            );
+            ctx.root_ui(|ui| {
+                ui.button("button").request_focus();
+            });
+        })
+        .drop_without_applying_deltas();
+        assert!(app.assigned_pad_owner_allowed(ctx, target));
+        let _ = ctx.retire_viewport(target);
+        ctx.run_pass(Default::default(), |_| {})
+            .drop_without_applying_deltas();
+        assert!(ctx.memory(|memory| memory.focused_in(target)).is_none());
+        let target_input = viewer_input(app, vec![]);
+        ctx.run_pass(target_input, |_| {})
+            .drop_without_applying_deltas();
+        assert!(app.assigned_pad_owner_allowed(ctx, target));
     });
 }

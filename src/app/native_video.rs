@@ -9780,6 +9780,18 @@ impl App {
         idx: usize,
     ) -> Vec<KeyAction> {
         crate::keymap::arrow_query_probe::capture(|| {
+            crate::keymap::native_video_context_shortcuts_help_key_down(
+                &crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1213),
+                    virtual_key: 0,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                },
+            );
             self.dispatch_native_video_key_event(
                 ctx,
                 idx,
@@ -9824,7 +9836,6 @@ impl App {
                     (*keys).to_owned()
                 };
                 self.arrow_help_for_viewer(
-                    crate::keymap::OperationScreenId::Video,
                     &keys,
                     description,
                     crate::ui_fullscreen::arrow_owner::ArrowRoute::NativeVideo,

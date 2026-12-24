@@ -31942,7 +31942,7 @@ impl App {
                         }
 
                         if let Some((gesture, chrome)) = wheel_result.edit_gesture_after_canvas.take() {
-                            match self.apply_fs_secondary_input(ctx, gesture, chrome) {
+                            match self.apply_fs_secondary_after_canvas(ctx, gesture, chrome) {
                                 FsSecondaryInputOutcome::Continue => {},
                                 FsSecondaryInputOutcome::ScriptSlot(request) => self.collect_fs_script_request_value(&mut script_frame, request),
                                 FsSecondaryInputOutcome::CompletedClose(results) => { outcome.record_closes(results); frame_exited = true; return; },
@@ -48521,6 +48521,22 @@ impl App {
             prev_foreground_hwnd,
             overflow_pointer_input,
         )
+    }
+
+    fn apply_fs_secondary_after_canvas(
+        &mut self,
+        ctx: &egui::Context,
+        gesture: FsSecondaryAction,
+        chrome: FullscreenSidePanelClickChrome,
+    ) -> FsSecondaryInputOutcome {
+        let before = self.added_screen_navigation_identity();
+        let outcome = self.apply_fs_secondary_input(ctx, gesture, chrome);
+        if matches!(outcome, FsSecondaryInputOutcome::Continue)
+            && before != self.added_screen_navigation_identity()
+        {
+            return FsSecondaryInputOutcome::ViewerReplaced;
+        }
+        outcome
     }
 
     /// Only a gesture from the LocalAdjust field follows this pass's canvas press.

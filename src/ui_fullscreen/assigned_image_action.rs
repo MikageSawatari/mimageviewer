@@ -481,7 +481,7 @@ impl App {
                 return false;
             }
         }
-        self.image_action_context_allowed(ctx, idx, key, surface)
+        self.image_action_context_allowed(ctx, idx, key, surface, remote_pad)
     }
     pub(super) fn image_action_context_allowed(
         &mut self,
@@ -489,6 +489,7 @@ impl App {
         idx: usize,
         key: KeyAction,
         surface: crate::app::assigned_action::AssignedSurface,
+        remote_pad: bool,
     ) -> bool {
         use KeyAction::*;
         if matches!(

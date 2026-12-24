@@ -709,6 +709,19 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
   消しゴム・隠蔽加工・補正レイヤーの微調整、一覧の矢印と警告、動画だけに割り当てたときの画像の矢印。
 - 警告: §15.3 の表の 1 行ずつと、2 行に当たる操作。設定の画面の件数・ログ・AI 連携の一致。ヘルプの案内。
 
+### D1 r3・C r2 の修正記録
+
+- [指摘別の対応と問い合わせ分類](input-assignment-1212-d1r3-cr2.md)。試験は記述のみで未実行。
+- 統合時の引数漏れを補い、矢印の物理キーは remote_pad=false とする。
+- 履歴・Hold・native presenter ヘルプの問い合わせを補い、実描画側の Hold を収集する。タイル優先は実 Right と両ハンドラで検査する。
+- 合成入力 plugin を登録し、押下・保持・native edge の成立を先に検査する。
+- ビューアのヘルプは arrow_help_action_allowed に集約し、音声ファイルのページ6操作も反映。候補無しの既定行は維持。
+- パッドの設計変更: 非 ROOT の対象は過去の keyboard owner を使わない。現在の対象の TextEdit focus・IME・Popup とアプリ modal のみを読む。ボタン・スライダー focus は許可し、Undo 特例は撤去。
+- 文字入力は既存 egui Memory の viewport 別 focus と TextEditState で判定。退役時は既存処理が focus を削除する。休止中の現在の TextEdit focus は入力中として扱う。
+- LocalAdjust の描画後ジェスチャ前後でページ番号を含む既存 identity を比較し、変更時は旧ページ描画を終了する。
+- プレビュー試験は実 Tab の押下・保持・解放を別 pass で作り、拒否が解放まで続くことを比較する。
+- 開放定数は空。cargo は最後の fmt 1回のみ。コンパイル・試験・実機・再レビューは未実施。
+
 ### 実装の記録 — D1
 
 - `ui_fullscreen/arrow_owner.rs` に5経路の状態判定と実入力の所有者判定を分離した。

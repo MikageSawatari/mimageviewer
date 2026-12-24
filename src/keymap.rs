@@ -9261,11 +9261,12 @@ impl Keymap {
         keys: &str,
         fallback: &str,
     ) -> Vec<(String, String)> {
-        self.arrow_help_rows_with(screen, keys, fallback, |_, _| true)
+        self.arrow_help_rows_with(keys, fallback, |_, action| {
+            crate::assigned_route::action_screens(action).contains(&screen)
+        })
     }
     pub(crate) fn arrow_help_rows_with(
         &self,
-        screen: OperationScreenId,
         keys: &str,
         fallback: &str,
         mut receives: impl FnMut(KeyName, KeyAction) -> bool,
@@ -9286,10 +9287,7 @@ impl Keymap {
                     self.plain_arrow_candidates(key)
                         .iter()
                         .copied()
-                        .filter(|action| {
-                            crate::assigned_route::action_screens(*action).contains(&screen)
-                                && receives(key, *action)
-                        })
+                        .filter(|action| receives(key, *action))
                         .map(KeyAction::description)
                         .collect::<Vec<_>>()
                 })
@@ -10510,6 +10508,8 @@ impl Keymap {
         }
         match key {
             EditHistoryKey::Action(action) => {
+                #[cfg(test)]
+                arrow_query_probe::record(action);
                 if !matches!(
                     action,
                     KeyAction::UndoLastAction
@@ -10927,6 +10927,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::ModifierHold);
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
@@ -10946,6 +10948,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::ModifierHold);
         self.modifier_held_action_without_owner_gate(ctx, permit, action)
     }
@@ -12253,6 +12257,8 @@ fn is_context_shortcuts_help_question_chord(chord: Chord) -> bool {
 pub(crate) fn native_video_context_shortcuts_help_key_down(
     key: &crate::video::native_window::NativeVideoKeyEvent,
 ) -> bool {
+    #[cfg(test)]
+    arrow_query_probe::record(KeyAction::HelpShowContextShortcuts);
     const VK_OEM_2: u32 = 0xBF; // US/JIS: slash key, Shift produces '?'.
 
     if key.repeat {
@@ -21660,7 +21666,7 @@ mod arrow_owner_1212_tests {
 pub(crate) mod arrow_query_probe {
     use super::KeyAction;
     std::thread_local! { static QUERIES: std::cell::RefCell<Option<Vec<KeyAction>>> = const { std::cell::RefCell::new(None) }; }
-    pub(super) fn record(action: KeyAction) {
+    pub(crate) fn record(action: KeyAction) {
         QUERIES.with_borrow_mut(|queries| {
             if let Some(queries) = queries {
                 queries.push(action);

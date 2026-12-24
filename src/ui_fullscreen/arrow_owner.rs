@@ -219,7 +219,7 @@ impl App {
             && !(key == KeyAction::VideoToggleAudioMode
                 && route == ArrowRoute::Music
                 && matches!(self.items.get(idx), Some(GridItem::Audio(_))))
-            && !self.assigned_egui_video_owner_allowed(ctx, idx, key)
+            && !self.assigned_egui_video_owner_allowed(ctx, idx, key, false)
         {
             return false;
         }
@@ -238,7 +238,7 @@ impl App {
             ArrowRoute::Music => crate::app::assigned_action::AssignedSurface::Music,
             ArrowRoute::NativeVideo => crate::app::assigned_action::AssignedSurface::NativeVideo,
         };
-        self.image_action_context_allowed(ctx, idx, key, surface)
+        self.image_action_context_allowed(ctx, idx, key, surface, false)
     }
     pub(crate) fn arrow_has_owner(
         &mut self,
@@ -269,13 +269,12 @@ impl App {
     }
     pub(crate) fn arrow_help_for_viewer(
         &self,
-        screen: crate::keymap::OperationScreenId,
         keys: &str,
         fallback: &str,
         route: ArrowRoute,
     ) -> Vec<(String, String)> {
         self.keymap
-            .arrow_help_rows_with(screen, keys, fallback, |direction, action| {
+            .arrow_help_rows_with(keys, fallback, |direction, action| {
                 self.arrow_help_action_allowed(route, direction, action)
             })
     }
@@ -422,6 +421,7 @@ mod tests {
     }
     fn route_fixture(route: ArrowRoute) -> (egui::Context, crate::app::AppTestEnvForTest) {
         let ctx = egui::Context::default();
+        crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsZoomIn);
         if matches!(
             route,
@@ -524,6 +524,7 @@ mod tests {
             parts,
         ) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app = super::super::assigned_image_action_tests::ready(&ctx, action);
             app.keymap = map(action, KeyName::Right);
             let before = app.get_rotation(1);
@@ -575,6 +576,7 @@ mod tests {
         });
         for (action, native) in crate::test_parts::rows_of(rows, part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app = super::super::assigned_image_action_tests::ready(&ctx, action);
             app.keymap = map(action, KeyName::Right);
             let before = app.get_rotation(1);
@@ -627,6 +629,14 @@ mod tests {
                                     widget_id: response.id,
                                 },
                             );
+                            assert!(ui.input(|input| input.key_pressed(egui::Key::ArrowRight)
+                                && input.key_down(egui::Key::ArrowRight)));
+                            if native {
+                                assert!(crate::key_input::pressed_key_down(
+                                    ui.ctx().viewport_id(),
+                                    |edge| edge.virtual_key == 0x27
+                                ));
+                            }
                             let result = app.handle_fs_key_input(ui.ctx(), 1, false);
                             assert_eq!(result.page_nav, FsPageNav::Delta(1));
                             assert_eq!(app.get_rotation(1), before);
@@ -651,6 +661,7 @@ mod tests {
         let mut failures = Vec::new();
         for surface in crate::test_parts::rows_of(0..3, part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app =
                 super::super::assigned_image_action_tests::ready(&ctx, KeyAction::VideoVolumeUp);
             let path = app.tmp.path().join(if surface == 2 {
@@ -713,6 +724,7 @@ mod tests {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let ctx = egui::Context::default();
+        crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(
             &ctx,
             KeyAction::FsContinuousScrollForward,
@@ -892,6 +904,7 @@ mod tests {
     #[test]
     fn arrow_owner_1212_exit_share_still_uses_raw_reserved_conflicts() {
         let ctx = egui::Context::default();
+        crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
         assert!(app.fs_exit_binding_share().fs_close_shared);
@@ -921,6 +934,7 @@ mod tests {
         });
         for ((shift, rtl, rebound), clear_jump) in crate::test_parts::rows_of(rows, part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app =
                 super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsRotateCw);
             if rtl {
@@ -1042,6 +1056,7 @@ mod tests {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let ctx = egui::Context::default();
+        crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
         for shift in [false, true] {
@@ -1082,6 +1097,7 @@ mod tests {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let ctx = egui::Context::default();
+        crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
         ctx.run_pass(
@@ -1216,6 +1232,7 @@ mod tests {
         let mut failures = Vec::new();
         for continuous in crate::test_parts::rows_of([false, true], part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app = super::super::assigned_image_action_tests::ready(
                 &ctx,
                 KeyAction::FsContinuousScrollForward,
@@ -1448,26 +1465,90 @@ mod tests {
         assert_eq!(app.video_tile_state.as_ref().unwrap().selected_idx, 1);
         assert_eq!(app.fs_video_player(1).unwrap().volume(), 0.5);
     }
-    #[test]
-    fn arrow_owner_1212_tile_priority_matches_each_handler_order() {
-        for (action, egui, native) in [
+    crate::test_parts::in_parts!(arrow_owner_1212_tile_priority_matches_each_handler_order => tile_handler_part [p0 p1 p2 p3 p4 p5]);
+    fn tile_handler_part(part: usize, parts: usize) {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
+        let rows = [
             (KeyAction::VideoSpeedUp, true, false),
             (KeyAction::VideoToggleAudioMode, true, false),
             (KeyAction::VideoPlayPause, true, true),
             (KeyAction::VideoVolumeUp, false, false),
             (KeyAction::VideoRotateCw, true, true),
             (KeyAction::RatingItem3, false, true),
-        ] {
-            assert_eq!(
-                App::arrow_action_before_tile(ArrowRoute::EguiVideo, action),
-                egui,
-                "{action:?}/egui"
-            );
-            assert_eq!(
-                App::arrow_action_before_tile(ArrowRoute::NativeVideo, action),
-                native,
-                "{action:?}/native"
-            );
+        ];
+        for (action, egui, native) in crate::test_parts::rows_of(rows, part, parts) {
+            for route in [ArrowRoute::EguiVideo, ArrowRoute::NativeVideo] {
+                let (ctx, mut app) = route_fixture(route);
+                app.keymap = map(action, KeyName::Right);
+                let path = app.fs_video_player(1).unwrap().path().clone();
+                app.fs_video_player(1).unwrap().set_volume(0.5);
+                app.video_tile_mode_active = true;
+                app.video_tile_state = Some(crate::ui_video_tile::VideoTileState {
+                    video_path: path.clone(),
+                    interval_secs: 20.,
+                    worker: crate::video::tile_thumbnails::TileThumbnailWorker::spawn(
+                        path,
+                        vec![],
+                        1,
+                        1,
+                        false,
+                        None,
+                        0,
+                    ),
+                    timestamps: vec![0., 20., 40., 60.],
+                    tile_w: 160,
+                    tile_h: 90,
+                    columns: 4,
+                    selected_idx: 0,
+                });
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::ArrowRight,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.keyboard_owner_for_pass(ctx);
+                        let queries = crate::keymap::arrow_query_probe::capture(|| {
+                            if route == ArrowRoute::NativeVideo {
+                                app.dispatch_native_video_key_event(
+                                    ctx,
+                                    1,
+                                    crate::video::native_window::NativeVideoKeyEvent {
+                                        receipt: crate::mouse_seek_debug::test_receipt(1214),
+                                        virtual_key: 0x27,
+                                        scan_code: 0,
+                                        extended: true,
+                                        shift: false,
+                                        ctrl: false,
+                                        alt: false,
+                                        repeat: false,
+                                    },
+                                );
+                            } else {
+                                app.handle_fs_key_input(ctx, 1, false);
+                            }
+                        });
+                        assert_eq!(
+                            queries.contains(&action),
+                            if route == ArrowRoute::NativeVideo {
+                                native
+                            } else {
+                                egui
+                            },
+                            "{route:?}/{action:?}"
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
         }
     }
     crate::test_parts::in_parts!(arrow_owner_1212_all_classifications_match_physical_queries => query_inventory_part [image animation egui native audio audio_mode]);
@@ -1495,6 +1576,11 @@ mod tests {
             ctx.run_pass(
                 egui::RawInput {
                     focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(300., 200.))],
                     ..Default::default()
                 },
                 |ctx| {
@@ -1504,6 +1590,13 @@ mod tests {
                     } else {
                         crate::keymap::arrow_query_probe::capture(|| {
                             app.handle_fs_key_input(ctx, 1, false);
+                            app.fs_prev_focused = true;
+                            app.original_preview_hold_active(ctx, 1);
+                            app.fs_navigator_allowed_for_display_unit(ctx, 1, false);
+                            ctx.root_ui(|ui| {
+                                app.draw_fs_loupe_if_active(ui, ctx, ui.max_rect(), 1);
+                                super::super::wheel_frame_tests::actual_merge(&mut app, ui, false);
+                            });
                         })
                     };
                 },
@@ -1513,19 +1606,16 @@ mod tests {
                 .iter()
                 .copied()
                 .map(|action| {
-                    // The canvas hold is queried by the pointer renderer, outside the key handler.
-                    let receives = if matches!(
-                        action,
-                        KeyAction::FsScrubZoomHold
-                            | KeyAction::FsZoomMode
-                            | KeyAction::FsNavigatorHold
-                            | KeyAction::FsLoupeHold
-                            | KeyAction::FsOriginalPreviewHold
-                    ) {
-                        mode <= 1
+                    // Queries in shared scopes may have no receiver on this media route.
+                    let screen = if mode <= 1 {
+                        crate::keymap::OperationScreenId::Image
                     } else {
-                        queries.contains(&action)
+                        crate::keymap::OperationScreenId::Video
                     };
+                    let audio_page = mode == 4 && App::audio_file_page_key(action);
+                    let receives = queries.contains(&action)
+                        && (audio_page
+                            || crate::assigned_route::action_screens(action).contains(&screen));
                     (action, receives)
                 })
                 .collect();
@@ -1611,6 +1701,7 @@ mod tests {
         let _cleanup = InputCleanup;
         for mode in crate::test_parts::rows_of(0..3, part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app =
                 super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
             app.keymap = map(
@@ -1639,6 +1730,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ctx| {
+                    assert!(ctx.input(|input| input.key_pressed(egui::Key::ArrowRight)));
+                    assert!(ctx.input(|input| input.key_down(egui::Key::ArrowRight)));
                     if mode == 0 {
                         let action = app.handle_fs_key_input(ctx, 1, false);
                         assert!(action.close);
@@ -1663,6 +1756,7 @@ mod tests {
         let _cleanup = InputCleanup;
         for mode in crate::test_parts::rows_of(0..3, part, parts) {
             let ctx = egui::Context::default();
+            crate::key_input::install_synthetic_input_plugin(&ctx);
             let mut app =
                 super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsRotateCw);
             app.keymap = map(KeyAction::FsRotateCw, KeyName::Right);
@@ -1797,6 +1891,57 @@ mod tests {
             assert_ne!(app.page_overview.session().unwrap().view().cursor, before);
             assert_eq!(app.get_rotation(1), rotation);
             assert_eq!(app.fullscreen_idx, Some(1));
+        }
+    }
+    #[test]
+    fn arrow_owner_1212_audio_help_uses_the_same_six_receivers() {
+        let _serial = crate::key_input::lock_test_input();
+        for audio_file in [true, false] {
+            for action in [
+                KeyAction::FsPageNext,
+                KeyAction::FsPagePrev,
+                KeyAction::FsFixedJumpNext,
+                KeyAction::FsFixedJumpPrev,
+                KeyAction::FsFixedJumpNextNoRtl,
+                KeyAction::FsFixedJumpPrevNoRtl,
+            ] {
+                let (ctx, mut app) = route_fixture(if audio_file {
+                    ArrowRoute::Music
+                } else {
+                    ArrowRoute::EguiVideo
+                });
+                if !audio_file {
+                    app.video_audio_mode = Some(1);
+                }
+                app.keymap = map(action, KeyName::Right);
+                let rows = app.arrow_help_for_viewer("\u{2192}", "fixed seek", ArrowRoute::Music);
+                assert_eq!(
+                    rows[0].1 == action.description(),
+                    audio_file,
+                    "{action:?}/{audio_file}"
+                );
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::ArrowRight,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.keyboard_owner_for_pass(ctx);
+                        assert_eq!(
+                            app.arrow_has_owner(ctx, 1, ArrowRoute::Music, KeyName::Right),
+                            audio_file
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
         }
     }
 }
