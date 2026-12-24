@@ -652,12 +652,12 @@ App の残りは一覧・メモリ上の索引への反映で、一覧は開く�
 - `flipbook_export_reopening_resets_only_transient_book_destination`
 - `flipbook_export_window_all_destinations_and_formats_fit_at_1093x900`
 - `flipbook_export_window_book_loading_failure_empty_and_refusal_disable_save`
-- `flipbook_export_book_dark_1093x900` (画像テスト定義。PNG 未生成)
+- `flipbook_export_book_dark_1093x900`
 
 6 条件の geometry はスクロール不要と操作行の可視を検査する。画像テストは本を選択した暗色 1093×900 の 1 枚。
 既存 window_tests の title drag は、760 の窓に移動余地を残すため画面高を 1000 に変更する。
 resize は画面高を 900、縮小量を 280 に変更し、自然に収まる初期状態から実際に overflow する高さへ縮めて検査する。
-小画面の操作と本文スクロールの既存検査は維持する。画像の生成・目視・比較は未実施。
+小画面の操作と本文スクロールの既存検査は維持する。
 
 ### 続きの修正 (基点 `7b58210a2`)
 
@@ -669,7 +669,7 @@ resize は画面高を 900、縮小量を 280 に変更し、自然に収まる�
 6. App 側の受付・番号付き成功・一覧保留・索引・Undo 無し・通知単回・失敗・画面無し・開始失敗のテストを定義した。
 7. 仕様文書の該当箇所から作業状態を除き、マニュアルを短くした。3a レビュー記録は §15 末尾へ移した。
 
-追加テスト定義 (未コンパイル・未実行):
+追加テスト:
 
 - `flipbook_book_owner_rejects_removed_and_competing_targets_before_encode`
 - `flipbook_book_owner_applies_final_number_index_refresh_and_single_notice_without_ui`
