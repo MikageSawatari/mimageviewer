@@ -404,7 +404,7 @@ trait BookFileOps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IdentityRemoval {
+pub(crate) enum IdentityRemoval {
     Missing,
     Removed,
     Mismatch,
@@ -482,7 +482,7 @@ impl BookFileOps for RealBookFileOps {
 /// pathname between verification and `FileDispositionInfo`; closing the handle
 /// completes deletion of the verified file object.
 #[cfg(windows)]
-fn remove_file_if_identity(
+pub(crate) fn remove_file_if_identity(
     path: &Path,
     expected: &BookFileIdentity,
 ) -> Result<IdentityRemoval, String> {
@@ -537,7 +537,7 @@ fn remove_file_if_identity_with_hook(
 }
 
 #[cfg(not(windows))]
-fn remove_file_if_identity(
+pub(crate) fn remove_file_if_identity(
     path: &Path,
     expected: &BookFileIdentity,
 ) -> Result<IdentityRemoval, String> {

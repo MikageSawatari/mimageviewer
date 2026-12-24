@@ -35,33 +35,45 @@ impl App {
 
     pub(crate) fn loop_anim_book_choices(&self) -> crate::anim_export_ui::BookDestinationChoices {
         crate::anim_export_ui::BookDestinationChoices {
-            names: self
-                .book_shelf
-                .snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.rows.iter().map(|row| row.name.clone()).collect()),
+            names: if self.book_list_read_failed() {
+                Err("本の一覧を読み込めませんでした")
+            } else {
+                self.book_shelf
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.rows.iter().map(|row| row.name.clone()).collect())
+                    .ok_or("本の一覧を読み込んでいます")
+            },
             selected: Some(self.active_book_name()),
         }
+    }
+
+    /// Current admission only; never retain these temporary reasons in the dialog.
+    pub(crate) fn loop_anim_book_export_refusal(&self) -> Option<&'static str> {
+        if self.book_op_pending.is_some()
+            || self.book_video_append_confirmation.is_some()
+            || self.book_structural_op.is_some()
+        {
+            return Some("製本処理中です");
+        }
+        if self.book_order_saving() {
+            return Some("本の順序を保存中です");
+        }
+        if self.book_rename_reflection_pending() {
+            return Some("名前変更の反映中です。完了後にやり直してください");
+        }
+        if self.remote_session_blocks_local_control() {
+            return Some("mIV Remote の使用中は本を変更できません");
+        }
+        None
     }
 
     pub(crate) fn reserve_loop_anim_book_export(
         &mut self,
         name: String,
     ) -> Result<crate::loop_anim::export::BookExportTarget, String> {
-        if self.book_op_pending.is_some()
-            || self.book_video_append_confirmation.is_some()
-            || self.book_structural_op.is_some()
-        {
-            return Err("製本処理中です".into());
-        }
-        if self.book_order_saving() {
-            return Err("本の順序を保存中です".into());
-        }
-        if self.book_rename_reflection_pending() {
-            return Err("名前変更の反映中です。完了後にやり直してください".into());
-        }
-        if self.remote_session_blocks_local_control() {
-            return Err("mIV Remote の使用中は本を変更できません".into());
+        if let Some(reason) = self.loop_anim_book_export_refusal() {
+            return Err(reason.into());
         }
         let row = self
             .book_shelf
@@ -201,6 +213,8 @@ mod tests {
         assert!(!app.adjusted_page_keys.contains(&key));
         assert!(app.book_append_undo_receipt.is_none());
         assert!(app.folder_refresh_pending.is_some());
+        assert!(app.book_op_pending.is_none());
+        assert!(app.external_rescan_pending.is_none());
         app.consume_folder_refresh_pending(&ctx);
         assert!(app.folder_refresh_pending.is_some());
         assert!(app.external_rescan_pending.is_none());
@@ -291,11 +305,10 @@ mod tests {
         }
         let _target = app.reserve_loop_anim_book_export("target".into()).unwrap();
         let operation = app.book_append_operation_sequence;
+        let original = app.tmp.path().join("original.gif");
         assert!(
             app.reserve_loop_anim_export_destination(
-                &crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin {
-                    path: app.tmp.path().join("original.gif")
-                }
+                &crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin { path: original }
             )
             .unwrap()
             .is_none()
@@ -354,6 +367,7 @@ mod tests {
         assert!(app.book_op_pending.is_none());
         assert!(app.book_append_undo_receipt.is_none());
         assert!(app.loop_anim_index_stale);
+        assert!(app.external_rescan_pending.is_none());
         assert_eq!(app.folder_refresh_pending.as_ref().unwrap().folder, folder);
         assert_eq!(
             app.book_shelf.snapshot.as_ref().unwrap().rows[0].page_count,
@@ -474,6 +488,7 @@ mod tests {
         app.selected = Some(0);
         app.add_grid_selection_to_named_book(&egui::Context::default(), "target".into());
         assert!(app.book_video_append_confirmation.is_some());
+        assert_eq!(app.loop_anim_book_export_refusal(), Some("製本処理中です"));
         assert_eq!(
             app.reserve_loop_anim_book_export("target".into())
                 .err()
@@ -482,6 +497,7 @@ mod tests {
         );
         assert!(app.book_op_pending.is_none());
         app.book_video_append_confirmation = None;
+        assert!(app.loop_anim_book_export_refusal().is_none());
         let (tx, rx) = mpsc::channel();
         app.rename_pending = Some(crate::ui_dialogs::rename_item::RenamePending {
             rx: rx.into(),
@@ -496,6 +512,7 @@ mod tests {
         assert!(app.book_op_pending.is_none());
         drop(tx);
         app.rename_pending = None;
+        assert!(app.loop_anim_book_export_refusal().is_none());
         let handle = crate::remote_ipc::session::SessionHandle::new();
         app.set_remote_session_handle(handle.clone());
         handle.acquire(mimageviewer_ipc::SessionAcquireRequest {

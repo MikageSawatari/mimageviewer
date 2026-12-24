@@ -296,7 +296,8 @@ impl App {
             summary.undo_files = None;
         }
 
-        if current_target
+        if !export
+            && current_target
             && self.fullscreen_idx.is_none()
             && !self.viewer_session_blocks_main_window()
             && scan.is_none()

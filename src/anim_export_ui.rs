@@ -29,22 +29,27 @@ impl Destination {
 }
 
 /// In-memory shelf snapshot supplied by callers that support book export.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct BookDestinationChoices {
-    pub names: Option<Vec<String>>,
+    pub names: Result<Vec<String>, &'static str>,
     pub selected: Option<String>,
+}
+
+impl Default for BookDestinationChoices {
+    fn default() -> Self {
+        Self {
+            names: Err("本の一覧を読み込んでいます"),
+            selected: None,
+        }
+    }
 }
 
 impl BookDestinationChoices {
     pub(crate) fn initial_name(&self) -> String {
         self.selected
             .as_ref()
-            .filter(|name| {
-                self.names
-                    .as_ref()
-                    .is_some_and(|names| names.contains(name))
-            })
-            .or_else(|| self.names.as_ref().and_then(|names| names.first()))
+            .filter(|name| self.names.as_ref().is_ok_and(|names| names.contains(name)))
+            .or_else(|| self.names.as_ref().ok().and_then(|names| names.first()))
             .cloned()
             .unwrap_or_default()
     }
@@ -147,13 +152,15 @@ impl Naming {
         if let Destination::Book { name } = &self.destination {
             return match book_choices {
                 None => Some("本への書き出しには対応していません"),
-                Some(choices) if choices.names.is_none() => Some("本の一覧を読み込んでいます"),
+                Some(BookDestinationChoices {
+                    names: Err(reason), ..
+                }) => Some(*reason),
                 Some(_) if name.is_empty() => Some("保存先の本を選んでください"),
                 Some(choices)
                     if !choices
                         .names
                         .as_ref()
-                        .is_some_and(|names| names.contains(name)) =>
+                        .is_ok_and(|names| names.contains(name)) =>
                 {
                     Some("選んだ本が見つかりません。別の本を選んでください")
                 }
@@ -252,9 +259,9 @@ pub(crate) fn draw_naming(
                         ui.selectable_value(name, candidate.clone(), candidate);
                     }
                 });
-            if choices.names.is_none() {
-                ui.small("本の一覧を読み込んでいます");
-            } else if choices.names.as_ref().is_some_and(Vec::is_empty) {
+            if let Err(reason) = choices.names.as_ref() {
+                ui.small(*reason);
+            } else if choices.names.as_ref().is_ok_and(Vec::is_empty) {
                 ui.small("本棚に本がありません。先に本を作成してください");
             }
         }
@@ -363,7 +370,7 @@ mod book_destination_tests {
 
     fn choices() -> BookDestinationChoices {
         BookDestinationChoices {
-            names: Some(vec!["最初の本".into(), "追加先の本".into()]),
+            names: Ok(vec!["最初の本".into(), "追加先の本".into()]),
             selected: Some("追加先の本".into()),
         }
     }
@@ -437,7 +444,7 @@ mod book_destination_tests {
             "source_loop.mp4"
         );
         let removed = BookDestinationChoices {
-            names: Some(Vec::new()),
+            names: Ok(Vec::new()),
             selected: None,
         };
         assert_eq!(

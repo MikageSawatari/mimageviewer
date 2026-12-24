@@ -421,7 +421,8 @@ v6.6 には入れず、できしだい次の版で出す。段階3 は段階1 �
 
 2026-12-24。対象はループアニメーションの本への書き出しと、動画追加の確認画面の画像テスト定義。
 パラパラ再生の本への書き出し (3b)・設定の保存形式・キー操作・detached の述語と viewport は対象外。
-初回実装 `6733e6007` は Astra の独立レビューで REVISE。下記の直し1回目は cargo check/test/fmt、PNG 生成・目視、再レビュー、検証用ビルド、実機確認とも未実施。
+初回実装 `6733e6007` と直し1回目 `e07ad0167` は Astra のレビューで REVISE。
+直し2回目の cargo check/test/fmt、PNG 生成・目視、再レビュー、検証用ビルド、実機確認は未実施。
 利用者の指示により cargo・git add/commit/ブランチ切替・製品 exe 起動は行わない。
 
 ### 所有と確定点
@@ -557,3 +558,27 @@ Astra の REVISE と設計担当の指示を対象にした実装。今回の修
 通常分類の本棚ルート参照が残る。これらの既定値の参照にも、テストビルド用の安全な `default_books_root` が効く。
 root を引数で取る books の下位関数も App の入口は通らず、テストでは引数へ一時パスを渡す必要がある。
 今回のテスト保護は `cfg(test)` に限定し、製品の既定保存先は変更していない。
+
+### 直し2回目 (基点 `e07ad0167`)
+
+直し1回目の再レビューは REVISE。今回のコンパイル・テスト実行・整形・再レビュー・実機確認は未実施。
+
+- 1: 生成直後の `BookFileIdentity` と既存 `remove_file_if_identity` で片付ける。不一致・確認不能なら消さずログ。初回の同一性取得失敗もファイルを残し、既存 ExportFailure へ返す。
+- 2: 追加後の走査は利用者の追加だけ。書き出しは編集情報の読み直し後、既存 `retain_folder_refresh` 枝へ進む。ほかの採用条件・利用者の追加は維持する。
+- 3: 可変メソッド呼出し前に app.tmp のパスをローカルへ取り出す。3a 全追加・変更テストの借用・型・move をソースで照合した。実際のコンパイル結果はない。
+- 4: 一時的な受付拒否を共通関数で判定し、毎フレームの投影だけを Book 選択中の表示と無効化に使う。読込・選択の不備を優先し、拒否文は保存しない。
+- 5・6: 書き出し画面の間は既存 `ensure_book_list_loaded` を使い、`book_list_read_failed` を読み込み中と区別する。候補は Result で表し、新しい待ち状態や失敗後の再試行を足さない。本棚の場所は毎フレーム解決しない。
+
+追加テスト定義 (未実行):
+
+- `book_export_cleanup_preserves_a_different_file_at_the_same_path`
+- `book_export_cleanup_preserves_a_file_when_identity_cannot_be_confirmed` (Windows)
+- `loop_anim_book_temporary_refusal_clears_and_never_blocks_ordinary_output`
+- `loop_anim_book_list_failure_is_distinct_and_only_blocks_book_output`
+
+変更したテストは `export_append_clears_cached_edits_and_refreshes_after_modal_close`、
+`book_export_owner_applies_final_path_shelf_delta_refresh_and_effects_once`、
+`ordinary_export_destinations_never_register_or_expire_book_undo`、
+`c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame` と、共有描画の引数・候補の型に追従する関連テスト。
+既存の c3 テストで、open 時の読込拒否後に開始できること・読込失敗後の再試行と場所解決がないことも定義する。
+非 Windows 側の同一性確認と削除の既存実装は拡張せず、今回も同じ関数を使う。

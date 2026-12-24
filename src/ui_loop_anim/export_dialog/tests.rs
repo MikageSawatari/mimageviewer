@@ -76,7 +76,7 @@ fn export_dialog_inherits_light_colors_and_preserves_both_styles_on_close() {
                 }
                 if *open
                     && matches!(
-                        dialog.draw(ui.ctx(), &crate::keymap::Keymap::default()),
+                        dialog.draw(ui.ctx(), &crate::keymap::Keymap::default(), None),
                         Some(Action::Cancel)
                     )
                 {
@@ -119,7 +119,7 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
         })
         .build_ui_state(
             |ui, state: &mut Fixture| {
-                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap) {
+                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap, None) {
                     state.actions.push(action);
                 }
                 state.escape_left = super::super::local_pressed(ui.ctx(), egui::Key::Escape, true);
@@ -292,7 +292,7 @@ fn loop_anim_replace_book_replace_roundtrip_has_no_book_reservation_or_undo_effe
     h.state_mut()
         .dialog
         .set_book_choices(BookDestinationChoices {
-            names: Some(vec!["旅行".into()]),
+            names: Ok(vec!["旅行".into()]),
             selected: Some("旅行".into()),
         });
     h.get_by_label("元のファイルを置き換える").click();
@@ -332,26 +332,26 @@ fn loop_anim_book_list_loading_empty_ready_and_removed_keep_selection_contract()
     h.get_by_label("本").click();
     h.run_steps(3);
     assert_eq!(
-        h.state().dialog.validation_error().as_deref(),
+        h.state().dialog.validation_error(None).as_deref(),
         Some("本の一覧を読み込んでいます")
     );
     assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
     h.state_mut()
         .dialog
         .set_book_choices(BookDestinationChoices {
-            names: Some(Vec::new()),
+            names: Ok(Vec::new()),
             selected: None,
         });
     h.run_steps(3);
     assert_eq!(
-        h.state().dialog.validation_error().as_deref(),
+        h.state().dialog.validation_error(None).as_deref(),
         Some("保存先の本を選んでください")
     );
     h.get_by_label("本棚に本がありません。先に本を作成してください");
     h.state_mut()
         .dialog
         .set_book_choices(BookDestinationChoices {
-            names: Some(vec!["最初".into(), "追加先".into()]),
+            names: Ok(vec!["最初".into(), "追加先".into()]),
             selected: Some("追加先".into()),
         });
     h.run_steps(3);
@@ -365,7 +365,7 @@ fn loop_anim_book_list_loading_empty_ready_and_removed_keep_selection_contract()
     h.state_mut()
         .dialog
         .set_book_choices(BookDestinationChoices {
-            names: Some(vec!["別の本".into()]),
+            names: Ok(vec!["別の本".into()]),
             selected: Some("別の本".into()),
         });
     h.run_steps(3);
@@ -379,11 +379,95 @@ fn loop_anim_book_list_loading_empty_ready_and_removed_keep_selection_contract()
 }
 
 #[test]
+fn loop_anim_book_temporary_refusal_clears_and_never_blocks_ordinary_output() {
+    let mut state = dialog(ExportFormat::Mp4, false);
+    state.set_book_choices(BookDestinationChoices {
+        names: Ok(vec!["旅行".into()]),
+        selected: Some("旅行".into()),
+    });
+    let mut h = crate::test_ui::builder()
+        .with_size(egui::vec2(1093., 614.))
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, (dialog, refusal, actions): &mut (Dialog, Option<&'static str>, Vec<Action>)| {
+                if let Some(action) =
+                    dialog.draw(ui.ctx(), &crate::keymap::Keymap::default(), *refusal)
+                {
+                    actions.push(action);
+                }
+            },
+            (state, Some("製本処理中です"), Vec::new()),
+        );
+    h.run_steps(5);
+    assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+    assert!(h.query_by_label("製本処理中です").is_none());
+    h.get_by_label("本").click();
+    h.run_steps(3);
+    for reason in [
+        "製本処理中です",
+        "本の順序を保存中です",
+        "名前変更の反映中です。完了後にやり直してください",
+        "mIV Remote の使用中は本を変更できません",
+    ] {
+        h.state_mut().1 = Some(reason);
+        h.run_steps(3);
+        h.get_by_label(reason);
+        assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+        assert!(h.state().2.is_empty());
+        assert!(h.state().0.error.is_none());
+        h.state_mut().1 = None;
+        h.run_steps(3);
+        assert!(h.query_by_label(reason).is_none());
+        assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+    }
+    h.state_mut().1 = Some("製本処理中です");
+    h.state_mut()
+        .0
+        .set_book_choices(BookDestinationChoices::default());
+    h.run_steps(3);
+    assert_eq!(
+        h.state().0.validation_error(h.state().1).as_deref(),
+        Some("本の一覧を読み込んでいます")
+    );
+    h.state_mut().0.set_book_choices(BookDestinationChoices {
+        names: Ok(Vec::new()),
+        selected: None,
+    });
+    h.run_steps(3);
+    h.get_by_label("選んだ本が見つかりません。別の本を選んでください");
+    assert!(h.query_by_label("製本処理中です").is_none());
+}
+
+#[test]
+fn loop_anim_book_list_failure_is_distinct_and_only_blocks_book_output() {
+    let mut h = harness(egui::vec2(1093., 614.), ExportFormat::Mp4, false);
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Err("本の一覧を読み込めませんでした"),
+            selected: None,
+        });
+    h.run_steps(3);
+    assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+    h.get_by_label("本").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().dialog.validation_error(None).as_deref(),
+        Some("本の一覧を読み込めませんでした")
+    );
+    assert!(h.query_by_label("本の一覧を読み込んでいます").is_none());
+    assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+    h.get_by_label("元と同じフォルダ").click();
+    h.run_steps(3);
+    assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+}
+
+#[test]
 fn loop_anim_book_reopen_replacement_explains_new_page_alternative() {
     let mut state = dialog(ExportFormat::Gif, true);
     state.books_root = PathBuf::from("C:/loop-animation-fixture");
     assert_eq!(
-        state.validation_error().as_deref(),
+        state.validation_error(None).as_deref(),
         Some(
             "本の中のファイルは置き換えられません。チェックを外すと、新しいページとして本に追加できます"
         )

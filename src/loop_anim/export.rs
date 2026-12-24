@@ -11,6 +11,7 @@ use super::model::{ExportFormat, LoopAnimDoc, LoopAnimExportOptions, LoopAnimRec
 use super::render::{LoopAnimFrameRenderer, LoopAnimGpuSet};
 use super::{store, timing};
 use crate::anim_export::{FrameEncodingPlan, check_cancel, encode_with_workers};
+use crate::book_fs_journal::{BookFileIdentity, IdentityRemoval, remove_file_if_identity};
 use crate::depth_export::{DepthExportJob, DepthExportWorkers, ExportFailure};
 use crate::export_batch::OverwritePolicy;
 use crate::rename_key_migration::{STORES, StoreMutationEffects};
@@ -284,16 +285,36 @@ impl Drop for ExportTempDir {
     }
 }
 
-struct ExportTempFile(PathBuf);
+struct ExportTempFile {
+    path: PathBuf,
+    identity: BookFileIdentity,
+}
+
+impl ExportTempFile {
+    fn capture(path: PathBuf) -> Result<Self, ExportFailure> {
+        let identity = BookFileIdentity::read(&path).map_err(|error| {
+            crate::logger::log(format!(
+                "[LoopAnimExport] 一時ファイルの所有を確認できないため残します: {}: {error}",
+                path.display()
+            ));
+            error
+        })?;
+        Ok(Self { path, identity })
+    }
+}
+
 impl Drop for ExportTempFile {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::logger::log(format!(
-                "[LoopAnimExport] 一時ファイルを削除できません: {}: {error}",
-                self.0.display()
-            ));
+        match remove_file_if_identity(&self.path, &self.identity) {
+            Ok(IdentityRemoval::Missing | IdentityRemoval::Removed) => {}
+            Ok(IdentityRemoval::Mismatch) => crate::logger::log(format!(
+                "[LoopAnimExport] 一時ファイルが差し替わっているため残します: {}",
+                self.path.display()
+            )),
+            Err(error) => crate::logger::log(format!(
+                "[LoopAnimExport] 一時ファイルの所有を確認して削除できないため残します: {}: {error}",
+                self.path.display()
+            )),
         }
     }
 }
@@ -323,7 +344,7 @@ fn encode_to_book(
         ));
         let _directory_cleanup = ExportTempDir(directory);
         let (encoded, _) = encode(&temporary)?;
-        let _output_cleanup = ExportTempFile(encoded.clone());
+        let _output_cleanup = ExportTempFile::capture(encoded.clone())?;
         check_cancel(cancel)?;
         let append = match crate::books::append_exported_file(
             data.to_owned(),
@@ -597,12 +618,49 @@ mod book_export_tests {
         std::fs::write(&output, b"encoded").unwrap();
         std::fs::write(&unknown, b"user image").unwrap();
         std::fs::create_dir(directory.join("user-folder")).unwrap();
-        drop(ExportTempFile(output.clone()));
+        drop(ExportTempFile::capture(output.clone()).unwrap());
         drop(ExportTempDir(directory.clone()));
         assert!(!output.exists());
         assert_eq!(std::fs::read(unknown).unwrap(), b"user image");
         assert!(directory.join("user-folder").is_dir());
         assert!(std::fs::create_dir(&directory).is_err());
+    }
+
+    #[test]
+    fn book_export_cleanup_preserves_a_different_file_at_the_same_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output.gif");
+        let moved = temp.path().join("moved.gif");
+        std::fs::write(&output, b"encoded").unwrap();
+        let cleanup = ExportTempFile::capture(output.clone()).unwrap();
+        std::fs::rename(&output, &moved).unwrap();
+        std::fs::write(&output, b"user video").unwrap();
+
+        drop(cleanup);
+
+        assert_eq!(std::fs::read(&output).unwrap(), b"user video");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"encoded");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn book_export_cleanup_preserves_a_file_when_identity_cannot_be_confirmed() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output.gif");
+        std::fs::write(&output, b"encoded").unwrap();
+        let cleanup = ExportTempFile::capture(output.clone()).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&output)
+            .unwrap();
+
+        drop(cleanup);
+        drop(held);
+
+        assert_eq!(std::fs::read(&output).unwrap(), b"encoded");
     }
     use crate::loop_anim::model::{AspectRatio, LoopAnimSource, SourceBasis};
     use std::sync::atomic::Ordering;

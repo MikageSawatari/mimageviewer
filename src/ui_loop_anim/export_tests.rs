@@ -189,6 +189,7 @@ mod gpu_tests {
         app.settings.book_root = Some(app.tmp.path().join("isolated-shelf"));
         let render = render_state();
         let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
         let edit = ready(&app, &render, &ctx);
         let mut s = session(edit);
         take_books_root_resolutions_for_test();
@@ -209,6 +210,62 @@ mod gpu_tests {
             app.handle_loop_anim_export_dialog(&mut s, &ctx);
             ctx.end_pass().drop_without_applying_deltas();
             assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+            assert_eq!(take_books_root_resolutions_for_test(), 0);
+        }
+        // Keep the delayed-read regression in this existing GPU fixture.
+        // Release the first AppTestEnv before acquiring the next isolated profile.
+        drop(s);
+        drop(app);
+        let mut app = super::super::tests::app();
+        let root = app.tmp.path().join("isolated-shelf-file");
+        std::fs::write(&root, b"not a directory").unwrap();
+        app.settings.book_root = Some(root);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let edit = ready(&app, &render, &ctx);
+        let mut s = session(edit);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            shelf_scope: None,
+            intent: crate::books::BookOpIntent::Unrelated,
+        });
+        take_books_root_resolutions_for_test();
+        ctx.begin_pass(Default::default());
+        app.open_loop_anim_export_dialog(&mut s, &ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert_eq!(
+            app.loop_anim_book_choices().names,
+            Err("本の一覧を読み込んでいます")
+        );
+        app.book_op_pending = None;
+        ctx.begin_pass(Default::default());
+        app.handle_loop_anim_export_dialog(&mut s, &ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(matches!(
+            app.book_op_pending.as_ref().unwrap().intent,
+            crate::books::BookOpIntent::List { .. }
+        ));
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.book_op_pending.is_some() {
+            app.poll_book_op_pending(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(app.book_list_read_failed());
+        take_books_root_resolutions_for_test();
+        for _ in 0..3 {
+            ctx.begin_pass(Default::default());
+            app.handle_loop_anim_export_dialog(&mut s, &ctx);
+            ctx.end_pass().drop_without_applying_deltas();
+            assert!(app.book_op_pending.is_none());
+            assert_eq!(
+                app.loop_anim_book_choices().names,
+                Err("本の一覧を読み込めませんでした")
+            );
             assert_eq!(take_books_root_resolutions_for_test(), 0);
         }
     }
