@@ -36,7 +36,7 @@ fn owner(ctx: &egui::Context) {
 fn assigned_grid_table_has_no_unknown_execution_body() {
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     crate::keyboard_input::cache_keyboard_owner(&ctx, KeyboardOwner::Modal);
     for action in grid_keys() {
         assert!(grid_body(action).is_some(), "{action:?}");
@@ -99,16 +99,19 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
         action.ini_name()
     ));
     let ctx = egui::Context::default();
-    ctx.begin_pass(egui::RawInput {
-        events: vec![egui::Event::Key {
-            key: egui::Key::F13,
-            physical_key: Some(egui::Key::F13),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-        ..Default::default()
-    });
+    crate::test_ui::begin_1212_pass(
+        &ctx,
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F13,
+                physical_key: Some(egui::Key::F13),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
     owner(&ctx);
     let detached_before = app.settings.detached_viewer_enabled;
     let (_, mut effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
@@ -339,7 +342,7 @@ fn assigned_grid_text_ime_modal_ownership_rejects_only_key_actions() {
             phase: TextInputPhase::ImeComposing,
         },
     ] {
-        ctx.begin_pass(Default::default());
+        crate::test_ui::begin_1212_pass(&ctx, Default::default());
         crate::keyboard_input::cache_keyboard_owner(&ctx, text_owner);
         app.checked.insert(0);
         let _ = app.apply_ring_action(
@@ -371,7 +374,7 @@ fn assigned_grid_browser_repeat_matches_key_no_repeat_policy() {
     assert!(!grid_action_rejects_repeat(KeyAction::GridDeselect));
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     owner(&ctx);
     assert!(matches!(
         app.run_assigned_action(
@@ -437,7 +440,7 @@ fn assigned_grid_closed_reader_removes_key_before_dispatch() {
             .unwrap();
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     owner(&ctx);
     for settings in [loaded, imported.bundle.ring_shortcuts] {
         assert!(!matches!(
@@ -461,7 +464,7 @@ fn assigned_grid_closed_reader_removes_key_before_dispatch() {
 fn assigned_grid_help_opens_and_noncanonical_script_is_rejected() {
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     owner(&ctx);
     let _ = app.apply_ring_action(
         &ctx,
@@ -519,16 +522,19 @@ fn assigned_grid_refresh_handler_matches_ring_execution() {
                 action.ini_name()
             ));
             let ctx = egui::Context::default();
-            ctx.begin_pass(egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key: egui::Key::F13,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            });
+            crate::test_ui::begin_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F13,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+            );
             owner(&ctx);
             assert!(app.grid_item_input_block().is_some());
             if assigned {
@@ -557,6 +563,7 @@ fn assigned_grid_bookmark_delete_resolves_the_same_targets() {
     app.items = (0..3)
         .map(|n| GridItem::Video(app.tmp.path().join(format!("{n}.mp4"))))
         .collect();
+    app.rebuild_page_identities_for_test();
     app.visible_indices = vec![0, 1, 2];
     app.bookmark_browser_rows = app
         .items
@@ -587,16 +594,19 @@ fn assigned_grid_bookmark_delete_resolves_the_same_targets() {
                 app.checked.extend([1, 2]);
             }
             app.selected = selected.then_some(0);
-            ctx.begin_pass(egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key: egui::Key::F13,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            });
+            crate::test_ui::begin_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F13,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+            );
             owner(&ctx);
             let (_, key) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
                 app.handle_delete_key(&ctx)
@@ -623,6 +633,7 @@ fn grid_after_delivery_admission(part: usize, parts: usize) {
         for state in 0..8 {
             let mut app = crate::app::setup_app_for_test();
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+            app.rebuild_page_identities_for_test();
             app.visible_indices = vec![0];
             app.selected = Some(0);
             app.keymap = Keymap::from_ini_str(&format!(
@@ -655,41 +666,50 @@ fn grid_after_delivery_admission(part: usize, parts: usize) {
                     continue;
                 } // Browser Back/Forward only.
                 if route == 0 && repeat {
-                    ctx.begin_pass(egui::RawInput {
+                    crate::test_ui::begin_1212_pass(
+                        &ctx,
+                        egui::RawInput {
+                            events: vec![egui::Event::Key {
+                                key: egui::Key::F13,
+                                physical_key: None,
+                                pressed: true,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
+                if !repeat {
+                    crate::test_ui::begin_1212_pass(
+                        &ctx,
+                        egui::RawInput {
+                            events: vec![egui::Event::Key {
+                                key: egui::Key::F13,
+                                physical_key: None,
+                                pressed: false,
+                                repeat: false,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
+                crate::test_ui::begin_1212_pass(
+                    &ctx,
+                    egui::RawInput {
                         events: vec![egui::Event::Key {
                             key: egui::Key::F13,
                             physical_key: None,
                             pressed: true,
-                            repeat: false,
+                            repeat,
                             modifiers: egui::Modifiers::NONE,
                         }],
                         ..Default::default()
-                    });
-                    ctx.end_pass().drop_without_applying_deltas();
-                }
-                if !repeat {
-                    ctx.begin_pass(egui::RawInput {
-                        events: vec![egui::Event::Key {
-                            key: egui::Key::F13,
-                            physical_key: None,
-                            pressed: false,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                        }],
-                        ..Default::default()
-                    });
-                    ctx.end_pass().drop_without_applying_deltas();
-                }
-                ctx.begin_pass(egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: egui::Key::F13,
-                        physical_key: None,
-                        pressed: true,
-                        repeat,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                    ..Default::default()
-                });
+                    },
+                );
                 assert!(ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, repeat: actual, .. } if *actual == repeat))));
                 owner(&ctx);
                 let special_owner = match state {
@@ -827,6 +847,7 @@ fn assigned_grid_main_viewer_admission_matches_key_phase_including_f12() {
         ] {
             let mut app = crate::app::setup_app_for_test();
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+            app.rebuild_page_identities_for_test();
             app.visible_indices = vec![0];
             app.selected = Some(0);
             app.fullscreen_idx = Some(0);
@@ -844,16 +865,19 @@ fn assigned_grid_main_viewer_admission_matches_key_phase_including_f12() {
                 action.ini_name()
             ));
             let ctx = egui::Context::default();
-            ctx.begin_pass(egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key: egui::Key::F13,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            });
+            crate::test_ui::begin_1212_pass(
+                &ctx,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F13,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+            );
             owner(&ctx);
             let (_, expected) =
                 crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
@@ -947,6 +971,7 @@ fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
                 let _foreground = crate::test_native_focus::scoped(1, 1, true);
                 let key_action = RingActionId::Key(action);
                 app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+                app.rebuild_page_identities_for_test();
                 app.visible_indices = vec![0];
                 app.selected = Some(0);
                 if state == 1 {
@@ -1022,10 +1047,13 @@ fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
                             modifiers: egui::Modifiers::NONE,
                         });
                     }
-                    ctx.begin_pass(egui::RawInput {
-                        events,
-                        ..Default::default()
-                    });
+                    crate::test_ui::begin_1212_pass(
+                        &ctx,
+                        egui::RawInput {
+                            events,
+                            ..Default::default()
+                        },
+                    );
                     owner(&ctx);
                     #[cfg(windows)]
                     if pressed && matches!(route, 3 | 4) {
@@ -1074,7 +1102,7 @@ fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
 fn assigned_grid_undo_focused_ui_and_rejected_bodies() {
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     crate::keyboard_input::cache_keyboard_owner(
         &ctx,
         KeyboardOwner::FocusedUi {
@@ -1145,16 +1173,19 @@ fn assigned_grid_everything_refusal_preserves_notice_and_owner_gate() {
             "[{:?}]\nGlobalEverythingSearch = F13\n",
             KeyAction::GlobalEverythingSearch.context()
         ));
-        ctx.begin_pass(egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::F13,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        });
+        crate::test_ui::begin_1212_pass(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F13,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
         owner(&ctx);
         if assigned {
             app.assigned_grid_after_delivery_for_test(
@@ -1185,7 +1216,7 @@ fn assigned_grid_everything_refusal_preserves_notice_and_owner_gate() {
 fn assigned_grid_retained_modal_owner_blocks_undo_and_everything() {
     let app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     assert!(!app.any_dialog_open());
     crate::keyboard_input::cache_keyboard_owner(&ctx, KeyboardOwner::Modal);
     for action in grid_keys() {
@@ -1204,9 +1235,10 @@ fn assigned_grid_retained_modal_owner_blocks_undo_and_everything() {
 fn assigned_grid_empty_projection_and_external_player_refusal_propagate() {
     let mut app = crate::app::setup_app_for_test();
     let ctx = egui::Context::default();
-    ctx.begin_pass(Default::default());
+    crate::test_ui::begin_1212_pass(&ctx, Default::default());
     owner(&ctx);
     app.items = vec![GridItem::Image(app.tmp.path().join("hidden.png"))];
+    app.rebuild_page_identities_for_test();
     app.selected = Some(0);
     app.visible_indices.clear();
     assert!(app.current_grid_order().is_empty());
@@ -1227,6 +1259,7 @@ fn assigned_grid_empty_projection_and_external_player_refusal_propagate() {
         AssignedOutcome::Rejected("empty grid")
     ));
     app.items = vec![GridItem::Video(app.tmp.path().join("missing.mp4"))];
+    app.rebuild_page_identities_for_test();
     app.visible_indices = vec![0];
     app.items_are_reading_history_view = true;
     assert_eq!(

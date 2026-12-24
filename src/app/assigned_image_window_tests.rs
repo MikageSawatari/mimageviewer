@@ -39,7 +39,7 @@ fn render(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
                 ..Default::default()
             },
         );
-        ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui))
+        crate::test_ui::run_1212_ui(&ctx, raw, |ui| (viewport.viewport_ui_cb)(ui))
             .drop_without_applying_deltas();
     });
     let events = if app.fullscreen_embedded_still_active() {
@@ -47,7 +47,7 @@ fn render(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
     } else {
         vec![]
     };
-    ctx.run_ui(raw(events), |ui| app.render_fullscreen_viewport(ui))
+    crate::test_ui::run_1212_ui(&ctx, raw(events), |ui| app.render_fullscreen_viewport(ui))
         .drop_without_applying_deltas();
 }
 
@@ -167,7 +167,7 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
                         for event in events {
                             app.gamepad.push_for_test(event);
                         }
-                        ctx.run_pass(raw(vec![]), |ctx| {
+                        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
                             let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
                             assert!(
                                 app.dispatch_gamepad_batch(ctx, batch)
@@ -203,7 +203,8 @@ fn assigned_image_root_keyboard_and_before_render_assignment_finish_one_navigati
         app.settings.video_in_window_mode = false;
         app.native_video_in_window_active = false;
         app.viewer_presentation = ViewerPresentation::Fullscreen;
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             raw(if assigned {
                 vec![]
             } else {
@@ -260,11 +261,14 @@ fn arrow_owner_1212_root_real_modal_blocks_rotation_and_fixed_page_turn() {
     app.native_video_in_window_active = false;
     app.viewer_presentation = ViewerPresentation::Fullscreen;
     app.show_context_shortcuts_help = true;
-    ctx.run_pass(raw(vec![]), |ctx| app.show_context_shortcuts_dialog(ctx))
-        .drop_without_applying_deltas();
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
+        app.show_context_shortcuts_dialog(ctx)
+    })
+    .drop_without_applying_deltas();
     assert!(app.show_context_shortcuts_help && app.any_modal_dialog_open_for_fullscreen_keys());
     let rotation = app.get_rotation(1);
-    ctx.run_pass(
+    crate::test_ui::run_1212_pass(
+        &ctx,
         raw(vec![egui::Event::Key {
             key: egui::Key::ArrowRight,
             physical_key: None,
@@ -286,6 +290,7 @@ fn arrow_owner_1212_root_real_modal_blocks_rotation_and_fixed_page_turn() {
 
 fn configure(context: &mut App, path: PathBuf) {
     context.items = vec![GridItem::Image(path)];
+    context.rebuild_page_identities_for_test();
     context.thumbnails = vec![ThumbnailState::Pending];
     context.image_metas = vec![None];
     context.visible_indices = vec![0];
@@ -317,7 +322,7 @@ fn assigned_image_parked_command_executes_once_only_in_its_validated_mounted_win
     app.push_window_context_for_test(&ctx, 832, |owner| configure(owner, sibling_path));
     app.transition_detached_window_state(831, DetachedWindowState::Parked, "a3-test");
     app.transition_detached_window_state(832, DetachedWindowState::Parked, "a3-test");
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         assert!(app.queue_recognized_detached_right_drag_command(831, command(), "a3-test"));
         assert!(app.commit_pending_deferred_detached_window_activation(ctx));
         assert_eq!(app.fs_zoom, 1.0, "activation does not execute on main");

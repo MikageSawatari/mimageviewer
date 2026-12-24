@@ -1071,7 +1071,8 @@ mod arrow_owner_1212_default_help_tests {
         rows: &[FixedShortcutRow],
         screen: crate::keymap::OperationScreenId,
     ) {
-        let output = ctx.run_ui(
+        let output = crate::test_ui::run_1212_ui(
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1135,6 +1136,7 @@ mod arrow_owner_1212_default_help_tests {
         }
         let path = app.tmp.path().join("default-help.mp4");
         app.items[1] = GridItem::Video(path.clone());
+        app.rebuild_page_identities_for_test();
         let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
         drop(player.take_native_output());
         app.fs_cache.insert(

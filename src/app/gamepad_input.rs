@@ -578,7 +578,8 @@ mod overview_viewer_chrome_tests {
         let viewer_id = app.fullscreen_viewport_id();
         let mut area = None;
         // egui's embedded headless callback still runs the production fullscreen renderer.
-        let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+        let output = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+            &ctx,
             viewer_input(app, events),
             |root_ui| {
                 app.render_fullscreen_viewport(root_ui);
@@ -627,13 +628,17 @@ mod overview_viewer_chrome_tests {
         for event in events {
             app.gamepad.push_for_test(*event);
         }
-        crate::test_ui::headless_paint_output(ctx.run_ui(viewer_input(app, vec![]), |root_ui| {
-            let ctx = root_ui.ctx();
-            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
-            let outcome = app.dispatch_gamepad_batch_with_admission(ctx, batch, |_, _| true);
-            assert!(outcome.dispatch_allowed);
-            app.render_fullscreen_viewport(root_ui);
-        }))
+        crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+            &ctx,
+            viewer_input(app, vec![]),
+            |root_ui| {
+                let ctx = root_ui.ctx();
+                let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+                let outcome = app.dispatch_gamepad_batch_with_admission(ctx, batch, |_, _| true);
+                assert!(outcome.dispatch_allowed);
+                app.render_fullscreen_viewport(root_ui);
+            },
+        ))
     }
 
     fn pointer(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
@@ -894,32 +899,44 @@ mod overview_viewer_chrome_tests {
                         })
                         .with("popup");
                         let input = viewer_input(app, vec![]);
-                        let _ = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
-                            egui::Popup::open_id(ui.ctx(), popup);
-                            app.render_fullscreen_viewport(ui);
-                        }));
+                        let _ = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+                            &ctx,
+                            input,
+                            |ui| {
+                                egui::Popup::open_id(ui.ctx(), popup);
+                                app.render_fullscreen_viewport(ui);
+                            },
+                        ));
                         // A second ordinary frame must keep the real popup alive;
                         // merely seeding popup memory is not presentation evidence.
                         let input = viewer_input(app, vec![]);
-                        let _ = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
-                            app.render_fullscreen_viewport(ui);
-                            assert!(
-                                egui::Popup::is_id_open(ui.ctx(), popup),
-                                "{mode:?} seek={seek}"
-                            );
-                        }));
+                        let _ = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+                            &ctx,
+                            input,
+                            |ui| {
+                                app.render_fullscreen_viewport(ui);
+                                assert!(
+                                    egui::Popup::is_id_open(ui.ctx(), popup),
+                                    "{mode:?} seek={seek}"
+                                );
+                            },
+                        ));
                         let input = viewer_input(app, vec![key_press(egui::Key::O)]);
-                        let _ = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
-                            assert!(egui::Popup::is_id_open(ui.ctx(), popup));
-                            app.render_fullscreen_viewport(ui);
-                        }));
+                        let _ = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+                            &ctx,
+                            input,
+                            |ui| {
+                                assert!(egui::Popup::is_id_open(ui.ctx(), popup));
+                                app.render_fullscreen_viewport(ui);
+                            },
+                        ));
                         if seek {
                             assert!(app.page_overview.session().is_none(), "seek popup owns O");
                             // Non-key saved commands still use the common accepted
                             // transition; popup retirement belongs to its renderer pass.
                             let input = viewer_input(app, vec![]);
-                            let _ =
-                                crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
+                            let _ = crate::test_ui::headless_paint_output(
+                                crate::test_ui::run_1212_ui(&ctx, input, |ui| {
                                     let _ = app
                                         .apply_ring_action(
                                             ui.ctx(),
@@ -929,31 +946,37 @@ mod overview_viewer_chrome_tests {
                                         )
                                         .navigation;
                                     app.render_fullscreen_viewport(ui);
-                                }));
+                                }),
+                            );
                         }
                         assert!(
                             app.page_overview.session().is_some(),
                             "{mode:?} seek={seek}"
                         );
                         let input = viewer_input(app, vec![]);
-                        let _ = crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
-                            // Service the action's requested repaint while inspecting:
-                            // a no-render pass would abandon the embedded viewer Area.
-                            app.render_fullscreen_viewport(ui);
-                            assert!(
-                                !egui::Popup::is_id_open(ui.ctx(), popup),
-                                "{mode:?} seek={seek}: the abandoned owner popup must retire at end_pass"
-                            );
-                        }));
+                        let _ = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_ui(
+                            &ctx,
+                            input,
+                            |ui| {
+                                // Service the action's requested repaint while inspecting:
+                                // a no-render pass would abandon the embedded viewer Area.
+                                app.render_fullscreen_viewport(ui);
+                                assert!(
+                                    !egui::Popup::is_id_open(ui.ctx(), popup),
+                                    "{mode:?} seek={seek}: the abandoned owner popup must retire at end_pass"
+                                );
+                            },
+                        ));
                         if cancel {
                             frame(app, ctx, vec![key_press(egui::Key::Escape)]);
                             frame(app, ctx, vec![]);
                             let input = viewer_input(app, vec![]);
-                            let _ =
-                                crate::test_ui::headless_paint_output(ctx.run_ui(input, |ui| {
+                            let _ = crate::test_ui::headless_paint_output(
+                                crate::test_ui::run_1212_ui(&ctx, input, |ui| {
                                     app.render_fullscreen_viewport(ui);
                                     assert!(!egui::Popup::is_id_open(ui.ctx(), popup));
-                                }));
+                                }),
+                            );
                             assert!(app.page_overview.session().is_none());
                             assert_eq!(app.fullscreen_idx, Some(0));
                         } else {
@@ -1014,18 +1037,20 @@ mod overview_viewer_chrome_tests {
                     app.show_preferences = !accepted;
                     if !accepted {
                         let input = viewer_input(app, vec![]);
-                        let _ = crate::test_ui::headless_paint_output(ctx.run_pass(input, |ctx| {
-                            assert!(
-                                app.apply_ring_action(
-                                    ctx,
-                                    RingShortcutContext::ImageFullscreen,
-                                    RingActionId::ImagePageOverview,
-                                    "overview-overflow-fixture",
-                                )
-                                .navigation
-                                .is_none()
-                            );
-                        }));
+                        let _ = crate::test_ui::headless_paint_output(
+                            crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+                                assert!(
+                                    app.apply_ring_action(
+                                        ctx,
+                                        RingShortcutContext::ImageFullscreen,
+                                        RingActionId::ImagePageOverview,
+                                        "overview-overflow-fixture",
+                                    )
+                                    .navigation
+                                    .is_none()
+                                );
+                            }),
+                        );
                         assert!(app.page_overview.session().is_none());
                         assert_eq!(
                             app.fs_overflow_panel_state,
@@ -1208,16 +1233,20 @@ mod overview_viewer_chrome_tests {
                     // at the existing native placement observation boundary instead.
                     // Prime and Settle still paint through the complete renderer.
                     let input = viewer_input(app, vec![]);
-                    let _ = crate::test_ui::headless_paint_output(ctx.run_pass(input, |ctx| {
-                        assert_eq!(app.active_detached_hwnd_window_id(), Some(window_id));
-                        app.set_detached_window_host_for_test(window_id, 0x134011);
-                        assert!(
-                            app.detached_window_manager
-                                .host_claim_alive(window_id)
-                                .is_some()
-                        );
-                        assert!(app.step_detached_viewer_borderless_transition(ctx));
-                    }));
+                    let _ = crate::test_ui::headless_paint_output(crate::test_ui::run_1212_pass(
+                        &ctx,
+                        input,
+                        |ctx| {
+                            assert_eq!(app.active_detached_hwnd_window_id(), Some(window_id));
+                            app.set_detached_window_host_for_test(window_id, 0x134011);
+                            assert!(
+                                app.detached_window_manager
+                                    .host_claim_alive(window_id)
+                                    .is_some()
+                            );
+                            assert!(app.step_detached_viewer_borderless_transition(ctx));
+                        },
+                    ));
                     assert_eq!(
                         crate::app::detached_placement::host_geometry_for_test(window_id),
                         Some((target_outer, false))
@@ -1642,7 +1671,7 @@ mod overview_viewer_chrome_tests {
                             },
                         ],
                     );
-                    ctx.run_ui(input, |root_ui| {
+                    crate::test_ui::run_1212_ui(&ctx, input, |root_ui| {
                         let options = root_ui.options(|options| options.input_options);
                         let segments = root_ui.input(|input| {
                             crate::wheel_input::remaining_wheel_segments(input, options)

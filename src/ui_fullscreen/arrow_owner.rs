@@ -468,6 +468,7 @@ mod tests {
                 },
             );
         }
+        app.rebuild_page_identities_for_test();
         assert_eq!(
             if route == ArrowRoute::NativeVideo {
                 assert!(app.native_video_assigned_surface(1));
@@ -528,7 +529,8 @@ mod tests {
             let mut app = super::super::assigned_image_action_tests::ready(&ctx, action);
             app.keymap = map(action, KeyName::Right);
             let before = app.get_rotation(1);
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -582,7 +584,8 @@ mod tests {
             let before = app.get_rotation(1);
             let mut value = 0.5f32;
             let mut widget = None;
-            ctx.run_ui(
+            crate::test_ui::run_1212_ui(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     ..Default::default()
@@ -594,19 +597,10 @@ mod tests {
                 },
             )
             .drop_without_applying_deltas();
-            if native {
-                crate::key_input::arm_test_synthetic_input(0x1212, egui::ViewportId::ROOT);
-                crate::key_input::enqueue_test_synthetic_command(
-                    crate::key_input::SyntheticKeyCommand::down(
-                        std::time::Instant::now(),
-                        crate::key_input::SyntheticNavigationKey::Right,
-                        crate::key_input::SyntheticModifiers::default(),
-                    ),
-                );
-            }
             let (_, effects) =
                 crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
-                    ctx.run_ui(
+                    crate::test_ui::run_1212_ui(
+                        &ctx,
                         egui::RawInput {
                             focused: true,
                             events: vec![egui::Event::Key {
@@ -619,6 +613,21 @@ mod tests {
                             ..Default::default()
                         },
                         |ui| {
+                            if native {
+                                crate::key_input::set_test_frame(vec![crate::key_input::KeyEdge {
+                                    operation_id: crate::key_input::KeyOperationId::unassigned(),
+                                    source_hwnd: 0x1212,
+                                    source_viewport: egui::ViewportId::ROOT,
+                                    virtual_key: 0x27,
+                                    scan_code: 0x4D,
+                                    extended: true,
+                                    pressed: true,
+                                    repeat: false,
+                                    ctrl: false,
+                                    shift: false,
+                                    alt: false,
+                                }]);
+                            }
                             let response = ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
                             assert_eq!(Some(response.id), widget);
                             assert!(response.has_focus());
@@ -674,6 +683,7 @@ mod tests {
             } else {
                 GridItem::Video(path.clone())
             };
+            app.rebuild_page_identities_for_test();
             let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
             drop(player.take_native_output());
             player.set_position_for_test(100.0);
@@ -690,7 +700,8 @@ mod tests {
                 app.video_audio_mode = Some(1);
             }
             app.keymap = map(KeyAction::VideoVolumeUp, KeyName::Right);
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -781,7 +792,8 @@ mod tests {
                 widget_id: egui::Id::unique("owner-widget"),
             }),
         ] {
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -796,7 +808,8 @@ mod tests {
                 |_| {},
             )
             .drop_without_applying_deltas();
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -877,13 +890,15 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            ctx.run_pass(raw(false), |ctx| app.show_context_shortcuts_dialog(ctx))
-                .drop_without_applying_deltas();
+            crate::test_ui::run_1212_pass(&ctx, raw(false), |ctx| {
+                app.show_context_shortcuts_dialog(ctx)
+            })
+            .drop_without_applying_deltas();
             assert!(
                 app.show_context_shortcuts_help && app.any_modal_dialog_open_for_fullscreen_keys()
             );
             let rotation = app.get_rotation(1);
-            ctx.run_pass(raw(true), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(true), |ctx| {
                 let result = app.handle_fs_key_input(ctx, 1, false);
                 assert!(
                     result.page_nav.is_none()
@@ -964,7 +979,8 @@ mod tests {
             let jump = app.fullscreen_large_jump_target(1, !rtl);
             assert_eq!(app.spread_mode, SpreadMode::Single);
             let expected = FsPageNavRequest::from(FsPageNav::Delta(if rtl { -1 } else { 1 }));
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1060,7 +1076,8 @@ mod tests {
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
         for shift in [false, true] {
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     events: if shift {
                         vec![egui::Event::Key {
@@ -1100,7 +1117,8 @@ mod tests {
         crate::key_input::install_synthetic_input_plugin(&ctx);
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             egui::RawInput {
                 focused: true,
                 events: vec![
@@ -1140,7 +1158,8 @@ mod tests {
         let (ctx, mut app) = route_fixture(ArrowRoute::EguiVideo);
         app.keymap = map(KeyAction::UndoLastAction, KeyName::Right);
         let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1200,7 +1219,8 @@ mod tests {
                 };
                 player.set_duration_for_test(300.);
             }
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1244,7 +1264,8 @@ mod tests {
                 ReadingFlow::Paged
             };
             let before = app.fs_vertical_scroll;
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1284,7 +1305,8 @@ mod tests {
             let (ctx, mut app) = route_fixture(ArrowRoute::Image);
             app.keymap = map(KeyAction::FsPageOverviewToggle, KeyName::Right);
             assert!(app.arrow_state_owner(1, ArrowRoute::Image, KeyName::Right));
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1324,7 +1346,8 @@ mod tests {
             player.set_duration_for_test(300.);
         }
         for repeat in [false, true] {
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1377,7 +1400,8 @@ mod tests {
             }
             let before = app.audio_effects_bypassed();
             for repeat in [false, true] {
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         events: vec![egui::Event::Key {
@@ -1445,7 +1469,8 @@ mod tests {
             columns: 4,
             selected_idx: 0,
         });
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             egui::RawInput {
                 focused: true,
                 events: vec![egui::Event::Key {
@@ -1483,6 +1508,7 @@ mod tests {
                 app.keymap = map(action, KeyName::Right);
                 let path = app.fs_video_player(1).unwrap().path().clone();
                 app.fs_video_player(1).unwrap().set_volume(0.5);
+                app.fs_video_player(1).unwrap().set_playback_speed(1.0);
                 app.video_tile_mode_active = true;
                 app.video_tile_state = Some(crate::ui_video_tile::VideoTileState {
                     video_path: path.clone(),
@@ -1502,7 +1528,8 @@ mod tests {
                     columns: 4,
                     selected_idx: 0,
                 });
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         events: vec![egui::Event::Key {
@@ -1516,35 +1543,96 @@ mod tests {
                     },
                     |ctx| {
                         app.keyboard_owner_for_pass(ctx);
-                        let queries = crate::keymap::arrow_query_probe::capture(|| {
-                            if route == ArrowRoute::NativeVideo {
-                                app.dispatch_native_video_key_event(
-                                    ctx,
-                                    1,
-                                    crate::video::native_window::NativeVideoKeyEvent {
-                                        receipt: crate::mouse_seek_debug::test_receipt(1214),
-                                        virtual_key: 0x27,
-                                        scan_code: 0,
-                                        extended: true,
-                                        shift: false,
-                                        ctrl: false,
-                                        alt: false,
-                                        repeat: false,
-                                    },
-                                );
-                            } else {
-                                app.handle_fs_key_input(ctx, 1, false);
-                            }
-                        });
-                        assert_eq!(
-                            queries.contains(&action),
-                            if route == ArrowRoute::NativeVideo {
-                                native
-                            } else {
-                                egui
-                            },
-                            "{route:?}/{action:?}"
+                        let before = (
+                            app.fs_video_player(1).unwrap().playback_speed(),
+                            app.video_audio_mode,
+                            app.fs_video_player(1).unwrap().intent_playing(),
+                            app.fs_video_player(1).unwrap().volume(),
+                            app.video_user_rotation_for_idx(1),
+                            app.get_rating(1),
                         );
+                        if route == ArrowRoute::NativeVideo {
+                            app.dispatch_native_video_key_event(
+                                ctx,
+                                1,
+                                crate::video::native_window::NativeVideoKeyEvent {
+                                    receipt: crate::mouse_seek_debug::test_receipt(1214),
+                                    virtual_key: 0x27,
+                                    scan_code: 0,
+                                    extended: true,
+                                    shift: false,
+                                    ctrl: false,
+                                    alt: false,
+                                    repeat: false,
+                                },
+                            );
+                        } else {
+                            app.handle_fs_key_input(ctx, 1, false);
+                        }
+                        let worked = match action {
+                            KeyAction::VideoSpeedUp => {
+                                app.fs_video_player(1).unwrap().playback_speed() != before.0
+                            }
+                            KeyAction::VideoToggleAudioMode => app.video_audio_mode != before.1,
+                            KeyAction::VideoPlayPause => {
+                                app.fs_video_player(1).unwrap().intent_playing() != before.2
+                            }
+                            KeyAction::VideoVolumeUp => {
+                                app.fs_video_player(1).unwrap().volume() != before.3
+                            }
+                            KeyAction::VideoRotateCw => {
+                                app.video_user_rotation_for_idx(1) != before.4
+                            }
+                            KeyAction::RatingItem3 => app.get_rating(1) != before.5,
+                            _ => unreachable!(),
+                        };
+                        let expected = if route == ArrowRoute::NativeVideo {
+                            native
+                        } else {
+                            egui
+                        };
+                        assert_eq!(worked, expected, "{route:?}/{action:?}: operation result");
+                        if expected {
+                            match action {
+                                KeyAction::VideoSpeedUp => assert_eq!(
+                                    app.fs_video_player(1).unwrap().playback_speed(),
+                                    1.25
+                                ),
+                                KeyAction::VideoToggleAudioMode => {
+                                    assert_eq!(app.video_audio_mode, Some(1))
+                                }
+                                KeyAction::VideoPlayPause => {
+                                    assert!(app.fs_video_player(1).unwrap().intent_playing())
+                                }
+                                KeyAction::VideoRotateCw => assert_eq!(
+                                    app.video_user_rotation_for_idx(1),
+                                    crate::rotation_db::Rotation::Cw90
+                                ),
+                                KeyAction::RatingItem3 => assert_eq!(app.get_rating(1), 3),
+                                _ => unreachable!(),
+                            }
+                        }
+                        let cursor = app
+                            .video_tile_state
+                            .as_ref()
+                            .map(|tiles| tiles.selected_idx);
+                        if expected
+                            && matches!(
+                                action,
+                                KeyAction::VideoToggleAudioMode | KeyAction::VideoPlayPause
+                            )
+                        {
+                            assert!(
+                                cursor.is_none(),
+                                "audio entry and tile playback close the tile surface"
+                            );
+                        } else {
+                            assert_eq!(
+                                cursor,
+                                Some(usize::from(!expected)),
+                                "{route:?}/{action:?}: cursor result"
+                            );
+                        }
                     },
                 )
                 .drop_without_applying_deltas();
@@ -1573,7 +1661,8 @@ mod tests {
                 app.video_audio_mode = Some(1);
             }
             let mut queries = Vec::new();
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1590,13 +1679,17 @@ mod tests {
                     } else {
                         crate::keymap::arrow_query_probe::capture(|| {
                             app.handle_fs_key_input(ctx, 1, false);
-                            app.fs_prev_focused = true;
-                            app.original_preview_hold_active(ctx, 1);
-                            app.fs_navigator_allowed_for_display_unit(ctx, 1, false);
-                            ctx.root_ui(|ui| {
-                                app.draw_fs_loupe_if_active(ui, ctx, ui.max_rect(), 1);
-                                super::super::wheel_frame_tests::actual_merge(&mut app, ui, false);
-                            });
+                            if matches!(route, ArrowRoute::Image | ArrowRoute::Animation) {
+                                app.fs_prev_focused = true;
+                                app.original_preview_hold_active(ctx, 1);
+                                app.fs_navigator_allowed_for_display_unit(ctx, 1, false);
+                                ctx.root_ui(|ui| {
+                                    app.draw_fs_loupe_if_active(ui, ctx, ui.max_rect(), 1);
+                                    super::super::wheel_frame_tests::actual_merge(
+                                        &mut app, ui, false,
+                                    );
+                                });
+                            }
                         })
                     };
                 },
@@ -1606,25 +1699,116 @@ mod tests {
                 .iter()
                 .copied()
                 .map(|action| {
-                    // Queries in shared scopes may have no receiver on this media route.
-                    let screen = if mode <= 1 {
-                        crate::keymap::OperationScreenId::Image
-                    } else {
-                        crate::keymap::OperationScreenId::Video
-                    };
-                    let audio_page = mode == 4 && App::audio_file_page_key(action);
-                    let receives = queries.contains(&action)
-                        && (audio_page
-                            || crate::assigned_route::action_screens(action).contains(&screen));
-                    (action, receives)
+                    // Independent exceptions: explicit queried rows without a receiver on this route.
+                    const QUERY_ONLY_VIDEO: &[(&[KeyAction], &str)] = &[
+                        (
+                            &[KeyAction::FsZoomMode],
+                            "video/music reads the level only to retire a still zoom latch",
+                        ),
+                        (
+                            &[KeyAction::FsSlideshow],
+                            "shared query; image slideshow receiver only",
+                        ),
+                        (
+                            &[KeyAction::FsImageAnalysis],
+                            "shared query; image analysis receiver only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsPixelGrid,
+                                KeyAction::FsLoupeLockToggle,
+                                KeyAction::FsBgCycle,
+                            ],
+                            "shared query; image pixels, loupe and background only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsEraseMode,
+                                KeyAction::FsLocalAdjustMode,
+                                KeyAction::FsConcealMode,
+                                KeyAction::FsTextMode,
+                            ],
+                            "shared query; image editor entry only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsApplyErase1,
+                                KeyAction::FsApplyErase2,
+                                KeyAction::FsApplyConceal1,
+                                KeyAction::FsApplyConceal2,
+                                KeyAction::FsDeleteEraseMask,
+                                KeyAction::FsDeleteConcealMask,
+                            ],
+                            "shared query; image mask/slot receiver only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsSpreadSingle,
+                                KeyAction::FsSpreadLtr,
+                                KeyAction::FsSpreadLtrCover,
+                                KeyAction::FsSpreadRtl,
+                                KeyAction::FsSpreadRtlCover,
+                                KeyAction::FsSpreadSplitLtr,
+                                KeyAction::FsSpreadSplitRtl,
+                                KeyAction::FsViewSpread,
+                                KeyAction::FsViewLandscapeSplit,
+                            ],
+                            "shared query; image page layout only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsReadingFlowCycle,
+                                KeyAction::FsReadingDirectionToggle,
+                                KeyAction::FsFitModeCycle,
+                            ],
+                            "shared query; image reading/fit only",
+                        ),
+                        (
+                            &[
+                                KeyAction::FsAdjustSlot1,
+                                KeyAction::FsAdjustSlot2,
+                                KeyAction::FsAdjustSlot3,
+                                KeyAction::FsAdjustSlot4,
+                                KeyAction::FsAdjustSlot5,
+                                KeyAction::FsAdjustSlot6,
+                                KeyAction::FsAdjustSlot7,
+                                KeyAction::FsAdjustSlot8,
+                                KeyAction::FsAdjustSlot9,
+                                KeyAction::FsAdjustSlot10,
+                                KeyAction::FsAdjustSlotDefault1,
+                                KeyAction::FsAdjustSlotDefault2,
+                                KeyAction::FsAdjustSlotDefault3,
+                                KeyAction::FsAdjustSlotDefault4,
+                                KeyAction::FsAdjustSlotDefault5,
+                                KeyAction::FsAdjustSlotDefault6,
+                                KeyAction::FsAdjustSlotDefault7,
+                                KeyAction::FsAdjustSlotDefault8,
+                                KeyAction::FsAdjustSlotDefault9,
+                                KeyAction::FsAdjustSlotDefault10,
+                                KeyAction::FsAdjustCopyGlobalDefaultToFavorite,
+                                KeyAction::FsClearAdjust,
+                            ],
+                            "shared query; image adjustment slot receiver only",
+                        ),
+                    ];
+                    let reason = matches!(route, ArrowRoute::EguiVideo | ArrowRoute::Music)
+                        .then(|| {
+                            QUERY_ONLY_VIDEO
+                                .iter()
+                                .find(|(keys, _)| keys.contains(&action))
+                                .map(|(_, reason)| *reason)
+                        })
+                        .flatten();
+                    let queried = queries.contains(&action);
+                    (action, queried, queried && reason.is_none(), reason)
                 })
                 .collect();
             assert_eq!(rows.len(), KeyAction::all().len());
             let failures: Vec<_> = rows
                 .into_iter()
-                .filter_map(|(action, expected)| {
+                .filter_map(|(action, queried, expected, reason)| {
                     (app.arrow_action_state_allowed(1, route, action) != expected)
-                        .then(|| format!("{action:?}/{mode}: query={expected}"))
+                        .then(|| format!("{action:?}/{mode}: queried={queried}, expected={expected}, exception={reason:?}"))
                 })
                 .collect();
             assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -1655,7 +1839,8 @@ mod tests {
                 player.set_position_for_test(100.);
                 player.set_volume(0.5);
             }
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1724,7 +1909,8 @@ mod tests {
                     crate::key_input::SyntheticModifiers::default(),
                 ),
             );
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     ..Default::default()
@@ -1798,7 +1984,8 @@ mod tests {
                 app.local_adjust_mask_edit_target = crate::app::LocalAdjustMaskEditTarget::Base;
             }
             let rotation = app.get_rotation(1);
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     events: vec![egui::Event::Key {
@@ -1861,7 +2048,8 @@ mod tests {
                 app.reflow_page_overview_to_surface(&ctx, viewport_id, viewport)
                     .is_some()
             );
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     viewport_id,
                     viewports: std::iter::once((
@@ -1920,7 +2108,8 @@ mod tests {
                     audio_file,
                     "{action:?}/{audio_file}"
                 );
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         events: vec![egui::Event::Key {

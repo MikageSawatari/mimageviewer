@@ -60,7 +60,7 @@ pub(super) fn run_in_viewport(
             ..Default::default()
         },
     );
-    let output = ctx.run_pass(raw, |ctx| {
+    let output = crate::test_ui::run_1212_pass(ctx, raw, |ctx| {
         ctx.root_ui(|root| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)

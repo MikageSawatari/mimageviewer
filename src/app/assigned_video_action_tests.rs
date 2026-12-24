@@ -5,6 +5,7 @@ fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
     let mut app = crate::app::setup_app_for_test();
     let path = app.tmp.path().join("native-assigned.mp4");
     app.items = vec![GridItem::Video(path.clone())];
+    app.rebuild_page_identities_for_test();
     app.visible_indices = vec![0];
     app.details_order = vec![0];
     app.fullscreen_idx = Some(0);
@@ -713,7 +714,8 @@ fn public_pass(
         vec![repeat]
     };
     for phase in phases {
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             egui::RawInput {
                 focused: true,
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -899,7 +901,8 @@ fn assigned_native_public_text_modal_tile_and_inherited_overview_do_not_leak() {
                 app.items[0] = GridItem::Image(app.tmp.path().join("before-video.png"));
                 app.items_generation += 1;
                 app.rebuild_page_identities_for_test();
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -989,6 +992,7 @@ fn assigned_native_public_legacy_browser_close_keeps_navigation_only_result() {
                 let sibling_path = app.tmp.path().join("unrelated-video.mp4");
                 let sibling = app.push_window_context_for_test(&ctx, 9121204, |other| {
                     other.items = vec![GridItem::Video(sibling_path)];
+                    other.rebuild_page_identities_for_test();
                     other.visible_indices = vec![0];
                     other.details_order = vec![0];
                     other.fullscreen_idx = Some(0);
@@ -1330,7 +1334,7 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
     let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sink = observed.clone();
     for _ in 0..3 {
-        ctx.run_pass(egui::RawInput::default(), |_| {})
+        crate::test_ui::run_1212_pass(&ctx, egui::RawInput::default(), |_| {})
             .drop_without_applying_deltas();
     }
     ctx.set_request_repaint_callback(move |_| {
@@ -1414,7 +1418,8 @@ fn assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_
         );
         // A leaked draw request would execute again at the egui owner. The real
         // key path has already finished this native event synchronously.
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             egui::RawInput {
                 focused: true,
                 ..Default::default()

@@ -14076,7 +14076,7 @@ impl App {
     }
 
     #[cfg(all(test, windows))]
-    fn dispatch_native_video_key_event(
+    pub(crate) fn dispatch_native_video_key_event(
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,

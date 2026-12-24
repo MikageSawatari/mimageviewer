@@ -46,6 +46,7 @@ fn fixture(ctx: &egui::Context, action: KeyAction, music: bool) -> crate::app::A
     } else {
         GridItem::Video(path)
     };
+    app.rebuild_page_identities_for_test();
     app.visible_indices = (0..app.items.len()).collect();
     app.details_order = app.visible_indices.clone();
     assert_eq!(
@@ -66,7 +67,8 @@ fn assigned_video_egui_table_never_returns_unknown_for_any_surface() {
             let ctx = egui::Context::default();
             let mut app = fixture(&ctx, action, music);
             let (_, _) = root_key_effect_probe::capture(|| {
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         ..Default::default()
@@ -116,7 +118,7 @@ fn assigned_video_egui_common_effects_match_first_key_and_have_observable_effect
                         modifiers: egui::Modifiers::NONE,
                     }]
                 };
-                ctx.run_pass(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+                crate::test_ui::run_1212_pass(&ctx, egui::RawInput{focused:true,events,..Default::default()},|ctx|{
 let result=if assigned{
 let request=app.assigned_image_draw_input(action,None,false,"A4-egui-owner");
 let mut frame=FsScriptFrame::default();app.collect_fs_script_slot(&mut frame,Some(request),FsScriptEntry::Pointer);
@@ -228,7 +230,7 @@ fn video_egui_owner_matrix(part: usize, parts: usize) {
                         }
                         let (state, effects) = root_key_effect_probe::capture(|| {
                             let mut state = String::new();
-                            ctx.run_pass(egui::RawInput{focused:true,events:if assigned {vec![]}else{vec![key_event(false)]},..Default::default()},|ctx|{
+                            crate::test_ui::run_1212_pass(&ctx, egui::RawInput{focused:true,events:if assigned {vec![]}else{vec![key_event(false)]},..Default::default()},|ctx|{
 if mode=="text" || mode=="ime" {crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::TextInput{viewport:ctx.viewport_id(),widget_id:egui::Id::unique("A4-text"),phase:if mode=="ime" {crate::keyboard_input::TextInputPhase::ImeComposing}else{crate::keyboard_input::TextInputPhase::Focused}});}
 if mode=="modal" {app.show_preferences=true;crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::Modal);}
 if mode.contains("front-menu") {egui::Popup::open_id(ctx, egui::Id::unique("A4-front-menu")); assert!(app.fs_navigation_front_menu_presented(ctx));}
@@ -276,7 +278,8 @@ fn assigned_video_music_browser_repeats_share_context_with_first_press() {
             );
             let mut states = Vec::new();
             for repeat in [false, true] {
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         focused: true,
                         events: vec![key_event(repeat)],
@@ -334,7 +337,8 @@ fn assigned_video_music_browser_repeats_share_context_with_first_press() {
 fn assigned_video_mode_identity_expires_without_index_or_path_change() {
     let ctx = egui::Context::default();
     let mut app = fixture(&ctx, KeyAction::HelpShowContextShortcuts, false);
-    ctx.run_pass(
+    crate::test_ui::run_1212_pass(
+        &ctx,
         egui::RawInput {
             focused: true,
             ..Default::default()
@@ -380,7 +384,8 @@ fn assigned_video_body_inventory_is_checked_before_runtime_owner_rejection() {
                 let mut app = fixture(&ctx, action, music);
                 let (body, _) = root_key_effect_probe::capture(|| {
                     let mut body = super::assigned_image_action::ImageActionResult::Unknown;
-                    ctx.run_pass(
+                    crate::test_ui::run_1212_pass(
+                        &ctx,
                         egui::RawInput {
                             focused: true,
                             ..Default::default()
@@ -482,7 +487,7 @@ fn public_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) ->
         }
     });
     let mut result = FsKeyAction::default();
-    ctx.run_ui(public_raw(events), |ui| {
+    crate::test_ui::run_1212_ui(&ctx, public_raw(events), |ui| {
         let ctx = ui.ctx().clone();
         if let Some(expected) = expected_repeat {
             assert_eq!(
@@ -599,7 +604,7 @@ fn public_entry(app: &mut App, ctx: &egui::Context, route: usize) -> FsKeyAction
                 for event in events {
                     app.gamepad.push_for_test(event);
                 }
-                ctx.run_pass(public_raw(vec![]), |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
                     let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
                     app.dispatch_gamepad_batch(ctx, batch);
                 })
@@ -706,7 +711,8 @@ fn audio_mode_enter_part(part: usize, parts: usize) {
         );
         assert_ne!(app.fs_video_player(1).unwrap().native_presenter_hwnd(), 0);
         assert_eq!(app.video_audio_mode, None);
-        ctx.run_pass(
+        crate::test_ui::run_1212_pass(
+            &ctx,
             public_raw(if assigned {
                 vec![]
             } else {
@@ -757,7 +763,7 @@ fn assigned_video_audio_mode_exit_reports_rebase() {
     let ctx = egui::Context::default();
     let mut app = public_fixture(&ctx, KeyAction::VideoToggleAudioMode, 1);
     assert_eq!(app.video_audio_mode, Some(1));
-    ctx.run_pass(public_raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
         let outcome = app.run_assigned_action(
             ctx,
             press(KeyAction::VideoToggleAudioMode, true),
@@ -910,7 +916,7 @@ fn assigned_video_overview_and_edit_inheritance_cannot_execute_public_key_assign
                 if overview {
                     configure_public(&mut app, KeyAction::RatingItem3);
                     let mut opened = false;
-                    ctx.run_pass(public_raw(vec![]), |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
                         opened = app.open_page_overview_for_viewer(ctx);
                     })
                     .drop_without_applying_deltas();
@@ -928,6 +934,7 @@ fn assigned_video_overview_and_edit_inheritance_cannot_execute_public_key_assign
                     } else {
                         GridItem::Video(path.clone())
                     };
+                    app.rebuild_page_identities_for_test();
                     add_player(&mut app, path);
                     if surface == 1 {
                         app.video_audio_mode = Some(1);
@@ -1172,7 +1179,7 @@ fn assigned_video_context_menu_rejects_panorama_without_image_fallthrough() {
         crate::video::spherical_metadata::VideoStereoLayout::Mono,
     );
     assert!(app.detect_panorama(1).is_some());
-    ctx.run_pass(public_raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, public_raw(vec![]), |ctx| {
         app.fs_context_menu_idx = Some(1);
         assert!(matches!(
             app.run_assigned_action(
@@ -1210,4 +1217,21 @@ fn assigned_video_window_mode_is_no_repeat_on_both_egui_surfaces() {
         let app = fixture(&ctx, KeyAction::FsToggleWindowMode, music);
         assert!(app.assigned_egui_video_rejects_repeat(1, KeyAction::FsToggleWindowMode));
     }
+}
+
+#[test]
+fn assigned_video_inventory_uses_actual_screen_canonical_results() {
+    let documented = include_str!("../../docs/input-assignment-1212-a4-actions.md")
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("| `")
+                .and_then(|line| line.split('`').next())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let actual = keys()
+        .into_iter()
+        .map(|key| key.ini_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(actual, documented);
+    assert_eq!(actual.len(), 83);
 }

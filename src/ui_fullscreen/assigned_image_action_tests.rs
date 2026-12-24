@@ -287,7 +287,7 @@ fn assigned_image_table_has_no_unknown_execution_body() {
             ));
         }
         root_key_effect_probe::capture(|| {
-            ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(vec![self::key(false)]), |ctx| {
                 let result =
                     app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned);
                 if matches!(
@@ -333,7 +333,8 @@ fn image_after_delivery_effects(part: usize, parts: usize) {
                 ));
             }
             let (_, effects) = root_key_effect_probe::capture(|| {
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     raw(if route == 0 {
                         vec![self::key(false)]
                     } else {
@@ -397,7 +398,7 @@ fn ownership_part(part: usize, parts: usize) {
     ) {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx, key);
-        ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![self::key(false)]), |ctx| {
             match mode {
                 0 | 1 => crate::keyboard_input::cache_keyboard_owner(
                     ctx,
@@ -454,7 +455,7 @@ fn ownership_part(part: usize, parts: usize) {
 fn assigned_image_same_pass_inputs_do_not_repeat_or_replace_earlier_navigation() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, KeyAction::FsZoomIn);
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
         for _ in 0..2 {
             let input =
@@ -497,7 +498,7 @@ fn assigned_image_recognition_identity_expires_before_owner_execution() {
     for changed in 0..5 {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx, KeyAction::FsZoomIn);
-        ctx.run_pass(raw(vec![]), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
             let input = app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "identity");
             let mut frame = FsScriptFrame::default();
             app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
@@ -621,7 +622,7 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
                     });
                 }
                 let (_, effects) = root_key_effect_probe::capture(|| {
-                    ctx.run_pass(raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
                     if key == KeyAction::FsPageNScrollNext { assert!(app.fs_scroll_layout_matches(ctx)); }
                     let action = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
                         else { delivered(&mut app, ctx, key, route - 1, false) };
@@ -704,7 +705,7 @@ fn image_browser_repeats(part: usize, parts: usize) {
             let mut states = Vec::new();
             let (_, effects) = root_key_effect_probe::capture(|| {
                 for repeat in [false, true] {
-                    ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, raw(vec![key(repeat)]), |ctx| {
                         assert_eq!(
                             ctx.input(|i| i.events.iter().find_map(|e| {
                                 if let egui::Event::Key { repeat, .. } = e {
@@ -775,7 +776,7 @@ fn assigned_image_browser_page_repeats_are_logical_held_deliveries() {
                     // no synthetic F16 event claims that F16 is physically held.
                     continue;
                 }
-                ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, raw(vec![key(repeat)]), |ctx| {
                     assert_eq!(
                         ctx.input(|i| i.events.iter().find_map(|event| match event {
                             egui::Event::Key { repeat, .. } => Some(*repeat),
@@ -861,7 +862,8 @@ fn image_depth_admission(part: usize, parts: usize) {
                     }
                 }
                 root_key_effect_probe::capture(|| {
-                    ctx.run_pass(
+                    crate::test_ui::run_1212_pass(
+                        &ctx,
                         raw(if assigned { vec![] } else { vec![key(false)] }),
                         |ctx| {
                             let outcome = if assigned {
@@ -915,7 +917,8 @@ fn assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page(
                     },
                 );
             }
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 raw(if route == 0 { vec![key(false)] } else { vec![] }),
                 |ctx| {
                     if route == 0 {
@@ -1040,7 +1043,7 @@ fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge(
         let mut app = ready(&ctx, KeyAction::FsPageScrollOrTurnNext);
         in_page_scroll::handler_tests::seed(&ctx, &mut app);
         for repeat in [false, true] {
-            ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(vec![key(repeat)]), |ctx| {
                 assert_eq!(
                     ctx.input(|i| i.events.iter().find_map(|e| match e {
                         egui::Event::Key { repeat, .. } => Some(*repeat),
@@ -1090,7 +1093,7 @@ fn assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs
         )
         .unwrap(),
     ));
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         let mut frame = FsScriptFrame::default();
         for slot in [None, Some(1), None, Some(2)] {
             let input = slot
@@ -1129,7 +1132,7 @@ fn assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs
 fn assigned_image_script_entry_does_not_execute_assignment_only_bodies() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, KeyAction::FsSpaceCheck);
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         let (_, rejected, _) = app.execute_fullscreen_script_action(ctx, KeyAction::FsSpaceCheck);
         assert!(rejected);
         assert!(!app.checked.contains(&1));
@@ -1151,7 +1154,7 @@ fn assigned_image_prior_navigation_blocks_every_later_key_body() {
     let ctx = egui::Context::default();
     let mut app = ready(&ctx, KeyAction::FsSpreadSingle);
     let _ = root_key_effect_probe::capture(|| {
-        ctx.run_pass(raw(vec![]), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
             let mut failures = Vec::new();
             for key in image_keys() {
                 for prior in ["action", "frame", "continuation"] {
@@ -1199,7 +1202,7 @@ fn assigned_image_popup_owner_admission_matches_key_for_zoom_and_mirror() {
         for assigned in [false, true] {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, action);
-            ctx.run_pass(raw(if assigned { vec![] } else { vec![key(false)] }), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(if assigned { vec![] } else { vec![key(false)] }), |ctx| {
                 egui::Popup::open_id(ctx, egui::Id::unique("image-review-popup"));
                 let before = app.fs_zoom;
                 let result = if assigned { delivered(&mut app, ctx, action, 0, false) } else { app.handle_fs_key_input(ctx, 1, false) };
@@ -1225,7 +1228,7 @@ fn assigned_image_split_navigation_keeps_its_composition_through_final_dispatch(
         *source_dims = Some([2000, 1000]);
     }
     app.record_page_dims_for_spread(1, (2000, 1000));
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         let nav = app.spread_page_nav(1);
         assert!(matches!(nav, FsPageNav::Split(_)));
         let mut frame = FsScriptFrame::default();
@@ -1265,7 +1268,7 @@ fn assigned_image_identity_is_bounded_to_the_current_page_and_configuration() {
     assert_ne!(script, app.fs_script_display_identity());
     app.settings.ring_shortcuts.mouse_buttons_image.back =
         RingActionId::Key(KeyAction::FsRefBoardPlaceImage);
-    ctx.run_pass(raw(vec![]), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
         assert!(
             app.dispatch_mouse_button_with_repeat(
                 ctx,
@@ -1312,7 +1315,7 @@ fn assigned_image_rotation_spread_and_fit_popups_match_key_effects() {
                     name: "popup-review".into(),
                     params,
                 });
-                ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
                     let popup = match menu {
                         "rotation" => fs_rotation_popup_id(),
                         "spread" => { app.spread_popup_open = true; egui::Id::unique("fs_spread_btn").with("popup") },
@@ -1393,7 +1396,7 @@ fn assigned_image_continuous_edit_notices_match_key_before_adjustment_and_animat
                         },
                     );
                 }
-                ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
                     if !app.continuous_reading_active_for_idx(1)
                         || (!animated && !app.still_adjustment_blocks_actions())
                         || app.fs_entry_is_animated(1) != animated
@@ -1449,7 +1452,7 @@ fn assigned_image_rejected_pointer_keeps_focused_overflow_panel() {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, KeyAction::FsZoomIn);
             app.fs_overflow_panel_state = panel;
-            ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
                 let widget_id = egui::Id::unique("focused-overflow-control");
                 ctx.memory_mut(|m| m.request_focus(widget_id));
                 crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::FocusedUi {
@@ -1488,7 +1491,7 @@ fn assigned_image_deferred_wheel_rejection_logs_without_script_notice() {
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Wheel,
         };
-        ctx.run_ui(raw(vec![egui::Event::PointerMoved(egui::pos2(300.0, 200.0)),
+        crate::test_ui::run_1212_ui(&ctx, raw(vec![egui::Event::PointerMoved(egui::pos2(300.0, 200.0)),
             wheel(-120.0, egui::Modifiers::NONE), wheel(120.0, egui::Modifiers::CTRL),
             wheel(-120.0, egui::Modifiers::NONE)]), |ui| {
             let (mut result, mut operation) = wheel_frame_tests::collect_actual_merge(&mut app, ui, false);
@@ -1524,7 +1527,7 @@ fn assigned_viewer_frame_and_continuation_alone_block_every_later_key_body() {
                     GridItem::Video(path)
                 };
             }
-            ctx.run_pass(raw(vec![]), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
                 let request = app.assigned_image_draw_input(KeyAction::HelpShowContextShortcuts, None, false, "frame-only");
                 let screen = if surface == "image" { Screen::Image } else { Screen::Video };
                 let mut initial = press(KeyAction::HelpShowContextShortcuts, false);
@@ -1574,7 +1577,7 @@ fn assigned_image_partner_only_changes_invalidate_adjustment_without_mutating_id
             name: "partner-proof".into(),
             params,
         });
-        ctx.run_pass(raw(vec![]), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
             let generation = app.items_generation;
             let anchor_key = app.page_path_key(1);
             let scalars = app.operation_script_page_scalars();
@@ -1694,7 +1697,7 @@ fn assigned_viewer_surface_is_fixed_and_queued_surface_changes_are_discarded() {
                 load_seq: 0,
             },
         );
-        ctx.run_pass(raw(vec![]), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, raw(vec![]), |ctx| {
             let press = app.assigned_press(
                 ctx,
                 Screen::Video,

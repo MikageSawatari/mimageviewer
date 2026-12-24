@@ -72,6 +72,35 @@ mod test_ui_harness;
 pub(crate) mod test_ui {
     pub(crate) use super::test_ui_harness::*;
 
+    // Shared only by the 1212 headless input fixtures. Preserve deliberately supplied times.
+    pub(crate) fn run_1212_pass(
+        ctx: &egui::Context,
+        mut input: egui::RawInput,
+        run: impl FnMut(&egui::Context),
+    ) -> egui::FullOutput {
+        input
+            .time
+            .get_or_insert_with(|| ctx.input(|input| input.time) + 1.0 / 60.0);
+        ctx.run_pass(input, run)
+    }
+    pub(crate) fn run_1212_ui(
+        ctx: &egui::Context,
+        mut input: egui::RawInput,
+        run: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        input
+            .time
+            .get_or_insert_with(|| ctx.input(|input| input.time) + 1.0 / 60.0);
+        ctx.run_ui(input, run)
+    }
+
+    pub(crate) fn begin_1212_pass(ctx: &egui::Context, mut input: egui::RawInput) {
+        input
+            .time
+            .get_or_insert_with(|| ctx.input(|input| input.time) + 1.0 / 60.0);
+        ctx.begin_pass(input);
+    }
+
     /// Retain paint/platform observations from a fixture with no renderer.
     /// Texture upload/submission tests must consume their deltas instead of using this helper.
     pub(crate) fn headless_paint_output(mut output: egui::FullOutput) -> egui::FullOutput {

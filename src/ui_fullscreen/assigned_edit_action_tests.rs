@@ -342,7 +342,8 @@ fn assigned_c2b_all_table_actions_match_initial_key_across_six_inputs(part: usiz
             let action = canonical(RingActionId::Key(key), screen, AssignmentInput::Gesture);
             install(&mut app, screen, action);
             let before = snapshot(&app);
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     focused: true,
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -433,7 +434,7 @@ fn assigned_c2b_stale_surface_text_ime_and_modal_are_rejected(part: usize, parts
         for state in 0..4 {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, screen, key);
-            ctx.run_pass(Default::default(), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
                 let press = app.assigned_press(ctx, screen, key, None, false, "c2b-stale");
                 match state {
                     0 => {
@@ -582,7 +583,8 @@ fn assigned_c2b_polygon_vertex_undo_and_drawing_keep_keyboard_history_boundaries
                     app.conceal_last_paint_pos = Some(egui::pos2(2.0, 2.0));
                 }
                 install(&mut app, screen, RingActionId::Key(key));
-                ctx.run_pass(
+                crate::test_ui::run_1212_pass(
+                    &ctx,
                     egui::RawInput {
                         events: vec![egui::Event::Key {
                             key: egui::Key::F16,
@@ -651,7 +653,8 @@ fn pointer(button: egui::PointerButton, pressed: bool, pos: egui::Pos2) -> egui:
     }
 }
 fn pointer_frame(ctx: &egui::Context, events: Vec<egui::Event>, run: impl FnMut(&egui::Context)) {
-    ctx.run_pass(
+    crate::test_ui::run_1212_pass(
+        &ctx,
         egui::RawInput {
             screen_rect: Some(canvas_rect()),
             events,
@@ -816,6 +819,8 @@ fn assigned_c2b_detached_editor_only_changes_the_foreground_mask_and_history() {
     let target =
         app.build_active_context_for_test(Some(1212), crate::app::DetachedSource::Image, |owner| {
             owner.items = vec![GridItem::Image(child_path)];
+            owner.items_generation = owner.items_generation.wrapping_add(1);
+            owner.rebuild_page_identities_for_test();
             owner.visible_indices = vec![0];
             owner.fullscreen_idx = Some(0);
             owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
@@ -836,7 +841,7 @@ fn assigned_c2b_detached_editor_only_changes_the_foreground_mask_and_history() {
         // A service projection of main must not borrow the foreground draft, even with the same index.
         owner.with_window_context_for_test(main, |other| {
             assert!(other.assigned_edit_screen().is_none());
-            ctx.run_pass(Default::default(), |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
                 let press = other.assigned_press(
                     ctx,
                     Screen::Erase,
@@ -919,7 +924,8 @@ fn assigned_c2b_three_strokes_undo_once_per_mouse_press_without_page_navigation(
             RingActionId::Key(KeyAction::EraseUndo),
         );
         for remaining in (0..3).rev() {
-            ctx.run_pass(
+            crate::test_ui::run_1212_pass(
+                &ctx,
                 egui::RawInput {
                     events: vec![egui::Event::Key {
                         key: egui::Key::F16,
@@ -966,7 +972,7 @@ fn assigned_c2b_recognized_gesture_does_not_follow_a_different_editor() {
     ));
     select_screen(&mut app, Screen::Erase);
     let before = snapshot(&app);
-    ctx.run_pass(Default::default(), |ctx| {
+    crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
         app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
     })
     .drop_without_applying_deltas();
@@ -1523,6 +1529,8 @@ fn assigned_c2b_detached_close_result_rejoins_existing_close_dispatch() {
     let target =
         app.build_active_context_for_test(Some(1213), crate::app::DetachedSource::Image, |owner| {
             owner.items = vec![GridItem::Image(close_path)];
+            owner.items_generation = owner.items_generation.wrapping_add(1);
+            owner.rebuild_page_identities_for_test();
             owner.visible_indices = vec![0];
             owner.fullscreen_idx = Some(0);
             owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
@@ -1550,7 +1558,7 @@ fn assigned_c2b_detached_close_result_rejoins_existing_close_dispatch() {
                 ..Default::default()
             },
         );
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             let result = owner.handle_fs_key_input_with_operation_and_screens(
                 ctx,
                 0,
@@ -1687,6 +1695,7 @@ fn assigned_c2b_after_canvas_home_end_end_the_old_page() {
         app.details_order = app.visible_indices.clone();
         app.items_generation = app.items_generation.wrapping_add(1);
         app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 3];
+        app.rebuild_page_identities_for_test();
         app.fullscreen_idx = Some(1);
         install(&mut app, Screen::LocalAdjust, action);
         pointer_frame(&ctx, vec![], |ctx| {

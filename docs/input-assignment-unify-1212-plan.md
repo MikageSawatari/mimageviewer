@@ -722,6 +722,17 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 - プレビュー試験は実 Tab の押下・保持・解放を別 pass で作り、拒否が解放まで続くことを比較する。
 - 開放定数は空。cargo は最後の fmt 1回のみ。コンパイル・試験・実機・再レビューは未実施。
 
+### D1 r4・C r3 の試験修正記録
+
+- [指摘別対応・時刻と画像一覧の監査一覧](input-assignment-1212-d1r4-cr3.md)。試験未実行。
+- native の test-only dispatch の可視性だけを拡大。製品の受付・実行・TextEdit 判定は変更しない。
+- タイルは6操作×2経路の操作結果とカーソル（音声モード移行・タイル再生時の閉鎖を含む）を比較する。
+- 全問い合わせ比較の期待値から製品の action_screens を撤去し、query-only の操作と理由を固定表へ明記。
+- 独立した A3 文書との集合比較を維持し、A4 文書との83操作の集合比較を追加。
+- None の入力時刻を進める共通 test-only helper を C1・C2b・D1 と関連 A2〜A4 の pass／UI／begin-pass へ適用。スライダーの Win32 edge は実際に用意する。
+- 部品には別々の明示 ID を指定。Home／End の3件への変更後、および他の直接 items 置換 fixture に page identity の再構築を補う。
+- 定数は空。最後の fmt 1回以外の cargo、試験・コンパイル・実機・新しいレビュー判定はない。
+
 ### 実装の記録 — D1
 
 - `ui_fullscreen/arrow_owner.rs` に5経路の状態判定と実入力の所有者判定を分離した。

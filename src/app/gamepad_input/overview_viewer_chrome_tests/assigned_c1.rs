@@ -222,7 +222,9 @@ fn assigned_c1_all_actions_all_entries_match_initial_key_and_have_an_effect(
                     let before = c1_snapshot(app);
                     let eligible = app.page_overview_executable_actions().contains(&key);
                     let input = viewer_input(app, vec![key_press(egui::Key::F16)]);
-                    let output = ctx.run_pass(input, |ctx| c1_deliver(app, ctx, entry, false));
+                    let output = crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+                        c1_deliver(app, ctx, entry, false)
+                    });
                     let after = c1_snapshot(app);
                     let commands = format!(
                         "{:?}",
@@ -262,7 +264,7 @@ fn assigned_c1_owner_and_browser_repeat_follow_overview_keys(part: usize, parts:
                     c1_prepare(app, ctx, Mode::Fullscreen, key);
                     c1_install(app, key);
                     let input = viewer_input(app, vec![]);
-                    ctx.run_pass(input, |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
                         let owner = match blocked {
                             0 | 1 => KeyboardOwner::TextInput {
                                 viewport: ctx.viewport_id(),
@@ -303,7 +305,7 @@ fn assigned_c1_owner_and_browser_repeat_follow_overview_keys(part: usize, parts:
                 c1_prepare(app, ctx, Mode::Fullscreen, key);
                 c1_install(app, key);
                 let input = viewer_input(app, vec![]);
-                ctx.run_pass(input, |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
                     let before = c1_snapshot(app);
                     c1_deliver(app, ctx, 3, true);
                     if c1_snapshot(app) != before {
@@ -421,7 +423,7 @@ fn assigned_c1_absent_none_explicit_and_closed_fields_agree_with_guides() {
                     }
                     let before = c1_snapshot(app);
                     let input = viewer_input(app, vec![]);
-                    ctx.run_pass(input, |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
                         c1_deliver_with_screens(app, ctx, entry, false, opened)
                     })
                     .drop_without_applying_deltas();
@@ -501,7 +503,7 @@ fn assigned_c1_closed_and_unavailable_actions_never_reach_background_image() {
     use crate::keymap::OperationScreenId as Screen;
     fixture(Mode::Fullscreen, |app, ctx| {
         let input = viewer_input(app, vec![]);
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             let before = c1_snapshot(app);
             let zoom = app.fs_zoom;
             for key in [
@@ -574,7 +576,7 @@ fn assigned_c1_mounted_window_changes_only_its_own_overview() {
     env.with_window_context_for_test(contexts[0], |owner| {
         let before = c1_snapshot(owner);
         let input = viewer_input(owner, vec![]);
-        ctx.run_pass(input, |ctx| c1_deliver(owner, ctx, 6, false))
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| c1_deliver(owner, ctx, 6, false))
             .drop_without_applying_deltas();
         assert_ne!(c1_snapshot(owner), before);
     });
@@ -595,7 +597,7 @@ fn assigned_c1_front_menu_and_seek_strip_match_the_key_receivers(part: usize, pa
                     c1_prepare(app, ctx, Mode::Fullscreen, key);
                     c1_install(app, key);
                     let input = viewer_input(app, vec![key_press(egui::Key::F16)]);
-                    ctx.run_pass(input, |ctx| {
+                    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
                         let id = if seek {
                             egui::Id::unique("fullscreen_still_seek_strip").with("popup")
                         } else {
@@ -641,7 +643,7 @@ fn assigned_c1_xbutton_and_browser_same_pass_coalesce_with_forward_precedence() 
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             let presses = crate::MouseNavPresses {
                 count: 1,
                 has_non_repeat: true,
@@ -704,7 +706,7 @@ fn assigned_added_screens_browser_root_then_viewer_preserves_or_discards_at_rece
                         ..Default::default()
                     },
                 );
-                ctx.run_pass(root, |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, root, |ctx| {
                     app.handle_fullscreen_root_key_input(ctx);
                     assert!(
                         !app.drain_added_screen_navigation_with_screens(ctx, &[screen])
@@ -714,7 +716,7 @@ fn assigned_added_screens_browser_root_then_viewer_preserves_or_discards_at_rece
                 .drop_without_applying_deltas();
                 let columns = app.page_overview_view().map(|v| v.preferred_columns);
                 let viewer = viewer_input(app, vec![]);
-                ctx.run_pass(viewer, |ctx| {
+                crate::test_ui::run_1212_pass(&ctx, viewer, |ctx| {
                     app.show_preferences = blocked == 2;
                     if blocked == 1 {
                         crate::keyboard_input::cache_keyboard_owner(
@@ -771,7 +773,7 @@ fn assigned_c1_owner_resolution_retains_origin_and_drops_closed_overview_command
         ));
         app.close_page_overview_with_ctx(ctx);
         let input = viewer_input(app, vec![]);
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
             assert!(app.page_overview.session().is_none());
         })
@@ -849,7 +851,7 @@ fn assigned_c1_navigation_repeat_has_a_positive_acceptance_path() {
             c1_prepare(app, ctx, Mode::Fullscreen, key);
             c1_install(app, key);
             let input = viewer_input(app, vec![]);
-            ctx.run_pass(input, |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
                 assert!(app.page_overview_assignment_allowed(ctx, key, true));
                 app.dispatch_mouse_button_with_repeat_and_screens(
                     ctx,
@@ -922,7 +924,7 @@ fn assigned_c1_duplicate_rows_keep_their_ids_and_legacy_key_is_not_none() {
             }
         ));
         let input = viewer_input(app, vec![]);
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         })
         .drop_without_applying_deltas();
@@ -955,7 +957,7 @@ fn assigned_c1_edge_noop_is_an_executed_outcome_without_rejection_log() {
     use crate::keymap::OperationScreenId as Screen;
     fixture(Mode::Fullscreen, |app, ctx| {
         let input = viewer_input(app, vec![]);
-        ctx.run_pass(input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             let before = c1_snapshot(app);
             let press = app.assigned_press(
                 ctx,
@@ -1013,6 +1015,7 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                 } else {
                     GridItem::Audio(path)
                 };
+                app.rebuild_page_identities_for_test();
                 app.fs_cache.remove(&0); // disconnected egui media owner; no native presenter
             }
             let target = app.fullscreen_viewport_id();
@@ -1032,7 +1035,7 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                 },
             );
             let target_input = viewer_input(app, vec![]);
-            ctx.run_pass(target_input, |ctx| {
+            crate::test_ui::run_1212_pass(&ctx, target_input, |ctx| {
                 if target_block == 1 {
                     ctx.root_ui(|ui| {
                         let mut text = String::from("target text");
@@ -1060,7 +1063,7 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                     ..Default::default()
                 },
             );
-            let output = ctx.run_pass(root_input, |ctx| {
+            let output = crate::test_ui::run_1212_pass(&ctx, root_input, |ctx| {
                 match root_owner {
                     0 => cache_keyboard_owner(
                         ctx,
@@ -1160,7 +1163,7 @@ fn assigned_edit_guide_and_result_share_own_unavailability_but_keep_common_label
         } else {
             panic!("gesture command");
         };
-        ctx.run_pass(Default::default(), |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
             app.execute_right_drag_command_before_fullscreen_render(ctx, command.clone());
         })
         .drop_without_applying_deltas();
@@ -1196,33 +1199,35 @@ fn assigned_pad_live_text_focus_changes_and_retirement_need_no_owner_record() {
     fixture(Mode::Fullscreen, |app, ctx| {
         let target = app.fullscreen_viewport_id();
         let target_input = viewer_input(app, vec![]);
-        ctx.run_pass(target_input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, target_input, |ctx| {
             ctx.root_ui(|ui| {
                 let mut text = String::from("text");
-                ui.text_edit_singleline(&mut text).request_focus();
+                ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("pad-live-text")))
+                    .request_focus();
             });
         })
         .drop_without_applying_deltas();
         assert!(!app.assigned_pad_owner_allowed(ctx, target));
         let target_input = viewer_input(app, vec![]);
-        ctx.run_pass(target_input, |ctx| {
+        crate::test_ui::run_1212_pass(&ctx, target_input, |ctx| {
             crate::keyboard_input::cache_keyboard_owner(
                 ctx,
                 crate::keyboard_input::KeyboardOwner::Modal,
             );
             ctx.root_ui(|ui| {
-                ui.button("button").request_focus();
+                ui.push_id("pad-live-button", |ui| ui.button("button"))
+                    .inner
+                    .request_focus();
             });
         })
         .drop_without_applying_deltas();
         assert!(app.assigned_pad_owner_allowed(ctx, target));
         let _ = ctx.retire_viewport(target);
-        ctx.run_pass(Default::default(), |_| {})
+        crate::test_ui::run_1212_pass(&ctx, Default::default(), |_| {})
             .drop_without_applying_deltas();
         assert!(ctx.memory(|memory| memory.focused_in(target)).is_none());
         let target_input = viewer_input(app, vec![]);
-        ctx.run_pass(target_input, |_| {})
-            .drop_without_applying_deltas();
+        crate::test_ui::run_1212_pass(&ctx, target_input, |_| {}).drop_without_applying_deltas();
         assert!(app.assigned_pad_owner_allowed(ctx, target));
     });
 }
