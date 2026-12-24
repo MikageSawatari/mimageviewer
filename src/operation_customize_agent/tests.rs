@@ -914,9 +914,14 @@ fn operations_queries_use_and_matching_exact_context_names_and_page_bounds() {
         .unwrap(),
     );
     assert!(!rows.is_empty());
-    assert!(rows.iter().all(|row| row.context == "Grid"
-        && row.label.contains("画像")
-        && row.label.contains("コピー")));
+    assert!(rows.iter().all(|row| {
+        let action = KeyAction::parse_ini_name(&row.action).unwrap();
+        let searchable = format!("{} {}", row.label, action.menu_search_alias());
+        row.context == "Grid"
+            && ["画像", "コピー"]
+                .iter()
+                .all(|&word| searchable.contains(word))
+    }));
     for value in [
         json!({"context":"grid"}),
         json!({"screen":"image"}),
@@ -1173,10 +1178,13 @@ fn d2_menu_search_names_and_saved_explorer_inputs_use_existing_operations() {
         ("FsCopyFileName", "ページ名をコピー"),
         ("GridCopyPath", "代表画像のパスをコピー"),
     ] {
-        match get_operations(&bundle, &query(json!({"actions":[name],"query":alias}))) {
+        match get_operations(&bundle, &query(json!({"query":alias}))) {
             Ok(page) => {
-                let rows = key_rows(page);
-                if rows.len() != 1 || rows[0].action != name {
+                let rows: Vec<_> = key_rows(page)
+                    .into_iter()
+                    .filter(|row| row.action == name)
+                    .collect();
+                if rows.len() != 1 {
                     failures.push(format!("{name}/{alias}: alias not found"));
                 }
                 if name == "FsOpenFolderInExplorer" {

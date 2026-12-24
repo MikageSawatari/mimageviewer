@@ -1401,6 +1401,24 @@ mod input_assignment_1212_agent {
     fn input_assignment_1212_ai_end_to_end() {
         let b = OperationCustomizeBundle::defaults();
         let open: Vec<_> = OperationScreenId::all().collect();
+        // Connected Press actions are selectable; holds remain key-only (§4).
+        for (slot, action, saved) in [
+            (
+                "mouse.screen.erase.back",
+                "key:EraseConfirm",
+                "key:EraseConfirm",
+            ),
+            (
+                "mouse.image.middle",
+                "key:FsOpenFolderInExplorer",
+                "image_open_folder",
+            ),
+        ] {
+            let edit: OperationEdits =
+                serde_json::from_value(json!({"inputs":{(slot):action}})).unwrap();
+            let (_, result) = prepare_edits_with_screens(&b, &edit, &open).unwrap();
+            assert_eq!(result.changed[0].after, json!(saved));
+        }
         let edit: OperationEdits =
             serde_json::from_value(json!({"inputs":{"mouse.screen.erase.back":"inherit"}}))
                 .unwrap();
@@ -1420,7 +1438,7 @@ mod input_assignment_1212_agent {
         assert!(get_operations(&b, &query).is_err());
         assert!(get_operations_with_screens(&b, &query, &open).is_ok());
         let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"mouse.screen.erase.back":"key:EraseConfirm"}}),
+            json!({"inputs":{"mouse.screen.erase.back":"key:ErasePreviewHold"}}),
         )
         .unwrap();
         assert!(prepare_edits_with_screens(&b, &edit, &open).is_err());
@@ -1501,6 +1519,22 @@ mod input_assignment_1212_agent {
         );
         for slot in Slot::all() {
             let key = fixture["slots"][slot.name()].as_str().unwrap();
+            for choice in slot
+                .choices()
+                .iter()
+                .filter(|choice| choice.value == json!("image_open_folder"))
+            {
+                // The picker and AI choices both call this context label function.
+                assert_eq!(
+                    choice.label,
+                    RingActionId::ImageOpenFolder
+                        .label_for_context(RingShortcutContext::ImageFullscreen)
+                );
+                assert_eq!(
+                    choice.label,
+                    KeyAction::FsOpenFolderInExplorer.description()
+                );
+            }
             assert_eq!(
                 serde_json::to_value(slot.choices()).unwrap(),
                 fixture["choices"][key],

@@ -330,7 +330,8 @@ fn assigned_c1_absent_none_explicit_and_closed_fields_agree_with_guides() {
                 fixture(Mode::Fullscreen, |app, ctx| {
                     let key = KeyAction::FsPageOverviewColumnsMore;
                     c1_prepare(app, ctx, Mode::Fullscreen, key);
-                    // Freeze the legacy behavior explicitly: all inherited slots cancel overview.
+                    // Direct legacy button calls inherit the image profile and can close overview.
+                    // Browser navigation has no inherited back/forward route on this screen.
                     app.settings.ring_shortcuts.mouse_buttons_image.back =
                         RingActionId::ImagePageOverview;
                     app.settings.ring_shortcuts.mouse_buttons_image.forward =
@@ -375,14 +376,15 @@ fn assigned_c1_absent_none_explicit_and_closed_fields_agree_with_guides() {
                     let resolved =
                         app.resolved_input_assignment(Screen::PageOverview, slot, opened);
                     let own = open && state > 0;
-                    let button_nav = matches!(entry, 1..=4);
+                    let browser_nav = matches!(entry, 3 | 4);
+                    let resolve_button_nav = matches!(entry, 1..=4);
                     let expected = if own {
                         if state == 1 {
                             RingActionId::None
                         } else {
                             RingActionId::Key(key)
                         }
-                    } else if button_nav {
+                    } else if resolve_button_nav {
                         RingActionId::None
                     } else {
                         RingActionId::ImagePageOverview
@@ -416,7 +418,14 @@ fn assigned_c1_absent_none_explicit_and_closed_fields_agree_with_guides() {
                         Some(&actions),
                         opened,
                     );
-                    if label != expected.label_for_context(RingShortcutContext::ImageFullscreen) {
+                    let guide_expected = if !own && resolve_button_nav {
+                        RingActionId::ImagePageOverview
+                    } else {
+                        expected.clone()
+                    };
+                    if label
+                        != guide_expected.label_for_context(RingShortcutContext::ImageFullscreen)
+                    {
                         failures.push(format!(
                             "guide open={open} state={state} entry={entry}: {label}"
                         ));
@@ -428,7 +437,7 @@ fn assigned_c1_absent_none_explicit_and_closed_fields_agree_with_guides() {
                     })
                     .drop_without_applying_deltas();
                     let changed = c1_snapshot(app) != before;
-                    let expected_change = if own { state == 2 } else { !button_nav };
+                    let expected_change = if own { state == 2 } else { !browser_nav };
                     if changed != expected_change {
                         failures.push(format!(
                             "execute open={open} state={state} entry={entry}: changed={changed}"
@@ -1054,6 +1063,16 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                 app.page_overview_view().map(|v| v.preferred_columns),
                 app.show_context_shortcuts_help,
             );
+            // A headless root pass may retire a child absent from its show tree.
+            // Observe the actual target repaint request, before FullOutput drops that child.
+            let repaints = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let observed = repaints.clone();
+            ctx.set_repaint_observer(move |info| {
+                observed
+                    .lock()
+                    .unwrap()
+                    .push((info.viewport_id, info.delay));
+            });
             let mut root_input = viewer_input(app, vec![]);
             root_input.viewport_id = egui::ViewportId::ROOT;
             root_input.viewports.insert(
@@ -1085,6 +1104,7 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                     }
                 }
                 app.show_preferences = target_block == 3;
+                repaints.lock().unwrap().clear();
                 app.trigger_gamepad_ring_action_with_screens(
                     ctx,
                     RingDirection::Up,
@@ -1101,9 +1121,15 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
                 target_block == 0,
                 "{mode:?} surface={surface_kind} root={root_owner} target={target_block}"
             );
-            if target_block == 0 {
-                assert!(output.viewport_output[&target].repaint_delay.is_zero());
-            }
+            assert_eq!(
+                repaints
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(viewport, delay)| *viewport == target && delay.is_zero()),
+                target_block == 0,
+                "target repaint: {mode:?} surface={surface_kind} root={root_owner} target={target_block}"
+            );
             output.drop_without_applying_deltas();
         });
     }

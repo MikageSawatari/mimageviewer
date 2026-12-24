@@ -1464,6 +1464,15 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 サブ PC 試験の前面所有者の準備
+
+- `viewer_context_registry.rs` に test 専用の `mount_foreground_context_for_test` を追加。
+  既存の `plan_mount` → `execute_viewer_context_ops` → `finish_mount` を使い、サービス用の一時投影と前面の切替を区別する。
+- C2b の編集 Undo と閉じる試験は、この前面マウント後に実行する。Undo 試験の入れ子の本体側投影はサービス用のままにし、
+  前面の編集を操作できない検査を残す。前面の入力は対象 viewport で処理し、main のページ・画素が変わらない検査も残す。
+- 製品の detached 述語・viewport 経路・編集所有権・閉じる配送は変更しない。§2 の所有原則に沿う試験の準備の訂正であり、
+  guard・待ち時間・状態フラグの追加はない。コンパイル・試験・実機確認は未実行。詳細は [22 件の修正記録](input-assignment-1212-fix22.md)。
+
 ### 2026-12-24: §1.1212 D1 の状態判定・D2 の一覧受付と移動要求
 
 正本: 入力割り当て計画 §15・§16、[D2 実装と再レビュー対応](input-assignment-1212-d2-implementation.md)。

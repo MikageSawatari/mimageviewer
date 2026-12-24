@@ -10555,6 +10555,8 @@ impl Keymap {
     }
 
     pub fn consume_context_shortcuts_help_action(&self, ctx: &egui::Context) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(KeyAction::HelpShowContextShortcuts);
         let chords = self.effective_chords(KeyAction::HelpShowContextShortcuts);
         let mut consumed = false;
         for chord in chords.iter().copied() {
@@ -15256,7 +15258,20 @@ mod tests {
                 assert_eq!(action.trigger(), KeyTrigger::Press);
                 assert!(action.is_user_facing());
                 if let Some(item) = menu_item {
-                    assert_eq!(action.description(), item.label());
+                    let expected = match action {
+                        KeyAction::GridCopyPath => {
+                            "パスをコピー。チェックがないスタックでは代表画像のパスをコピー"
+                        }
+                        KeyAction::GridCopyFileName => {
+                            "ファイル名をコピー。チェックがないPDFのページではページ名をコピー"
+                        }
+                        KeyAction::FsCopyFileName => {
+                            "ファイル名をコピー。PDFのページではページ名をコピー"
+                        }
+                        _ => item.label(),
+                    };
+                    assert_eq!(action.description(), expected);
+                    assert_eq!(compact_key_action_label(action), item.label());
                 }
                 let expected = if action == KeyAction::GridCopyFiles {
                     vec![Chord::ctrl(KeyName::C)]
