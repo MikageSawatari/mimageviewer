@@ -261,6 +261,7 @@ bash scripts/setup-pdfium.sh check  # 新しいバージョンの有無を確認
    内部部品のライセンスで「配布文書に帰属文を書く」条件が増えていないか確認する (現在は FreeType と IJG)。
    形式の正本はこのスクリプトだけ。`LICENSE`、`licenses/pdfium.txt`、残りのファイル名順に全文を連結し、
    freetype の Latin-1 を UTF-8 (BOM なし) へ変換、改行は既存の `LIBAVIF-LICENSE.txt` と同じ LF に揃える。
+   HTML で配られるライセンス (`rust-library.html`) は文字だけに直し、同じ本文が何度も出る所は、2 回目から「(same text as: 最初に出た所の名前)」とだけ書く (2026-12-24、8230 から)。
    Windows の現行メモ帳でも読める。行末空白・末尾空白行は削らず、最終改行が無い本文には改行を補い、
    各節の後に区切り用の空行を1行加える。`--check` は改行形式だけを無視して全体を照合する。
    About の `pdfium_notices_match_all_vendor_files_and_version` テストが同じ検査モードを実行し、
