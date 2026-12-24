@@ -5535,6 +5535,9 @@ fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
             Input::Ring(RingDirection::Up),
             Input::Gesture(vec![D::Up, D::Right]),
         ] {
+            // The list depends only on the screen and the input.
+            let inventory =
+                candidates::inventory(screen, input.kind(), route::NEW_ASSIGNMENT_SCREENS);
             for action in &actions {
                 let mut ring = RingShortcutSettings::default();
                 model::write(&mut ring, screen, &input, Some(action.clone()));
@@ -5545,10 +5548,7 @@ fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
                     continue;
                 }
                 checked += 1;
-                if candidates::inventory(screen, input.kind(), route::NEW_ASSIGNMENT_SCREENS)
-                    .iter()
-                    .any(|(a, r)| *a == retained && r.is_ok())
-                {
+                if inventory.iter().any(|(a, r)| *a == retained && r.is_ok()) {
                     continue;
                 }
                 retained_non_candidates += 1;

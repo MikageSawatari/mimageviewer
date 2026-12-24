@@ -335,7 +335,7 @@ fn operations_gesture_notation_round_trips_and_refuses_normalization() {
         json!({"option.gamepad_enabled":1}),
         json!({"option.video_normal_wheel_action":"unknown"}),
         json!({"ring.grid.up":"video_capture"}),
-        json!({"mouse.image.back":"open_location_desktop"}),
+        json!({"mouse.image.back":"video_capture"}),
     ] {
         assert!(
             prepare_edits(

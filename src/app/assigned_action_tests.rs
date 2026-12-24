@@ -916,6 +916,11 @@ fn assigned_runtime_legacy_checks_are_unchanged() {
                 let context = crate::assigned_route::legacy_context(screen);
                 let expected = match input {
                     AssignmentInput::Ring => action.is_valid_for_context(context),
+                    // The three viewing screens also take the actions that open a place;
+                    // an edit screen keeps the released list.
+                    AssignmentInput::MouseButton if screen != Screen::Erase => {
+                        action.is_valid_for_context(context)
+                    }
                     AssignmentInput::MouseButton => {
                         action.is_valid_for_mouse_button_context(context)
                     }

@@ -1062,7 +1062,13 @@ fn route_for(
         Err(Unavailable::PageOverview)
     } else if screen.is_edit()
         && (action.script_slot_key_action().is_some()
-            || action == &RingActionId::ImagePageOverview
+            || matches!(
+                action,
+                RingActionId::ImagePageOverview
+                    | RingActionId::ImageSlideshow
+                    | RingActionId::ImageZoomMode
+                    | RingActionId::CopyEditedImage
+            )
             || matches!(
                 action,
                 RingActionId::QuitApplication
@@ -1879,3 +1885,6 @@ mod input_assignment_1212;
 
 #[cfg(test)]
 mod input_assignment_a4;
+
+#[cfg(test)]
+mod edit_legacy_audit_tests;

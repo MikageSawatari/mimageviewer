@@ -183,6 +183,17 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             if assigned.action == RingActionId::None {
                 continue;
             }
+            // An inherited value that does nothing here is not an assignment of
+            // this screen; the input tab still shows it with its reason.
+            if matches!(
+                assigned.source,
+                route::AssignmentSource::Image | route::AssignmentSource::EditCommon
+            ) && assigned
+                .unavailable_message(s, input.kind(), state.assignment_screens)
+                .is_some()
+            {
+                continue;
+            }
             let action = route::canonical(assigned.action, s, input.kind());
             let owner = row_owner::target(&action, s);
             // Keep an unsupported saved native value visible, with its reason
