@@ -670,11 +670,12 @@ fn flipbook_export_worker_request_captures_the_current_format_template() {
             assert!(Instant::now() < deadline, "export must finish");
             std::thread::park_timeout(Duration::from_millis(1));
         }
-        let Phase::Finished(summary) = &op.phase else {
+        let Phase::Finished(summary, destination) = &op.phase else {
             panic!("the current format's pre-existing destination must be skipped");
         };
         assert_eq!(summary.output, expected);
         assert!(summary.skipped);
+        assert_eq!(*destination, CompletionDestination::Folder);
         assert_eq!(std::fs::read(&expected).unwrap(), b"existing destination");
     }
     owner.shutdown_and_join();
@@ -980,7 +981,7 @@ fn flipbook_export_cancel_then_success_uses_skipped_summary_for_notice_and_finis
             }
         );
         assert!(
-            matches!(&operation(&harness).phase, Phase::Finished(summary) if summary.skipped == skipped)
+            matches!(&operation(&harness).phase, Phase::Finished(summary, _) if summary.skipped == skipped)
         );
         harness.run_steps(3);
         harness.get_by_label("existing.mp4");

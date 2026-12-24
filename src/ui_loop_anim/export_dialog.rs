@@ -342,9 +342,11 @@ impl Dialog {
         let id = egui::Id::unique("loop_anim_export_dialog");
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
         ctx.memory_mut(|memory| memory.set_modal_layer(layer));
-        if !egui::Popup::is_any_open(ctx) {
-            ctx.move_to_top(layer);
-        }
+        crate::ui_helpers::maintain_window_above_background_panels(
+            ctx,
+            layer,
+            &[super::modal_layer().id],
+        );
         let mut action = None;
         let mut open = true;
         egui::Window::new("ループアニメーションの書き出し")

@@ -20,43 +20,19 @@ pub(crate) enum MaskDetectTool {
 /// Reconcile the front modal's order against tool panels, without overtaking
 /// popups/other foreground UI. No display-start timer or pending repair state.
 fn maintain_mask_detect_window_layer(ctx: &egui::Context, layer: egui::LayerId) {
-    if egui::Popup::is_any_open(ctx) {
+    if !ctx.memory(|memory| memory.top_modal_layer() == Some(layer)) {
         return;
     }
-    let needs_raise = ctx.memory(|memory| {
-        if memory.top_modal_layer() != Some(layer) {
-            return false;
-        }
-        // top_modal_layer is one pass old. Also respect another visible Area
-        // above us, including a Modal that appeared in the previous pass.
-        let panels = [
-            "erase_tool_panel",
-            "conceal_panel",
-            "local_adjust_panel",
-            "local_adjust_tool_panel",
-        ]
-        .map(egui::Id::unique);
-        let mut found = false;
-        let mut panel_above = false;
-        for candidate in memory.layer_ids() {
-            if candidate == layer {
-                found = true;
-                continue;
-            }
-            if found
-                && candidate.order == egui::Order::Foreground
-                && memory.areas().is_visible(&candidate)
-            {
-                if !panels.contains(&candidate.id) {
-                    return false;
-                }
-                panel_above = true;
-            }
-        }
-        panel_above
-    });
+    let panels = [
+        "erase_tool_panel",
+        "conceal_panel",
+        "local_adjust_panel",
+        "local_adjust_tool_panel",
+    ]
+    .map(egui::Id::unique);
+    let needs_raise =
+        crate::ui_helpers::maintain_window_above_background_panels(ctx, layer, &panels);
     if needs_raise {
-        ctx.move_to_top(layer);
         ctx.request_repaint(); // Recheck after the stable sort, only on a repair.
         #[cfg(test)]
         {

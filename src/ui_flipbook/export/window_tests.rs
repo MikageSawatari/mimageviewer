@@ -130,9 +130,12 @@ enum TestView {
     Settings(Option<&'static str>),
     Progress,
     Finished,
+    FinishedBook,
 }
 
 struct Fixture {
+    visible: bool,
+    background: bool,
     view: TestView,
     options: ExportOptions,
     summary: DepthExportSummary,
@@ -155,6 +158,19 @@ fn harness_at_scale(view: TestView, size: egui::Vec2, scale: f32) -> Harness<'st
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(
             |ui, fixture: &mut Fixture| {
+                if fixture.background {
+                    for name in ["flipbook_canvas", "flipbook_controls"] {
+                        egui::Area::new(egui::Id::unique(name))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(egui::pos2(0.0, 0.0))
+                            .show(ui.ctx(), |ui| {
+                                ui.allocate_space(egui::vec2(20.0, 20.0));
+                            });
+                    }
+                }
+                if !fixture.visible {
+                    return;
+                }
                 let phase = match fixture.view {
                     TestView::Settings(error) => View::Settings {
                         save_enabled: true,
@@ -166,7 +182,12 @@ fn harness_at_scale(view: TestView, size: egui::Vec2, scale: f32) -> Harness<'st
                         stopping: false,
                         elapsed: Duration::ZERO,
                     },
-                    TestView::Finished => View::Finished(&fixture.summary),
+                    TestView::Finished => {
+                        View::Finished(&fixture.summary, CompletionDestination::Folder)
+                    }
+                    TestView::FinishedBook => {
+                        View::Finished(&fixture.summary, CompletionDestination::Book)
+                    }
                 };
                 if let Some(action) = draw_view(
                     ui.ctx(),
@@ -197,6 +218,8 @@ fn harness_at_scale(view: TestView, size: egui::Vec2, scale: f32) -> Harness<'st
                 }
             },
             Fixture {
+                visible: true,
+                background: false,
                 view,
                 options: ExportOptions::default(),
                 summary: DepthExportSummary {
@@ -230,6 +253,144 @@ fn window(harness: &Harness<'_, Fixture>) -> egui::Rect {
         .ctx
         .memory(|memory| memory.area_rect(egui::Id::unique("flipbook_export_dialog")))
         .expect("production Window must be present")
+}
+
+#[test]
+fn flipbook_export_finished_notice_uses_completed_destination() {
+    for (view, expected, absent) in [
+        (
+            TestView::FinishedBook,
+            crate::app::BOOK_EXPORT_SUCCESS_NOTICE,
+            "保存しました",
+        ),
+        (
+            TestView::Finished,
+            "保存しました",
+            crate::app::BOOK_EXPORT_SUCCESS_NOTICE,
+        ),
+    ] {
+        let mut h = harness(view, egui::vec2(1093.0, 900.0));
+        h.state_mut().book_name = Some("changed after completion".into());
+        h.run_steps(3);
+        assert!(h.query_by_label(expected).is_some());
+        assert!(h.query_by_label(absent).is_none());
+    }
+}
+
+fn assert_popup_above_export(h: &Harness<'_, Fixture>, label: &str) {
+    let popup_id = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+    let popup = egui::LayerId::new(egui::Order::Foreground, popup_id);
+    let dialog = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flipbook_export_dialog"),
+    );
+    assert_eq!(
+        h.ctx.layer_id_at(h.get_by_label(label).rect().center()),
+        Some(popup)
+    );
+    let layers = h
+        .ctx
+        .memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+    assert!(
+        layers.iter().position(|layer| *layer == dialog).unwrap()
+            < layers.iter().position(|layer| *layer == popup).unwrap()
+    );
+}
+
+#[test]
+fn flipbook_export_book_popup_reopens_above_window_and_selects_second_book() {
+    let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    h.state_mut().background = true;
+    h.get_by_label("本").click();
+    h.run_steps(4);
+    for reopen_window in [false, true] {
+        if reopen_window {
+            h.get_by_label("Close window").click();
+            h.run_steps(2);
+            h.state_mut().visible = false;
+            h.run_steps(3);
+            h.state_mut().visible = true;
+            h.run_steps(4);
+        }
+        h.state_mut().book_name = Some("作品集".into());
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+            .click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .click();
+        h.run_steps(6);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+            .click();
+        h.run_steps(3);
+        // Unconditional raising used to overtake the retained popup layer while
+        // closed; its second option then cannot receive this real click.
+        assert_popup_above_export(&h, "下書き");
+        h.get_by_label("下書き").click();
+        h.run_steps(3);
+        assert_eq!(h.state().book_name.as_deref(), Some("下書き"));
+    }
+}
+
+#[test]
+fn flipbook_export_context_menu_reopens_above_window_and_accepts_selection() {
+    let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    // The former unconditional raise put this retained menu layer behind the
+    // Window between openings; the second menu item then could not be clicked.
+    for _ in 0..2 {
+        let pos = h
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .rect()
+            .center();
+        h.hover_at(pos);
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.run_steps(3);
+        assert_popup_above_export(&h, "すべて選択");
+        h.get_by_label("すべて選択").click();
+        h.run_steps(6);
+        let id = template_field_id(h.state().options.format);
+        let state = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap();
+        let range = state.cursor.char_range().unwrap().as_sorted_char_range();
+        assert_eq!(range, 0..h.state().options.template().chars().count());
+    }
+}
+
+#[test]
+fn flipbook_export_returns_above_visible_background_panel() {
+    let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    h.state_mut().background = true;
+    h.run_steps(3);
+    let panel = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flipbook_controls"),
+    );
+    let dialog = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("flipbook_export_dialog"),
+    );
+    h.ctx.move_to_top(panel);
+    h.run_steps(4);
+    let layers = h
+        .ctx
+        .memory(|memory| memory.layer_ids().collect::<Vec<_>>());
+    assert!(
+        layers.iter().position(|layer| *layer == panel).unwrap()
+            < layers.iter().position(|layer| *layer == dialog).unwrap()
+    );
 }
 
 fn body(harness: &Harness<'_, Fixture>) -> ScrollLayout {

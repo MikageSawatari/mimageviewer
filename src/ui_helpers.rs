@@ -9,9 +9,44 @@
 
 use std::path::Path;
 
+use crate::grid_item::GridItem;
 use eframe::egui;
 
-use crate::grid_item::GridItem;
+/// Raise a child window only when a known visible background panel overtakes it.
+/// Unknown foreground areas (including menus) retain their ownership and order.
+pub(crate) fn maintain_window_above_background_panels(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    background_panels: &[egui::Id],
+) -> bool {
+    if egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let needs_raise = ctx.memory(|memory| {
+        let mut found = false;
+        let mut panel_above = false;
+        for candidate in memory.layer_ids() {
+            if candidate == layer {
+                found = true;
+                continue;
+            }
+            if found
+                && candidate.order == egui::Order::Foreground
+                && memory.areas().is_visible(&candidate)
+            {
+                if !background_panels.contains(&candidate.id) {
+                    return false;
+                }
+                panel_above = true;
+            }
+        }
+        panel_above
+    });
+    if needs_raise {
+        ctx.move_to_top(layer);
+    }
+    needs_raise
+}
 
 pub(crate) mod panel_slider;
 pub(crate) use panel_slider::PanelSlider;

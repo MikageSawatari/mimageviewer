@@ -57,6 +57,8 @@ fn flipbook_book_job_applied_terminals_keep_error_and_app_notice_in_both_arrival
                 })
                 .unwrap();
             events.send(DepthExportEvent::Finished(Ok(rx))).unwrap();
+            // The terminal belongs to the accepted job, even if settings have changed.
+            op.book_name = None;
             if owner_first {
                 app.poll_book_op_pending(&ctx);
             } else {
@@ -86,11 +88,12 @@ fn flipbook_book_job_applied_terminals_keep_error_and_app_notice_in_both_arrival
             );
             match terminal {
                 Terminal::Success => {
-                    let Phase::Finished(summary) = &op.phase else {
+                    let Phase::Finished(summary, destination) = &op.phase else {
                         panic!("missing success")
                     };
                     assert_eq!(summary.output, output);
                     assert_eq!(summary.bytes, Some(7));
+                    assert_eq!(*destination, CompletionDestination::Book);
                 }
                 Terminal::Cancelled => assert!(matches!(op.phase, Phase::Settings { error: None })),
                 Terminal::Failed => assert!(

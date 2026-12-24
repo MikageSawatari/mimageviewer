@@ -1,7 +1,7 @@
 //! Book exports reserve the existing Append owner before encoding starts.
 use super::*;
 
-pub(super) const BOOK_EXPORT_SUCCESS_NOTICE: &str = "書き出して本に追加しました";
+pub(crate) const BOOK_EXPORT_SUCCESS_NOTICE: &str = "書き出して本に追加しました";
 
 impl App {
     pub(crate) fn complete_flipbook_book_export(

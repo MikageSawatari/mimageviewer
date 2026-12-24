@@ -46,6 +46,12 @@ pub(super) struct Operation {
     pub(super) book_name: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompletionDestination {
+    Folder,
+    Book,
+}
+
 pub(super) enum Phase {
     Settings {
         error: Option<String>,
@@ -61,7 +67,7 @@ pub(super) enum Phase {
         stopping: bool,
         started: Instant,
     },
-    Finished(DepthExportSummary),
+    Finished(DepthExportSummary, CompletionDestination),
 }
 
 impl Operation {
@@ -121,7 +127,7 @@ impl Operation {
         let interrupted = || {
             Outcome::Failed("書き出し処理が終了しました。詳しくはログを確認してください。".into())
         };
-        let (outcome, notify) = loop {
+        let (outcome, destination) = loop {
             match job {
                 Job::Folder(folder) => match folder.try_recv() {
                     Ok(DepthExportEvent::Progress {
@@ -131,19 +137,21 @@ impl Operation {
                         *completed = done;
                         *total = all;
                     }
-                    Ok(DepthExportEvent::Cancelled) => break (Outcome::Cancelled, true),
+                    Ok(DepthExportEvent::Cancelled) => {
+                        break (Outcome::Cancelled, CompletionDestination::Folder);
+                    }
                     Ok(DepthExportEvent::Finished(result)) => {
                         break (
                             match result {
                                 Ok(summary) => Outcome::Published(summary),
                                 Err(reason) => Outcome::Failed(reason),
                             },
-                            true,
+                            CompletionDestination::Folder,
                         );
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        break (interrupted(), true);
+                        break (interrupted(), CompletionDestination::Folder);
                     }
                 },
                 Job::Book(book) => match book.try_recv() {
@@ -156,31 +164,33 @@ impl Operation {
                     }
                     Ok(DepthExportEvent::Finished(Ok(rx))) => *job = Job::Applied(rx),
                     Ok(DepthExportEvent::Finished(Err(reason))) => {
-                        break (Outcome::Failed(reason), false);
+                        break (Outcome::Failed(reason), CompletionDestination::Book);
                     }
-                    Ok(DepthExportEvent::Cancelled) => break (Outcome::Cancelled, false),
+                    Ok(DepthExportEvent::Cancelled) => {
+                        break (Outcome::Cancelled, CompletionDestination::Book);
+                    }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        break (interrupted(), false);
+                        break (interrupted(), CompletionDestination::Book);
                     }
                 },
                 Job::Applied(rx) => match rx.try_recv() {
-                    Ok(outcome) => break (outcome, false),
+                    Ok(outcome) => break (outcome, CompletionDestination::Book),
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        break (interrupted(), false);
+                        break (interrupted(), CompletionDestination::Book);
                     }
                 },
             }
         };
         // A book terminal has already been reported by the reserved App owner.
-        let notice = notify.then(|| match &outcome {
+        let notice = (destination == CompletionDestination::Folder).then(|| match &outcome {
             Outcome::Published(summary) => (completion_notice(summary), false),
             Outcome::Cancelled => ("書き出しをキャンセルしました".into(), false),
             Outcome::Failed(reason) => (format!("書き出せませんでした: {reason}"), true),
         });
         self.phase = match outcome {
-            Outcome::Published(summary) => Phase::Finished(summary),
+            Outcome::Published(summary) => Phase::Finished(summary, destination),
             Outcome::Cancelled => Phase::Settings { error: None },
             Outcome::Failed(reason) => Phase::Settings {
                 error: Some(reason),
@@ -308,7 +318,7 @@ enum View<'a> {
         stopping: bool,
         elapsed: Duration,
     },
-    Finished(&'a DepthExportSummary),
+    Finished(&'a DepthExportSummary, CompletionDestination),
 }
 
 fn draw_operation(
@@ -348,7 +358,7 @@ fn draw_operation(
             stopping: *stopping,
             elapsed: started.elapsed(),
         },
-        Phase::Finished(result) => View::Finished(result),
+        Phase::Finished(result, destination) => View::Finished(result, *destination),
     };
     draw_view(
         ctx,
@@ -637,13 +647,18 @@ fn draw_view(
                             ui.label(remaining);
                         }
                     }
-                    View::Finished(summary) => {
+                    View::Finished(summary, destination) => {
                         let plan = ExportPlan::new(playback, options, first);
                         if summary.skipped {
                             ui.label("同じ名前のファイルがあるため、書き出しませんでした");
                             ui.label(summary.output.display().to_string());
                         } else {
-                            ui.label("保存しました");
+                            ui.label(match destination {
+                                CompletionDestination::Folder => "保存しました",
+                                CompletionDestination::Book => {
+                                    crate::app::BOOK_EXPORT_SUCCESS_NOTICE
+                                }
+                            });
                             ui.label(summary.output.display().to_string());
                             if let Some(bytes) = summary.bytes {
                                 ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
@@ -727,12 +742,17 @@ fn draw_view(
     action
 }
 
-/// Playback controls also occupy Foreground. Register the export's ordering
-/// before its first Window draw; do not overtake its directly owned popup.
+/// Repair ordering only when a visible playback panel has overtaken the modal.
+/// Popup layers are deliberately absent from this background list.
 fn maintain_window_layer(ctx: &egui::Context, layer: egui::LayerId) {
-    if !egui::Popup::is_any_open(ctx) {
-        ctx.move_to_top(layer);
-    }
+    crate::ui_helpers::maintain_window_above_background_panels(
+        ctx,
+        layer,
+        &[
+            egui::Id::unique("flipbook_canvas"),
+            egui::Id::unique("flipbook_controls"),
+        ],
+    );
 }
 
 fn measure_footer(
@@ -844,7 +864,7 @@ fn draw_footer(
                 action = Some(Action::Cancel);
             }
         }
-        View::Finished(_) => {
+        View::Finished(_, _) => {
             if ui.button("閉じる").clicked() {
                 action = Some(Action::Close);
             }
@@ -1180,7 +1200,9 @@ mod tests {
                             save_enabled: true,
                             error: None,
                         },
-                        RenderPhase::Finished => View::Finished(&fixture.result),
+                        RenderPhase::Finished => {
+                            View::Finished(&fixture.result, CompletionDestination::Folder)
+                        }
                     };
                     let _ = draw_view(
                         ui.ctx(),

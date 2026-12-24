@@ -260,6 +260,10 @@ struct Fixture {
     keymap: crate::keymap::Keymap,
     escape_left: bool,
     refusal: Option<&'static str>,
+    visible: bool,
+    close_on_cancel: bool,
+    background: bool,
+    raise_background: bool,
 }
 
 #[test]
@@ -333,6 +337,16 @@ fn harness_at_scale(
     reopened: bool,
     scale: f32,
 ) -> Harness<'static, Fixture> {
+    harness_at_scale_with_background(size, format, reopened, scale, false)
+}
+
+fn harness_at_scale_with_background(
+    size: egui::Vec2,
+    format: ExportFormat,
+    reopened: bool,
+    scale: f32,
+    background: bool,
+) -> Harness<'static, Fixture> {
     let mut harness = crate::test_ui::builder()
         .with_size(size)
         .with_pixels_per_point(scale)
@@ -343,8 +357,27 @@ fn harness_at_scale(
         })
         .build_ui_state(
             |ui, state: &mut Fixture| {
-                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap, state.refusal) {
+                if state.background {
+                    let layer = super::super::modal_layer();
+                    egui::Area::new(layer.id)
+                        .order(layer.order)
+                        .movable(false)
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            ui.set_min_size(ui.ctx().content_rect().size());
+                        });
+                }
+                if state.visible
+                    && let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap, state.refusal)
+                {
+                    if state.close_on_cancel && matches!(action, Action::Cancel) {
+                        state.visible = false;
+                    }
                     state.actions.push(action);
+                }
+                if state.raise_background {
+                    ui.ctx().move_to_top(super::super::modal_layer());
+                    state.raise_background = false;
                 }
                 state.escape_left = super::super::local_pressed(ui.ctx(), egui::Key::Escape, true);
             },
@@ -355,6 +388,10 @@ fn harness_at_scale(
                 keymap: crate::keymap::Keymap::from_ini_str("[LocalAdjust]\nLaToolBrush = Esc\n"),
                 escape_left: false,
                 refusal: None,
+                visible: true,
+                close_on_cancel: false,
+                background,
+                raise_background: false,
             },
         );
     harness.run_steps(8);
@@ -929,6 +966,164 @@ fn loop_anim_export_popup_escape_keeps_child_open() {
         "popup Escape must not close child"
     );
     assert!(!harness.state().escape_left);
+}
+
+#[test]
+fn loop_anim_export_book_popup_reopens_above_window_and_accepts_second_book() {
+    let mut h = harness(egui::vec2(1093.0, 900.0), ExportFormat::Mp4, false);
+    h.state_mut().close_on_cancel = true;
+    for reopen in [false, true] {
+        if reopen {
+            h.get_by_label("Close window").click();
+            h.run_steps(2);
+            assert!(
+                h.state()
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Cancel))
+            );
+            assert!(!h.state().visible);
+            h.run_steps(5);
+            h.state_mut().dialog = dialog(ExportFormat::Mp4, false);
+            h.state_mut().visible = true;
+        }
+        h.state_mut()
+            .dialog
+            .set_book_choices(BookDestinationChoices {
+                names: Ok(vec!["第一の本".into(), "第二の本".into()]),
+                selected: Some("第一の本".into()),
+            });
+        h.run_steps(5);
+        h.get_by_label("本").click();
+        h.run_steps(5);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+            .click();
+        h.run_steps(3);
+        // Close without selecting, then let the popup's old layer settle.
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+            .click();
+        h.run_steps(6);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+            .click();
+        h.run_steps(3);
+        let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+        let choice = h.get_by_label("第二の本").rect().center();
+        assert!(loop_window(&h).contains(choice));
+        assert_loop_popup_layer_above_window(&h.ctx, popup);
+        // The old unconditional move_to_top advances the Window past the closed
+        // popup's retained layer, leaving the second opening behind that Window.
+        assert_eq!(
+            h.ctx.layer_id_at(choice),
+            Some(egui::LayerId::new(egui::Order::Foreground, popup))
+        );
+        click(&mut h, choice);
+        assert!(matches!(&h.state().dialog.naming.destination,
+            Destination::Book { name } if name == "第二の本"));
+    }
+}
+
+#[test]
+fn loop_anim_export_context_menu_accepts_second_opening() {
+    let _input = crate::key_input::lock_test_input();
+    let mut h = harness(egui::vec2(1093.0, 900.0), ExportFormat::Mp4, false);
+    for _ in 0..2 {
+        let pos = h
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .rect()
+            .center();
+        h.hover_at(pos);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run_steps(3);
+        let popup = egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT).unwrap();
+        let pos = h.get_by_label("すべて選択").rect().center();
+        assert_loop_popup_layer_above_window(&h.ctx, popup);
+        assert_eq!(
+            h.ctx.layer_id_at(pos),
+            Some(egui::LayerId::new(egui::Order::Foreground, popup))
+        );
+        // On the old implementation the second click goes to the Window behind
+        // the menu and never applies this menu command.
+        click(&mut h, pos);
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+        let state = egui::TextEdit::load_state(
+            &h.ctx,
+            egui::Id::unique("loop_anim_export_template").with("mp4"),
+        )
+        .unwrap();
+        let range = state.cursor.char_range().unwrap().sorted_cursors();
+        assert_eq!(range[0].index, egui::text::CharIndex(0));
+        assert_eq!(
+            range[1].index,
+            egui::text::CharIndex(h.state().dialog.naming.template.chars().count())
+        );
+        h.run_steps(6);
+    }
+}
+
+fn assert_loop_popup_layer_above_window(ctx: &egui::Context, popup: egui::Id) {
+    let window = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("loop_anim_export_dialog"),
+    );
+    let popup = egui::LayerId::new(egui::Order::Foreground, popup);
+    assert!(ctx.memory(|memory| {
+        let layers = memory.layer_ids().collect::<Vec<_>>();
+        layers
+            .iter()
+            .position(|candidate| *candidate == window)
+            .unwrap()
+            < layers
+                .iter()
+                .position(|candidate| *candidate == popup)
+                .unwrap()
+    }));
+}
+
+#[test]
+fn loop_anim_export_window_returns_above_visible_background_panel() {
+    let mut h = harness_at_scale_with_background(
+        egui::vec2(1093.0, 900.0),
+        ExportFormat::Mp4,
+        false,
+        1.0,
+        true,
+    );
+    let background = super::super::modal_layer();
+    let window = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("loop_anim_export_dialog"),
+    );
+    let is_above = |h: &Harness<'_, Fixture>| {
+        h.ctx.memory(|memory| {
+            let layers = memory.layer_ids().collect::<Vec<_>>();
+            layers
+                .iter()
+                .position(|candidate| *candidate == background)
+                .unwrap()
+                < layers
+                    .iter()
+                    .position(|candidate| *candidate == window)
+                    .unwrap()
+        })
+    };
+    assert!(is_above(&h));
+    // Both real surfaces stay visible. Raise the panel after drawing the
+    // Window, then verify the next pass repairs only this known background.
+    h.state_mut().raise_background = true;
+    h.step();
+    assert!(!is_above(&h));
+    h.step();
+    assert!(is_above(&h));
 }
 
 pub(super) mod gpu_tests {

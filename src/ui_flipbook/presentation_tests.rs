@@ -470,7 +470,7 @@ fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success
             .phase;
         match terminal {
             "success" => {
-                assert!(matches!(phase, export::Phase::Finished(_)));
+                assert!(matches!(phase, export::Phase::Finished(_, _)));
                 h.get_by_label("保存しました");
                 h.get_by_label("投稿先によっては受け付けられないファイルの大きさです (300 MB 超)");
             }

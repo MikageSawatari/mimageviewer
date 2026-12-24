@@ -6517,6 +6517,86 @@ fn pages_on_screen_with(idx: usize, units: Option<&[SpreadDisplayUnit]>) -> Vec<
         .unwrap_or_else(|| vec![idx])
 }
 
+/// Image ordinals mapped onto the complete page (or display-unit) track.
+#[derive(Debug)]
+struct StillSeekPagePositions {
+    positions: Vec<usize>,
+    total: usize,
+}
+
+impl StillSeekPagePositions {
+    fn fraction(&self, image_pos: usize) -> f32 {
+        if self.total <= 1 {
+            0.0
+        } else {
+            self.positions[image_pos] as f32 / (self.total - 1) as f32
+        }
+    }
+
+    fn nearest_image(&self, fraction: f32) -> usize {
+        let target = fraction.clamp(0.0, 1.0) * self.total.saturating_sub(1) as f32;
+        let next = self
+            .positions
+            .partition_point(|&position| (position as f32) < target);
+        if next == 0 {
+            0
+        } else if next == self.positions.len() {
+            next - 1
+        } else if target - self.positions[next - 1] as f32 <= self.positions[next] as f32 - target {
+            next - 1
+        } else {
+            next
+        }
+    }
+}
+
+fn still_seek_track_fraction(
+    display_pos: usize,
+    image_total: usize,
+    spread_total: Option<usize>,
+    positions: Option<&StillSeekPagePositions>,
+) -> f32 {
+    if let Some(positions) = positions {
+        positions.fraction(display_pos)
+    } else if let Some(total) = spread_total {
+        spread_seek_unit_fraction(display_pos, total)
+    } else if image_total <= 1 {
+        0.0
+    } else {
+        display_pos as f32 / (image_total - 1) as f32
+    }
+}
+
+fn resolve_still_seek_target_with_positions(
+    image_indices: &[usize],
+    landing_units: Option<&[SpreadDisplayUnit]>,
+    preview_units: Option<&[SpreadDisplayUnit]>,
+    position: StillSeekPosition,
+    positions: Option<&StillSeekPagePositions>,
+) -> Option<ResolvedStillSeekTarget> {
+    if let (StillSeekPosition::TrackFraction(fraction), Some(positions)) = (position, positions) {
+        if image_indices.is_empty() {
+            return None;
+        }
+        let display_pos = positions.nearest_image(fraction);
+        let (landing_idx, preview_pages) = if let Some(units) = landing_units {
+            (
+                units[display_pos].anchor_idx(),
+                units[display_pos].pages.clone(),
+            )
+        } else {
+            let idx = image_indices[display_pos];
+            (idx, pages_on_screen_with(idx, preview_units))
+        };
+        return Some(ResolvedStillSeekTarget {
+            landing_idx,
+            preview_pages,
+            display_pos,
+        });
+    }
+    resolve_still_seek_target(image_indices, landing_units, preview_units, position)
+}
+
 /// シーク位置から、プレビューに出すページと着地先を解く。
 ///
 /// **ユニットを 2 つ受ける。** 連結読みではシークがページ単位なのに、見開き設定なら
@@ -21954,6 +22034,7 @@ impl FsKeyAction {
 #[derive(Clone)]
 pub(crate) struct FsSeekInfo {
     image_indices: Arc<Vec<usize>>,
+    seek_positions: Option<Arc<StillSeekPagePositions>>,
     counted_page_indices: Arc<Vec<usize>>,
     is_compiled_book: bool,
     current_pos: usize,
@@ -21994,7 +22075,12 @@ pub(crate) struct ViewerNavigationCaches {
         >,
     )>,
     fs_seek_info: Option<(usize, FsSeekInfo)>,
-    image_seek_units: Option<(Arc<Vec<SpreadDisplayUnit>>, Arc<Vec<SpreadDisplayUnit>>)>,
+    image_seek_units: Option<(
+        Arc<Vec<SpreadDisplayUnit>>,
+        Arc<Vec<SpreadDisplayUnit>>,
+        Option<Arc<StillSeekPagePositions>>,
+    )>,
+    single_seek_positions: Option<Arc<StillSeekPagePositions>>,
     /// Exact `items` classification memo for the current source generation.
     ///
     /// This is derived data under the existing cache owner, not a load/pending state. It avoids
@@ -22011,6 +22097,7 @@ impl ViewerNavigationCaches {
         self.overview_projection = None;
         self.fs_seek_info = None;
         self.image_seek_units = None;
+        self.single_seek_positions = None;
         self.all_items_are_images = None;
     }
 
@@ -22049,7 +22136,7 @@ impl ViewerNavigationCaches {
         units: &Arc<Vec<SpreadDisplayUnit>>,
         items: &[GridItem],
     ) -> Arc<Vec<SpreadDisplayUnit>> {
-        if let Some((source, projected)) = &self.image_seek_units
+        if let Some((source, projected, _)) = &self.image_seek_units
             && Arc::ptr_eq(source, units)
         {
             return Arc::clone(projected);
@@ -22070,7 +22157,17 @@ impl ViewerNavigationCaches {
                     .collect(),
             )
         };
-        self.image_seek_units = Some((Arc::clone(units), Arc::clone(&projected)));
+        let positions = (units.len() != projected.len()).then(|| {
+            Arc::new(StillSeekPagePositions {
+                positions: units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, unit)| is_image_unit(unit).then_some(position))
+                    .collect(),
+                total: units.len(),
+            })
+        });
+        self.image_seek_units = Some((Arc::clone(units), Arc::clone(&projected), positions));
         projected
     }
 
@@ -22105,6 +22202,7 @@ impl ViewerNavigationCaches {
             || self.counted_page_indices.is_some()
             || self.fs_seek_info.is_some()
             || self.image_seek_units.is_some()
+            || self.single_seek_positions.is_some()
             || self.overview_projection.is_some()
             || self.all_items_are_images.is_some()
     }
@@ -28307,8 +28405,29 @@ impl App {
             count_seek_overlay_non_image_items(&self.items, &nav_indices)
         };
         let media_count = image_indices.len() + video_count + other_count;
+        let seek_positions =
+            if is_compiled_book && counted_page_indices.len() != image_indices.len() {
+                Some(Arc::clone(
+                    self.viewer_navigation_caches
+                        .single_seek_positions
+                        .get_or_insert_with(|| {
+                            let ordinals: HashMap<_, _> = counted_page_indices
+                                .iter()
+                                .enumerate()
+                                .map(|(position, &idx)| (idx, position))
+                                .collect();
+                            Arc::new(StillSeekPagePositions {
+                                positions: image_indices.iter().map(|idx| ordinals[idx]).collect(),
+                                total: counted_page_indices.len(),
+                            })
+                        }),
+                ))
+            } else {
+                None
+            };
         Some(FsSeekInfo {
             image_indices,
+            seek_positions,
             counted_page_indices,
             is_compiled_book,
             current_pos,
@@ -28937,6 +29056,18 @@ impl App {
             None
         };
         let spread_units = spread_seek.as_ref().map(|(units, _)| units.as_slice());
+        let seek_positions = if spread_seek.is_some() {
+            if info.is_compiled_book {
+                self.viewer_navigation_caches
+                    .image_seek_units
+                    .as_ref()
+                    .and_then(|(_, _, positions)| positions.clone())
+            } else {
+                None
+            }
+        } else {
+            info.seek_positions.clone()
+        };
         // 連結読みでも見開き設定なら画面には 2 ページ並ぶ
         // (`continuous_reading_units_and_pos` が見開きユニットで段を組む)。シークの粒度は
         // ページのままにしつつ、プレビューの枚数だけはその並びに合わせる。
@@ -29340,11 +29471,12 @@ impl App {
                 let resolve_at_pointer = |pointer_pos: egui::Pos2| {
                     let fraction =
                         fullscreen_seek_fraction_from_x(track_rect, pointer_pos.x, bar_is_rtl);
-                    resolve_still_seek_target(
+                    resolve_still_seek_target_with_positions(
                         &info.image_indices,
                         spread_units,
                         preview_units,
                         StillSeekPosition::TrackFraction(fraction),
+                        seek_positions.as_deref(),
                     )
                 };
                 let pointer_pos = still_seek_response_pointer(&response);
@@ -29419,16 +29551,20 @@ impl App {
                     4.0 * bar_scale,
                     egui::Color32::from_rgba_unmultiplied(92, 98, 110, 170),
                 );
-                let seek_unit_count = spread_seek
-                    .as_ref()
-                    .map_or(image_total, |(units, _)| units.len());
-                let fraction = if spread_seek.is_some() {
-                    spread_seek_unit_fraction(display_pos, seek_unit_count)
-                } else if image_total <= 1 {
-                    0.0
-                } else {
-                    display_pos as f32 / (image_total - 1) as f32
-                };
+                let seek_unit_count = seek_positions.as_ref().map_or_else(
+                    || {
+                        spread_seek
+                            .as_ref()
+                            .map_or(image_total, |(units, _)| units.len())
+                    },
+                    |positions| positions.total,
+                );
+                let fraction = still_seek_track_fraction(
+                    display_pos,
+                    image_total,
+                    spread_seek.as_ref().map(|(units, _)| units.len()),
+                    seek_positions.as_deref(),
+                );
                 let knob_x = fullscreen_seek_knob_x(track_rect, fraction, bar_is_rtl);
                 let filled_rect = if bar_is_rtl {
                     egui::Rect::from_min_max(
@@ -73542,12 +73678,19 @@ mod tests {
     #[test]
     fn compiled_book_navigation_cache_invalidation_clears_all_entries() {
         let mut caches = ViewerNavigationCaches::default();
+        caches.single_seek_positions = Some(Arc::new(StillSeekPagePositions {
+            positions: vec![0],
+            total: 2,
+        }));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(caches.single_seek_positions.is_none());
         caches.counted_page_indices = Some(Arc::new(vec![0]));
         assert!(caches.has_entries_for_test());
         caches.invalidate();
         assert!(!caches.has_entries_for_test());
         let only_units = Arc::new(Vec::new());
-        caches.image_seek_units = Some((Arc::clone(&only_units), only_units));
+        caches.image_seek_units = Some((Arc::clone(&only_units), only_units, None));
         assert!(caches.has_entries_for_test());
         caches.invalidate();
         assert!(!caches.has_entries_for_test());
@@ -73560,7 +73703,7 @@ mod tests {
             0,
             SpreadDisplaySingletonCause::ExplicitAlone,
         )]);
-        caches.image_seek_units = Some((Arc::clone(&units), units));
+        caches.image_seek_units = Some((Arc::clone(&units), units, None));
         let metadata = Arc::new(crate::page_overview::PageOverviewMetadata::new([]).unwrap());
         caches.overview_projection = Some((
             metadata,
@@ -73571,6 +73714,7 @@ mod tests {
             0,
             FsSeekInfo {
                 image_indices: Arc::new(vec![0]),
+                seek_positions: None,
                 counted_page_indices: Arc::new(vec![0]),
                 is_compiled_book: false,
                 current_pos: 0,
@@ -73589,9 +73733,263 @@ mod tests {
         assert!(caches.source.is_none());
         assert!(caches.counted_page_indices.is_none());
         assert!(caches.image_seek_units.is_none());
+        assert!(caches.single_seek_positions.is_none());
         assert!(caches.overview_projection.is_none());
         assert!(caches.all_items_are_images.is_none());
         assert!(!caches.has_entries_for_test());
+    }
+
+    #[test]
+    fn compiled_book_seek_track_uses_all_pages_and_nearest_image_with_earlier_ties() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let book = app.tmp.path().join("books/seek");
+        for leading_video in [false, true] {
+            app.items = (0..5)
+                .map(|idx| {
+                    if if leading_video {
+                        idx == 1 || idx == 3
+                    } else {
+                        idx == 0 || idx == 2
+                    } {
+                        GridItem::Image(book.join(format!("{idx}.png")))
+                    } else {
+                        GridItem::Video(book.join(format!("{idx}.mp4")))
+                    }
+                })
+                .collect();
+            app.visible_indices = (0..5).collect();
+            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+            app.viewer_navigation_caches.invalidate();
+            let image = if leading_video { 1 } else { 2 };
+            let info = app.fullscreen_seek_info_cached(image).unwrap();
+            let map = info.seek_positions.as_ref().unwrap();
+            assert_eq!(map.total, 5);
+            assert_eq!(
+                map.fraction(if leading_video { 0 } else { 1 }),
+                if leading_video { 0.25 } else { 0.5 }
+            );
+            let expected = if leading_video {
+                [1, 1, 1, 3, 3]
+            } else {
+                [0, 0, 2, 2, 2]
+            };
+            for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
+                let target = resolve_still_seek_target_with_positions(
+                    &info.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                    Some(map),
+                )
+                .unwrap();
+                assert_eq!(target.landing_idx, expected);
+            }
+            let next = app
+                .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
+                .unwrap();
+            assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
+            app.projection_recipe = ProjectionRecipe::OrdinaryList;
+            app.viewer_navigation_caches.invalidate();
+            let ordinary = app.fullscreen_seek_info_cached(image).unwrap();
+            assert!(ordinary.seek_positions.is_none());
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let old = resolve_still_seek_target(
+                    &ordinary.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                )
+                .unwrap();
+                let unchanged = resolve_still_seek_target_with_positions(
+                    &ordinary.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(old.landing_idx, unchanged.landing_idx);
+            }
+        }
+        app.items = vec![
+            GridItem::Image(book.join("1.png")),
+            GridItem::Image(book.join("2.png")),
+        ];
+        app.visible_indices = vec![0, 1];
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book));
+        app.viewer_navigation_caches.invalidate();
+        let images_only = app.fullscreen_seek_info_cached(1).unwrap();
+        assert!(images_only.seek_positions.is_none());
+        assert!(app.viewer_navigation_caches.single_seek_positions.is_none());
+        assert!(
+            Arc::ptr_eq(
+                &images_only.image_indices,
+                &images_only.counted_page_indices
+            ) || images_only.image_indices.len() == images_only.counted_page_indices.len()
+        );
+    }
+
+    #[test]
+    fn compiled_book_seek_spread_positions_include_video_units() {
+        let items = vec![
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+        ];
+        let source = Arc::new(vec![
+            SpreadDisplayUnit::singleton(0, 0, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::paired(1, 1, 2),
+            SpreadDisplayUnit::singleton(3, 3, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::singleton(4, 4, SpreadDisplaySingletonCause::ExplicitAlone),
+        ]);
+        let mut cache = ViewerNavigationCaches::default();
+        let images = cache.image_seek_units(&source, &items);
+        let map = cache
+            .image_seek_units
+            .as_ref()
+            .unwrap()
+            .2
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(map.positions, vec![1, 3]);
+        assert_eq!(map.total, 4);
+        for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            for (fraction, idx) in [(0.0, 1), (0.5, 1), (0.75, 4), (1.0, 4)] {
+                let target = resolve_still_seek_target_with_positions(
+                    &[1, 2, 4],
+                    Some(&images),
+                    Some(&images),
+                    StillSeekPosition::TrackFraction(fraction),
+                    Some(&map),
+                )
+                .unwrap();
+                assert_eq!(target.landing_idx, idx);
+                let pair = images[target.display_pos].spread_pair(mode);
+                assert!(match pair {
+                    SpreadPair::Single => true,
+                    SpreadPair::Double { left, right } => left == idx || right == idx,
+                });
+            }
+        }
+        cache.image_seek_units(&source, &items);
+        assert!(Arc::ptr_eq(
+            &map,
+            cache.image_seek_units.as_ref().unwrap().2.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn compiled_book_seek_unmapped_positions_keep_released_fraction_bits() {
+        for total in [1, 2, 5, 100] {
+            for position in 0..total {
+                let released_single = if total <= 1 {
+                    0.0_f32
+                } else {
+                    position as f32 / (total - 1) as f32
+                };
+                assert_eq!(
+                    still_seek_track_fraction(position, total, None, None).to_bits(),
+                    released_single.to_bits()
+                );
+                assert_eq!(
+                    still_seek_track_fraction(position, total, Some(total), None).to_bits(),
+                    spread_seek_unit_fraction(position, total).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compiled_book_seek_paints_knob_at_counted_position_in_both_directions_and_flows() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = still_seek_edge_test_app();
+        let book = app.tmp.path().join("books/knob");
+        app.items = (0..5)
+            .map(|idx| {
+                if idx == 0 || idx == 2 {
+                    GridItem::Image(book.join(format!("{idx}.png")))
+                } else {
+                    GridItem::Video(book.join(format!("{idx}.mp4")))
+                }
+            })
+            .collect();
+        app.visible_indices = (0..5).collect();
+        app.details_order = app.visible_indices.clone();
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book));
+        app.spread_mode = SpreadMode::Single;
+        app.settings.set_still_seek_strip_visible(false);
+        app.settings
+            .set_still_bottom_lock(crate::settings::BottomBarLock::BarOnly);
+        app.settings.fullscreen_seek_direction =
+            crate::settings::FullscreenSeekDirection::FollowReading;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        for direction in [
+            crate::settings::ReadingDirection::Ltr,
+            crate::settings::ReadingDirection::Rtl,
+        ] {
+            app.reading_direction = direction;
+            for flow in [
+                ReadingFlow::Paged,
+                ReadingFlow::Vertical,
+                ReadingFlow::Horizontal,
+            ] {
+                app.reading_flow = flow;
+                app.viewer_navigation_caches.invalidate();
+                for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::Rtl] {
+                    app.spread_mode = mode;
+                    for current in [0, 2] {
+                        app.fullscreen_idx = Some(current);
+                        for _ in 0..2 {
+                            let mut track = None;
+                            let output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(full),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    let _ = app.draw_fullscreen_seek_overlay(
+                                        ui, &ctx, full, current, false, false,
+                                    );
+                                    track = ctx.read_response(
+                                        ui.make_persistent_id("fullscreen_seek_track"),
+                                    );
+                                },
+                            );
+                            let track = track.expect("real seek track").rect;
+                            let expected = fullscreen_seek_knob_x(
+                                track,
+                                if current == 0 { 0.0 } else { 0.5 },
+                                direction == crate::settings::ReadingDirection::Rtl,
+                            );
+                            let knob = output
+                                .shapes
+                                .iter()
+                                .find_map(|shape| match &shape.shape {
+                                    egui::Shape::Circle(circle)
+                                        if circle.fill
+                                            == egui::Color32::from_rgb(232, 240, 255) =>
+                                    {
+                                        Some(circle.center.x)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("painted seek knob");
+                            assert!(
+                                (knob - expected).abs() < 0.001,
+                                "{direction:?} {flow:?} {current}: {knob} vs {expected}"
+                            );
+                            output.drop_without_applying_deltas();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

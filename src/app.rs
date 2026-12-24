@@ -919,6 +919,7 @@ pub(crate) mod book_append_producer_tests;
 pub(crate) mod book_append_refresh;
 mod book_append_undo;
 mod book_export;
+pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
 #[cfg(test)]
 mod book_export_stage3b_tests;
 #[cfg(test)]
