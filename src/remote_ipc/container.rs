@@ -6994,18 +6994,21 @@ impl ContainerEngine {
         let mut entries = Vec::new();
         let mut byte_truncated = false;
         let compiled = listing.compiled;
-        let counted_indices = crate::ui_helpers::counted_page_display_indices(
-            &source_items,
-            &(0..source_items.len()).collect::<Vec<_>>(),
-            compiled,
-        );
-        let mut book_page_numbers = (compiled
+        let mut book_numbering = (compiled
             && source_items
                 .iter()
                 .any(|item| matches!(item, crate::grid_item::GridItem::Video(_))))
-        .then(|| mimageviewer_ipc::BookPageNumbers {
-            total: counted_indices.len(),
-            entries: Vec::new(),
+        .then(|| {
+            let indices = crate::ui_helpers::counted_page_display_indices(
+                &source_items,
+                &(0..source_items.len()).collect::<Vec<_>>(),
+                true,
+            );
+            let numbers = mimageviewer_ipc::BookPageNumbers {
+                total: indices.len(),
+                entries: Vec::new(),
+            };
+            (indices, numbers)
         });
         for (index, item) in source_items.iter().enumerate() {
             if entries.len() == CONTAINER_ENTRY_LIMIT {
@@ -7030,7 +7033,7 @@ impl ContainerEngine {
                 byte_truncated = true;
                 break;
             }
-            if let Some(numbers) = &mut book_page_numbers {
+            if let Some((counted_indices, numbers)) = &mut book_numbering {
                 // Folder reader order is the ascending listing ordinal. Avoid a linear
                 // position scan for every image in a large container response.
                 let number = counted_indices
@@ -7045,8 +7048,12 @@ impl ContainerEngine {
             entries.push(entry);
         }
         let canonical_image_book = listing.image_only;
-        let complete_book_eligible =
-            canonical_image_book && entries.len() == total && !byte_truncated;
+        let complete_book_eligible = canonical_image_book
+            && source_items
+                .iter()
+                .all(crate::grid_item::GridItem::has_page_data)
+            && entries.len() == total
+            && !byte_truncated;
         let shift_scope = listing
             .sort_lock
             .physical_book()
@@ -7077,7 +7084,7 @@ impl ContainerEngine {
             kind: ContainerKind::Folder,
             effective_address: address,
             entries,
-            book_page_numbers,
+            book_page_numbers: book_numbering.map(|(_, numbers)| numbers),
             thumb_aspect_height_ratio: super::collections::aggregate_thumb_aspect_height_ratio(
                 &settings,
             ),
@@ -20355,6 +20362,109 @@ pub(super) mod tests {
                 .iter()
                 .all(|group| group.pages.len() == 1)
         );
+    }
+
+    #[test]
+    fn compiled_book_remote_cover_groups_keep_every_image_with_video_boundaries() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("cover-books");
+        for (case, names) in [
+            ("leading", vec!["0.mp4", "1.png", "2.png", "3.png"]),
+            ("middle", vec!["1.png", "2.mp4", "3.png", "4.png"]),
+            ("trailing", vec!["1.png", "2.png", "3.png", "4.mp4"]),
+            ("images", vec!["1.png", "2.png", "3.png", "4.png"]),
+        ] {
+            let book = root.join(case);
+            std::fs::create_dir_all(&book).unwrap();
+            for name in &names {
+                let path = book.join(name);
+                if name.ends_with(".png") {
+                    image::RgbImage::new(16, 32).save(&path).unwrap();
+                } else {
+                    std::fs::write(&path, b"video").unwrap();
+                }
+            }
+            let engine = ContainerEngine::new(crate::settings::Settings {
+                book_root: Some(root.clone()),
+                final_cover_spread_enabled: true,
+                ..Default::default()
+            });
+            *engine
+                .spread_db
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Ok(None);
+            for (mode, direction) in [
+                (RemoteSpreadMode::LtrCover, RemoteReadingDirection::Ltr),
+                (RemoteSpreadMode::RtlCover, RemoteReadingDirection::Rtl),
+            ] {
+                let ContainerResponse::Success(payload) = engine.container(ContainerRequest {
+                    address: RemoteAddress::file(book.to_string_lossy().into_owned()),
+                    spread_mode: Some(mode),
+                    reading_direction: Some(direction),
+                    force_single_page: false,
+                }) else {
+                    panic!("compiled cover container failed")
+                };
+                let pages = payload
+                    .page_groups
+                    .iter()
+                    .flat_map(|group| group.pages.iter())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    pages.len(),
+                    payload.entries.len(),
+                    "case={case} mode={mode:?}"
+                );
+                for entry in &payload.entries {
+                    assert_eq!(
+                        pages.iter().filter(|page| **page == &entry.address).count(),
+                        1
+                    );
+                }
+                for group in &payload.page_groups {
+                    assert!(
+                        group
+                            .pages
+                            .iter()
+                            .chain(
+                                group
+                                    .presentation
+                                    .iter()
+                                    .flatten()
+                                    .map(|slot| &slot.address)
+                            )
+                            .all(|address| payload
+                                .entries
+                                .iter()
+                                .any(|entry| &entry.address == address))
+                    );
+                }
+                if case == "images" {
+                    let presentation = payload
+                        .page_groups
+                        .last()
+                        .unwrap()
+                        .presentation
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(presentation.len(), 2);
+                    assert!(
+                        presentation
+                            .iter()
+                            .any(|slot| slot.role
+                                == RemotePagePresentationRole::FrontCoverSupplement)
+                    );
+                } else {
+                    assert!(
+                        payload
+                            .page_groups
+                            .iter()
+                            .all(|group| group.presentation.is_none())
+                    );
+                }
+            }
+        }
     }
 
     #[test]

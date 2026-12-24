@@ -51499,12 +51499,23 @@ impl App {
 
     fn close_page_overview_if_reader_order_changed(&mut self) {
         let changed = self.page_overview.session().is_some_and(|session| {
-            session.view().projection.reader_order().as_slice()
-                != crate::ui_helpers::still_image_display_indices(
-                    &self.items,
-                    self.viewer_sequence_order(),
-                )
-                .as_slice()
+            let images = crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.viewer_sequence_order(),
+            );
+            let projection = &session.view().projection;
+            projection.reader_order().as_slice() != images.as_slice()
+                || if self.current_context_is_compiled_book() {
+                    projection.counted_order().as_slice()
+                        != crate::ui_helpers::counted_page_display_indices(
+                            &self.items,
+                            self.viewer_sequence_order(),
+                            true,
+                        )
+                        .as_slice()
+                } else {
+                    projection.counted_order().as_slice() != images.as_slice()
+                }
         });
         if changed {
             self.close_page_overview();
@@ -71944,18 +71955,19 @@ impl App {
                 projection.resolved.visible_pages.len() as i64,
             ));
         }
-        let order = self.current_reader_order();
-        let indices = crate::ui_helpers::counted_page_display_indices(
-            &self.items,
-            order,
-            self.current_context_is_compiled_book(),
-        );
-        // Any excluded row preserves the existing refusal to record a page context.
-        if indices.len() != order.len() {
-            return None;
+        let compiled = self.current_context_is_compiled_book();
+        let mut total = 0_i64;
+        let mut position = None;
+        for &candidate in self.current_reader_order() {
+            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
+                return None;
+            }
+            total += 1;
+            if candidate == idx {
+                position = Some(total);
+            }
         }
-        crate::ui_helpers::image_reading_position(&indices, idx)
-            .map(|ordinal| (ordinal as i64, indices.len() as i64))
+        position.map(|position| (position, total))
     }
 
     fn reading_history_target_for_page(

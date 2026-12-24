@@ -74,7 +74,7 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 | --- | --- |
 | 本を開いて自動で全画面にする | 画像が 1 枚でもあれば開く。続きが無ければ先頭の**画像**から。動画だけの本は一覧で開く |
 | 全画面のままフォルダ移動で本に入る | 通常のフォルダと同じ。先頭が動画なら動画が開く |
-| 見開き | 動画は必ず単独。動画をまたいで組まない |
+| 見開き | 連結読みでない見開きでは動画は必ず単独で、動画をまたいで組まない。連結読みでは従来どおり動画を飛ばし、画像だけの列から組む |
 | 続きから読む・このページのしおり | 画像だけ。動画を見て閉じても、最後に見た画像の位置が残る。動画には時刻のしおりがある |
 | 連結読み・スライドショー | 動画を飛ばす |
 | 全画面のページ数の表示 | 本では表示順の画像と動画を合わせて数える。シークバー・サムネイルの列・ページ一覧の移動先は画像だけ。通常のフォルダは今までどおり (§17.5) |
@@ -845,7 +845,7 @@ DB の列の追加・移行は要らない。
 基点は `48b7e8c21`。§17.2 の 1・2 を実装した。番号用の列は
 `ui_helpers::counted_page_display_indices`、App の分類は `current_context_is_compiled_book` にまとめた。
 番号・帯・履歴・しおりはその列を使い、画像の移動・サムネイル・ページ一覧の ordinal は画像だけを保つ。
-見開きのシーク先は、動画を含む既存の並びで組を決めてから画像の組だけを取り出すため、動画をまたいで組み直さない。
+連結読みでない見開きのシーク先は、動画を含む既存の並びで組を決めてから画像の組だけを取り出すため、動画をまたいで組み直さない。
 通常フォルダの番号用 Arc は画像用 Arc と共有する。名前の無い古い位置は `LegacyResumeSource::CompiledBook` と
 共通の `legacy_raw_resume_index` で画像の通し番号として解決し、名前付きの復元・種類除外時の拒否・DB の形式は維持した。
 
@@ -861,7 +861,7 @@ DB の列の追加・移行は要らない。
   `docs/web-remote-plan.md`、`htdocs/mimageviewer/manual/books.html`。
 - 前の作業の残り: `src/ui_flipbook/export/destination_ui.rs` のテストの未使用 `NodeT` import を削除。
 
-失効の鍵は `(items_generation, reading_flow)` を維持した。`snapshot_ops` の direct → fixed は
+取り込み後の失効の鍵は `(items_generation, reading_flow, slideshow_sequence_revision)`。`snapshot_ops` の direct → fixed は
 `finish_snapshot_viewer_index_swap` から明示的に破棄し、snapshot 復元・解除と `startup_ops` の例外追加は世代を進める。
 `viewer_context_registry` の束の分離から main に戻す処理も `finish_direct_media_main_restore` で世代更新と破棄を行う。
 そのほかの recipe の代入は items の採用・世代更新または明示的な破棄に続き、途中で数える列を生成しない。
@@ -879,3 +879,20 @@ DB の列の追加・移行は要らない。
 `remote_compiled_legacy_`、`protocol_v77_rejects_clients_without_compiled_book_page_numbers`。
 JS は `command-core.test.mjs` と `app-runtime.test.mjs` に本の番号対応と通常表示への復帰を足した。
 日本語を描く追加テストは既存のフォント設定を使う。Rust・JS のテスト、整形、ビルド、独立レビューは今回の実装では実施していない。
+
+### 17.8 指摘への対応
+
+- 連結読みのシークの組・回転準備・再読込中の保持は、本文と同じ画像列を使う。連結読みでない見開きは動画を含む列を維持する。
+- 設定の適用前後で本棚の実効的な場所が変わった場合は、既存のフォルダ再読込の枝へ流す。変更が断られた場合は追加の再読込を要求しない。
+  エージェントからの設定適用も同じ設定の確定処理を通る。資料ボードの設定適用と設定の取り込みは本棚の場所を変更しない。
+- ページ一覧の継続判定に番号列も含めた。画像列を共有するときは番号表を持たず、ordinal から番号を得る。
+  履歴は共通の対象述語を使い、確保なしの1回の走査で番号を求める。Remote の番号列は動画のある本だけで作る。
+- Remote の「完全な画像の本」は画像以外がない場合に限る。混在本の末尾の画像を、動画の表紙補完の失敗で落とさない。
+  ZIP の構築列は画像ページと子コンテナで、動画を含まないため、既存の complete 判定を維持した。
+- Web の番号を使う条件を共通化し、シークと画像表示の両方で使う。キャッシュのテスト用検査には新しい派生列も含めた。
+
+変更ファイルは `src/ui_fullscreen.rs`、`src/ui_helpers.rs`、`src/app.rs`、`src/page_overview.rs`、
+`src/app/book_resume_meter_tests.rs`、`src/app/slideshow_shuffle_tests.rs`、`src/ui_dialogs/preferences.rs`、
+`src/remote_ipc/container.rs`、`crates/remote-web/web/app.js`、`crates/remote-web/web/app-runtime.test.mjs`、本書。
+追加・変更する回帰テストの名前は `compiled_book_` で始め、連結読みの実際の組と構築回数、設定からの再読込、
+動画だけの絞り込み、通常フォルダの順不同の番号と保存順、Remote の表紙補完と番号条件を対象とする。

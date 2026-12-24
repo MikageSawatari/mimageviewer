@@ -5655,6 +5655,10 @@ export function persistentCollectionImagePosition(context, anchorIdentity) {
     : null;
 }
 
+function eligibleBookPageNumbers() {
+  return state.container?.otherCount === 0 ? state.container.bookPageNumbers : null;
+}
+
 function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal = null) {
   const currentPersistentPosition = currentPersistentImagePosition();
   const persistentPosition = currentPersistentPosition && persistentOrdinal !== null
@@ -5671,9 +5675,7 @@ function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal
       label: persistentPosition.label,
     };
   }
-  const bookPageNumbers = state.container?.otherCount === 0
-    ? state.container.bookPageNumbers
-    : null;
+  const bookPageNumbers = eligibleBookPageNumbers();
   const seekState = viewerSeekState({
     groupPageIndexes: state.seekPageGroups,
     currentGroupIndex: groupIndex,
@@ -8580,7 +8582,7 @@ async function updateViewerImage(
       count: state.pageGroups.length,
       seekState: viewerSeekSnapshot(),
       pageNumbers: (state.seekPageGroups[state.pageGroupIndex] ?? [])
-        .map((pageIndex) => state.container?.bookPageNumbers?.entries?.[pageIndex] ?? pageIndex + 1),
+        .map((pageIndex) => eligibleBookPageNumbers()?.entries?.[pageIndex] ?? pageIndex + 1),
       interactionStartedAt,
       renderTrigger,
       displayRequestId,

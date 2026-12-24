@@ -99,7 +99,7 @@ pub struct PageOverviewProjection {
     reader_order: Arc<Vec<usize>>,
     ordinals: HashMap<usize, usize>,
     counted_order: Arc<Vec<usize>>,
-    page_numbers: HashMap<usize, usize>,
+    page_numbers: Option<HashMap<usize, usize>>,
 }
 
 impl PageOverviewProjection {
@@ -118,15 +118,24 @@ impl PageOverviewProjection {
         reader_order: Arc<Vec<usize>>,
         counted_order: Arc<Vec<usize>>,
     ) -> Result<Self, PageOverviewProjectionError> {
-        let mut page_numbers = HashMap::with_capacity(counted_order.len());
-        for (position, &idx) in counted_order.iter().enumerate() {
-            if page_numbers.insert(idx, position + 1).is_some() {
-                return Err(PageOverviewProjectionError::DuplicateItem(idx));
+        let page_numbers = if Arc::ptr_eq(&reader_order, &counted_order) {
+            None
+        } else {
+            let mut numbers = HashMap::with_capacity(counted_order.len());
+            for (position, &idx) in counted_order.iter().enumerate() {
+                if numbers.insert(idx, position + 1).is_some() {
+                    return Err(PageOverviewProjectionError::DuplicateItem(idx));
+                }
             }
-        }
+            Some(numbers)
+        };
         let mut ordinals = HashMap::with_capacity(reader_order.len());
         for (ordinal, &idx) in reader_order.iter().enumerate() {
-            if metadata.entry(idx).is_none() || !page_numbers.contains_key(&idx) {
+            if metadata.entry(idx).is_none()
+                || page_numbers
+                    .as_ref()
+                    .is_some_and(|numbers| !numbers.contains_key(&idx))
+            {
                 return Err(PageOverviewProjectionError::MissingItem(idx));
             }
             if ordinals.insert(idx, ordinal).is_some() {
@@ -161,7 +170,10 @@ impl PageOverviewProjection {
     }
 
     pub fn page_number_for_item(&self, items_idx: usize) -> Option<usize> {
-        self.page_numbers.get(&items_idx).copied()
+        match &self.page_numbers {
+            Some(numbers) => numbers.get(&items_idx).copied(),
+            None => self.ordinal_for_item(items_idx).map(|ordinal| ordinal + 1),
+        }
     }
 
     pub fn page_number(&self, ordinal: usize) -> Option<usize> {
@@ -815,6 +827,17 @@ mod tests {
         assert_eq!(projection.page_number_for_item(2), Some(4));
         assert_eq!(projection.ordinal_for_item(1), None);
         assert_eq!(projection.entry(1).unwrap().items_idx, 2);
+    }
+
+    #[test]
+    fn compiled_book_overview_shared_image_order_uses_ordinals_without_number_table() {
+        let metadata = Arc::new(PageOverviewMetadata::new([entry(2), entry(4)]).unwrap());
+        let order = Arc::new(vec![4, 2]);
+        let projection = PageOverviewProjection::new(metadata, order).unwrap();
+        assert!(projection.page_numbers.is_none());
+        assert_eq!(projection.page_number_for_item(4), Some(1));
+        assert_eq!(projection.page_number(1), Some(2));
+        assert_eq!(projection.page_number_for_item(9), None);
     }
 
     #[test]

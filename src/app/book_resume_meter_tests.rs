@@ -1094,6 +1094,64 @@ fn compiled_book_mixed_video_pages_share_meter_history_and_bookmark_numbers() {
 }
 
 #[test]
+fn compiled_book_overview_closes_when_only_video_filter_membership_changes() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    for compiled in [true, false] {
+        let mut app = setup_app();
+        settle(&mut app);
+        let folder = app.tmp.path().join(if compiled {
+            "books/filtered"
+        } else {
+            "ordinary/filtered"
+        });
+        app.current_folder = Some(folder.clone());
+        app.projection_recipe = if compiled {
+            ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()))
+        } else {
+            ProjectionRecipe::OrdinaryList
+        };
+        set_pages(
+            &mut app,
+            vec![
+                GridItem::Image(folder.join("1.png")),
+                GridItem::Video(folder.join("2.mp4")),
+                GridItem::Image(folder.join("3.png")),
+            ],
+        );
+        let index = super::file_type_resume::PreparedPageIdentityIndex::prepare_for_source(
+            &app.items,
+            None,
+            Default::default(),
+            super::file_type_resume::LegacyResumeSource::from_recipe(&app.projection_recipe),
+        );
+        app.page_identity_index = std::sync::Arc::new(index);
+        app.rating_cache
+            .extend([(0, 5), (1, if compiled { 5 } else { 0 }), (2, 5)]);
+        app.settings.rating_filter = [false, false, false, false, false, true];
+        app.rebuild_visible_indices();
+        app.fullscreen_idx = Some(2);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        assert!(app.open_page_overview(rect, Default::default()));
+        let old = app.page_overview_view().unwrap();
+        assert_eq!(old.projection.page_total(), if compiled { 3 } else { 2 });
+        app.rating_cache.insert(1, if compiled { 0 } else { 5 });
+        app.rebuild_visible_indices();
+        if compiled {
+            assert!(app.page_overview_view().is_none());
+            assert!(app.open_page_overview(rect, Default::default()));
+            let reopened = app.page_overview_view().unwrap();
+            assert_eq!(reopened.projection.page_total(), 2);
+            assert_eq!(reopened.projection.page_number_for_item(2), Some(2));
+        } else {
+            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            app.rating_cache.insert(1, 0);
+            app.rebuild_visible_indices();
+            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+        }
+    }
+}
+
+#[test]
 fn compiled_book_counting_keeps_ordinary_mixed_folder_and_other_content_rules() {
     use super::book_materialization::{BookScope, ProjectionRecipe};
     let mut app = setup_app();

@@ -6687,7 +6687,70 @@ for (const [selectedMode, expectedMode] of [["ltr", "rtl"], ["split_ltr", "split
 }
 
 
-test("compiled book page numbers are adopted per container and mixed ordinary folders keep their summary", () => {
+test("compiled_book_display_and_seek_share_number_eligibility", async () => {
+  const runtime = await import("./app.js?compiled-book-number-eligibility");
+  const previousFetch = globalThis.fetch;
+  const previousHistory = globalThis.history;
+  const previousDocumentElement = document.documentElement;
+  const previousFocus = FakeElement.prototype.focus;
+  const originalLoadGroup = runtime.ImageViewer.prototype.loadGroup;
+  const address = { path: testPath("compiled-number-eligibility"), subresource: { kind: "file" } };
+  const entries = [2, 3].map((n) => ({ kind: "image", name: `${n}.png`,
+    address: { path: `${address.path}/${n}.png`, subresource: { kind: "file" } } }));
+  let otherCount = 0;
+  let viewer = null;
+  let loaded = null;
+  document.documentElement = {};
+  FakeElement.prototype.focus = () => {};
+  globalThis.history = { state: {}, replaceState(value) { this.state = value; }, pushState(value) { this.state = value; } };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input, testLocation.origin);
+    if (url.pathname === "/api/container") return Response.json({
+      kind: "folder", entries, image_count: 2, video_count: 1, other_count: otherCount,
+      open_mode: "first_page", book_page_numbers: { total: 3, entries: [2, 3] },
+      page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    });
+    if (url.pathname === "/api/page") return new Promise((_resolve, reject) => {
+      const cancel = () => reject(new DOMException("test page cancelled", "AbortError"));
+      if (init.signal?.aborted) cancel();
+      else init.signal?.addEventListener("abort", cancel, { once: true });
+    });
+    return Response.json({ applied: true });
+  };
+  runtime.ImageViewer.prototype.loadGroup = async function(group) {
+    viewer = this;
+    loaded = group;
+    return { outcome: ViewerGroupLoadOutcome.APPLIED };
+  };
+  try {
+    runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+    for (const count of [0, 1]) {
+      otherCount = count;
+      loaded = null;
+      await runtime.showContainer(address);
+      for (let turn = 0; turn < 100 && !loaded; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(loaded);
+      // Use a mapped first number as well, so rejecting the map changes the display payload.
+      assert.deepEqual(loaded.pageNumbers, [count === 0 ? 2 : 1]);
+      assert.equal(loaded.seekState.visible, count === 0);
+      assert.equal(loaded.seekState.label.endsWith(" / 3"), count === 0);
+      runtime.cleanupVideoViewerForTest(viewer);
+      viewer = null;
+    }
+  } finally {
+    if (viewer) runtime.cleanupVideoViewerForTest(viewer);
+    runtime.applyRemoteSessionId("", () => {});
+    for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    runtime.ImageViewer.prototype.loadGroup = originalLoadGroup;
+    if (previousFocus) FakeElement.prototype.focus = previousFocus;
+    else delete FakeElement.prototype.focus;
+    globalThis.fetch = previousFetch;
+    globalThis.history = previousHistory;
+    document.documentElement = previousDocumentElement;
+  }
+});
+
+test("compiled_book_page_numbers_are_adopted_per_container_and_mixed_ordinary_folders_keep_their_summary", () => {
   const originalHistory = globalThis.history;
   globalThis.history = { state: {}, replaceState() {} };
   const address = { path: testPath("book1200"), subresource: { kind: "file" } };

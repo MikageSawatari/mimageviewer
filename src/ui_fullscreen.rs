@@ -22102,7 +22102,10 @@ impl ViewerNavigationCaches {
     pub(crate) fn has_entries_for_test(&self) -> bool {
         self.nav_indices.is_some()
             || self.still_image_indices.is_some()
+            || self.counted_page_indices.is_some()
             || self.fs_seek_info.is_some()
+            || self.image_seek_units.is_some()
+            || self.overview_projection.is_some()
             || self.all_items_are_images.is_some()
     }
 }
@@ -28248,6 +28251,46 @@ impl App {
         self.fullscreen_media_rect_with_geometry(full_rect, fs_idx, is_video, seek_geometry)
     }
 
+    /// Use the same source order as the page canvas, including throughout rotation reloads.
+    fn prepare_still_seek_spread(
+        &mut self,
+        ctx: &egui::Context,
+        continuous: bool,
+    ) -> Option<StillSeekSpreadPreparation> {
+        if !self.viewer_unit_mode().is_spread() {
+            return Some(StillSeekSpreadPreparation::Single);
+        }
+        let nav = if continuous {
+            self.get_still_image_indices()
+        } else {
+            self.get_nav_indices()
+        };
+        if self.rotation_cache.has_rotations_for_nav(&nav) {
+            Some(StillSeekSpreadPreparation::Ready(
+                self.build_spread_display_units_for_nav(&nav),
+            ))
+        } else if let Some(displayed) = self
+            .spread_display_units_cache
+            .units_during_rotation_reload(
+                &nav,
+                self.items_generation,
+                self.viewer_unit_mode(),
+                self.spread_shift_anchor_idx(),
+                self.spread_step_start_idx(),
+                if self.spread_complete_book_context_eligible() {
+                    self.page_alone_enabled_for_current_book()
+                } else {
+                    crate::settings::PageAloneSettings::default()
+                },
+            )
+        {
+            Some(StillSeekSpreadPreparation::Refreshing { nav, displayed })
+        } else {
+            self.start_still_seek_rotations(ctx, &nav);
+            None
+        }
+    }
+
     fn fullscreen_seek_info(&mut self, fs_idx: usize) -> Option<FsSeekInfo> {
         let image_indices = self.get_still_image_indices();
         let counted_page_indices = Arc::clone(
@@ -28867,28 +28910,9 @@ impl App {
         // its complete dependency before invoking it, so this overlay cannot reach
         // SQLite indirectly via pairing or page-number labels either. A reload
         // retains the displayed mapping so it cannot swallow a release event.
-        let spread_preparation = if self.viewer_unit_mode().is_spread() {
-            let nav = self.get_nav_indices();
-            if self.rotation_cache.has_rotations_for_nav(&nav) {
-                StillSeekSpreadPreparation::Ready(self.build_spread_display_units_for_nav(&nav))
-            } else if let Some(displayed) = self
-                .spread_display_units_cache
-                .units_during_rotation_reload(
-                    &nav,
-                    self.items_generation,
-                    self.viewer_unit_mode(),
-                    self.spread_shift_anchor_idx(),
-                    self.spread_step_start_idx(),
-                    if self.spread_complete_book_context_eligible() {
-                        self.page_alone_enabled_for_current_book()
-                    } else {
-                        crate::settings::PageAloneSettings::default()
-                    },
-                )
-            {
-                StillSeekSpreadPreparation::Refreshing { nav, displayed }
-            } else {
-                self.start_still_seek_rotations(ctx, &nav);
+        let spread_preparation = match self.prepare_still_seek_spread(ctx, continuous_label_mode) {
+            Some(preparation) => preparation,
+            None => {
                 panel_painter.text(
                     content_rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -28898,8 +28922,6 @@ impl App {
                 );
                 return None;
             }
-        } else {
-            StillSeekSpreadPreparation::Single
         };
         // 連結読みでない見開き中は、毎フレーム組み直した表示ユニット単位でシークする。
         let spread_seek = if self.viewer_unit_mode().is_spread() && !continuous_label_mode {
@@ -73417,11 +73439,134 @@ mod tests {
     }
 
     #[test]
-    fn viewer_navigation_cache_invalidate_clears_all_three_entries() {
+    fn compiled_book_continuous_seek_preview_uses_canvas_units_without_rebuilding() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let book = app.tmp.path().join("books/continuous-preview");
+        app.current_folder = Some(book.clone());
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+        app.items = vec![
+            GridItem::Image(book.join("A.png")),
+            GridItem::Video(book.join("V.mp4")),
+            GridItem::Image(book.join("B.png")),
+            GridItem::Image(book.join("C.png")),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.fullscreen_idx = Some(0);
+        for idx in 0..4 {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::None);
+            if idx != 1 {
+                app.record_page_dims_for_spread(idx, (600, 1000));
+            }
+        }
+        let ctx = egui::Context::default();
+        for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            app.spread_mode = mode;
+            for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+                app.reading_flow = flow;
+                app.viewer_navigation_caches.invalidate();
+                reset_spread_display_units_build_count_for_test();
+                let mut first_frame_builds = None;
+                for _frame in 0..3 {
+                    let (canvas, _) = app.continuous_reading_units_and_pos(0).unwrap();
+                    assert!(app.continuous_reading_active_for_idx(0));
+                    let preparation = app.prepare_still_seek_spread(&ctx, true).unwrap();
+                    let units = preparation.units().unwrap();
+                    assert_eq!(
+                        units
+                            .iter()
+                            .map(|unit| unit.pages.clone())
+                            .collect::<Vec<_>>(),
+                        vec![vec![0, 2], vec![3]]
+                    );
+                    let images = app.get_still_image_indices();
+                    for (source_pos, &idx) in images.iter().enumerate() {
+                        let canvas_unit =
+                            canvas.iter().find(|unit| unit.contains_idx(idx)).unwrap();
+                        let target = resolve_still_seek_target(
+                            &images,
+                            None,
+                            Some(units),
+                            StillSeekPosition::SourcePosition(source_pos),
+                        )
+                        .unwrap();
+                        let mut preview_screen = target.preview_pages.clone();
+                        if mode.is_rtl() {
+                            preview_screen.reverse();
+                        }
+                        assert_eq!(
+                            preview_screen,
+                            canvas_unit
+                                .presentation
+                                .iter()
+                                .map(|page| page.idx)
+                                .collect::<Vec<_>>()
+                        );
+                        let highlighted: HashSet<_> =
+                            pages_on_screen_with(idx, Some(units)).into_iter().collect();
+                        assert_eq!(
+                            highlighted,
+                            canvas_unit
+                                .presentation
+                                .iter()
+                                .map(|page| page.idx)
+                                .collect::<HashSet<_>>()
+                        );
+                        assert_eq!(target.landing_idx, idx);
+                    }
+                    let builds = spread_display_units_build_count_for_test();
+                    if let Some(first) = first_frame_builds {
+                        assert_eq!(builds, first);
+                    } else {
+                        first_frame_builds = Some(builds);
+                    }
+                }
+            }
+            app.reading_flow = ReadingFlow::Paged;
+            app.viewer_navigation_caches.invalidate();
+            let preparation = app.prepare_still_seek_spread(&ctx, false).unwrap();
+            let units = preparation.units().unwrap();
+            assert_eq!(
+                units
+                    .iter()
+                    .map(|unit| unit.pages.clone())
+                    .collect::<Vec<_>>(),
+                vec![vec![0], vec![1], vec![2, 3]]
+            );
+        }
+    }
+
+    #[test]
+    fn compiled_book_navigation_cache_invalidation_clears_all_entries() {
         let mut caches = ViewerNavigationCaches::default();
+        caches.counted_page_indices = Some(Arc::new(vec![0]));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(!caches.has_entries_for_test());
+        let only_units = Arc::new(Vec::new());
+        caches.image_seek_units = Some((Arc::clone(&only_units), only_units));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(!caches.has_entries_for_test());
         caches.ensure_source((7, ReadingFlow::Paged, 0));
         caches.install_nav_indices(vec![0, 1]);
         caches.install_still_image_indices(vec![0]);
+        caches.counted_page_indices = Some(Arc::new(vec![0, 1]));
+        let units = Arc::new(vec![SpreadDisplayUnit::singleton(
+            0,
+            0,
+            SpreadDisplaySingletonCause::ExplicitAlone,
+        )]);
+        caches.image_seek_units = Some((Arc::clone(&units), units));
+        let metadata = Arc::new(crate::page_overview::PageOverviewMetadata::new([]).unwrap());
+        caches.overview_projection = Some((
+            metadata,
+            Err(crate::page_overview::PageOverviewProjectionError::MissingItem(0)),
+        ));
+        caches.all_items_are_images = Some(false);
         caches.install_fs_seek_info(
             0,
             FsSeekInfo {
@@ -73435,11 +73580,18 @@ mod tests {
             },
         );
 
+        assert!(caches.has_entries_for_test());
         caches.invalidate();
 
         assert!(caches.nav_indices().is_none());
         assert!(caches.still_image_indices().is_none());
         assert!(caches.fs_seek_info(0).is_none());
+        assert!(caches.source.is_none());
+        assert!(caches.counted_page_indices.is_none());
+        assert!(caches.image_seek_units.is_none());
+        assert!(caches.overview_projection.is_none());
+        assert!(caches.all_items_are_images.is_none());
+        assert!(!caches.has_entries_for_test());
     }
 
     #[test]

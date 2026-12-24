@@ -3307,16 +3307,18 @@ pub fn still_image_display_indices(items: &[GridItem], display_order: &[usize]) 
                 .iter()
                 .copied()
                 .filter(|&i| {
-                    matches!(
-                        items.get(i),
-                        Some(GridItem::Image(_))
-                            | Some(GridItem::ZipImage { .. })
-                            | Some(GridItem::PdfPage { .. })
-                    )
+                    items
+                        .get(i)
+                        .is_some_and(|item| is_counted_page(item, false))
                 })
                 .collect()
         },
     )
+}
+
+/// Shared eligibility for page numbers and page-history contexts.
+pub(crate) fn is_counted_page(item: &GridItem, is_compiled_book: bool) -> bool {
+    item.has_page_data() || (is_compiled_book && matches!(item, GridItem::Video(_)))
 }
 
 /// Page-number order: compiled books count images and videos; other contexts retain
@@ -3333,13 +3335,9 @@ pub(crate) fn counted_page_display_indices(
         .iter()
         .copied()
         .filter(|&idx| {
-            matches!(
-                items.get(idx),
-                Some(GridItem::Image(_))
-                    | Some(GridItem::ZipImage { .. })
-                    | Some(GridItem::PdfPage { .. })
-                    | Some(GridItem::Video(_))
-            )
+            items
+                .get(idx)
+                .is_some_and(|item| is_counted_page(item, is_compiled_book))
         })
         .collect()
 }
