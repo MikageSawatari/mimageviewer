@@ -1434,7 +1434,9 @@ ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡�
 ArchiveLevel key (logical source と raw prefix) で resume を記録し、root 行を変えない。読書履歴は
 `App::record_reading_history` と同じく、表示順の全要素が
 page data の場合だけ 1-origin position / count を持ち、ネスト ZIP では本自体の履歴だけを progress
-無しで残す。履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
+無しで残す。閲覧履歴一覧の `progress_current` と表示用の `detail` は、保存済みの
+1-origin `last_page` を加算せず使い、`None`・0 以下ではページ位置を表示しない。
+履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
 LegacyPath (`path_key::normalize`)、内部本は ArchiveLevel key を使い、
 `last_reading_history_touch` の同一本30秒間引きも共有する。record_resume=false では resume 行とメーターを変えない。
 App の `reading_history_db` / `reading_history_writer` / `book_resume_db` / `book_resume_writer` 以外の
