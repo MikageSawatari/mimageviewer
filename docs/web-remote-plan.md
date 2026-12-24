@@ -1433,7 +1433,9 @@ browser の申告を信用せず、本体 worker がローカル一覧と同じ�
 ZIP / PDF も materialize 後の 0-origin index を `book_resume_writer` へ渡す。非root ZIP の内部本は
 ArchiveLevel key (logical source と raw prefix) で resume を記録し、root 行を変えない。読書履歴は
 `App::record_reading_history` と同じく、表示順の全要素が
-page data の場合だけ 1-origin position / count を持ち、ネスト ZIP では本自体の履歴だけを progress
+page data の場合だけ 1-origin position / count を持つ。本棚直下の本は画像と動画だけなら画像を読んだ位置を記録し、
+位置・総数・メーター・しおりの表示番号は表示順の画像と動画を合わせて数える。通常フォルダの条件は維持する。
+ネスト ZIP では本自体の履歴だけを progress
 無しで残す。履歴 key は `path_key::normalize_keep_drive`。resume の root は既存 writer / DB の
 LegacyPath (`path_key::normalize`)、内部本は ArchiveLevel key を使い、
 `last_reading_history_touch` の同一本30秒間引きも共有する。record_resume=false では resume 行とメーターを変えない。
@@ -1452,7 +1454,8 @@ hidden の `visibilitychange` と `pagehide` でも最新未送信位置を同�
 session なしでは送らず記録する。進捗は共通 fetch の回復・再送を通らず、409・expired 等でも
 acquire しない。通常通信中でも突然切断したときは最後の報告以後の最大5秒分が残らないことがある。
 Remote の meter は本体 worker が構成投影・種類除外後の読み順から計算し、既存 writer へ渡す
-([メーター計画 §6](book-resume-meter-plan.md#6-remoteも本の読み順でメーターを保存する))。IPC wire / strict v76 は変更しない。
+([メーター計画 §6](book-resume-meter-plan.md#6-remoteも本の読み順でメーターを保存する))。
+メーターの追加では wire を変更しなかった。本の全ページ番号を送る現行の追加項目と版数は §13.5 を参照。
 
 ページレーティング key / metadata はローカル `page_path_key` / `rating_meta_for_idx` と同じで、通常
 画像は `adjustment_db::normalize_path`、ZIP entry と PDF page は
@@ -2205,7 +2208,15 @@ Start-Process -FilePath .\target\dev-runtime\mimageviewer-core.exe `
 
 ### 13.5 プロトコル版数
 
-2026-12-01 §1.946 AT1c の現行 strict IPC は **v76**。
+2026-12-24 §1.1200 §17.5 の現行 strict IPC は **v77**。
+`ContainerPayload` に省略可能な `book_page_numbers` (`total` と `entries`) を加える。
+本棚直下の本に動画があるときだけ送り、`entries` は応答の画像項目と同じ順・同じ長さの 1 始まりの番号、
+`total` は応答の件数上限で切る前の画像と動画の総数とする。
+Web のシークバーとサムネイルは画像だけで動かし、番号と総数にこの値を使う。見開きの連番・飛び番の表記は維持する。
+動画の無い本と通常のフォルダでは項目を送らず、従来の表示条件を使う。
+名前の無い古い本の読書位置は、本体と同じく、現在残っている画像の並び順の位置として解決する。
+
+2026-12-01 §1.946 AT1c の strict IPC は v76。
 `RemoteTagChoice` に省略可能な `source` と `query` を加え、AI の印と表示名は検索する英語の語から分ける。
 手のタグは従来の name/count の JSON を保ち、欠落した source/query は手のタグ/name として扱う。
 本体・remote-web・Web定数を同時に更新する。Remote は人の閲覧なので MCP の自動タグ許可では制限しない。

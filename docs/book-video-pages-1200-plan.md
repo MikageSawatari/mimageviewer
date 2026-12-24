@@ -24,8 +24,8 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 1. **動画を、画像と同じ「番号付きのページ」にする** (§3)。本の形式・DB は変えない。移行も要らない。
 2. 本の中の規則は 1 つにする: **本のページ = 本フォルダ直下の画像と動画。並びは番号順。**
    一覧・並べ替え・移動・枚数・Remote・MCP が全部この規則に従う。
-3. 全画面・再生・しおり・ページ数の数え方は、**通常のフォルダに画像と動画が混ざっているときと同じ**。
-   本だけの再生設定や読書規則は作らない。
+3. 再生や画像の移動は通常のフォルダと同じ。**本の中のページ番号・総数・帯・閲覧履歴は、画像と動画を合わせて数える** (§17.5)。
+   シークバー・サムネイルの列・ページ一覧には画像だけを並べる。本だけの再生設定は作らない。
 4. **動画を 1 本入れても、その本の画像の扱いは変わらない。** 「製本した本か」は場所 (本棚の直下のフォルダ) だけで決め、
    中身の種類で本の扱いをやめない。
 5. 本へページを足す持ち主は、今の製本の操作 (`book_op_pending`) 1 つのまま。書き出しからの追加もそこに登録する (§7)。
@@ -68,7 +68,7 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 | 番号の詰め直し・本の間の移動とコピー `books.rs` | 渡されたパスだけを変える。拡張子は保つ | 全ページを渡す。手順の組み立てを単純にする (§5.3) |
 | 次の番号 `next_page_number` | 既に全項目の最大 + 1 | 変えない |
 
-### 4.3 全画面・その他 (変えない)
+### 4.3 全画面・その他
 
 | 所 | 動き |
 | --- | --- |
@@ -77,7 +77,7 @@ SNS へ投稿する素材 (画像と動画) を 1 冊の本にまとめ、並べ
 | 見開き | 動画は必ず単独。動画をまたいで組まない |
 | 続きから読む・このページのしおり | 画像だけ。動画を見て閉じても、最後に見た画像の位置が残る。動画には時刻のしおりがある |
 | 連結読み・スライドショー | 動画を飛ばす |
-| 全画面のページ数の表示 | 画像と動画を別に数える |
+| 全画面のページ数の表示 | 本では表示順の画像と動画を合わせて数える。シークバー・サムネイルの列・ページ一覧の移動先は画像だけ。通常のフォルダは今までどおり (§17.5) |
 | 表紙の自動選択 | 画像を優先。画像の無い本は、通常のフォルダと同じ |
 | 本の構成 (§1.242)・類似検索 | 製本した本は対象外 / 本棚は索引の対象外 |
 | 一括書き出し・一括補正 | 画像用。動画は通常フォルダと同じ扱い |
@@ -762,7 +762,7 @@ Astra は 1 回目の指摘の対応をすべて解消と判定し、新しい�
 
 - **続きから読む位置は正しい。** 保存するのは一覧の位置とページの名前 (`ReadingPosition`)。帯の値 (`ReadingMeterValue`) は別の列で、
   一覧の帯を描く以外に使わない。本に「読み終わり」の扱いは無く、帯がいっぱいでも次に開くページは変わらない。
-- 右下の枚数・帯は、どちらも画像だけを数える (`still_image_display_indices`)。サブ PC2 の推測どおり。§2 の 3 と §4.3 で
+- 右下の枚数・帯は、どちらも画像だけを数えていた (`still_image_display_indices`)。サブ PC2 の推測どおり。当初の §2 の 3 と §4.3 で
   「通常のフォルダと同じ」と決めた結果で、実装の誤りではない。ただし本棚の印 (5P) とファイル名の番号は動画も数えるので、本の中では食い違う。
 - **報告に無かった点 1: 動画が 1 本入った本は、閲覧履歴に本として載らず、載っている本の位置も更新されない。**
   `current_reading_history_page_position` が、並びに画像以外があると記録しない。
@@ -839,3 +839,43 @@ Remote の画面には画像の項目だけが届くので、番号を計算で�
 - **しおり**: 開く先はページの名前で決まる。`page_index_hint` は表示番号と並び順だけ。前の版の値は書き換えない。
 
 DB の列の追加・移行は要らない。
+
+### 17.7 実装の記録
+
+基点は `48b7e8c21`。§17.2 の 1・2 を実装した。番号用の列は
+`ui_helpers::counted_page_display_indices`、App の分類は `current_context_is_compiled_book` にまとめた。
+番号・帯・履歴・しおりはその列を使い、画像の移動・サムネイル・ページ一覧の ordinal は画像だけを保つ。
+見開きのシーク先は、動画を含む既存の並びで組を決めてから画像の組だけを取り出すため、動画をまたいで組み直さない。
+通常フォルダの番号用 Arc は画像用 Arc と共有する。名前の無い古い位置は `LegacyResumeSource::CompiledBook` と
+共通の `legacy_raw_resume_index` で画像の通し番号として解決し、名前付きの復元・種類除外時の拒否・DB の形式は維持した。
+
+変更ファイル:
+
+- 本体とテスト: `src/ui_helpers.rs`、`src/ui_fullscreen.rs`、`src/page_overview.rs`、`src/ui_page_overview.rs`、
+  `src/app.rs`、`src/app/file_type_resume.rs`、`src/app/book_resume_meter_tests.rs`、`src/remote_ipc/container.rs`。
+- Remote の応答と画面: `crates/remote-ipc/src/lib.rs`、`crates/remote-web/src/http.rs`、
+  `crates/remote-web/web/app.js`、`command-core.mjs`、`command-core.test.mjs`、`app-runtime.test.mjs`、`service-worker.js`。
+  本に動画がある場合だけ `book_page_numbers` を添え、総数は応答の件数・バイト上限で切る前の値とした。
+  strict IPC と Web の定数を 77 にし、オフラインキャッシュの名前を更新した。通常の資産トークンは内容のハッシュから変わる。
+- 文書: 本書 §2・§4.3、`docs/reading-history-plan.md`、`docs/container-rules-plan.md`、`docs/spec.md`、
+  `docs/web-remote-plan.md`、`htdocs/mimageviewer/manual/books.html`。
+- 前の作業の残り: `src/ui_flipbook/export/destination_ui.rs` のテストの未使用 `NodeT` import を削除。
+
+失効の鍵は `(items_generation, reading_flow)` を維持した。`snapshot_ops` の direct → fixed は
+`finish_snapshot_viewer_index_swap` から明示的に破棄し、snapshot 復元・解除と `startup_ops` の例外追加は世代を進める。
+`viewer_context_registry` の束の分離から main に戻す処理も `finish_direct_media_main_restore` で世代更新と破棄を行う。
+そのほかの recipe の代入は items の採用・世代更新または明示的な破棄に続き、途中で数える列を生成しない。
+書庫の recipe の確定は本の分類が compiled に変わらない。したがって本かどうかを鍵へ足さず、
+`canonical_demand.rs` と `in_page_scroll.rs` の読み取り専用の照合も既存の鍵のままとした。
+新しい派生列と画像だけの見開きシーク列は同じキャッシュの破棄に含めた。別窓の述語・viewport の経路は変更していない。
+
+設計の意図を補った箇所: 既存の seek の `other_count` は移動用の列を数えるため、音声や子フォルダを含まない。
+本の判定だけは表示順の全列で数え、画像・動画以外があればページ操作を出さないようにした。通常フォルダの式は変えていない。
+依頼で例示された `book_composition_permission_tests.rs` の 2989 行付近は、実際には `OrdinaryList` の通常フォルダのテストなので、期待値は維持した。
+
+追加テストは `compiled_book_` (本体の番号・帯・履歴・しおり・絞り込み・名前なし復元・
+通常フォルダとの往復・束の交換・見開きと連結・実際のページ一覧の開閉・描画)、
+`compiled_mixed_book_remote_numbers_progress_bookmarks_and_legacy_resume_agree`、`remote_book_number_map_`、
+`remote_compiled_legacy_`、`protocol_v77_rejects_clients_without_compiled_book_page_numbers`。
+JS は `command-core.test.mjs` と `app-runtime.test.mjs` に本の番号対応と通常表示への復帰を足した。
+日本語を描く追加テストは既存のフォント設定を使う。Rust・JS のテスト、整形、ビルド、独立レビューは今回の実装では実施していない。

@@ -98,6 +98,8 @@ pub struct PageOverviewProjection {
     metadata: Arc<PageOverviewMetadata>,
     reader_order: Arc<Vec<usize>>,
     ordinals: HashMap<usize, usize>,
+    counted_order: Arc<Vec<usize>>,
+    page_numbers: HashMap<usize, usize>,
 }
 
 impl PageOverviewProjection {
@@ -107,9 +109,24 @@ impl PageOverviewProjection {
         metadata: Arc<PageOverviewMetadata>,
         reader_order: Arc<Vec<usize>>,
     ) -> Result<Self, PageOverviewProjectionError> {
+        Self::with_counted_order(metadata, Arc::clone(&reader_order), reader_order)
+    }
+
+    /// Keep image navigation separate from page numbers that can also count videos.
+    pub fn with_counted_order(
+        metadata: Arc<PageOverviewMetadata>,
+        reader_order: Arc<Vec<usize>>,
+        counted_order: Arc<Vec<usize>>,
+    ) -> Result<Self, PageOverviewProjectionError> {
+        let mut page_numbers = HashMap::with_capacity(counted_order.len());
+        for (position, &idx) in counted_order.iter().enumerate() {
+            if page_numbers.insert(idx, position + 1).is_some() {
+                return Err(PageOverviewProjectionError::DuplicateItem(idx));
+            }
+        }
         let mut ordinals = HashMap::with_capacity(reader_order.len());
         for (ordinal, &idx) in reader_order.iter().enumerate() {
-            if metadata.entry(idx).is_none() {
+            if metadata.entry(idx).is_none() || !page_numbers.contains_key(&idx) {
                 return Err(PageOverviewProjectionError::MissingItem(idx));
             }
             if ordinals.insert(idx, ordinal).is_some() {
@@ -120,6 +137,8 @@ impl PageOverviewProjection {
             metadata,
             reader_order,
             ordinals,
+            counted_order,
+            page_numbers,
         })
     }
 
@@ -139,6 +158,24 @@ impl PageOverviewProjection {
 
     pub fn ordinal_for_item(&self, items_idx: usize) -> Option<usize> {
         self.ordinals.get(&items_idx).copied()
+    }
+
+    pub fn page_number_for_item(&self, items_idx: usize) -> Option<usize> {
+        self.page_numbers.get(&items_idx).copied()
+    }
+
+    pub fn page_number(&self, ordinal: usize) -> Option<usize> {
+        self.reader_order
+            .get(ordinal)
+            .and_then(|&idx| self.page_number_for_item(idx))
+    }
+
+    pub fn page_total(&self) -> usize {
+        self.counted_order.len()
+    }
+
+    pub fn counted_order(&self) -> &Arc<Vec<usize>> {
+        &self.counted_order
     }
 
     pub fn reader_order(&self) -> &Arc<Vec<usize>> {
@@ -757,6 +794,27 @@ mod tests {
         assert_eq!(state.session().unwrap().view().cursor, 1);
         assert_eq!(projection.ordinal_for_item(1), None);
         assert_eq!(projection.entry(0).unwrap().items_idx, 9);
+    }
+
+    #[test]
+    fn compiled_book_overview_numbers_include_videos_without_navigating_to_them() {
+        let metadata = Arc::new(PageOverviewMetadata::new([entry(2), entry(4)]).unwrap());
+        let reader_order = Arc::new(vec![4, 2]);
+        let counted_order = Arc::new(vec![0, 4, 1, 2, 3]);
+        let projection = PageOverviewProjection::with_counted_order(
+            metadata,
+            Arc::clone(&reader_order),
+            Arc::clone(&counted_order),
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(projection.reader_order(), &reader_order));
+        assert!(Arc::ptr_eq(projection.counted_order(), &counted_order));
+        assert_eq!(projection.len(), 2);
+        assert_eq!(projection.page_total(), 5);
+        assert_eq!(projection.page_number(0), Some(2));
+        assert_eq!(projection.page_number_for_item(2), Some(4));
+        assert_eq!(projection.ordinal_for_item(1), None);
+        assert_eq!(projection.entry(1).unwrap().items_idx, 2);
     }
 
     #[test]

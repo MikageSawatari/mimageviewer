@@ -5202,7 +5202,7 @@ test("reading progress retains requested raw scope when the visible ZIP level co
     if (url.pathname === "/api/write") {
       const body = JSON.parse(init.body);
       if (body.kind === "record_reading_progress") {
-        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "76",
+        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "77",
           "a collapsed-root progress POST attests the raw-context contract");
         const paths = url.searchParams.getAll("path");
         const expandAddress = ({ path_query_index, ...address }) => {
@@ -6685,3 +6685,42 @@ for (const [selectedMode, expectedMode] of [["ltr", "rtl"], ["split_ltr", "split
     }
   });
 }
+
+
+test("compiled book page numbers are adopted per container and mixed ordinary folders keep their summary", () => {
+  const originalHistory = globalThis.history;
+  globalThis.history = { state: {}, replaceState() {} };
+  const address = { path: testPath("book1200"), subresource: { kind: "file" } };
+  const entries = [1, 3, 5].map((number) => ({ kind: "image", name: `${number}.png`,
+    address: { path: testPath(`book1200/${number}.png`), subresource: { kind: "file" } } }));
+  const data = { kind: "folder", entries, image_count: 3, video_count: 2, other_count: 0,
+    page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    book_page_numbers: { total: 5, entries: [1, 3, 5] } };
+  const viewer = { destroy() {} };
+  try {
+    applyContainerData(address, data, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 1), true);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, true);
+    assert.equal(viewerPagePresentationForTest().seekState.max, 2);
+    applyContainerData(address, { ...data, other_count: 1 }, false);
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "\u753b\u50cf 3 \u30d5\u30a1\u30a4\u30eb\u3001\u52d5\u753b 2 \u30d5\u30a1\u30a4\u30eb\u3001\u305d\u306e\u4ed6 1 \u4ef6");
+    applyContainerData(address, { ...data, entries: entries.slice(1, 2), image_count: 1,
+      page_groups: data.page_groups.slice(1, 2), book_page_numbers: { total: 5, entries: [3] } }, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 0), true);
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
+    const { book_page_numbers, ...ordinary } = data;
+    applyContainerData(address, ordinary, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "\u753b\u50cf 3 \u30d5\u30a1\u30a4\u30eb\u3001\u52d5\u753b 2 \u30d5\u30a1\u30a4\u30eb");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    applyContainerData(address, { ...ordinary, video_count: 0 }, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 1), true);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "2 / 3");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, true);
+  } finally {
+    cleanupVideoViewerForTest(viewer);
+    globalThis.history = originalHistory;
+  }
+});

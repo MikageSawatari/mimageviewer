@@ -101,7 +101,7 @@ fn apply_fields(options: &mut ExportOptions, book_name: &mut Option<String>, fie
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn flipbook_saved_options_keep_the_legacy_json_shape() {

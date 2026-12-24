@@ -3283,7 +3283,7 @@ pub fn draw_format_rows(ui: &mut egui::Ui, rows: &[(&str, u64, f64)]) {
 // アイテムナビゲーション
 // -----------------------------------------------------------------------
 
-/// One-based still-image position shared by the HUD and bookmark hints.
+/// One-based position in the supplied page order, shared by labels and bookmark hints.
 pub(crate) fn image_reading_position(image_indices: &[usize], idx: usize) -> Option<usize> {
     image_indices
         .iter()
@@ -3317,6 +3317,31 @@ pub fn still_image_display_indices(items: &[GridItem], display_order: &[usize]) 
                 .collect()
         },
     )
+}
+
+/// Page-number order: compiled books count images and videos; other contexts retain
+/// their still-image numbering. Navigation continues to use the still-image order.
+pub(crate) fn counted_page_display_indices(
+    items: &[GridItem],
+    display_order: &[usize],
+    is_compiled_book: bool,
+) -> Vec<usize> {
+    if !is_compiled_book {
+        return still_image_display_indices(items, display_order);
+    }
+    display_order
+        .iter()
+        .copied()
+        .filter(|&idx| {
+            matches!(
+                items.get(idx),
+                Some(GridItem::Image(_))
+                    | Some(GridItem::ZipImage { .. })
+                    | Some(GridItem::PdfPage { .. })
+                    | Some(GridItem::Video(_))
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -4927,6 +4952,50 @@ mod tests {
                 Some(AdjacentStep { idx, wrapped: true })
             );
         }
+    }
+
+    #[test]
+    fn compiled_book_counted_pages_follow_filtered_order_without_changing_navigation() {
+        let items = manual_nav_wrap_mixed_items();
+        let order = [3, 0, 5, 4, 2, 1, 999];
+        assert_eq!(
+            counted_page_display_indices(&items, &order, true),
+            vec![5, 4, 2, 1]
+        );
+        assert_eq!(
+            counted_page_display_indices(&items, &order, false),
+            vec![5, 4, 1]
+        );
+        assert_eq!(still_image_display_indices(&items, &order), vec![5, 4, 1]);
+        assert_eq!(
+            image_reading_position(&counted_page_display_indices(&items, &order, true), 1),
+            Some(4)
+        );
+        assert_eq!(
+            counted_page_display_indices(&items, &[2, 1], true),
+            vec![2, 1]
+        );
+        assert!(counted_page_display_indices(&items, &[0, 3, 999], true).is_empty());
+        let virtual_items = vec![
+            GridItem::ZipImage {
+                zip_path: "/a/book.zip".into(),
+                entry_name: "1.png".into(),
+            },
+            GridItem::PdfPage {
+                pdf_path: "/a/book.pdf".into(),
+                page_num: 0,
+                content_type: None,
+            },
+            GridItem::Video("/a/3.mp4".into()),
+        ];
+        assert_eq!(
+            counted_page_display_indices(&virtual_items, &[2, 0, 1], true),
+            vec![2, 0, 1]
+        );
+        assert_eq!(
+            counted_page_display_indices(&virtual_items, &[2, 0, 1], false),
+            vec![0, 1]
+        );
     }
 
     #[test]

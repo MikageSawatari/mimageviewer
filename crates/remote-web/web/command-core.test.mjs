@@ -3353,3 +3353,20 @@ test("split modes carry a reading direction but are not part of the cycle", () =
   assert.equal(cycle.some(isSplitSpread), false);
   assert.equal(nextSpreadMode(SpreadMode.SPLIT_RTL), SpreadMode.SINGLE);
 });
+
+
+test("compiled book seek maps image ticks to all-page numbers without creating video ticks", () => {
+  const snapshot = (groups, index, map = { total: 5, entries: [1, 3, 5] }) => viewerSeekState({
+    groupPageIndexes: groups, currentGroupIndex: index, pageCount: map.entries.length,
+    bookPageNumbers: map, rtl: true,
+  });
+  assert.deepEqual(snapshot([[0], [1], [2]], 1), {
+    visible: true, min: 0, max: 2, value: 1, groupIndex: 1,
+    direction: ReadingDirection.RTL, label: "3 / 5",
+  });
+  assert.equal(snapshot([[0, 1], [2]], 0).label, "1,3 / 5");
+  assert.equal(snapshot([[0, 1], [2]], 0, { total: 5, entries: [2, 3, 5] }).label, "2-3 / 5");
+  assert.equal(snapshot([[0], [1]], 1, { total: 5, entries: [1, 3] }).label, "3 / 5");
+  assert.equal(snapshot([[0]], 0, { total: 5, entries: [3] }).visible, false);
+  assert.equal(viewerSeekState({ groupPageIndexes: [[0], [1]], currentGroupIndex: 1, pageCount: 2 }).label, "2 / 2");
+});

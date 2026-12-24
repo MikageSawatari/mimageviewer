@@ -59402,9 +59402,10 @@ impl App {
             container_kind,
             page_identity,
             page_index_hint: crate::ui_helpers::image_reading_position(
-                &crate::ui_helpers::still_image_display_indices(
+                &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
+                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -71676,7 +71677,7 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        let indices = self.get_still_image_indices();
+        let indices = self.get_counted_page_indices();
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
                 crate::book_resume_db::ReadingMeterValue::new(ordinal, indices.len())
@@ -71819,6 +71820,15 @@ impl App {
         self.last_reading_history_touch = Some((key, now));
     }
 
+    pub(crate) fn current_context_is_compiled_book(&self) -> bool {
+        matches!(
+            self.projection_recipe,
+            book_materialization::ProjectionRecipe::Book(
+                book_materialization::BookScope::CompiledFolder(_)
+            )
+        )
+    }
+
     fn current_reading_history_page_position(&self, idx: usize) -> Option<(i64, i64)> {
         if let book_composition_runtime::ViewerBookComposition::Accepted {
             layout: crate::book_composition::CompositionProjectionOutcome::Composed(projection),
@@ -71830,21 +71840,18 @@ impl App {
                 projection.resolved.visible_pages.len() as i64,
             ));
         }
-        let mut page_count = 0_i64;
-        let mut page_pos = None;
-        for &candidate in self.current_reader_order() {
-            let item = self.items.get(candidate)?;
-            if !item.has_page_data() {
-                return None;
-            }
-            page_count += 1;
-            if candidate == idx {
-                page_pos = Some(page_count);
-            }
+        let order = self.current_reader_order();
+        let indices = crate::ui_helpers::counted_page_display_indices(
+            &self.items,
+            order,
+            self.current_context_is_compiled_book(),
+        );
+        // Any excluded row preserves the existing refusal to record a page context.
+        if indices.len() != order.len() {
+            return None;
         }
-        page_pos
-            .map(|pos| (pos, page_count))
-            .filter(|(_, count)| *count > 0)
+        crate::ui_helpers::image_reading_position(&indices, idx)
+            .map(|ordinal| (ordinal as i64, indices.len() as i64))
     }
 
     fn reading_history_target_for_page(

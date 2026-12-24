@@ -148,7 +148,7 @@ export { ADJUSTMENT_PANEL_TABS };
 
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
-const REMOTE_PROTOCOL_VERSION = 76;
+const REMOTE_PROTOCOL_VERSION = 77;
 
 const app = document.querySelector("#app");
 const hudElement = document.querySelector("#telemetry-hud");
@@ -4768,6 +4768,7 @@ export function applyContainerData(address, data, forceSinglePage, options = {})
     lastPageAlonePreference: normalizePageAlonePreference(data.last_page_alone_preference),
     pageAfterCoverAloneEnabled: data.page_after_cover_alone_enabled === true,
     lastPageAloneEnabled: data.last_page_alone_enabled === true,
+    bookPageNumbers: data.book_page_numbers ?? null,
     imageCount: Math.max(0, Math.floor(Number(data.image_count) || 0)),
     videoCount: Math.max(0, Math.floor(Number(data.video_count) || 0)),
     otherCount: Math.max(0, Math.floor(Number(data.other_count) || 0)),
@@ -5670,10 +5671,14 @@ function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal
       label: persistentPosition.label,
     };
   }
+  const bookPageNumbers = state.container?.otherCount === 0
+    ? state.container.bookPageNumbers
+    : null;
   const seekState = viewerSeekState({
     groupPageIndexes: state.seekPageGroups,
     currentGroupIndex: groupIndex,
     pageCount: state.images.length,
+    bookPageNumbers,
     rtl: isRtlReadingDirection(state.readingDirection),
   });
   const media = viewerSeekMediaPresentation(state.container
@@ -5685,8 +5690,8 @@ function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal
     : { imageCount: state.images.length });
   return {
     ...seekState,
-    visible: seekState.visible && media.allNavItemsAreImages,
-    label: media.allNavItemsAreImages ? seekState.label : media.summary,
+    visible: seekState.visible && (media.allNavItemsAreImages || Boolean(bookPageNumbers)),
+    label: media.allNavItemsAreImages || bookPageNumbers ? seekState.label : media.summary,
   };
 }
 
@@ -8575,7 +8580,7 @@ async function updateViewerImage(
       count: state.pageGroups.length,
       seekState: viewerSeekSnapshot(),
       pageNumbers: (state.seekPageGroups[state.pageGroupIndex] ?? [])
-        .map((pageIndex) => pageIndex + 1),
+        .map((pageIndex) => state.container?.bookPageNumbers?.entries?.[pageIndex] ?? pageIndex + 1),
       interactionStartedAt,
       renderTrigger,
       displayRequestId,

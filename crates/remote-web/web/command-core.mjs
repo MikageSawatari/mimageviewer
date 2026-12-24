@@ -1904,10 +1904,12 @@ export function viewerSeekState({
   groupPageIndexes,
   currentGroupIndex,
   pageCount,
+  bookPageNumbers = null,
   rtl = false,
 }) {
   const groups = Array.isArray(groupPageIndexes) ? groupPageIndexes : [];
-  const total = Math.max(0, Math.floor(Number(pageCount) || 0));
+  const imageTotal = Math.max(0, Math.floor(Number(pageCount) || 0));
+  const total = bookPageNumbers?.total ?? imageTotal;
   if (!groups.length) {
     return {
       visible: false,
@@ -1925,18 +1927,19 @@ export function viewerSeekState({
   );
   const pages = [...new Set((groups[groupIndex] ?? [])
     .map((value) => Math.floor(Number(value)))
-    .filter((value) => Number.isInteger(value) && value >= 0 && value < total))]
+    .filter((value) => Number.isInteger(value) && value >= 0 && value < imageTotal))]
+    .map((index) => bookPageNumbers?.entries?.[index] ?? index + 1)
     .sort((left, right) => left - right);
   const consecutive = pages.every(
     (page, index) => index === 0 || page === pages[index - 1] + 1
   );
   const pageLabel = pages.length === 1
-    ? String(pages[0] + 1)
+    ? String(pages[0])
     : pages.length > 1 && consecutive
-      ? `${pages[0] + 1}-${pages[pages.length - 1] + 1}`
-      : pages.map((page) => page + 1).join(",");
+      ? `${pages[0]}-${pages[pages.length - 1]}`
+      : pages.join(",");
   return {
-    visible: total > 1,
+    visible: imageTotal > 1,
     min: 0,
     max: groups.length - 1,
     value: groupIndex,
