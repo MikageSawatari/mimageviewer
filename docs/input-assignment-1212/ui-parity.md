@@ -258,6 +258,17 @@ headless_preferences_hover_measurementは残し、現在のダイアログ全体
 
 ## 19531098f のサブPC結果への修正・移行表の再照合
 
+4d2316584後の表示調整: 操作詳細の全内容高を選択・幅・割り当て・キー編集の開閉ごとに1回測り、
+初回だけ240を使う。表示領域の高さを測定値へ戻さず、最低2行の一覧と固定のフッターを保つ。
+1093×614と論理960×540・200%の回帰は
+`measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes`。
+キーのページは件数1行＋操作1行ずつとし、種類だけ同じ行に表示、固定側の名前は重複を除いて残す。
+`keyboard_overlap_summary_keeps_five_operation_rows_and_fixed_peer_name`で5操作・削除・固定側・重なりなしを検査する。
+種類と説明は「画面」で統一し、詳細は「キー: 種類 — 相手」の形にする。
+`conflict_wording_and_details_use_screen_terms_without_duplicate_prefixes`が文字を直接比較する。
+詳細末尾の案内は普通の大きさの弱い色とし、`editor_assignment_guidance_uses_body_font_and_weak_color`で描画を検査する。
+これらの試験の実行とPNG生成・比較は未実施。
+
 - 上の削除・移行表31行は、a7b7b903bの削除diffと現在の検査本文を1件ずつ再照合した。
   cの5行は旧レイアウト/幅キャッシュ/自然順固有（新しい順序・省略・全文説明の検査は残す）。
   a/bの26行は表の製品経路で調べる。ズーム6文脈、対応先の固定期待と対象外、全キー文脈の検索、

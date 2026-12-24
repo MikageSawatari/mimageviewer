@@ -66,7 +66,7 @@ pub(super) fn draw_notices(
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 format!(
-                    "{}: {} {}",
+                    "{}: {} — {}",
                     n.chord.display_name(),
                     controls::binding_conflict_kind_label(n.kind),
                     n.label

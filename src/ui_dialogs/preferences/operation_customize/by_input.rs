@@ -662,47 +662,7 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     ) else {
         return;
     };
-    ui.strong("このキーに入っている操作 (すべて)");
-    for action in controls::actions_for_chord(&cache.keymap, chord, None) {
-        for n in key_status::notices(&cache.conflicts, action)
-            .into_iter()
-            .filter(|n| n.chord == chord)
-        {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!(
-                    "重なり: {} {}",
-                    controls::binding_conflict_kind_label(n.kind),
-                    n.label
-                ),
-            )
-            .on_hover_text(controls::binding_conflict_kind_help(n.kind));
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} / {}",
-                action.context().description(),
-                crate::keymap::compact_key_action_label(action)
-            ));
-            let r = ui.button("×");
-            access(
-                &r,
-                format!(
-                    "{}のキーを外す",
-                    crate::keymap::compact_key_action_label(action)
-                ),
-            );
-            if r.clicked() {
-                let chords = cache
-                    .keymap
-                    .effective_chords(action)
-                    .into_iter()
-                    .filter(|c| *c != chord)
-                    .collect();
-                state.settings.keymap.set_override_chords(action, chords);
-            }
-        });
-    }
+    key_assignments(ui, state, &cache.keymap, &cache.conflicts, chord);
     ui.strong("キーに追加する操作");
     if let Some(action) = candidates::draw_keys(ui, state) {
         let mut chords = cache.keymap.effective_chords(action);
@@ -733,5 +693,114 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             blocked,
             action,
         );
+    }
+}
+
+pub(super) fn key_assignments(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &crate::keymap::Keymap,
+    conflicts: &[crate::keymap::BindingConflict],
+    chord: crate::keymap::Chord,
+) {
+    ui.strong("このキーに入っている操作 (すべて)");
+    let actions = controls::actions_for_chord(keymap, chord, None);
+    let rows: Vec<_> = actions
+        .iter()
+        .map(|&action| {
+            (
+                action,
+                key_status::notices(conflicts, action)
+                    .into_iter()
+                    .filter(|n| n.chord == chord)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let overlapping = rows
+        .iter()
+        .filter(|(_, notices)| !notices.is_empty())
+        .count();
+    if overlapping > 0 {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("このキーは {} 個の操作で重なっています", overlapping),
+        );
+    }
+    let mut fixed = Vec::new();
+    for (action, notices) in rows {
+        let mut kinds = Vec::new();
+        for n in notices {
+            if !kinds.contains(&n.kind) {
+                kinds.push(n.kind);
+            }
+            if n.peer.is_none() && !fixed.contains(&n.label) {
+                fixed.push(n.label);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label(action.context().description());
+            let suffix = kinds
+                .iter()
+                .map(|&k| controls::binding_conflict_kind_label(k))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            let suffix_width = (ui
+                .painter()
+                .layout_no_wrap(
+                    suffix.clone(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().warn_fg_color,
+                )
+                .size()
+                .x
+                + ui.spacing().item_spacing.x)
+                .min(ui.available_width() * 0.55);
+            let name = crate::keymap::compact_key_action_label(action);
+            let name_width = (ui.available_width() - suffix_width - 32.0).max(0.0);
+            ui.add_sized(
+                egui::vec2(name_width, ui.spacing().interact_size.y),
+                egui::Label::new(&name).truncate().halign(egui::Align::Min),
+            )
+            .on_hover_text(&name);
+            let r = ui.button("×");
+            access(&r, format!("{}のキーを外す", name));
+            if r.clicked() {
+                let chords = keymap
+                    .effective_chords(action)
+                    .into_iter()
+                    .filter(|c| *c != chord)
+                    .collect();
+                state.settings.keymap.set_override_chords(action, chords);
+            }
+            if !kinds.is_empty() {
+                ui.add_sized(
+                    egui::vec2(suffix_width, ui.spacing().interact_size.y),
+                    egui::Label::new(
+                        egui::RichText::new(&suffix).color(ui.visuals().warn_fg_color),
+                    )
+                    .truncate()
+                    .halign(egui::Align::Min),
+                )
+                .on_hover_ui(|ui| {
+                    for kind in kinds {
+                        ui.label(controls::binding_conflict_kind_label(kind));
+                        ui.label(controls::binding_conflict_kind_help(kind));
+                    }
+                });
+            }
+        });
+    }
+    for name in fixed {
+        let text = format!("固定のキーと重なり — {}", name);
+        ui.add(
+            egui::Label::new(egui::RichText::new(&text).color(ui.visuals().warn_fg_color))
+                .truncate(),
+        )
+        .on_hover_text(format!(
+            "{}\n{}",
+            text,
+            controls::binding_conflict_kind_help(crate::keymap::BindingConflictKind::Reserved)
+        ));
     }
 }

@@ -1,7 +1,30 @@
 use super::*;
 use crate::keymap::{KeymapSettings, compact_key_action_label};
+use crate::ring_shortcut::RingShortcutSettings;
 use controls::OperationOverviewTarget as Target;
 use std::sync::Arc;
+
+// Measure the full content, never the clipped viewport: using the viewport here
+// would feed this frame's allocation back into the next frame's allocation.
+pub(crate) struct EditorHeight {
+    target: Target,
+    width: f32,
+    keys: KeymapSettings,
+    ring: RingShortcutSettings,
+    key_open: bool,
+    targets: Vec<Screen>,
+    height: f32,
+}
+impl EditorHeight {
+    fn matches(&self, state: &PreferencesState, target: &Target, width: f32) -> bool {
+        self.target == *target
+            && (self.width - width).abs() < 0.5
+            && self.keys == state.settings.keymap
+            && self.ring == state.settings.ring_shortcuts
+            && self.key_open == state.operation_view.key_editor_open
+            && self.targets == state.operation_view.targets
+    }
+}
 
 pub(crate) struct Rows {
     ring: crate::ring_shortcut::RingShortcutSettings,
@@ -305,13 +328,38 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             )
         },
     );
+    let selected_at_start = state.operation_view.selected.clone();
+    let editor_width = ui.available_width();
+    let measured = selected_at_start.as_ref().and_then(|target| {
+        state
+            .operation_view
+            .editor_height
+            .as_ref()
+            .filter(|m| m.matches(state, target, editor_width))
+    });
+    let minimum_list = (2.0 * row_step(ui) - ui.spacing().item_spacing.y).max(64.0);
+    let reserve = if selected_at_start.is_some() {
+        measured
+            .map_or(240.0, |m| m.height)
+            .min((ui.available_height() - minimum_list - ui.spacing().item_spacing.y).max(0.0))
+    } else {
+        0.0
+    };
     let list_height = (ui.available_height()
-        - if state.operation_view.selected.is_some() {
-            240.0
+        - reserve
+        - if selected_at_start.is_some() {
+            ui.spacing().item_spacing.y
         } else {
             0.0
         })
-    .max(64.0);
+    .max(minimum_list);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new("operation_height_budget"),
+            (ui.available_height(), reserve, list_height),
+        )
+    });
     let content_height =
         (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
     let id = ui.make_persistent_id("operation_virtual_rows");
@@ -434,11 +482,44 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     if state.operation_view.pending.is_some() {
         egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
     } else if let Some(target) = state.operation_view.selected.clone() {
-        egui::ScrollArea::vertical()
+        // A first click used the unselected layout this frame. Reserve the
+        // editor on the next frame instead of overflowing the fixed body.
+        if selected_at_start.is_none() {
+            ui.ctx().request_repaint();
+            return;
+        }
+        let measure = !state
+            .operation_view
+            .editor_height
+            .as_ref()
+            .is_some_and(|m| m.matches(state, &target, editor_width));
+        let geometry = measure.then(|| EditorHeight {
+            target: target.clone(),
+            width: editor_width,
+            keys: state.settings.keymap.clone(),
+            ring: state.settings.ring_shortcuts.clone(),
+            key_open: state.operation_view.key_editor_open,
+            targets: state.operation_view.targets.clone(),
+            height: 0.0,
+        });
+        let output = egui::ScrollArea::vertical()
             .id_salt("operation_inline_editor")
-            .max_height(ui.available_height())
+            .min_scrolled_height(0.0)
+            .max_height(ui.available_height().max(0.0))
             .auto_shrink([false, false])
             .show(ui, |ui| editor(ui, state, &target, blocked));
+        if let Some(mut geometry) = geometry {
+            geometry.height = output.content_size.y.ceil();
+            state.operation_view.editor_height = Some(geometry);
+            ui.ctx().request_repaint();
+        }
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("operation_editor_sample"),
+                (output.content_size.y, output.inner_rect.height(), measure),
+            )
+        });
     }
 }
 
@@ -1004,7 +1085,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                 }
             }
         }
-        ui.small("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
+        ui.weak("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
         if state.operation_view.key_editor_open {
             if let Target::Key(k) = target {
                 let cache = state.command_keymap();

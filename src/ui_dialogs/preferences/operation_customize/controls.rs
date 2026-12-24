@@ -1252,8 +1252,8 @@ pub(crate) fn command_editor_for_action(
         );
         for conflict in related {
             ui.horizontal(|ui| {
-                ui.monospace(conflict.chord.display_name());
-                ui.label(binding_conflict_kind_label(conflict.kind))
+                ui.monospace(format!("{}:", conflict.chord.display_name()));
+                ui.label(format!("{} —", binding_conflict_kind_label(conflict.kind)))
                     .on_hover_text(binding_conflict_kind_help(conflict.kind));
                 let other = if conflict.action == action {
                     conflict.other_action
@@ -1540,20 +1540,20 @@ pub(crate) fn is_win32_modifier_key(virtual_key: u32) -> bool {
 
 pub(crate) fn binding_conflict_kind_label(kind: BindingConflictKind) -> &'static str {
     match kind {
-        BindingConflictKind::Hard => "同じ文脈",
-        BindingConflictKind::ActiveOverlap => "同時有効",
-        BindingConflictKind::TriggerMismatch => "種類違い",
-        BindingConflictKind::Reserved => "固定キー",
+        BindingConflictKind::Hard => "同じ画面で重なり",
+        BindingConflictKind::ActiveOverlap => "同時に使う画面で重なり",
+        BindingConflictKind::TriggerMismatch => "押し方が違う割り当てと重なり",
+        BindingConflictKind::Reserved => "固定のキーと重なり",
     }
 }
 
 pub(crate) fn binding_conflict_kind_help(kind: BindingConflictKind) -> &'static str {
     match kind {
         BindingConflictKind::Hard => {
-            "同じ文脈の操作に同じキーが割り当てられています。同時には使い分けできないため、処理順で先に判定された操作が優先されます。"
+            "同じ画面の操作に同じキーが割り当てられています。同時には使い分けできないため、処理順で先に判定された操作が優先されます。"
         }
         BindingConflictKind::ActiveOverlap => {
-            "別の文脈の操作ですが、同じ画面で同時に有効になる可能性があります。必要に応じて片方を別キーに変更してください。"
+            "別の画面の操作ですが、同じ画面で同時に有効になる可能性があります。必要に応じて片方を別キーに変更してください。"
         }
         BindingConflictKind::TriggerMismatch => {
             "同じキーが、押下・長押し・修飾キー長押しなど別の種類の入力に割り当てられています。意図しない反応になる場合があります。"

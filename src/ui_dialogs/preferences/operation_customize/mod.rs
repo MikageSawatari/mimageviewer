@@ -42,6 +42,7 @@ pub(crate) struct View {
     pub candidate_search: String,
     pub candidate_category: String,
     pub selected: Option<controls::OperationOverviewTarget>,
+    pub editor_height: Option<by_operation::EditorHeight>,
     pub targets: Vec<Screen>,
     pub pending: Option<model::Proposal>,
     pub input_filter: usize,

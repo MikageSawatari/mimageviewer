@@ -11,6 +11,254 @@ fn state() -> PreferencesState {
     )
 }
 
+#[test]
+fn conflict_wording_and_details_use_screen_terms_without_duplicate_prefixes() {
+    use crate::keymap::BindingConflictKind as K;
+    for (kind, label) in [
+        (K::Hard, "同じ画面で重なり"),
+        (K::ActiveOverlap, "同時に使う画面で重なり"),
+        (K::TriggerMismatch, "押し方が違う割り当てと重なり"),
+        (K::Reserved, "固定のキーと重なり"),
+    ] {
+        assert_eq!(controls::binding_conflict_kind_label(kind), label);
+        assert!(!controls::binding_conflict_kind_help(kind).contains("文脈"));
+    }
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    for a in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+        s.settings
+            .keymap
+            .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+    }
+    let cache = s.command_keymap();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(900.0, 300.0))
+        .build_ui_state(
+            |ui, s| {
+                key_status::draw_notices(ui, s, &cache.conflicts, KeyAction::GridCopyFiles);
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("F13: 同じ画面で重なり — パスをコピー (一覧)");
+}
+
+#[test]
+fn keyboard_overlap_summary_keeps_five_operation_rows_and_fixed_peer_name() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let actions = [
+        KeyAction::GridCopyFiles,
+        KeyAction::GridCopyPath,
+        KeyAction::GridCopyFileName,
+        KeyAction::GridCopyImage,
+        KeyAction::GridCopyEditedImage,
+    ];
+    let chord = Chord::key(KeyName::F13);
+    for a in actions {
+        s.settings.keymap.set_override_chords(a, vec![chord]);
+    }
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(650.0, 400.0))
+        .build_ui_state(
+            |ui, (s, chord): &mut (PreferencesState, Chord)| {
+                let cache = s.command_keymap();
+                by_input::key_assignments(ui, s, &cache.keymap, &cache.conflicts, *chord);
+            },
+            (s, chord),
+        );
+    h.run();
+    h.get_by_label("このキーは 5 個の操作で重なっています");
+    assert_eq!(h.query_all_by_label("同じ画面で重なり").count(), 5);
+    assert_eq!(h.query_all_by_label_contains("のキーを外す").count(), 5);
+    for (kind, remove) in h
+        .query_all_by_label("同じ画面で重なり")
+        .zip(h.query_all_by_label_contains("のキーを外す"))
+    {
+        assert!((kind.rect().center().y - remove.rect().center().y).abs() < 1.0);
+    }
+    for a in actions {
+        h.get_by_label(&format!(
+            "{}のキーを外す",
+            crate::keymap::compact_key_action_label(a)
+        ));
+    }
+    assert_eq!(h.query_all_by_label_contains("重なり:").count(), 0);
+    h.get_by_label("パスをコピーのキーを外す").click();
+    h.run();
+    assert!(
+        !Keymap::from_settings(&h.state().0.settings.keymap)
+            .effective_chords(KeyAction::GridCopyPath)
+            .contains(&chord)
+    );
+    h.get_by_label("このキーは 4 個の操作で重なっています");
+    let arrow = Chord::key(KeyName::Left);
+    h.state_mut().1 = arrow;
+    for a in actions {
+        h.state_mut()
+            .0
+            .settings
+            .keymap
+            .set_override_chords(a, vec![arrow]);
+    }
+    h.state_mut()
+        .0
+        .settings
+        .keymap
+        .set_override_chords(KeyAction::EraseToolBrush, vec![arrow]);
+    h.run();
+    let fixed = crate::keymap::ReservedBindingKind::PlainArrowNavigation.label();
+    h.get_by_label(&format!("固定のキーと重なり — {}", fixed));
+    h.state_mut().0.settings.keymap.overrides.clear();
+    h.state_mut().1 = chord;
+    h.run();
+    assert_eq!(h.query_all_by_label_contains("このキーは").count(), 0);
+}
+
+#[test]
+fn editor_assignment_guidance_uses_body_font_and_weak_color() {
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let mut s = state();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+        KeyAction::GridCopyFiles,
+    ));
+    s.operation_view.targets = vec![Screen::Grid];
+    let mut font = None;
+    let mut weak = None;
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1093.0, 614.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            font = Some(egui::TextStyle::Body.resolve(ui.style()));
+            weak = Some(ui.visuals().weak_text_color());
+            by_operation::draw(ui, &mut s, false);
+        },
+    );
+    let text = out
+        .shapes
+        .iter()
+        .find_map(|s| {
+            if let egui::Shape::Text(t) = &s.shape {
+                (t.galley.text()
+                    == "ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。")
+                    .then_some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        &text.galley.job.sections[0].format.font_id,
+        font.as_ref().unwrap()
+    );
+    assert_eq!(text.galley.job.sections[0].format.color, weak.unwrap());
+    out.drop_without_applying_deltas();
+}
+
+#[test]
+fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                KeyAction::GridCopyFiles,
+            ));
+            s.operation_view.targets = vec![Screen::Grid];
+        }
+        h.run();
+        let sample = || {
+            h.ctx
+                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .unwrap()
+        };
+        let settled = sample().2;
+        let (available, reserve, list) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_height_budget")))
+            .unwrap();
+        let (content, _, _) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .unwrap();
+        assert!(reserve <= content.ceil(), "{size:?}: {content}, {reserve}");
+        if reserve < content.ceil() {
+            assert_eq!(settled, 64.0); // Only the two-row minimum can constrain the editor.
+        } else if reserve < 240.0 {
+            assert!(list > (available - 240.0).max(64.0));
+        }
+        if scale == 1.0 {
+            assert!(list > (available - 240.0).max(64.0));
+        }
+        assert_eq!(list, settled);
+        let ok = h.get_by_label("  OK  ").rect();
+        let cancel = h.get_by_label("キャンセル").rect();
+        for _ in 0..3 {
+            h.run_steps(1);
+            let sample = h
+                .ctx
+                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .unwrap();
+            assert_eq!(sample.2, settled);
+            let editor = h
+                .ctx
+                .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+                .unwrap();
+            assert!(!editor.2);
+            assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        }
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            for &a in KeyAction::all()
+                .iter()
+                .filter(|a| a.is_user_facing() && a.context() == crate::keymap::KeyContext::Grid)
+                .take(12)
+            {
+                s.settings
+                    .keymap
+                    .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
+            }
+            s.settings
+                .keymap
+                .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+        }
+        h.run();
+        let (_, _, viewport) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+            .unwrap();
+        assert!(viewport >= ROW_HEIGHT * 2.0);
+        let (content, viewport, _) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .unwrap();
+        assert!(content > viewport);
+        assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+        assert!(h.ctx.content_rect().contains_rect(ok));
+        assert!(h.ctx.content_rect().contains_rect(cancel));
+    }
+}
+
 macro_rules! actual_dialog {
     () => {{
         let mut app = crate::app::setup_app_for_test();
