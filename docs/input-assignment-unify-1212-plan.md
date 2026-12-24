@@ -1039,3 +1039,34 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 未登録の形の「なし」は無効とし理由をホバーに出す。追加画面で継承中のボタン・リング・ジェスチャは意味のある明示無効を設定できる (ジェスチャは引き継ぎ元に同じ形の操作があるときだけ)。文字編集中の検索終了試験には、実際の「このキーに置換」で未適用のF24を入れる手順を戻した。画面フィルタの一覧はButton役割で選び、filter_screenも照合する。
 - 新規試験: stage6_operation_recording_single_screen_confirms_cancels_and_keeps_other_screens、stage6_operation_recording_multiple_screens_keep_the_decided_action_and_targets、stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed、stage6_candidate_change_keeps_both_duplicate_registration_ids、stage6_unregistered_shape_disables_none_but_inherited_buttons_keep_it。
 - stage5_operation_recording_uses_the_normal_grouped_candidatesは上の1画面・複数画面試験に置換。全画面への拡張を成功扱いする旧期待を廃止し、操作・対象・入れ替え確認・取消不変・他画面不変の検査へ変更した。コンパイル・試験・実機は未実施。
+
+## 19. リングにだけある操作のキー対応 (単位 D3、名前は統括の確認待ち)
+
+§4 の「今リングにだけある操作は `KeyAction` を足して一覧を 1 つにする」の実施。12-25 に v6.7 へ入れると決めた。既定のキーは全部無し。
+対象は、`RingActionId` のうち対応する `KeyAction` がどの画面にも無い 8 種類。`canonical` で今の ID に揃えるので、保存の綴りは変わらない。
+
+| 今の操作 (保存 ID) | 使える画面 | 今の実行の入口 | 新しい ini 名の案 |
+| --- | --- | --- | --- |
+| ウィンドウ最小化 (`minimize_window`) | 一覧・画像・動画と音声 | `apply_ring_minimize_window` | `GridMinimizeWindow`、`FsMinimizeWindow` |
+| メインウィンドウを閉じる (`close_main_window`) | 一覧 | `request_main_window_close` | `GridCloseMainWindow` |
+| アプリを終了する (`quit_application`) | 一覧・画像・動画と音声 | `request_application_quit` | `GridQuitApplication`、`FsQuitApplication` |
+| ★固定 (`grid_toggle_snapshot_lock`) | 一覧 | `snapshot_button_disabled_reason` → `toggle_snapshot` | `GridToggleSnapshotLock` |
+| 一覧の先頭へスクロール (`grid_scroll_top`) | 一覧 | `request_grid_scroll(Top)` | `GridScrollTop` |
+| 一覧の末尾へスクロール (`grid_scroll_bottom`) | 一覧 | `request_grid_scroll(Bottom)` | `GridScrollBottom` |
+| 全画面ズームモード (`image_zoom_mode`) | 画像 | `toggle_fs_zoom_mode_action` | `FsZoomModeToggle` (押し続ける `FsZoomMode` とは別) |
+| お気に入り巡回 (`cycle_favorite`) | 一覧・画像・動画と音声 | `handle_gamepad_start` | `GridOpenFavoritePicker`、`FsOpenFavoritePicker` (入れるかは下の確認待ち) |
+
+- 名前は今の決まりに合わせ、一覧は `Grid`、画像と動画の共通は `Fs` (`FsCommon`)、画像だけは `Fs` (`FsImage`) とする。
+- キーも今のリングと同じ関数を呼ぶ。終了と閉じるは eframe の通常の閉じる経路 (トレイ常駐・保存を含む) のまま。
+- 編集画面・ページ一覧では、今のリングと同じく使えない。連打 (押しっぱなし) では 1 回だけ働く。
+- お気に入り巡回は、選ぶ・決める・閉じるの受付がゲームパッドのボタンにしか無い (`dispatch_gamepad_favorite_picker_button`)。
+  キーから開くなら、矢印・Enter・Esc でも操作できるようにしないと、パッドの無い人は画面を閉じられない。
+- 対象外: 一覧にはキーがあり、画像・動画ではリング等からだけ使える場所の移動 (お気に入り 1〜20・ドライブ・本・コレクションなど)。
+  画面ごとに `KeyAction` を足すと 100 前後の行が増えるため、この単位には入れない。
+
+## 20. 公開の準備で撮る画像
+
+- `htdocs/mimageviewer/manual/images/tut-settings-basics-2.webp` (使う所: `tut-settings-basics.html` の「操作カスタマイズでキー割り当てを変える」)。
+  今の画像は旧 6 タブの「キーボード」。撮る画面: 設定 → 操作カスタマイズ → 「入力から決める」→「キーボード」、キーボード図を表示し、
+  キーを 1 つ選んで、右に「このキーに入っている操作」が見える状態。割り当ては既定のまま、修飾キーのチェックは無し、試験用のデータフォルダを使う。
+  撮った後に `alt` も新しい画面の内容に合わせる (キャプションは直し済み)。
