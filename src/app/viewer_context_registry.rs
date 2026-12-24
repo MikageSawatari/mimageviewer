@@ -7500,6 +7500,17 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn mount_foreground_context_for_test(&mut self, id: ViewerContextId) {
+        let ops = self
+            .viewer_contexts
+            .table
+            .plan_mount(id)
+            .expect("test foreground mount");
+        self.execute_viewer_context_ops(ops, None);
+        self.viewer_contexts.table.finish_mount();
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_window_context_for_test<R>(
         &mut self,
         id: ViewerContextId,

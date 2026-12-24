@@ -831,7 +831,6 @@ fn input_assignment_1212_ring_only_inventory() {
         "grid_scroll_top",
         "grid_scroll_bottom",
         "image_zoom_mode",
-        "image_open_folder",
     ]
     .map(str::to_string)
     .into_iter()

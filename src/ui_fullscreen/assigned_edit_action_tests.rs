@@ -168,6 +168,10 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
             local_adjust_core::LocalEffect::None,
         )]),
     );
+    // Export must not wait for an unrelated local-adjustment worker in this fixture.
+    if matches!(screen, Screen::Crop | Screen::SnsSplit) {
+        app.local_adjust_page_layers.clear();
+    }
     if key == KeyAction::UndoLastAction {
         let before = app.local_adjust_page_layers[&0].clone();
         Arc::make_mut(app.local_adjust_page_layers.get_mut(&0).unwrap())[0].opacity = 0.5;
@@ -653,17 +657,30 @@ fn pointer(button: egui::PointerButton, pressed: bool, pos: egui::Pos2) -> egui:
     }
 }
 fn pointer_frame(ctx: &egui::Context, events: Vec<egui::Event>, run: impl FnMut(&egui::Context)) {
-    crate::test_ui::run_1212_pass(
-        &ctx,
-        egui::RawInput {
-            screen_rect: Some(canvas_rect()),
-            events,
-            focused: true,
+    pointer_frame_in_viewport(ctx, egui::ViewportId::ROOT, events, run);
+}
+fn pointer_frame_in_viewport(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    events: Vec<egui::Event>,
+    run: impl FnMut(&egui::Context),
+) {
+    let mut input = egui::RawInput {
+        viewport_id: viewport,
+        screen_rect: Some(canvas_rect()),
+        events,
+        focused: true,
+        ..Default::default()
+    };
+    input.viewports.insert(
+        viewport,
+        egui::ViewportInfo {
+            parent: (viewport != egui::ViewportId::ROOT).then_some(egui::ViewportId::ROOT),
+            focused: Some(true),
             ..Default::default()
         },
-        run,
-    )
-    .drop_without_applying_deltas();
+    );
+    crate::test_ui::run_1212_pass(&ctx, input, run).drop_without_applying_deltas();
 }
 
 #[test]
@@ -824,7 +841,9 @@ fn assigned_c2b_detached_editor_only_changes_the_foreground_mask_and_history() {
             owner.visible_indices = vec![0];
             owner.fullscreen_idx = Some(0);
             owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+            owner.native_video_in_window_active = false;
         });
+    app.mount_foreground_context_for_test(target);
     app.with_window_context_for_test(target, |owner| {
         select_screen(owner, Screen::Erase);
         owner.erase_shapes.clear();
@@ -858,13 +877,15 @@ fn assigned_c2b_detached_editor_only_changes_the_foreground_mask_and_history() {
             .drop_without_applying_deltas();
         });
         assert!(owner.erase_mask.as_ref().unwrap()[7]);
-        pointer_frame(&ctx, vec![], |ctx| {
+        pointer_frame_in_viewport(&ctx, owner.fullscreen_viewport_id(), vec![], |ctx| {
             deliver(owner, ctx, Screen::Erase, 1, &[Screen::Erase])
         });
         assert!(!owner.erase_mask.as_ref().unwrap().iter().any(|v| *v));
         assert!(owner.erase_undo_stack.is_empty());
         assert_eq!(owner.erase_redo_stack.len(), 1);
     });
+    app.mount_foreground_context_for_test(main);
+    select_screen(&mut app, Screen::Image);
     assert_eq!(
         (
             app.fullscreen_idx,
@@ -1270,6 +1291,7 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
                         ctx.input(|input| input.key_pressed(egui::Key::Tab)
                             && input.key_down(egui::Key::Tab))
                     );
+                    app.keyboard_owner_for_pass(ctx);
                     app.prepare_edit_key_pass(ctx);
                     if screen == Screen::Erase {
                         app.handle_erase_paint(ctx, &transform, Default::default());
@@ -1349,6 +1371,7 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
             }
             if preview {
                 pointer_frame(&ctx, vec![], |ctx| {
+                    app.keyboard_owner_for_pass(ctx);
                     app.prepare_edit_key_pass(ctx);
                     if screen == Screen::Erase {
                         app.handle_erase_paint(ctx, &transform, Default::default());
@@ -1373,6 +1396,7 @@ fn assigned_c2b_brush_in_progress_preview_and_repeat_match_physical_keys(
                 );
                 pointer_frame(&ctx, vec![], |ctx| {
                     assert!(!ctx.input(|input| input.key_down(egui::Key::Tab)));
+                    app.keyboard_owner_for_pass(ctx);
                     app.prepare_edit_key_pass(ctx);
                     if screen == Screen::Erase {
                         app.handle_erase_paint(ctx, &transform, Default::default());
@@ -1478,8 +1502,20 @@ fn assigned_c2b_crop_and_sns_execute_during_real_handle_drag_match_keys() {
             assert!(app.export_crop_drag.is_none() && app.sns_split_drag.is_none());
             if screen == Screen::Crop {
                 assert_eq!(app.export_crop_page_settings.get(&0).copied(), crop_draft);
+                assert!(!app.export_crop_mode);
             } else {
-                assert_eq!(app.sns_split, split_draft);
+                assert!(
+                    app.sns_split.is_none(),
+                    "successful export completes SNS mode"
+                );
+                assert_eq!(
+                    app.export_dialog.as_ref().unwrap().sns_split_frames,
+                    split_draft.unwrap().frames()
+                );
+                assert_eq!(
+                    app.export_dialog.as_ref().unwrap().sns_split_source_size,
+                    Some([8, 8])
+                );
             }
             let observed = (
                 app.export_crop_page_settings.get(&0).copied(),
@@ -1534,8 +1570,10 @@ fn assigned_c2b_detached_close_result_rejoins_existing_close_dispatch() {
             owner.visible_indices = vec![0];
             owner.fullscreen_idx = Some(0);
             owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+            owner.native_video_in_window_active = false;
         });
     let mut closes = crate::app::ViewerCloseResults::default();
+    app.mount_foreground_context_for_test(target);
     app.with_window_context_for_test(target, |owner| {
         select_screen(owner, Screen::Text); // no uncommitted text editor dialog
         install(owner, Screen::Text, RingActionId::CloseFullscreen);
