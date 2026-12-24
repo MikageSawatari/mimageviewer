@@ -1454,10 +1454,11 @@ pub fn draw_clipboard_capture_html_settings_snapshot_fixture(
     draw_page(ui, &mut state, false);
 }
 
-/// Derived keyboard data lives only as long as its editing dialog. Equality is checked
-/// on use, including direct settings edits/imports; no mutation-specific invalidation.
+/// Derived keyboard data lives only as long as its editing dialog. It is rebuilt when the
+/// revision, which covers direct settings edits/imports, changes.
 struct CommandKeymapCache {
     revision: u64,
+    #[cfg(test)]
     source: crate::keymap::KeymapSettings,
     keymap: crate::keymap::Keymap,
     conflicts: Vec<crate::keymap::BindingConflict>,
@@ -1821,6 +1822,7 @@ impl PreferencesState {
         self.operation_view.cache.rebuilds[1] += 1;
         let cache = Arc::new(CommandKeymapCache {
             revision,
+            #[cfg(test)]
             source: self.settings.keymap.clone(),
             keymap,
             conflicts,
