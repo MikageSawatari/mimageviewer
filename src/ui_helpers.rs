@@ -48,6 +48,17 @@ pub(crate) fn maintain_window_above_background_panels(
     needs_raise
 }
 
+/// Keep this modal window's open popup above it even while its title bar moves.
+/// Call after drawing the window, whose controls own the viewport's popups.
+pub(crate) fn own_window_popup(ctx: &egui::Context, window_layer: egui::LayerId) {
+    if let Some(popup) = egui::Popup::current_open_id_for(ctx, ctx.viewport_id()) {
+        ctx.set_sublayer(
+            window_layer,
+            egui::LayerId::new(egui::Order::Foreground, popup),
+        );
+    }
+}
+
 pub(crate) mod panel_slider;
 pub(crate) use panel_slider::PanelSlider;
 

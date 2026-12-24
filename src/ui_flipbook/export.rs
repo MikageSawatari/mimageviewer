@@ -729,6 +729,7 @@ fn draw_view(
                 }
             });
     });
+    crate::ui_helpers::own_window_popup(ctx, layer);
     if escape || !open {
         if escape {
             crate::keyboard_input::claim_popup_escape(ctx);

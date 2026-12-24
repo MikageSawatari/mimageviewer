@@ -1070,6 +1070,92 @@ fn loop_anim_export_context_menu_accepts_second_opening() {
     }
 }
 
+#[test]
+fn loop_anim_export_book_popup_stays_above_dragged_window_and_selects_book() {
+    let mut h = harness(egui::vec2(1093.0, 900.0), ExportFormat::Mp4, false);
+    h.state_mut()
+        .dialog
+        .set_book_choices(BookDestinationChoices {
+            names: Ok(vec!["第一の本".into(), "第二の本".into()]),
+            selected: Some("第一の本".into()),
+        });
+    h.run_steps(3);
+    h.get_by_label("本").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+        .click();
+    h.run_steps(3);
+    drag_loop_export_title_with_popup(&mut h);
+    let popup = egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()).unwrap();
+    assert_loop_popup_layer_above_window(&h.ctx, popup);
+    let choice = h.get_by_label("第二の本").rect().center();
+    assert_eq!(
+        h.ctx.layer_id_at(choice),
+        Some(egui::LayerId::new(egui::Order::Foreground, popup))
+    );
+    click(&mut h, choice);
+    assert!(matches!(&h.state().dialog.naming.destination,
+        Destination::Book { name } if name == "第二の本"));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}
+
+#[test]
+fn loop_anim_export_context_menu_stays_above_dragged_window_and_selects_text() {
+    let _input = crate::key_input::lock_test_input();
+    let mut h = harness(egui::vec2(1093.0, 900.0), ExportFormat::Mp4, false);
+    let pos = h
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+        .rect()
+        .center();
+    h.hover_at(pos);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+    drag_loop_export_title_with_popup(&mut h);
+    let popup = egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()).unwrap();
+    assert_loop_popup_layer_above_window(&h.ctx, popup);
+    let choice = h.get_by_label("すべて選択").rect().center();
+    assert_eq!(
+        h.ctx.layer_id_at(choice),
+        Some(egui::LayerId::new(egui::Order::Foreground, popup))
+    );
+    click(&mut h, choice);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let state = egui::TextEdit::load_state(
+        &h.ctx,
+        egui::Id::unique("loop_anim_export_template").with("mp4"),
+    )
+    .unwrap();
+    assert_eq!(
+        state.cursor.char_range().unwrap().as_sorted_char_range(),
+        egui::text::CharIndex(0)
+            ..egui::text::CharIndex(h.state().dialog.naming.template.chars().count())
+    );
+}
+
+fn drag_loop_export_title_with_popup(h: &mut Harness<'_, Fixture>) {
+    let popup = egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()).unwrap();
+    let before = loop_window(h);
+    let from = egui::pos2(before.left() + 120.0, before.top() + 12.0);
+    // A title-bar drag touches the Window without clicking outside the popup.
+    // Without direct sublayer registration, the still-open popup falls behind
+    // that Window and the subsequent layer assertion and item click fail.
+    drag_window(h, from, from + egui::vec2(60.0, 0.0));
+    assert!((loop_window(h).left() - before.left()).abs() > 20.0);
+    assert_eq!(
+        egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()),
+        Some(popup)
+    );
+}
+
 fn assert_loop_popup_layer_above_window(ctx: &egui::Context, popup: egui::Id) {
     let window = egui::LayerId::new(
         egui::Order::Foreground,

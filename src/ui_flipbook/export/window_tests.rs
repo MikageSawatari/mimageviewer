@@ -136,6 +136,7 @@ enum TestView {
 struct Fixture {
     visible: bool,
     background: bool,
+    raise_background: bool,
     view: TestView,
     options: ExportOptions,
     summary: DepthExportSummary,
@@ -216,10 +217,18 @@ fn harness_at_scale(view: TestView, size: egui::Vec2, scale: f32) -> Harness<'st
                 ) {
                     fixture.actions.push(action);
                 }
+                if fixture.raise_background {
+                    ui.ctx().move_to_top(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("flipbook_controls"),
+                    ));
+                    fixture.raise_background = false;
+                }
             },
             Fixture {
                 visible: true,
                 background: false,
+                raise_background: false,
                 view,
                 options: ExportOptions::default(),
                 summary: DepthExportSummary {
@@ -365,8 +374,76 @@ fn flipbook_export_context_menu_reopens_above_window_and_accepts_selection() {
         let id = template_field_id(h.state().options.format);
         let state = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap();
         let range = state.cursor.char_range().unwrap().as_sorted_char_range();
-        assert_eq!(range, 0..h.state().options.template().chars().count());
+        assert_eq!(
+            range,
+            egui::text::CharIndex(0)
+                ..egui::text::CharIndex(h.state().options.template().chars().count())
+        );
     }
+}
+
+#[test]
+fn flipbook_export_book_popup_stays_above_dragged_window_and_selects_book() {
+    let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    h.get_by_label("本").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "書き出し先の本")
+        .click();
+    h.run_steps(3);
+    drag_export_title_with_popup(&mut h);
+    assert_popup_above_export(&h, "下書き");
+    h.get_by_label("下書き").click();
+    h.run_steps(3);
+    assert_eq!(h.state().book_name.as_deref(), Some("下書き"));
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}
+
+#[test]
+fn flipbook_export_context_menu_stays_above_dragged_window_and_selects_text() {
+    let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    let pos = h
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+        .rect()
+        .center();
+    h.hover_at(pos);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+    drag_export_title_with_popup(&mut h);
+    assert_popup_above_export(&h, "すべて選択");
+    h.get_by_label("すべて選択").click();
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let id = template_field_id(h.state().options.format);
+    let state = egui::text_edit::TextEditState::load(&h.ctx, id).unwrap();
+    assert_eq!(
+        state.cursor.char_range().unwrap().as_sorted_char_range(),
+        egui::text::CharIndex(0)
+            ..egui::text::CharIndex(h.state().options.template().chars().count())
+    );
+}
+
+fn drag_export_title_with_popup(h: &mut Harness<'_, Fixture>) {
+    let popup = egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()).unwrap();
+    let before = window(h);
+    let from = egui::pos2(before.left() + 120.0, before.top() + 12.0);
+    // Drag rather than click outside: the popup must remain open. Without its
+    // direct sublayer registration, Area::touch raises only the moved Window,
+    // so the subsequent popup-layer assertion (and item click) fails.
+    drag(h, from, from + egui::vec2(60.0, 0.0));
+    assert!((window(h).left() - before.left()).abs() > 20.0);
+    assert_eq!(
+        egui::Popup::current_open_id_for(&h.ctx, h.ctx.viewport_id()),
+        Some(popup)
+    );
 }
 
 #[test]
@@ -382,15 +459,21 @@ fn flipbook_export_returns_above_visible_background_panel() {
         egui::Order::Foreground,
         egui::Id::unique("flipbook_export_dialog"),
     );
-    h.ctx.move_to_top(panel);
-    h.run_steps(4);
-    let layers = h
-        .ctx
-        .memory(|memory| memory.layer_ids().collect::<Vec<_>>());
-    assert!(
+    let window_above_panel = |h: &Harness<'_, Fixture>| {
+        let layers = h
+            .ctx
+            .memory(|memory| memory.layer_ids().collect::<Vec<_>>());
         layers.iter().position(|layer| *layer == panel).unwrap()
             < layers.iter().position(|layer| *layer == dialog).unwrap()
-    );
+    };
+    assert!(window_above_panel(&h));
+    // Raise after drawing the Window: observe the broken order before checking
+    // that the following pass repairs this visible background panel.
+    h.state_mut().raise_background = true;
+    h.step();
+    assert!(!window_above_panel(&h));
+    h.step();
+    assert!(window_above_panel(&h));
 }
 
 fn body(harness: &Harness<'_, Fixture>) -> ScrollLayout {

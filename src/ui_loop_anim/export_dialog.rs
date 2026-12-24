@@ -419,6 +419,7 @@ impl Dialog {
                     action = Some(chosen);
                 }
             });
+        crate::ui_helpers::own_window_popup(ctx, layer);
         if !open || escape {
             action = Some(Action::Cancel);
         }
