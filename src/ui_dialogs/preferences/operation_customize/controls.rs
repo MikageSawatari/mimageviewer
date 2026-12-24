@@ -3,10 +3,11 @@ use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, ModKind, compact_key_action_label, parse_chord_for_action,
 };
+#[cfg(test)]
+use crate::ring_shortcut::MouseGestureDirection;
 use crate::ring_shortcut::{
-    MouseGestureDirection, RightDragContext, RightDragMode, RingActionId, RingShortcutContext,
-    RingShortcutSettings, ViewerShortRightClickAction, format_mouse_gesture_pattern,
-    mouse_gesture_direction_from_delta,
+    RightDragContext, RightDragMode, RingActionId, RingShortcutContext, RingShortcutSettings,
+    ViewerShortRightClickAction, format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
 };
 use std::collections::HashSet;
 

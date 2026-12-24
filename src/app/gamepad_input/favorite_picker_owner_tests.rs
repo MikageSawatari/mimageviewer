@@ -111,7 +111,7 @@ fn d3_picker_grid_owner_does_not_take_detached_native_close_keys() {
         let path = app.tmp.path().to_owned();
         app.settings
             .favorites
-            .push(crate::settings::FavoriteEntry::new("main", path));
+            .push(crate::settings::FavoriteEntry::new("main".to_owned(), path));
         app.handle_gamepad_start(&ctx, MainWindow);
         let owner = app.gamepad_favorite_picker.as_ref().unwrap().owner;
         let close = app.handle_native_video_key_event(&ctx, 0, native_key(vk));
@@ -193,12 +193,12 @@ fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
             app.show_vst3_manager = true;
         }
         if block == 4 {
-            app.context_menu_idx = Some(0);
+            app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
         }
         if block == 2 {
             let mut text = String::new();
             ctx.run_ui(Default::default(), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::new("owner-text")))
+                ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::unique("owner-text")))
                     .request_focus();
             })
             .drop_without_applying_deltas();
@@ -206,7 +206,7 @@ fn d3_picker_modal_closes_and_text_popup_keep_their_keys() {
         for key in [egui::Key::Enter, egui::Key::Escape] {
             crate::test_ui::run_1212_pass(&ctx, raw(key), |ctx| {
                 if block == 3 {
-                    egui::Popup::open_id(ctx, egui::Id::new("owner-popup"));
+                    egui::Popup::open_id(ctx, egui::Id::unique("owner-popup"));
                 }
                 let (nav, _, _) = app.input_root_keyboard(ctx);
                 assert!(nav.is_none());
@@ -264,7 +264,9 @@ fn install_video(app: &mut crate::app::App, name: &str) {
 
 fn install_probe(app: &mut crate::app::App) -> crate::video::NativeUiProbeForTest {
     match app.fs_cache.get_mut(&0) {
-        Some(FsCacheEntry::Video { player, .. }) => player.install_native_ui_probe_for_test(),
+        Some(crate::fs_animation::FsCacheEntry::Video { player, .. }) => {
+            player.install_native_ui_probe_for_test()
+        }
         _ => panic!("the picker fixture must own a player"),
     }
 }
@@ -401,7 +403,10 @@ fn close_part(part: usize, _: usize) {
         let path = app.tmp.path().to_owned();
         app.settings
             .favorites
-            .push(crate::settings::FavoriteEntry::new("close", path));
+            .push(crate::settings::FavoriteEntry::new(
+                "close".to_owned(),
+                path,
+            ));
         app.handle_gamepad_start(&ctx, Viewer);
         let window = app.active_detached_session.unwrap().window_id;
         app.accept_active_detached_window_close(&ctx, window, "picker-owner-test");

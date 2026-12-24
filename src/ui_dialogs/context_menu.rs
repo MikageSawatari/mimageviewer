@@ -1215,7 +1215,6 @@ impl crate::app::App {
         idx: usize,
     ) -> Option<ContextMenuAction> {
         let row = self.bookmark_browser_rows.get(idx)?.clone();
-        let source = row.source_path().to_path_buf();
         let explorer_target = bookmark_explorer_target(&row, !self.checked.is_empty());
         let mut open = true;
         let mut close = false;
