@@ -318,6 +318,36 @@ fn d3_picker_opening_in_another_window_clears_the_old_overlay() {
 }
 
 #[test]
+fn d3_picker_still_park_ends_only_the_parked_viewer() {
+    let _serial = crate::key_input::lock_test_input();
+    for surface in [Viewer, MainWindow] {
+        let mut app = super::d3_tests::native_picker_app();
+        let ctx = egui::Context::default();
+        app.fullscreen_idx = None;
+        app.gamepad_favorite_picker = None;
+        app.settings.detached_viewer_enabled = true;
+        app.build_active_context_for_test(Some(121292), crate::app::DetachedSource::Image, |app| {
+            app.items = vec![GridItem::Image(std::path::PathBuf::from("park.png"))];
+            app.fs_cache.clear();
+            crate::app::detached_media_exchange_tests::install_still(app, &ctx, 0);
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.detached_viewer_independent_active = true;
+        });
+        let id = app.active_viewer_context_id().unwrap();
+        if surface == MainWindow {
+            app.handle_gamepad_start(&ctx, MainWindow);
+        } else {
+            app.with_viewer_context(id, |app| app.handle_gamepad_start(&ctx, Viewer))
+                .unwrap();
+        }
+        assert!(app.gamepad_favorite_picker.is_some());
+        assert!(app.pause_current_active_viewer_context(&ctx));
+        assert_eq!(app.gamepad_favorite_picker.is_some(), surface == MainWindow);
+    }
+}
+
+#[test]
 fn d3_picker_live_park_ends_only_the_parked_viewer() {
     let _serial = crate::key_input::lock_test_input();
     for surface in [Viewer, MainWindow] {
