@@ -256,8 +256,8 @@ video_chapter_thumbs.db のチャプター画像。サイズやミリ秒の更�
 - 本の中の動画を開き直して**元のファイルへ上書き**することは、今の拒否を残す。直したものは新しいページとして入る。
 - 3D 写真・動画アップスケール・ミュージックビデオの書き出しは保存先の作りが別なので、この段には入れない。
   書き出した後に段階1 の操作で本へ追加できる。
-- 段階3a はループアニメーション、3b はパラパラ再生。パラパラ再生は前回の保存先を設定に残す別の型
-  (`ExportDestination`) を持つので、保存形式の読み替えも 3b で扱う。
+- 段階3a はループアニメーション、3b はパラパラ再生。3b の実装指示で保存形式の読み替えは行わないと確定した。
+  出荷済み `ExportDestination` は変更せず、本の選択は書き出し画面だけで保持する (§16)。
 
 ### 採らなかった案
 - 書き出しが本フォルダへ直接書く: 番号の決定・メタ情報の初期化・一覧の更新が 2 か所になる。
@@ -582,6 +582,58 @@ root を引数で取る books の下位関数も App の入口は通らず、テ
 `c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame` と、共有描画の引数・候補の型に追従する関連テスト。
 既存の c3 テストで、open 時の読込拒否後に開始できること・読込失敗後の再試行と場所解決がないことも定義する。
 非 Windows 側の同一性確認と削除の既存実装は拡張せず、今回も同じ関数を使う。
+
+## 16. 段階 3b の実装メモ
+
+基点 `00f247605`。この差分のコンパイル・テスト実行・整形・独立レビュー・PNG 生成と目視・検証用ビルド・実機確認は未実施。
+利用者の指示により cargo、git add/commit/ブランチ切替、製品 exe 起動は行わない。
+
+### 形と設定の互換性
+
+- 出荷済み `ExportOptions` / `ExportDestination` は変更しない。Operation が本名だけを一時的に持ち、
+  本名があれば Book、無ければ options.destination とする一か所の投影で保存先を決める。
+  本を選んでもフォルダの保存先は保持する。テンプレート・形式・長辺等は従来の設定保存を使い、開き直すと本の選択は消える。
+- 本の候補・受付拒否・Append 予約、一時領域・同一性付きの片付け・既存本への追加は 3a と共有する。
+  構成保存はループアニメーション側に残す。ログはどちらの書き出しかを識別できる接頭辞を渡す。
+- BookOpResult は 3a の結果と並ぶパラパラ再生の結果を選ぶ。構成保存を含む 3a の配送順を変えず、
+  不要な recipe を共通化する仕組みも避けられるため。既存 summary の終端で結果を一度返し、新しい App pending・Mutex・待機 worker は作らない。
+- 本への追加は開始時に予約し、エンコードから最終配置まで同じ worker が行う。
+  本の最終名への改名前はキャンセル、後は成功。成功したページに Undo は作らず、一覧更新は既存の保留へ渡す。
+- 書き出し画面の既定高を 440 から 760 へ変更する。小画面では既存の本文スクロールを使う。
+
+### 終了経路のソース上の照合
+
+`close_flipbook` は session を取り出して drop し、job の Drop は既存の cancel を要求する。
+画面を閉じる・別表示への切替・Remote 取得・終了では、画面が無くても worker の製本への送信口を保持する。
+確定後は画面の受信口が無くても製本側が効果・枚数・一覧の保留を回収する。
+トレイで表示を保持する場合は製本側の回収が先へ進み、表示側は復帰時に結果を回収する。
+通常終了では既存の process owner が取消と worker 終了を扱い、UI で join はしない。強制終了への新しい回復は足さない。
+
+元のコマが出力先と同じ本にあっても、追加に渡すのは生成した一時ファイルである。
+元のコマのコピーとして自己追加を判定せず、元ファイルや既存ページは変更しない。
+この節の終了・同一本の記述はソースに基づき、実行結果ではない。
+
+### テストと画面の引き継ぎ
+
+追加・置換したテスト定義 (実行は設計担当へ引き継ぐ):
+
+- `flipbook_book_export_numbers_final_path_preserves_same_book_frames_and_recipe_absence`
+- `flipbook_book_export_cancel_and_encode_failure_preserve_original_and_clean_staging`
+- `flipbook_book_export_placement_failure_preserves_book_and_cleans_staging`
+- `flipbook_book_export_late_cancel_keeps_commit_and_delivers_only_through_owner`
+- `flipbook_book_export_panic_cleans_staging_and_delivers_failure_to_book_owner`
+- `flipbook_projection_uses_transient_book_before_saved_destination`
+- `flipbook_shared_naming_preserves_existing_saved_options_and_offers_book_choice`
+- `flipbook_book_selection_preserves_saved_destination_and_allows_normal_option_edits`
+- `flipbook_export_reopening_resets_only_transient_book_destination`
+- `flipbook_export_window_all_destinations_and_formats_fit_at_1093x900`
+- `flipbook_export_window_book_loading_failure_empty_and_refusal_disable_save`
+- `flipbook_export_book_dark_1093x900` (画像テスト定義。PNG 未生成)
+
+6 条件の geometry はスクロール不要と操作行の可視を検査する。画像テストは本を選択した暗色 1093×900 の 1 枚。
+既存 window_tests の title drag は、760 の窓に移動余地を残すため画面高を 1000 に変更する。
+resize は画面高を 900、縮小量を 280 に変更し、自然に収まる初期状態から実際に overflow する高さへ縮めて検査する。
+小画面の操作と本文スクロールの既存検査は維持する。画像の生成・目視・比較は未実施。
 
 ### 独立レビューの結果と、直さずに閉じた指摘 (設計担当の判断、2026-12-24)
 

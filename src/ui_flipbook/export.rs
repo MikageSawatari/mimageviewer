@@ -7,6 +7,8 @@ use crate::flipbook::export_model::{
 #[cfg(test)]
 mod destination_tests;
 mod destination_ui;
+use crate::anim_export_ui::BookDestinationChoices;
+use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
 #[cfg(test)]
 mod window_tests;
 
@@ -14,11 +16,49 @@ pub(super) fn template_field_id(format: ExportFormat) -> egui::Id {
     egui::Id::unique("flipbook_export_template").with(format.extension())
 }
 
+pub(super) enum Job {
+    Folder(DepthExportJob),
+    Book(DepthExportJob<Outcome>),
+    Applied(std::sync::mpsc::Receiver<Outcome>),
+}
+impl From<DepthExportJob> for Job {
+    fn from(job: DepthExportJob) -> Self {
+        Self::Folder(job)
+    }
+}
+impl Job {
+    fn cancel(&self) {
+        match self {
+            Self::Folder(job) => job.cancel(),
+            Self::Book(job) => job.cancel(),
+            Self::Applied(_) => {}
+        }
+    }
+    fn try_recv(&self) -> Result<DepthExportEvent<Outcome>, std::sync::mpsc::TryRecvError> {
+        match self {
+            Self::Folder(job) => job.try_recv().map(|event| match event {
+                DepthExportEvent::Progress { completed, total } => {
+                    DepthExportEvent::Progress { completed, total }
+                }
+                DepthExportEvent::Cancelled => DepthExportEvent::Cancelled,
+                DepthExportEvent::Finished(result) => {
+                    DepthExportEvent::Finished(result.map(Outcome::Published))
+                }
+            }),
+            Self::Book(job) => job.try_recv(),
+            Self::Applied(rx) => rx
+                .try_recv()
+                .map(|outcome| DepthExportEvent::Finished(Ok(outcome))),
+        }
+    }
+}
+
 pub(super) struct Operation {
     playback: ExportPlayback,
     first: SourceDimensions,
     variant: FrameVariant,
     pub(super) phase: Phase,
+    pub(super) book_name: Option<String>,
 }
 
 pub(super) enum Phase {
@@ -30,7 +70,7 @@ pub(super) enum Phase {
     },
     ChooseOutput,
     Running {
-        job: DepthExportJob,
+        job: Job,
         completed: u32,
         total: u32,
         stopping: bool,
@@ -61,7 +101,7 @@ impl Operation {
 
     fn accept_start_result(
         &mut self,
-        result: Result<DepthExportJob, String>,
+        result: Result<Job, String>,
         total: u32,
         started: Instant,
     ) -> Option<String> {
@@ -106,7 +146,30 @@ impl Operation {
                     self.phase = Phase::Settings { error: None };
                     return Some(("書き出しをキャンセルしました".into(), false));
                 }
+                Ok(DepthExportEvent::Finished(Ok(Outcome::BookOwned { rx }))) => {
+                    *job = Job::Applied(rx);
+                }
+                Ok(DepthExportEvent::Finished(Ok(Outcome::BookApplied { summary, .. }))) => {
+                    // App has applied the shelf/effects/refresh and owns the single notice.
+                    self.phase = summary
+                        .map(Phase::Finished)
+                        .unwrap_or(Phase::Settings { error: None });
+                    return None;
+                }
                 Ok(DepthExportEvent::Finished(result)) => {
+                    let result = match result {
+                        Ok(Outcome::Published(summary)) => Ok(summary),
+                        Ok(Outcome::Cancelled)
+                        | Ok(Outcome::Failed(crate::depth_export::ExportFailure::Cancelled)) => {
+                            self.phase = Phase::Settings { error: None };
+                            return Some(("書き出しをキャンセルしました".into(), false));
+                        }
+                        Ok(Outcome::Failed(crate::depth_export::ExportFailure::Failed(reason)))
+                        | Err(reason) => Err(reason),
+                        Ok(Outcome::BookOwned { .. } | Outcome::BookApplied { .. }) => {
+                            unreachable!()
+                        }
+                    };
                     let notice = match &result {
                         Ok(summary) => (completion_notice(summary), false),
                         Err(error) => (format!("書き出せませんでした: {error}"), true),
@@ -119,6 +182,10 @@ impl Operation {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if !matches!(job, Job::Folder(_)) {
+                        self.phase = Phase::Settings { error: None };
+                        return None; // Reserved book owner reports interruptions once.
+                    }
                     let message =
                         "書き出し処理が終了しました。詳しくはログを確認してください。".to_owned();
                     self.phase = Phase::Settings {
@@ -156,6 +223,7 @@ pub(super) fn open(state: &mut Session, now: Instant) {
         },
         first,
         variant: state.variant,
+        book_name: None,
         phase: Phase::Settings { error: None },
     });
 }
@@ -168,7 +236,13 @@ enum Action {
     Close,
 }
 
-pub(super) fn draw(ctx: &egui::Context, state: &mut Session, options: &mut ExportOptions) {
+pub(super) fn draw(
+    ctx: &egui::Context,
+    state: &mut Session,
+    options: &mut ExportOptions,
+    books: &BookDestinationChoices,
+    refusal: Option<&'static str>,
+) {
     let Some(mut op) = state.export.take() else {
         return;
     };
@@ -178,6 +252,8 @@ pub(super) fn draw(ctx: &egui::Context, state: &mut Session, options: &mut Expor
         options,
         &state.specs[0].export,
         &state.books_root,
+        books,
+        refusal,
     );
     let keep = match action {
         Some(Action::Close) => false,
@@ -249,6 +325,8 @@ fn draw_operation(
     options: &mut ExportOptions,
     source: &crate::flipbook::export_model::FrameExportMetadata,
     books_root: &std::path::Path,
+    books: &BookDestinationChoices,
+    refusal: Option<&'static str>,
 ) -> Option<Action> {
     let escape = crate::keyboard_input::app_escape_allowed(ctx)
         && !crate::keyboard_input::popup_owns_keyboard(ctx)
@@ -290,6 +368,9 @@ fn draw_operation(
         escape,
         source,
         books_root,
+        &mut op.book_name,
+        books,
+        refusal,
     )
 }
 
@@ -339,6 +420,54 @@ pub(super) fn draw_snapshot(ctx: &egui::Context, progress: bool) {
         false,
         &source,
         std::path::Path::new("books"),
+        &mut None,
+        &BookDestinationChoices::default(),
+        None,
+    );
+}
+
+pub(super) fn draw_book_snapshot(ctx: &egui::Context) {
+    let mut options = ExportOptions::default();
+    let mut book_name = Some("Animation".to_owned());
+    let books = BookDestinationChoices {
+        names: Ok(vec!["Animation".to_owned(), "Travel".to_owned()]),
+        selected: Some("Animation".to_owned()),
+    };
+    let source = crate::flipbook::export_model::FrameExportMetadata::new(
+        &CompositeSource::File {
+            path: "images/frame.png".into(),
+        },
+        "images/frame.png".into(),
+        "frame".into(),
+        "images".into(),
+    );
+    let _ = draw_view(
+        ctx,
+        ExportPlayback {
+            count: 40,
+            fps: 12,
+            mode: FlipbookMode::Loop,
+            order: FlipbookOrder::List,
+            seed: 42,
+            cycle: 0,
+        },
+        SourceDimensions {
+            source_size: [1280, 720],
+            rotation: crate::rotation_db::Rotation::None,
+            is_pdf: false,
+        },
+        FrameVariant::Original,
+        &mut options,
+        View::Settings {
+            save_enabled: true,
+            error: None,
+        },
+        false,
+        &source,
+        std::path::Path::new("books"),
+        &mut book_name,
+        &books,
+        None,
     );
 }
 
@@ -352,6 +481,9 @@ fn draw_view(
     escape: bool,
     source: &crate::flipbook::export_model::FrameExportMetadata,
     books_root: &std::path::Path,
+    book_name: &mut Option<String>,
+    books: &BookDestinationChoices,
+    refusal: Option<&'static str>,
 ) -> Option<Action> {
     let mut action = None;
     let enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
@@ -380,7 +512,7 @@ fn draw_view(
             .collapsible(false)
             .resizable(true)
             .default_pos(screen.min + egui::vec2(60.0, 40.0))
-            .default_size(egui::vec2(540.0, 440.0).min(max_size))
+            .default_size(egui::vec2(540.0, 760.0).min(max_size))
             .min_size(egui::vec2(360.0, 200.0).min(max_size))
             .max_size(max_size)
             .constrain_to(bounds)
@@ -389,8 +521,18 @@ fn draw_view(
             .show(ctx, |ui| {
                 // Measure the very same footer at the current wrapping width. An
                 // invisible child cannot take input or advance the parent's cursor.
-                let footer_height =
-                    measure_footer(ui, "before", options, phase, enter, source, books_root);
+                let footer_height = measure_footer(
+                    ui,
+                    "before",
+                    options,
+                    phase,
+                    enter,
+                    source,
+                    books_root,
+                    book_name.as_deref(),
+                    books,
+                    refusal,
+                );
                 let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
                 let body_height = (ui.available_height() - footer_height)
                     .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
@@ -406,12 +548,8 @@ fn draw_view(
                     .auto_shrink([false, true])
                     .show(ui, |ui| match phase {
                         View::Settings { .. } => {
-                            match destination_ui::draw(ui, options, source) {
-                                Ok(true) => action = Some(Action::ChooseFolder),
-                                Ok(false) => {}
-                                Err(message) => {
-                                    ui.colored_label(ui.visuals().error_fg_color, message);
-                                }
+                            if destination_ui::draw(ui, options, book_name, source, books) {
+                                action = Some(Action::ChooseFolder);
                             }
                             ui.separator();
                             ui.label(format!(
@@ -545,12 +683,32 @@ fn draw_view(
                 }
                 // Editing a destination can change validation wrapping in this pass.
                 // Invalidate that geometry so the body receives the correct remainder.
-                let updated_footer =
-                    measure_footer(ui, "after", options, phase, enter, source, books_root);
+                let updated_footer = measure_footer(
+                    ui,
+                    "after",
+                    options,
+                    phase,
+                    enter,
+                    source,
+                    books_root,
+                    book_name.as_deref(),
+                    books,
+                    refusal,
+                );
                 if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
                     ctx.request_discard("flipbook export footer height changed");
                 }
-                if let Some(chosen) = draw_footer(ui, options, phase, enter, source, books_root) {
+                if let Some(chosen) = draw_footer(
+                    ui,
+                    options,
+                    phase,
+                    enter,
+                    source,
+                    books_root,
+                    book_name.as_deref(),
+                    books,
+                    refusal,
+                ) {
                     action = Some(chosen);
                 }
             });
@@ -584,6 +742,9 @@ fn measure_footer(
     enter: bool,
     source: &crate::flipbook::export_model::FrameExportMetadata,
     books_root: &std::path::Path,
+    book_name: Option<&str>,
+    books: &BookDestinationChoices,
+    refusal: Option<&'static str>,
 ) -> f32 {
     let mut measure = ui.new_child(
         egui::UiBuilder::new()
@@ -595,7 +756,17 @@ fn measure_footer(
             .layout(egui::Layout::top_down(egui::Align::Min))
             .invisible(),
     );
-    let _ = draw_footer(&mut measure, options, phase, enter, source, books_root);
+    let _ = draw_footer(
+        &mut measure,
+        options,
+        phase,
+        enter,
+        source,
+        books_root,
+        book_name,
+        books,
+        refusal,
+    );
     // ScrollArea advances its parent cursor by the ordinary widget spacing.
     measure.min_size().y + ui.spacing().item_spacing.y
 }
@@ -607,10 +778,16 @@ fn draw_footer(
     enter: bool,
     source: &crate::flipbook::export_model::FrameExportMetadata,
     books_root: &std::path::Path,
+    book_name: Option<&str>,
+    books: &BookDestinationChoices,
+    refusal: Option<&'static str>,
 ) -> Option<Action> {
     let mut action = None;
     if let View::Settings { error, .. } = phase {
-        if let Some(message) = destination_ui::validation_error(options, source, books_root) {
+        if let Some(message) =
+            destination_ui::validation_error(options, book_name, source, books_root, books)
+                .or_else(|| book_name.and(refusal))
+        {
             ui.colored_label(ui.visuals().error_fg_color, message);
         } else if let Some(message) = error {
             ui.colored_label(
@@ -639,12 +816,18 @@ fn draw_footer(
                             save_enabled: true,
                             ..
                         }
-                    ) && destination_ui::validation_error(options, source, books_root).is_none(),
+                    ) && destination_ui::validation_error(
+                        options, book_name, source, books_root, books,
+                    )
+                    .or_else(|| book_name.and(refusal))
+                    .is_none(),
                     egui::Button::new("書き出す"),
                 )
                 .clicked()
                 && !enter
-                && destination_ui::validation_error(options, source, books_root).is_none()
+                && destination_ui::validation_error(options, book_name, source, books_root, books)
+                    .or_else(|| book_name.and(refusal))
+                    .is_none()
             {
                 action = Some(Action::Save);
             }
@@ -710,29 +893,57 @@ impl App {
         let Some(op) = state.export.as_mut() else {
             return;
         };
-        let options = self
+        let mut options = self
             .settings
             .flipbook_export_options
-            .get_or_insert_with(Default::default);
+            .clone()
+            .unwrap_or_default();
         if matches!(op.phase, Phase::ChooseFolder { .. }) {
             let directory = options.destination.directory(&state.specs[0].export);
             let selected = rfd::FileDialog::new()
                 .set_directory(directory)
                 .pick_folder();
-            op.apply_folder_selection(options, selected);
+            op.apply_folder_selection(&mut options, selected);
+            self.settings.flipbook_export_options = Some(options);
             ctx.request_repaint();
             return;
         }
         if !matches!(op.phase, Phase::ChooseOutput) {
             return;
         }
-        if destination_ui::validation_error(options, &state.specs[0].export, &state.books_root)
-            .is_some()
+        let books = self.book_export_choices();
+        if destination_ui::validation_error(
+            &options,
+            op.book_name.as_deref(),
+            &state.specs[0].export,
+            &state.books_root,
+            &books,
+        )
+        .is_some()
         {
             op.phase = Phase::Settings { error: None };
             return;
         }
-        let options = options.clone();
+        let naming = destination_ui::naming(&options, op.book_name.as_deref());
+        let target = match &naming.destination {
+            crate::anim_export_ui::Destination::Book { name } => {
+                match self.reserve_book_export(name.clone()) {
+                    Ok(target) => Some(target),
+                    Err(reason) => {
+                        op.phase = Phase::Settings {
+                            error: self
+                                .book_export_refusal()
+                                .is_none()
+                                .then_some(reason)
+                                .filter(|reason| !reason.is_empty()),
+                        };
+                        return;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let registered_book = target.is_some();
         let plan = op.plan(&options);
         let paths = state.specs.iter().filter_map(|spec| match &spec.source {
             CompositeSource::PdfPage { pdf_path, .. } => Some(pdf_path.as_path()),
@@ -746,7 +957,10 @@ impl App {
         let request = crate::flipbook::export_worker::ExportRequest {
             specs: state.specs.clone(),
             plan: plan.clone(),
-            directory: options.destination.directory(&state.specs[0].export),
+            directory: naming
+                .destination
+                .directory(&state.specs[0].export.source_naming())
+                .unwrap_or_default(),
             template: options.template().to_owned(),
             overwrite: options.overwrite,
             margin: self.settings.fullscreen_image_margin_color,
@@ -762,9 +976,21 @@ impl App {
             .depth_export_workers
             .as_ref()
             .ok_or_else(|| "書き出し worker を利用できません".to_owned())
-            .and_then(|workers| {
-                crate::flipbook::export_worker::start(workers, ctx.clone(), request)
+            .and_then(|workers| match target {
+                Some(target) => crate::flipbook::export_worker::start_book(
+                    workers,
+                    ctx.clone(),
+                    request,
+                    crate::data_dir::get(),
+                    target,
+                )
+                .map(Job::Book),
+                None => crate::flipbook::export_worker::start(workers, ctx.clone(), request)
+                    .map(Job::Folder),
             });
+        if registered_book && result.is_err() {
+            self.book_op_pending = None;
+        }
         if let Some(error) = op.accept_start_result(result, plan.steps, started) {
             crate::logger::log(format!("[FlipbookExport] {error}"));
             self.show_feedback_error(format!("書き出せませんでした: {error}"));
@@ -899,6 +1125,9 @@ mod tests {
                             source_ext: "png".into(),
                         },
                         std::path::Path::new("books"),
+                        &mut None,
+                        &BookDestinationChoices::default(),
+                        None,
                     );
                 },
                 Fixture {

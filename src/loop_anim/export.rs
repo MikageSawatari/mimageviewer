@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::AtomicBool,
-    mpsc::{self, Receiver, Sender},
+    mpsc::{self, Receiver},
 };
 use std::time::Instant;
 
@@ -11,7 +11,9 @@ use super::model::{ExportFormat, LoopAnimDoc, LoopAnimExportOptions, LoopAnimRec
 use super::render::{LoopAnimFrameRenderer, LoopAnimGpuSet};
 use super::{store, timing};
 use crate::anim_export::{FrameEncodingPlan, check_cancel, encode_with_workers};
-use crate::book_fs_journal::{BookFileIdentity, IdentityRemoval, remove_file_if_identity};
+pub(crate) use crate::book_export::BookExportTarget;
+#[cfg(test)]
+use crate::book_export::{ExportTempDir, ExportTempFile};
 use crate::depth_export::{DepthExportJob, DepthExportWorkers, ExportFailure};
 use crate::export_batch::OverwritePolicy;
 use crate::rename_key_migration::{STORES, StoreMutationEffects};
@@ -63,12 +65,6 @@ pub(crate) enum LoopAnimOutput {
     New {
         naming: crate::anim_export_ui::Naming,
     },
-}
-
-pub(crate) struct BookExportTarget {
-    pub root: PathBuf,
-    pub name: String,
-    pub tx: Sender<Result<crate::books::BookOpResult, String>>,
 }
 
 /// Reserve this amount before submitting a worker, not after its first result.
@@ -271,54 +267,6 @@ fn finish_book_export(
     LoopAnimExportOutcome::BookOwned { rx }
 }
 
-struct ExportTempDir(PathBuf);
-impl Drop for ExportTempDir {
-    fn drop(&mut self) {
-        // Encoder partials are owned by mvexport::PartialOutput (TempPath),
-        // which removes them on failure/unwind. Never enumerate and delete here.
-        if let Err(error) = std::fs::remove_dir(&self.0) {
-            crate::logger::log(format!(
-                "[LoopAnimExport] 一時フォルダが残っています: {}: {error}",
-                self.0.display()
-            ));
-        }
-    }
-}
-
-struct ExportTempFile {
-    path: PathBuf,
-    identity: BookFileIdentity,
-}
-
-impl ExportTempFile {
-    fn capture(path: PathBuf) -> Result<Self, ExportFailure> {
-        let identity = BookFileIdentity::read(&path).map_err(|error| {
-            crate::logger::log(format!(
-                "[LoopAnimExport] 一時ファイルの所有を確認できないため残します: {}: {error}",
-                path.display()
-            ));
-            error
-        })?;
-        Ok(Self { path, identity })
-    }
-}
-
-impl Drop for ExportTempFile {
-    fn drop(&mut self) {
-        match remove_file_if_identity(&self.path, &self.identity) {
-            Ok(IdentityRemoval::Missing | IdentityRemoval::Removed) => {}
-            Ok(IdentityRemoval::Mismatch) => crate::logger::log(format!(
-                "[LoopAnimExport] 一時ファイルが差し替わっているため残します: {}",
-                self.path.display()
-            )),
-            Err(error) => crate::logger::log(format!(
-                "[LoopAnimExport] 一時ファイルの所有を確認して削除できないため残します: {}: {error}",
-                self.path.display()
-            )),
-        }
-    }
-}
-
 /// The temporary path never has a recipe. Append clears any old destination
 /// recipe first; only its committed final path receives the new recipe.
 fn encode_to_book(
@@ -333,40 +281,23 @@ fn encode_to_book(
     LoopAnimExportOutcome,
 ) {
     let run = || -> Result<_, ExportFailure> {
-        check_cancel(cancel)?;
-        let directory = data.join(format!("loop-anim-export-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(data).map_err(|error| error.to_string())?;
-        std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
-        // Use a constant staging name; template text can never escape the temp owner.
-        let temporary = directory.join(format!(
-            "output.{}",
-            encoding_format(recipe.export.format).extension()
-        ));
-        let _directory_cleanup = ExportTempDir(directory);
-        let (encoded, _) = encode(&temporary)?;
-        let _output_cleanup = ExportTempFile::capture(encoded.clone())?;
-        check_cancel(cancel)?;
-        let append = match crate::books::append_exported_file(
-            data.to_owned(),
-            target.root.clone(),
-            target.name.clone(),
-            encoded,
-            filename.to_owned(),
+        let append = crate::book_export::encode_to_book(
+            data,
+            target,
+            filename,
+            encoding_format(recipe.export.format).extension(),
+            "LoopAnimExport",
+            "loop-anim-export",
             cancel,
-        ) {
-            Ok(append) => append,
-            Err(error) if error == crate::books::EXPORT_APPEND_CANCELLED => {
-                return Err(ExportFailure::Cancelled);
-            }
-            Err(error) => return Err(error.into()),
-        };
+            encode,
+        )?;
         let path = append
             .first_path
             .clone()
             .expect("single file append produced a path");
         // No cancellation after the final rename: recipe publication must complete.
         let outcome = save_published_recipe(data, path, recipe);
-        Ok((Some(Box::new(append)), outcome))
+        Ok((Some(append), outcome))
     };
     match run() {
         Ok(result) => result,
@@ -618,8 +549,8 @@ mod book_export_tests {
         std::fs::write(&output, b"encoded").unwrap();
         std::fs::write(&unknown, b"user image").unwrap();
         std::fs::create_dir(directory.join("user-folder")).unwrap();
-        drop(ExportTempFile::capture(output.clone()).unwrap());
-        drop(ExportTempDir(directory.clone()));
+        drop(ExportTempFile::capture(output.clone(), "LoopAnimExport").unwrap());
+        drop(ExportTempDir(directory.clone(), "LoopAnimExport"));
         assert!(!output.exists());
         assert_eq!(std::fs::read(unknown).unwrap(), b"user image");
         assert!(directory.join("user-folder").is_dir());
@@ -632,7 +563,7 @@ mod book_export_tests {
         let output = temp.path().join("output.gif");
         let moved = temp.path().join("moved.gif");
         std::fs::write(&output, b"encoded").unwrap();
-        let cleanup = ExportTempFile::capture(output.clone()).unwrap();
+        let cleanup = ExportTempFile::capture(output.clone(), "LoopAnimExport").unwrap();
         std::fs::rename(&output, &moved).unwrap();
         std::fs::write(&output, b"user video").unwrap();
 
@@ -650,7 +581,7 @@ mod book_export_tests {
         let temp = tempfile::tempdir().unwrap();
         let output = temp.path().join("output.gif");
         std::fs::write(&output, b"encoded").unwrap();
-        let cleanup = ExportTempFile::capture(output.clone()).unwrap();
+        let cleanup = ExportTempFile::capture(output.clone(), "LoopAnimExport").unwrap();
         let held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)

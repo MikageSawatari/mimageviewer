@@ -250,7 +250,7 @@ impl App {
         );
         dialog.set_source_naming(source);
         self.ensure_book_list_loaded();
-        dialog.set_book_choices(self.loop_anim_book_choices());
+        dialog.set_book_choices(self.book_export_choices());
         if let Some(render) = &self.wgpu_render_state {
             edit.preview = edit.preview.with_editing(&render.device, BTreeMap::new());
         }
@@ -278,8 +278,8 @@ impl App {
         let action = match &mut session.phase {
             LoopAnimPhase::ExportDialog { dialog, .. } => {
                 self.ensure_book_list_loaded();
-                dialog.set_book_choices(self.loop_anim_book_choices());
-                dialog.draw(ctx, &self.keymap, self.loop_anim_book_export_refusal())
+                dialog.set_book_choices(self.book_export_choices());
+                dialog.draw(ctx, &self.keymap, self.book_export_refusal())
             }
             _ => return,
         };
@@ -435,8 +435,7 @@ impl App {
                 }
                 crate::logger::log(format!("loop_anim: cannot start export: {reason}"));
                 self.show_feedback_error(reason.clone());
-                let temporary =
-                    book_output && self.loop_anim_book_export_refusal() == Some(reason.as_str());
+                let temporary = book_output && self.book_export_refusal() == Some(reason.as_str());
                 if !temporary && let LoopAnimPhase::ExportDialog { dialog, .. } = &mut session.phase
                 {
                     dialog.set_error(reason);

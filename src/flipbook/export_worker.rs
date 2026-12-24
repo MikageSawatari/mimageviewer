@@ -40,85 +40,7 @@ pub(crate) fn start(
     workers.spawn_publishing(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         let start = Instant::now();
         let (format, size, steps) = (request.plan.format, request.plan.size, request.plan.steps);
-        let result = (|| {
-            check_cancel(cancel)?;
-            create_output_directory(&request.directory)?;
-            let stem = request_stem(&request)?;
-            let output = request
-                .directory
-                .join(format!("{stem}.{}", request.plan.format.extension()));
-            protect_output(
-                &output,
-                request.overwrite,
-                request.specs.iter().flat_map(|spec| {
-                    [
-                        crate::export_batch::source_path(&spec.source),
-                        spec.export.visible_source_path.as_path(),
-                    ]
-                }),
-            )?;
-            if request.overwrite == FlipbookOverwrite::Skip && output.exists() {
-                return Ok((output, true));
-            }
-            // Resolve the frozen passwords once, before the scoped page fan-out.
-            let passwords = request.pdf_passwords.resolve();
-            let load = |step, child_cancel: &Arc<AtomicBool>| {
-                let index = request.plan.frame_index(step);
-                let spec = request
-                    .specs
-                    .get(index)
-                    .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
-                let long_edge = request.plan.size[0].max(request.plan.size[1]).min(4096);
-                let decoded = if let Some(ai) = request.ai.as_ref() {
-                    super::ai::load_rotated_frame(
-                        spec,
-                        &passwords,
-                        long_edge,
-                        request.raw.as_ref(),
-                        child_cancel,
-                        ai,
-                        |size| size,
-                    )
-                    .map(|loaded| loaded.frame)
-                    .map_err(|error| match error {
-                        super::ai::AiFrameError::Decode(error) => {
-                            format!("{} を読み込めませんでした: {error}", spec.display_name)
-                        }
-                        super::ai::AiFrameError::Ai(error) => {
-                            format!("{} の AI 拡大に失敗しました: {error}", spec.display_name)
-                        }
-                    })
-                } else {
-                    load_rotated_frame(
-                        spec,
-                        &passwords,
-                        long_edge,
-                        request.raw.as_ref(),
-                        child_cancel,
-                        |size| size,
-                    )
-                    .map_err(|error| {
-                        format!("{} を読み込めませんでした: {error}", spec.display_name)
-                    })
-                }?;
-                Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
-            };
-            let decoder_workers = if request.ai.is_some() {
-                1
-            } else {
-                decoder_count()
-            };
-            encode_with_workers(
-                &output,
-                &request.plan,
-                request.overwrite,
-                cancel,
-                decoder_workers,
-                load,
-                progress,
-                &|| {},
-            )
-        })();
+        let result = run_request(&request, cancel, progress, None).map(|(_, result)| result);
         let bytes = result.as_ref().ok().and_then(|(output, skipped)| {
             (!*skipped)
                 .then(|| std::fs::metadata(output).ok().map(|file| file.len()))
@@ -152,6 +74,230 @@ pub(crate) fn start(
         );
         result
     })
+}
+
+/// A book export delivers its mutation exactly once to the book owner. The
+/// visible modal/tail observes only that owner's applied terminal afterwards.
+pub(crate) enum FlipbookExportOutcome {
+    BookOwned {
+        rx: std::sync::mpsc::Receiver<Self>,
+    },
+    BookApplied {
+        summary: Option<crate::depth_export::DepthExportSummary>,
+        notice: String,
+    },
+    Published(crate::depth_export::DepthExportSummary),
+    Cancelled,
+    Failed(ExportFailure),
+}
+
+impl std::fmt::Debug for FlipbookExportOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BookOwned { .. } => f.write_str("BookOwned"),
+            Self::BookApplied { summary, notice } => f
+                .debug_struct("BookApplied")
+                .field("output", &summary.as_ref().map(|summary| &summary.output))
+                .field("notice", notice)
+                .finish(),
+            Self::Published(summary) => f
+                .debug_struct("Published")
+                .field("output", &summary.output)
+                .field("bytes", &summary.bytes)
+                .finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
+        }
+    }
+}
+
+pub(crate) fn start_book(
+    workers: &DepthExportWorkers,
+    ctx: egui::Context,
+    request: ExportRequest,
+    data: PathBuf,
+    target: crate::book_export::BookExportTarget,
+) -> Result<DepthExportJob<FlipbookExportOutcome>, String> {
+    workers.spawn_typed(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
+        Ok(finish_book_export(&target, || {
+            match run_request(&request, cancel, progress, Some((&data, &target))) {
+                Ok((append, (output, skipped))) => {
+                    let bytes = std::fs::metadata(&output).ok().map(|file| file.len());
+                    (
+                        append,
+                        FlipbookExportOutcome::Published(crate::depth_export::DepthExportSummary {
+                            output,
+                            bytes,
+                            skipped,
+                        }),
+                    )
+                }
+                Err(ExportFailure::Cancelled) => (None, FlipbookExportOutcome::Cancelled),
+                Err(error) => (None, FlipbookExportOutcome::Failed(error)),
+            }
+        }))
+    })
+}
+
+fn finish_book_export(
+    target: &crate::book_export::BookExportTarget,
+    run: impl FnOnce() -> (
+        Option<Box<crate::books::BookAppendSummary>>,
+        FlipbookExportOutcome,
+    ),
+) -> FlipbookExportOutcome {
+    let (append, outcome) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| {
+            (
+                None,
+                FlipbookExportOutcome::Failed(ExportFailure::Failed(
+                    "書き出し処理が異常終了しました".into(),
+                )),
+            )
+        });
+    if let FlipbookExportOutcome::Failed(ExportFailure::Failed(reason)) = &outcome {
+        crate::logger::log(format!("[FlipbookExport] {reason}"));
+    }
+    let (applied, rx) = std::sync::mpsc::channel();
+    let _ = target
+        .tx
+        .send(Ok(crate::books::BookOpResult::FlipbookExport {
+            append,
+            outcome,
+            applied,
+        }));
+    FlipbookExportOutcome::BookOwned { rx }
+}
+
+fn run_request(
+    request: &ExportRequest,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u32, u32),
+    book: Option<(&Path, &crate::book_export::BookExportTarget)>,
+) -> Result<
+    (
+        Option<Box<crate::books::BookAppendSummary>>,
+        (PathBuf, bool),
+    ),
+    ExportFailure,
+> {
+    check_cancel(cancel)?;
+    if book.is_none() {
+        create_output_directory(&request.directory)?;
+    }
+    let stem = request_stem(request)?;
+    let filename = format!("{stem}.{}", request.plan.format.extension());
+    let output = request.directory.join(&filename);
+    if book.is_none() {
+        protect_output(
+            &output,
+            request.overwrite,
+            request.specs.iter().flat_map(|spec| {
+                [
+                    crate::export_batch::source_path(&spec.source),
+                    spec.export.visible_source_path.as_path(),
+                ]
+            }),
+        )?;
+        if request.overwrite == FlipbookOverwrite::Skip && output.exists() {
+            return Ok((None, (output, true)));
+        }
+    }
+    // Resolve the frozen passwords once, before the scoped page fan-out.
+    let passwords = request.pdf_passwords.resolve();
+    let load = |step, child_cancel: &Arc<AtomicBool>| {
+        let index = request.plan.frame_index(step);
+        let spec = request
+            .specs
+            .get(index)
+            .ok_or_else(|| "書き出すコマが見つかりません".to_owned())?;
+        let long_edge = request.plan.size[0].max(request.plan.size[1]).min(4096);
+        let decoded = if let Some(ai) = request.ai.as_ref() {
+            super::ai::load_rotated_frame(
+                spec,
+                &passwords,
+                long_edge,
+                request.raw.as_ref(),
+                child_cancel,
+                ai,
+                |size| size,
+            )
+            .map(|loaded| loaded.frame)
+            .map_err(|error| match error {
+                super::ai::AiFrameError::Decode(error) => {
+                    format!("{} を読み込めませんでした: {error}", spec.display_name)
+                }
+                super::ai::AiFrameError::Ai(error) => {
+                    format!("{} の AI 拡大に失敗しました: {error}", spec.display_name)
+                }
+            })
+        } else {
+            load_rotated_frame(
+                spec,
+                &passwords,
+                long_edge,
+                request.raw.as_ref(),
+                child_cancel,
+                |size| size,
+            )
+            .map_err(|error| format!("{} を読み込めませんでした: {error}", spec.display_name))
+        }?;
+        Ok(fit_canvas(decoded.rgba, request.plan.size, request.margin))
+    };
+    let decoder_workers = if request.ai.is_some() {
+        1
+    } else {
+        decoder_count()
+    };
+    let encode = |output: &Path, overwrite| {
+        encode_with_workers(
+            output,
+            &request.plan,
+            overwrite,
+            cancel,
+            decoder_workers,
+            load,
+            progress,
+            &|| {},
+        )
+    };
+    if let Some((data, target)) = book {
+        let append = encode_book(
+            data,
+            target,
+            &filename,
+            request.plan.format,
+            cancel,
+            |output| encode(output, FlipbookOverwrite::Rename),
+        )?;
+        let output = append
+            .first_path
+            .clone()
+            .expect("single file append produced a path");
+        Ok((Some(append), (output, false)))
+    } else {
+        encode(&output, request.overwrite).map(|result| (None, result))
+    }
+}
+
+fn encode_book(
+    data: &Path,
+    target: &crate::book_export::BookExportTarget,
+    filename: &str,
+    format: ExportFormat,
+    cancel: &AtomicBool,
+    encode: impl FnOnce(&Path) -> Result<(PathBuf, bool), ExportFailure>,
+) -> Result<Box<crate::books::BookAppendSummary>, ExportFailure> {
+    crate::book_export::encode_to_book(
+        data,
+        target,
+        filename,
+        format.extension(),
+        "FlipbookExport",
+        "flipbook-export",
+        cancel,
+        encode,
+    )
 }
 
 fn request_stem(request: &ExportRequest) -> Result<String, ExportFailure> {
@@ -1049,3 +1195,6 @@ mod tests {
         assert!(canvas.pixels().all(|pixel| pixel[3] == 255));
     }
 }
+
+#[cfg(test)]
+mod book_tests;

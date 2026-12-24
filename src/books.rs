@@ -39,6 +39,8 @@ pub struct BookPageEntry {
 
 #[derive(Clone, Debug)]
 pub struct BookAppendSummary {
+    /// Carried through existing presence preparation; consumed only at App terminal.
+    pub(crate) export_completion: Option<FlipbookBookCompletion>,
     pub shelf: Option<crate::book_order::BookShelfCompletion>,
     pub book_name: String,
     pub folder: PathBuf,
@@ -51,6 +53,14 @@ pub struct BookAppendSummary {
     pub skipped_hidden: usize,
     pub(crate) undo_files: Option<crate::book_append_undo::AppendFilesReceipt>,
     pub(crate) metadata_copy: crate::book_append_undo::BookAppendMetadataCopySummary,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FlipbookBookCompletion {
+    pub(crate) output: PathBuf,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) applied:
+        std::sync::mpsc::Sender<crate::flipbook::export_worker::FlipbookExportOutcome>,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +148,11 @@ pub(crate) enum BookOpResult {
         append: Option<Box<BookAppendSummary>>,
         outcome: crate::loop_anim::export::LoopAnimExportOutcome,
         applied: std::sync::mpsc::Sender<crate::loop_anim::export::LoopAnimExportOutcome>,
+    },
+    FlipbookExport {
+        append: Option<Box<BookAppendSummary>>,
+        outcome: crate::flipbook::export_worker::FlipbookExportOutcome,
+        applied: std::sync::mpsc::Sender<crate::flipbook::export_worker::FlipbookExportOutcome>,
     },
     Append(BookAppendSummary),
     AppendPresencePrepared {
@@ -1984,6 +1999,7 @@ fn append_pages_controlled(
             .ok()
     });
     let mut summary = BookAppendSummary {
+        export_completion: None,
         shelf: None,
         book_name,
         folder,

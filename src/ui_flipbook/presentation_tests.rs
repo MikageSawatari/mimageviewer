@@ -421,7 +421,7 @@ fn flipbook_export_cancel_waits_for_each_terminal_event_including_a_late_success
             .as_mut()
             .unwrap()
             .phase = export::Phase::Running {
-            job,
+            job: job.into(),
             completed: 0,
             total: 480,
             stopping: false,

@@ -95,6 +95,7 @@ pub(crate) fn assert_followup_terminal(
             worker
                 .unwrap()
                 .send(Ok(BookOpResult::Append(crate::books::BookAppendSummary {
+                    export_completion: None,
                     ai_notes: Default::default(),
                     shelf: None,
                     book_name: "book".into(),

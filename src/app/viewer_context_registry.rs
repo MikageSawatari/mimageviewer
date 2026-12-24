@@ -9355,6 +9355,7 @@ mod tests {
             let revision = app.details_cell_content_revisions.tags;
             let projected = app.projected_viewer_context_id();
             let summary = crate::books::BookAppendSummary {
+                export_completion: None,
                 ai_notes: Default::default(),
                 shelf: None,
                 book_name: "book".into(),

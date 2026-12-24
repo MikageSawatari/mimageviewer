@@ -604,6 +604,11 @@ impl App {
                 self.show_feedback_toast(message);
             }
         }
+        if session.0.export.is_some() {
+            self.ensure_book_list_loaded(ctx);
+        }
+        let books = self.book_export_choices();
+        let refusal = self.book_export_refusal();
         let now = Instant::now();
         let failed = session.0.poll(ctx, now);
         if let Some(message) = failed.ai_error {
@@ -616,7 +621,7 @@ impl App {
         let mut reason = if failed.fatal {
             Some(FlipbookCloseReason::PrepareFailed)
         } else {
-            ui_flipbook(
+            ui_flipbook_with_books(
                 ctx,
                 &mut session.0,
                 now,
@@ -626,6 +631,8 @@ impl App {
                 self.settings
                     .flipbook_export_options
                     .get_or_insert_with(Default::default),
+                &books,
+                refusal,
             )
         };
         if session.0.export.as_ref().is_some_and(|op| {
@@ -1062,6 +1069,30 @@ fn ui_flipbook(
     generation: u64,
     export_options: &mut crate::flipbook::export_model::ExportOptions,
 ) -> Option<FlipbookCloseReason> {
+    ui_flipbook_with_books(
+        ctx,
+        state,
+        now,
+        margin,
+        transparent,
+        generation,
+        export_options,
+        &Default::default(),
+        None,
+    )
+}
+
+fn ui_flipbook_with_books(
+    ctx: &egui::Context,
+    state: &mut Session,
+    now: Instant,
+    margin: [u8; 3],
+    transparent: u8,
+    generation: u64,
+    export_options: &mut crate::flipbook::export_model::ExportOptions,
+    books: &crate::anim_export_ui::BookDestinationChoices,
+    refusal: Option<&'static str>,
+) -> Option<FlipbookCloseReason> {
     let frame_nr = ctx.cumulative_frame_nr();
     state.presentation.begin(frame_nr);
     let screen = ctx.content_rect();
@@ -1423,7 +1454,7 @@ fn ui_flipbook(
         );
         ctx.request_repaint_after(until.saturating_duration_since(now));
     }
-    export::draw(ctx, state, export_options);
+    export::draw(ctx, state, export_options, books, refusal);
     if !ctx.will_discard()
         && state
             .frames
@@ -1841,6 +1872,11 @@ fn draw_flipbook_snapshot(ctx: &egui::Context, preparing: bool, ai: bool) {
 #[doc(hidden)]
 pub fn draw_flipbook_export_snapshot_fixture(ctx: &egui::Context, progress: bool) {
     export::draw_snapshot(ctx, progress);
+}
+
+#[doc(hidden)]
+pub fn draw_flipbook_export_book_snapshot_fixture(ctx: &egui::Context) {
+    export::draw_book_snapshot(ctx);
 }
 
 #[cfg(test)]

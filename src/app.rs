@@ -918,6 +918,7 @@ pub(crate) use subfolder_expansion::{
 pub(crate) mod book_append_producer_tests;
 pub(crate) mod book_append_refresh;
 mod book_append_undo;
+mod book_export;
 #[cfg(test)]
 mod book_partial_append_tests;
 pub(crate) mod book_shelf;
@@ -926,7 +927,6 @@ mod book_shelf_tests;
 mod book_structural_op;
 #[cfg(test)]
 mod book_video_completion_tests;
-mod loop_anim_book_export;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -62337,7 +62337,7 @@ impl App {
                 }
                 let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
                 if result.published.is_some() && result.notice.is_empty() {
-                    result.notice = loop_anim_book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
+                    result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
                     self.show_feedback_toast(result.notice.clone());
                 }
                 let _ = applied.send(
@@ -62353,6 +62353,30 @@ impl App {
                         intent,
                         scope,
                     );
+                }
+            }
+            Ok(crate::books::BookOpResult::FlipbookExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
+                self.loop_anim_index_stale = true;
+                match (append, outcome) {
+                    (Some(mut append), Outcome::Published(summary)) => {
+                        append.export_completion = Some(crate::books::FlipbookBookCompletion {
+                            output: summary.output,
+                            bytes: summary.bytes,
+                            applied,
+                        });
+                        return self.complete_book_op_result(
+                            ctx,
+                            Ok(crate::books::BookOpResult::Append(*append)),
+                            intent,
+                            scope,
+                        );
+                    }
+                    (_, outcome) => self.complete_flipbook_book_export(outcome, applied),
                 }
             }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {

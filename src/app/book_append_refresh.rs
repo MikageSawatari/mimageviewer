@@ -447,6 +447,18 @@ impl App {
         if !export {
             self.show_feedback_warning_with_duration(message, 4.5);
         }
+        if let Some(completion) = summary.export_completion.take() {
+            self.complete_flipbook_book_export(
+                crate::flipbook::export_worker::FlipbookExportOutcome::Published(
+                    crate::depth_export::DepthExportSummary {
+                        output: completion.output,
+                        bytes: completion.bytes,
+                        skipped: false,
+                    },
+                ),
+                completion.applied,
+            );
+        }
         false
     }
 
@@ -681,6 +693,7 @@ mod tests {
         };
         app.current_folder = Some(folder.clone());
         let summary = BookAppendSummary {
+            export_completion: None,
             ai_notes: Default::default(),
             shelf: None,
             book_name: "book".into(),

@@ -237,7 +237,7 @@ mod gpu_tests {
         assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
         assert_eq!(take_books_root_resolutions_for_test(), 1);
         assert_eq!(
-            app.loop_anim_book_choices().names,
+            app.book_export_choices().names,
             Err("本の一覧を読み込んでいます")
         );
         app.book_op_pending = None;
@@ -263,7 +263,7 @@ mod gpu_tests {
             ctx.end_pass().drop_without_applying_deltas();
             assert!(app.book_op_pending.is_none());
             assert_eq!(
-                app.loop_anim_book_choices().names,
+                app.book_export_choices().names,
                 Err("本の一覧を読み込めませんでした")
             );
             assert_eq!(take_books_root_resolutions_for_test(), 0);

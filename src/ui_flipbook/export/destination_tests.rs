@@ -424,7 +424,7 @@ fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_expo
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(
             |ui, options: &mut ExportOptions| {
-                destination_ui::draw(ui, options, &source()).unwrap();
+                destination_ui::draw(ui, options, &mut None, &source(), &Default::default());
                 ui.label("形式");
             },
             ExportOptions::default(),
@@ -435,6 +435,7 @@ fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_expo
         "フォルダ",
         "元と同じフォルダ",
         "サブフォルダ (空なら元のフォルダの直下)",
+        "本",
         "ファイル名",
         "同じ名前があるとき",
         "形式",
@@ -553,7 +554,7 @@ fn flipbook_export_bookshelf_destination_is_rejected_until_an_outside_folder_is_
         .export
         .visible_source_path = PathBuf::from("shelf/Books/book/0001.png");
     harness.run_steps(3);
-    let error = "本棚の中には書き出せません。「フォルダ」で本棚の外の保存先を選んでください";
+    let error = "本に入れるときは『本』を選んでください";
     let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
     for label in [error, "書き出す", "キャンセル"] {
         assert!(bounds.contains_rect(harness.get_by_label(label).rect()));
@@ -597,21 +598,33 @@ fn flipbook_export_bookshelf_validation_checks_both_destination_modes() {
     };
     let root = std::path::Path::new("shelf/Books");
     let mut options = ExportOptions::default();
-    assert!(destination_ui::validation_error(&options, &source, root).is_some());
+    assert!(
+        destination_ui::validation_error(&options, None, &source, root, &Default::default())
+            .is_some()
+    );
     options.destination = ExportDestination::SameAsSource {
         subfolder: "not-created-yet".into(),
     };
-    assert!(destination_ui::validation_error(&options, &source, root).is_some());
+    assert!(
+        destination_ui::validation_error(&options, None, &source, root, &Default::default())
+            .is_some()
+    );
     for directory in ["shelf/Books", "shelf/BOOKS/book/./pages"] {
         options.destination = ExportDestination::Folder {
             path: directory.into(),
         };
-        assert!(destination_ui::validation_error(&options, &source, root).is_some());
+        assert!(
+            destination_ui::validation_error(&options, None, &source, root, &Default::default())
+                .is_some()
+        );
     }
     options.destination = ExportDestination::Folder {
         path: "shelf/Books/../Books2".into(),
     };
-    assert!(destination_ui::validation_error(&options, &source, root).is_none());
+    assert!(
+        destination_ui::validation_error(&options, None, &source, root, &Default::default())
+            .is_none()
+    );
 }
 
 #[test]
@@ -769,6 +782,27 @@ fn flipbook_export_small_screen_reaches_last_setting_without_moving_footer() {
 }
 
 #[test]
+fn flipbook_export_reopening_resets_only_transient_book_destination() {
+    let mut harness = harness();
+    harness.state_mut().options.destination = ExportDestination::Folder {
+        path: "saved-output".into(),
+    };
+    harness.state_mut().options.mp4_template = "custom_mp4".into();
+    harness.state_mut().options.gif_template = "custom_gif".into();
+    let saved = serde_json::to_value(&harness.state().options).unwrap();
+    operation_mut(&mut harness).book_name = Some("作品集".into());
+    let now = harness.state().now;
+    let session = harness.state_mut().session.as_mut().unwrap();
+    session.export = None;
+    open(session, now);
+    assert_eq!(operation(&harness).book_name, None);
+    assert_eq!(
+        serde_json::to_value(&harness.state().options).unwrap(),
+        saved
+    );
+}
+
+#[test]
 fn flipbook_export_folder_selection_updates_only_on_some_and_returns_to_settings() {
     let mut harness = harness();
     let mut options = ExportOptions::default();
@@ -820,7 +854,7 @@ fn install_controlled_job(
         job.cancel();
     }
     operation_mut(harness).phase = Phase::Running {
-        job,
+        job: job.into(),
         completed: 0,
         total: 480,
         stopping,

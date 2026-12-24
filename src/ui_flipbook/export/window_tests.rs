@@ -19,6 +19,9 @@ struct Fixture {
     options: ExportOptions,
     summary: DepthExportSummary,
     source: FrameExportMetadata,
+    book_name: Option<String>,
+    books: crate::anim_export_ui::BookDestinationChoices,
+    refusal: Option<&'static str>,
     actions: Vec<Action>,
 }
 
@@ -62,6 +65,9 @@ fn harness(view: TestView, size: egui::Vec2) -> Harness<'static, Fixture> {
                     false,
                     &fixture.source,
                     std::path::Path::new("books"),
+                    &mut fixture.book_name,
+                    &fixture.books,
+                    fixture.refusal,
                 ) {
                     fixture.actions.push(action);
                 }
@@ -83,6 +89,12 @@ fn harness(view: TestView, size: egui::Vec2) -> Harness<'static, Fixture> {
                     "images".into(),
                 ),
                 actions: Vec::new(),
+                book_name: None,
+                books: crate::anim_export_ui::BookDestinationChoices {
+                    names: Ok(vec!["作品集".into(), "下書き".into()]),
+                    selected: Some("作品集".into()),
+                },
+                refusal: None,
             },
         );
     harness.run_steps(8);
@@ -223,7 +235,8 @@ fn click_control(harness: &mut Harness<'_, Fixture>, label: &str, expected: Acti
 
 #[test]
 fn flipbook_export_window_title_drag_moves_actual_window() {
-    let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 614.0));
+    // Leave room for a genuine move below the taller default Window.
+    let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 1000.0));
     let before = window(&harness);
     let title = before.center_top() + egui::vec2(0.0, 12.0);
     let delta = egui::vec2(70.0, 25.0);
@@ -240,14 +253,126 @@ fn flipbook_export_window_title_drag_moves_actual_window() {
 }
 
 #[test]
+fn flipbook_export_window_all_destinations_and_formats_fit_at_1093x900() {
+    use crate::flipbook::export_model::ExportDestination;
+    for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+        for destination in 0..3 {
+            let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+            let fixture = harness.state_mut();
+            fixture.options.format = format;
+            match destination {
+                0 => {
+                    fixture.options.destination = ExportDestination::Folder {
+                        path: "output".into(),
+                    }
+                }
+                1 => fixture.options.destination = ExportDestination::default(),
+                _ => fixture.book_name = Some("作品集".into()),
+            }
+            harness.run_steps(8);
+            body(&harness).assert_height(
+                HeightExpectation::Fits,
+                harness.ctx.content_rect(),
+                harness.ctx.pixels_per_point(),
+            );
+            assert_control(&harness, "書き出す");
+            assert_control(&harness, "キャンセル");
+            assert_control(&harness, "Close window");
+            let inner = body(&harness).inner.expand(1.0);
+            for label in ["本", "ファイル名", "形式", "長辺", "縦横比"] {
+                let nodes: Vec<_> = harness.get_all_by_label(label).collect();
+                assert!(!nodes.is_empty(), "{label} must be named");
+                for node in nodes {
+                    assert!(
+                        inner.contains_rect(node.rect()),
+                        "{format:?}/{destination}: {label}"
+                    );
+                }
+            }
+            assert_eq!(
+                harness.query_by_label("同じ名前があるとき").is_none(),
+                destination == 2
+            );
+            if destination == 2 {
+                assert!(harness.get_all_by_label("書き出し先の本").next().is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn flipbook_export_window_book_loading_failure_empty_and_refusal_disable_save() {
+    for (names, hint, reason) in [
+        (
+            Err("本の一覧を読み込んでいます"),
+            "本の一覧を読み込んでいます",
+            "本の一覧を読み込んでいます",
+        ),
+        (
+            Err("本の一覧を読み込めませんでした"),
+            "本の一覧を読み込めませんでした",
+            "本の一覧を読み込めませんでした",
+        ),
+        (
+            Ok(Vec::new()),
+            "本棚に本がありません。先に本を作成してください",
+            "保存先の本を選んでください",
+        ),
+    ] {
+        let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+        harness.state_mut().book_name = Some(String::new());
+        harness.state_mut().books.names = names;
+        harness.run_steps(8);
+        assert!(harness.get_all_by_label("書き出し先の本").next().is_some());
+        assert!(harness.get_all_by_label(hint).next().is_some());
+        assert!(harness.get_all_by_label(reason).next().is_some());
+        let hint_top = harness
+            .get_all_by_label(hint)
+            .map(|node| node.rect().top())
+            .reduce(f32::min)
+            .unwrap();
+        let reason_top = harness
+            .get_all_by_label(reason)
+            .map(|node| node.rect().top())
+            .reduce(f32::max)
+            .unwrap();
+        let filename_top = harness
+            .get_by_role_and_label(egui::accesskit::Role::TextInput, "ファイル名")
+            .rect()
+            .top();
+        assert!(hint_top < filename_top && filename_top < reason_top);
+        assert!(
+            harness
+                .get_by_label("書き出す")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(harness.query_by_label("同じ名前があるとき").is_none());
+    }
+    let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
+    harness.state_mut().book_name = Some("作品集".into());
+    harness.state_mut().refusal = Some("製本処理中です");
+    harness.run_steps(8);
+    harness.get_by_label("製本処理中です");
+    assert!(
+        harness
+            .get_by_label("書き出す")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
 fn flipbook_export_window_resize_changes_body_budget_and_preserves_footer() {
-    let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 760.0));
+    let mut harness = harness(TestView::Settings(None), egui::vec2(1093.0, 900.0));
     let before = window(&harness);
     let before_body = body(&harness);
     drag(
         &mut harness,
         before.right_bottom(),
-        before.right_bottom() - egui::vec2(100.0, 120.0),
+        // The initial 760pt body now fits naturally. Shrink below its content
+        // height before checking that explicit resizing creates overflow.
+        before.right_bottom() - egui::vec2(100.0, 280.0),
     );
     let smaller = window(&harness);
     let smaller_body = body(&harness);
