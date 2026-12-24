@@ -4938,9 +4938,43 @@ fn independent_owner(action: &RingActionId, screen: Screen) -> controls::Operati
 }
 
 #[test]
+fn stage7_added_screen_none_hides_the_shape_it_inherits() {
+    for screen in [Screen::PageOverview, Screen::Crop] {
+        let mut s = state();
+        let rings = &mut s.settings.ring_shortcuts;
+        let binding = MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow);
+        rings.mouse_gestures_image.bindings = vec![binding.clone()];
+        rings.mouse_gestures_edit.bindings = vec![binding];
+        let none = Some(RingActionId::None);
+        for (shape, hides) in [(D::Up, true), (D::Left, false)] {
+            let input = Input::Gesture(vec![shape]);
+            let target = model::CandidateTarget::Screen(screen);
+            assert_eq!(model::accepts_none(rings, target, &input), hides);
+            model::write_candidate(rings, target, &input, none.clone(), &[screen]);
+        }
+        let rows = model::gesture_rows(rings, screen);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].pattern, vec![D::Up]);
+        let resolved = route::resolve(
+            rings,
+            screen,
+            route::AssignmentSlot::Gesture(&[D::Up]),
+            &[screen],
+        );
+        assert_eq!(resolved.action, RingActionId::None);
+        assert_eq!(resolved.source, route::AssignmentSource::Screen);
+        assert_eq!(rings.mouse_gestures_image.bindings.len(), 1);
+        assert_eq!(rings.mouse_gestures_edit.bindings.len(), 1);
+        // Returning to the inherited shape removes the explicit row again.
+        model::write(rings, screen, &Input::Gesture(vec![D::Up]), None);
+        assert!(model::gesture_rows(rings, screen).is_empty());
+    }
+}
+#[test]
 fn stage4_none_keeps_the_first_duplicate_and_never_appends_an_empty_binding() {
     for screen in [Screen::Grid, Screen::Image, Screen::Video, Screen::Crop] {
         let mut s = state();
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![];
         let input = Input::Gesture(vec![D::Up]);
         *model::gesture_rows_mut(&mut s.settings.ring_shortcuts, screen) = vec![
             MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow),

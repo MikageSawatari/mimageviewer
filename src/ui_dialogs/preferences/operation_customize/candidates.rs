@@ -181,7 +181,7 @@ fn draw_target(
         ],
     );
     if target.allows(&RingActionId::None, input, state.assignment_screens) {
-        let registered = model::has_registered_shape(&state.settings.ring_shortcuts, target, input);
+        let registered = model::accepts_none(&state.settings.ring_shortcuts, target, input);
         let response = ui
             .add_enabled_ui(registered, |ui| {
                 candidate_row(

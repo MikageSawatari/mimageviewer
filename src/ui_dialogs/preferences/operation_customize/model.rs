@@ -50,7 +50,7 @@ pub fn write_candidate(
     if !target.allows(value.as_ref().unwrap_or(&RingActionId::None), input, opened) {
         return;
     }
-    if value == Some(RingActionId::None) && !has_registered_shape(settings, target, input) {
+    if value == Some(RingActionId::None) && !accepts_none(settings, target, input) {
         return;
     }
     match target {
@@ -97,6 +97,24 @@ pub fn gesture_rows(settings: &RingShortcutSettings, screen: Screen) -> &[MouseG
             ))
             .bindings
     }
+}
+/// An added screen's explicit "none" hides the shape it would otherwise inherit.
+fn inherits_gesture(
+    settings: &RingShortcutSettings,
+    screen: Screen,
+    pattern: &[MouseGestureDirection],
+) -> bool {
+    let inherited = if !screen.is_added() {
+        return false;
+    } else if screen.is_edit() {
+        &settings.mouse_gestures_edit.bindings
+    } else {
+        &settings.mouse_gestures_image.bindings
+    };
+    inherited
+        .iter()
+        .find(|b| b.pattern == pattern)
+        .is_some_and(|b| b.action != RingActionId::None)
 }
 pub fn remove_gesture_rows(
     state: &mut super::PreferencesState,
@@ -326,6 +344,8 @@ pub fn write(
 ) {
     let value = value.map(|a| route::canonical(a, screen, input.kind()));
     if screen.is_added() {
+        let hides_inherited =
+            matches!(input, Input::Gesture(p) if inherits_gesture(settings, screen, p));
         let fields = settings.screens.entry(screen.name().into()).or_default();
         match input {
             Input::Button(b) => *fields.button_mut(*b) = value,
@@ -341,7 +361,7 @@ pub fn write(
                 if let Some(action) = value {
                     if let Some(b) = fields.gestures.iter_mut().find(|b| b.pattern == *p) {
                         b.action = action;
-                    } else if action != RingActionId::None {
+                    } else if action != RingActionId::None || hides_inherited {
                         fields.gestures.push(MouseGestureBinding {
                             pattern: p.clone(),
                             action,
@@ -752,7 +772,7 @@ impl super::PreferencesState {
             input,
             self.assignment_screens,
         ) || (value == Some(RingActionId::None)
-            && !has_registered_shape(&self.settings.ring_shortcuts, target, input))
+            && !accepts_none(&self.settings.ring_shortcuts, target, input))
         {
             return;
         }
@@ -817,7 +837,7 @@ impl super::PreferencesState {
         }
     }
 }
-pub fn has_registered_shape(
+pub fn accepts_none(
     settings: &RingShortcutSettings,
     target: CandidateTarget,
     input: &Input,
@@ -832,7 +852,10 @@ pub fn has_registered_shape(
             CandidateTarget::Grouped => PRIMARY
                 .iter()
                 .any(|s| gesture_rows(settings, *s).iter().any(|b| b.pattern == *p)),
-            CandidateTarget::Screen(s) => gesture_rows(settings, s).iter().any(|b| b.pattern == *p),
+            CandidateTarget::Screen(s) => {
+                gesture_rows(settings, s).iter().any(|b| b.pattern == *p)
+                    || inherits_gesture(settings, s, p)
+            }
             CandidateTarget::EditCommon => false,
         },
         _ => true,
