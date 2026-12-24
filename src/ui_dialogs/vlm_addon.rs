@@ -245,8 +245,9 @@ impl App {
     pub(crate) fn dialog_stability_prepare_model_addons(&mut self) {
         // Existing fixture supplies a scanned Missing model and fixed Ready GPU.
         // ensure_checked (vlm_addon.rs:154) cannot start scan or vlm-gpu-probe.
-        self.vlm_setup =
-            VlmSetup::for_caption_menu_test(crate::data_dir::get().join("fixture-vlm"));
+        self.vlm_setup = Box::new(VlmSetup::for_caption_menu_test(
+            crate::data_dir::get().join("fixture-vlm"),
+        ));
         self.asr_setup.dialog_stability_prepare();
         self.tagger_setup.dialog_stability_prepare();
         self.depth_setup.dialog_stability_prepare();
