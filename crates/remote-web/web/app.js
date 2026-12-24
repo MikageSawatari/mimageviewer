@@ -111,6 +111,8 @@ import {
   viewerSeekMediaPresentation,
   viewerSeekRelativeDragValue,
   viewerSeekState,
+  viewerSeekPositions,
+  viewerSeekNearestGroup,
   viewerSlicedSpreadLayout,
   viewerTransformTelemetry,
   viewerWheelCommand,
@@ -8204,6 +8206,21 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
   });
   let seekPointerDrag = null;
   let seekCommitSequence = 0;
+  let nativeSeekPreview = null;
+  const seekTrack = () => viewerSeekPositions(state.seekPageGroups, eligibleBookPageNumbers());
+  const groupAtPosition = (value) => eligibleBookPageNumbers()
+    ? viewerSeekNearestGroup(Number(value) || 0, seekTrack())
+    : viewerSeekGroupIndex(value, state.pageGroups.length);
+  const nativeSeekGroup = () => {
+    const current = nativeSeekPreview ?? state.pageGroupIndex;
+    let group = groupAtPosition(seekInput.value);
+    if (eligibleBookPageNumbers() && group === current) {
+      const delta = Number(seekInput.value) - viewerSeekSnapshot(current).value;
+      if (delta) group = viewerSeekGroupIndex(current + Math.sign(delta), state.pageGroups.length);
+    }
+    return group;
+  };
+  const pointerSeekGroup = (value) => currentPersistentImagePosition() ? value : groupAtPosition(value);
   const previewSeekGroup = (rawGroupIndex) => {
     const persistentPosition = currentPersistentImagePosition();
     if (persistentPosition) {
@@ -8258,7 +8275,9 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
       state.viewer?.setSeekState(viewerSeekSnapshot(seekPointerDrag.groupIndex));
       return;
     }
-    previewSeekGroup(seekInput.value);
+    const group = previewSeekGroup(currentPersistentImagePosition()
+      ? seekInput.value : nativeSeekGroup());
+    nativeSeekPreview = eligibleBookPageNumbers() ? group : null;
   });
   seekInput.addEventListener("change", (event) => {
     event.stopPropagation();
@@ -8266,24 +8285,26 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     commitSeekGroup(
       currentPersistentImagePosition()
         ? clamp(Number(seekInput.value) || 0, 0, currentPersistentImagePosition().count - 1)
-        : viewerSeekGroupIndex(seekInput.value, state.pageGroups.length),
+        : nativeSeekPreview ?? nativeSeekGroup(),
       "viewer_seek_native"
     );
+    nativeSeekPreview = null;
   });
   seekInput.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
     if (seekInput.disabled || event.isPrimary === false) return;
     if (typeof event.button === "number" && event.button !== 0) return;
     if (event.cancelable) event.preventDefault();
+    nativeSeekPreview = null;
     const seekState = viewerSeekSnapshot();
     const trackRect = seekInput.getBoundingClientRect();
     seekPointerDrag = {
       pointerId: event.pointerId,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      startGroupIndex: seekState.groupIndex,
+      startPosition: seekState.value,
       groupIndex: seekState.groupIndex,
-      groupCount: currentPersistentImagePosition()?.count ?? state.pageGroups.length,
+      tickCount: seekState.max + 1,
       trackLeft: trackRect.left,
       trackWidth: trackRect.width,
       direction: seekState.direction,
@@ -8320,14 +8341,14 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     });
     seekPointerDrag.maxDistancePx = gesture.maxDistancePx;
     if (gesture.kind !== "drag") return;
-    seekPointerDrag.groupIndex = previewSeekGroup(viewerSeekRelativeDragValue({
-      startGroupIndex: seekPointerDrag.startGroupIndex,
+    seekPointerDrag.groupIndex = previewSeekGroup(pointerSeekGroup(viewerSeekRelativeDragValue({
+      startGroupIndex: seekPointerDrag.startPosition,
       startClientX: seekPointerDrag.startClientX,
       currentClientX: event.clientX,
       trackWidth: seekPointerDrag.trackWidth,
-      groupCount: seekPointerDrag.groupCount,
+      groupCount: seekPointerDrag.tickCount,
       direction: seekPointerDrag.direction,
-    }));
+    })));
   });
   const finishSeekPointer = (event, cancelled) => {
     if (!seekPointerDrag || seekPointerDrag.pointerId !== event.pointerId) return;
@@ -8353,25 +8374,25 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     if (gesture.kind === "cancel") {
       state.viewer?.restoreRequestedPagePresentation();
     } else if (gesture.kind === "tap") {
-      const groupIndex = previewSeekGroup(seekRangeAbsoluteValue({
+      const groupIndex = previewSeekGroup(pointerSeekGroup(seekRangeAbsoluteValue({
         clientX: drag.startClientX,
         trackLeft: drag.trackLeft,
         trackWidth: drag.trackWidth,
         min: 0,
-        max: drag.groupCount - 1,
+        max: drag.tickCount - 1,
         step: 1,
         direction: drag.direction,
-      }));
+      })));
       commitSeekGroup(groupIndex, "viewer_seek_tap");
     } else {
-      const groupIndex = previewSeekGroup(viewerSeekRelativeDragValue({
-        startGroupIndex: drag.startGroupIndex,
+      const groupIndex = previewSeekGroup(pointerSeekGroup(viewerSeekRelativeDragValue({
+        startGroupIndex: drag.startPosition,
         startClientX: drag.startClientX,
         currentClientX: event.clientX,
         trackWidth: drag.trackWidth,
-        groupCount: drag.groupCount,
+        groupCount: drag.tickCount,
         direction: drag.direction,
-      }));
+      })));
       commitSeekGroup(groupIndex, "viewer_seek_drag");
     }
   };
@@ -14902,7 +14923,7 @@ export class ImageViewer {
       reason,
       requestedGroupIndex: presentation.seekState.groupIndex,
       requestedPageNumbers: presentation.pageNumbers,
-      seekGroupIndex: presentation.seekState.value,
+      seekGroupIndex: presentation.seekState.groupIndex,
       seekPageLabel: presentation.seekState.label,
       candidateImageIds,
       appliedImageIds,

@@ -116,6 +116,8 @@ import {
   viewerSeekMediaPresentation,
   viewerSeekRelativeDragValue,
   viewerSeekState,
+  viewerSeekPositions,
+  viewerSeekNearestGroup,
   viewerSpreadLayout,
   viewerTransformTelemetry,
   viewerWheelCommand,
@@ -3355,13 +3357,13 @@ test("split modes carry a reading direction but are not part of the cycle", () =
 });
 
 
-test("compiled book seek maps image ticks to all-page numbers without creating video ticks", () => {
+test("compiled book seek maps image groups to all-page positions and numbers", () => {
   const snapshot = (groups, index, map = { total: 5, entries: [1, 3, 5] }) => viewerSeekState({
     groupPageIndexes: groups, currentGroupIndex: index, pageCount: map.entries.length,
     bookPageNumbers: map, rtl: true,
   });
   assert.deepEqual(snapshot([[0], [1], [2]], 1), {
-    visible: true, min: 0, max: 2, value: 1, groupIndex: 1,
+    visible: true, min: 0, max: 4, value: 2, groupIndex: 1,
     direction: ReadingDirection.RTL, label: "3 / 5",
   });
   assert.equal(snapshot([[0, 1], [2]], 0).label, "1,3 / 5");
@@ -3369,4 +3371,31 @@ test("compiled book seek maps image ticks to all-page numbers without creating v
   assert.equal(snapshot([[0], [1]], 1, { total: 5, entries: [1, 3] }).label, "3 / 5");
   assert.equal(snapshot([[0]], 0, { total: 5, entries: [3] }).visible, false);
   assert.equal(viewerSeekState({ groupPageIndexes: [[0], [1]], currentGroupIndex: 1, pageCount: 2 }).label, "2 / 2");
+});
+
+
+test("compiled book seek positions include videos, spreads and split halves", () => {
+  for (const [groups, map, positions, total] of [
+    [[[0], [1]], {total: 5, entries: [1, 3]}, [0, 2], 5],
+    [[[0], [1]], {total: 5, entries: [2, 4]}, [1, 3], 5],
+    [[[0, 1], [2]], {total: 6, entries: [2, 3, 5]}, [1, 3], 5],
+    [[[0], [0], [1]], {total: 5, entries: [1, 3]}, [0, 1, 3], 6],
+    [[[0], [1]], null, [0, 1], 2],
+  ]) {
+    const track = viewerSeekPositions(groups, map);
+    assert.deepEqual(track, {positions, total});
+    for (const rtl of [false, true]) {
+      positions.forEach((position, index) => {
+        const snapshot = viewerSeekState({groupPageIndexes: groups, currentGroupIndex: index,
+          pageCount: map?.entries.length ?? 2, bookPageNumbers: map, rtl});
+        assert.equal(snapshot.value, position);
+        assert.equal(snapshot.max, total - 1);
+        assert.equal(snapshot.groupIndex, index);
+      });
+    }
+  }
+  const track = viewerSeekPositions([[0], [1]], {total: 5, entries: [1, 3]});
+  assert.deepEqual([0, 1, 2, 3, 4].map((position) => viewerSeekNearestGroup(position, track)), [0, 0, 1, 1, 1]);
+  const leading = viewerSeekPositions([[0], [1]], {total: 5, entries: [2, 4]});
+  assert.deepEqual([0, 1, 2, 3, 4].map((position) => viewerSeekNearestGroup(position, leading)), [0, 0, 0, 1, 1]);
 });
