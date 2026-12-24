@@ -181,7 +181,8 @@ fn snapshot(app: &mut App, action: &FsKeyAction) -> String {
             action.page_nav,
             action.ctrl_nav,
             &action.book_nav,
-            action.jump_to
+            action.jump_to,
+            &action.mouse_nav
         ),
         (
             app.fullscreen_idx,
@@ -380,7 +381,7 @@ fn assigned_image_text_ime_modal_edit_and_overview_reject_all_image_keys() {
                         ctx,
                         KeyboardOwner::TextInput {
                             viewport: ctx.viewport_id(),
-                            widget_id: egui::Id::new("image-input"),
+                            widget_id: egui::Id::unique("image-input"),
                             phase: if mode == 0 {
                                 TextInputPhase::Focused
                             } else {
@@ -1124,7 +1125,7 @@ fn assigned_image_popup_owner_admission_matches_key_for_zoom_and_mirror() {
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, action);
             ctx.run_pass(raw(if assigned { vec![] } else { vec![key(false)] }), |ctx| {
-                egui::Popup::open_id(ctx, egui::Id::new("image-review-popup"));
+                egui::Popup::open_id(ctx, egui::Id::unique("image-review-popup"));
                 let before = app.fs_zoom;
                 let result = if assigned { delivered(&mut app, ctx, action, 0, false) } else { app.handle_fs_key_input(ctx, 1, false) };
                 if action == KeyAction::FsZoomIn && app.fs_zoom <= before { failures.push(format!("{action:?} assigned={assigned}: popup zoom rejected")); }
@@ -1374,7 +1375,7 @@ fn assigned_image_rejected_pointer_keeps_focused_overflow_panel() {
             let mut app = ready(&ctx, KeyAction::FsZoomIn);
             app.fs_overflow_panel_state = panel;
             ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
-                let widget_id = egui::Id::new("focused-overflow-control");
+                let widget_id = egui::Id::unique("focused-overflow-control");
                 ctx.memory_mut(|m| m.request_focus(widget_id));
                 crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::FocusedUi {
                     viewport: ctx.viewport_id(), widget_id,

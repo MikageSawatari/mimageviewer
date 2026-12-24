@@ -329,12 +329,12 @@ fn assigned_grid_text_ime_modal_ownership_rejects_only_key_actions() {
         },
         KeyboardOwner::TextInput {
             viewport: egui::ViewportId::ROOT,
-            widget_id: egui::Id::new("text"),
+            widget_id: egui::Id::unique("text"),
             phase: TextInputPhase::Focused,
         },
         KeyboardOwner::TextInput {
             viewport: egui::ViewportId::ROOT,
-            widget_id: egui::Id::new("ime"),
+            widget_id: egui::Id::unique("ime"),
             phase: TextInputPhase::ImeComposing,
         },
     ] {
@@ -694,11 +694,11 @@ fn assigned_grid_after_delivery_admission_matches_handlers() {
                 let special_owner = match state {
                     4 => Some(KeyboardOwner::FocusedUi {
                         viewport: ctx.viewport_id(),
-                        widget_id: egui::Id::new("button"),
+                        widget_id: egui::Id::unique("button"),
                     }),
                     5 => Some(KeyboardOwner::TextInput {
                         viewport: ctx.viewport_id(),
-                        widget_id: egui::Id::new("ime"),
+                        widget_id: egui::Id::unique("ime"),
                         phase: TextInputPhase::ImeComposing,
                     }),
                     6 => {
@@ -1022,7 +1022,7 @@ fn assigned_grid_undo_focused_ui_and_rejected_bodies() {
         &ctx,
         KeyboardOwner::FocusedUi {
             viewport: ctx.viewport_id(),
-            widget_id: egui::Id::new("button"),
+            widget_id: egui::Id::unique("button"),
         },
     );
     assert!(app.edit_history_key_permit(&ctx).is_some());
@@ -1135,7 +1135,7 @@ fn assigned_grid_retained_modal_owner_blocks_undo_and_everything() {
         assert!(!app.grid_action_owner_allowed(&ctx, action));
     }
     owner(&ctx);
-    egui::Popup::open_id(&ctx, egui::Id::new("late-popup"));
+    egui::Popup::open_id(&ctx, egui::Id::unique("late-popup"));
     assert!(crate::keyboard_input::popup_owns_keyboard(&ctx));
     for action in grid_keys() {
         assert!(!app.grid_action_owner_allowed(&ctx, action));

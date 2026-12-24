@@ -30,9 +30,9 @@ pub(crate) struct NativeAssignedIngressScope {
 pub(crate) fn native_assigned_ingress(ctx: &egui::Context) -> NativeAssignedIngressScope {
     let previous = ctx.data_mut(|d| {
         let old = d
-            .get_temp::<bool>(egui::Id::new("assigned-native-ingress"))
+            .get_temp::<bool>(egui::Id::unique("assigned-native-ingress"))
             .unwrap_or(false);
-        d.insert_temp(egui::Id::new("assigned-native-ingress"), true);
+        d.insert_temp(egui::Id::unique("assigned-native-ingress"), true);
         old
     });
     NativeAssignedIngressScope {
@@ -45,9 +45,9 @@ impl Drop for NativeAssignedIngressScope {
     fn drop(&mut self) {
         self.ctx.data_mut(|d| {
             if self.previous {
-                d.insert_temp(egui::Id::new("assigned-native-ingress"), true);
+                d.insert_temp(egui::Id::unique("assigned-native-ingress"), true);
             } else {
-                d.remove::<bool>(egui::Id::new("assigned-native-ingress"));
+                d.remove::<bool>(egui::Id::unique("assigned-native-ingress"));
             }
         });
     }
@@ -56,7 +56,7 @@ impl App {
     pub(crate) fn assigned_surface(&self, ctx: &egui::Context, screen: Screen) -> AssignedSurface {
         if screen == Screen::Video
             && ctx.data(|d| {
-                d.get_temp::<bool>(egui::Id::new("assigned-native-ingress"))
+                d.get_temp::<bool>(egui::Id::unique("assigned-native-ingress"))
                     .unwrap_or(false)
             })
         {

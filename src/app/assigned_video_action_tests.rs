@@ -1307,7 +1307,15 @@ fn assigned_native_canonical_table_never_returns_detached_close_owner() {
     let keys = public_keys();
     assert_eq!(keys.len(), 83);
     for action in keys {
-        let mut app = ready(action);
+        let mut app = super::super::section1463_close_route_tests::fixture_for(
+            crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
+            crate::app::external_open::MainReturn::Keep,
+        );
+        assert!(
+            app.projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+                .is_some(),
+            "{action:?}: missing detached owner in fixture"
+        );
         let ctx = egui::Context::default();
         let (result, _) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
             app.run_assigned_native_video_action(
@@ -1322,5 +1330,55 @@ fn assigned_native_canonical_table_never_returns_detached_close_owner() {
                 "{action:?}: canonical83 close owner"
             );
         }
+    }
+}
+
+#[test]
+fn assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_surface() {
+    use crate::app::assigned_action::AssignedSurface;
+    use crate::keymap::OperationScreenId as Screen;
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    for forward in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = public_ready(KeyAction::VideoPerfOverlay, false);
+        app.fs_video_player(0)
+            .unwrap()
+            .set_native_presenter_hidden_for_test(true);
+        assert_eq!(
+            app.assigned_surface(&ctx, Screen::Video),
+            AssignedSurface::EguiVideo
+        );
+        let before = app.video_perf_overlay_visible;
+        let mut key = native_key(false);
+        key.virtual_key = if forward { 0xa7 } else { 0xa6 };
+        let owner = native_window_input(
+            &mut app,
+            &ctx,
+            crate::video::native_window::NativeVideoWindowEvent::KeyDown(key),
+        );
+        assert!(owner.is_none());
+        assert_eq!(
+            app.video_perf_overlay_visible, !before,
+            "VideoPerfOverlay: hidden native Browser forward={forward} did not execute once"
+        );
+        assert_eq!(
+            app.assigned_surface(&ctx, Screen::Video),
+            AssignedSurface::EguiVideo
+        );
+        // A leaked draw request would execute again at the egui owner. The real
+        // key path has already finished this native event synchronously.
+        ctx.run_pass(
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                let result = app.handle_fs_key_input(ctx, 0, false);
+                assert!(result.script_slot.is_none());
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(app.video_perf_overlay_visible, !before);
     }
 }

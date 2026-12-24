@@ -188,3 +188,5 @@ Additional review regressions (written, not executed):
 - `assigned_video_egui_projection_browser_repeat_uses_the_physical_image_body`
 - `assigned_video_context_menu_rejects_panorama_without_image_fallthrough`
 - `assigned_video_window_mode_is_no_repeat_on_both_egui_surfaces`
+
+- `assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_surface`

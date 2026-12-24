@@ -179,6 +179,7 @@ fn assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_ke
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
     for mode in [
+        "normal",
         "text",
         "ime",
         "modal",
@@ -191,6 +192,11 @@ fn assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_ke
                 continue;
             }
             for action in keys() {
+                if mode == "normal"
+                    && !matches!(action, KeyAction::FsJumpFirst | KeyAction::FsJumpLast)
+                {
+                    continue;
+                }
                 let mut expected = None;
                 for assigned in [false, true] {
                     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -223,11 +229,14 @@ fn assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_ke
                         let (state, effects) = root_key_effect_probe::capture(|| {
                             let mut state = String::new();
                             ctx.run_pass(egui::RawInput{focused:true,events:if assigned {vec![]}else{vec![key_event(false)]},..Default::default()},|ctx|{
-if mode=="text" || mode=="ime" {crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::TextInput{viewport:ctx.viewport_id(),widget_id:egui::Id::new("A4-text"),phase:if mode=="ime" {crate::keyboard_input::TextInputPhase::ImeComposing}else{crate::keyboard_input::TextInputPhase::Focused}});}
+if mode=="text" || mode=="ime" {crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::TextInput{viewport:ctx.viewport_id(),widget_id:egui::Id::unique("A4-text"),phase:if mode=="ime" {crate::keyboard_input::TextInputPhase::ImeComposing}else{crate::keyboard_input::TextInputPhase::Focused}});}
 if mode=="modal" {app.show_preferences=true;crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::Modal);}
-if mode.contains("front-menu") {egui::Popup::open_id(ctx, egui::Id::new("A4-front-menu")); assert!(app.fs_navigation_front_menu_presented(ctx));}
+if mode.contains("front-menu") {egui::Popup::open_id(ctx, egui::Id::unique("A4-front-menu")); assert!(app.fs_navigation_front_menu_presented(ctx));}
 let result=if assigned {match app.run_assigned_action(ctx,press(action, music),RingScriptPhase::DrawOwned){AssignedOutcome::Fullscreen{action,..}=>action,_=>FsKeyAction::default()}}else{app.handle_fs_key_input(ctx,1,false)};
-let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0));
+if mode=="normal" && matches!(action, KeyAction::FsJumpFirst | KeyAction::FsJumpLast) {
+    assert!(result.jump_to.is_some(), "{action:?}: music={music} assigned={assigned}: normal jump has no target");
+}
+let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0),result.jump_to,result.ctrl_nav,result.book_nav,result.mouse_nav,result.page_transition);
 }).drop_without_applying_deltas();
                             state
                         });
@@ -498,9 +507,10 @@ fn public_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) ->
             let (pointer, _) = wheel_frame_tests::actual_merge(app, ui, false);
             app.collect_fs_script_slot(&mut frame, pointer.script_slot, FsScriptEntry::Pointer);
         }
+        let destination = app.page_turn_destination();
         app.finish_fs_script_frame(
             &ctx,
-            app.page_turn_destination(),
+            destination,
             &mut frame,
             &mut result,
             &mut None,
@@ -633,7 +643,7 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
     });
     let rating = app.get_rating(1);
     format!(
-        "{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{:?}",
+        "{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}",
         app.fullscreen_idx,
         result.page_nav,
         result.close,
@@ -647,7 +657,9 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
         player,
         app.video_audio_mode,
         app.video_perf_overlay_visible,
-        app.settings.fullscreen_side_panel_mode
+        app.settings.fullscreen_side_panel_mode,
+        result.mouse_nav,
+        result.page_transition
     )
 }
 #[test]
@@ -1032,6 +1044,23 @@ fn assigned_video_context_menu_rejects_panorama_without_image_fallthrough() {
     let _serial = crate::key_input::lock_test_input();
     let ctx = egui::Context::default();
     let mut app = public_fixture(&ctx, KeyAction::FsPanorama, 0);
+    assert!(matches!(
+        app.fs_exclusive_view,
+        crate::fs_exclusive_view::FsExclusiveView::None
+    ));
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&1) else {
+        panic!("panorama fixture has no player");
+    };
+    player.set_panorama_metadata_for_test(
+        2000,
+        1000,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+        None,
+        crate::video::spherical_metadata::VideoStereoLayout::Mono,
+    );
+    assert!(app.detect_panorama(1).is_some());
     ctx.run_pass(public_raw(vec![]), |ctx| {
         app.fs_context_menu_idx = Some(1);
         assert!(matches!(
@@ -1042,7 +1071,23 @@ fn assigned_video_context_menu_rejects_panorama_without_image_fallthrough() {
             ),
             AssignedOutcome::Rejected("keyboard owner")
         ));
-        assert!(app.fs_exclusive_view.is_plane_view());
+        assert!(matches!(
+            app.fs_exclusive_view,
+            crate::fs_exclusive_view::FsExclusiveView::None
+        ));
+        app.fs_context_menu_idx = None;
+        assert!(matches!(
+            app.run_assigned_action(
+                ctx,
+                press(KeyAction::FsPanorama, false),
+                RingScriptPhase::DrawOwned
+            ),
+            AssignedOutcome::Fullscreen { .. }
+        ));
+        assert!(
+            app.is_panorama_mode_active(1),
+            "FsPanorama: menu-free control did not enter panorama"
+        );
     })
     .drop_without_applying_deltas();
 }
