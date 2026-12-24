@@ -41,7 +41,7 @@ detail into linked documents instead of growing it.
   evidence; its own review does not replace the independent reviewer. Later
   explicit user instructions override these defaults.
 - Every first independent implementation review of Codex work also gets a read-only agy third opinion run in parallel by the implementation owner (user decision 2026-12-15); it never replaces the Astra review. See `docs/agy-cli-usage.md` (実装レビューに毎回付ける第 3 の意見).
-- From 2027-01-01 (user decision 2026-12-23, usage saving) Astra reviews are limited
+- From 2026-12-24 (user decision 2026-12-23, usage saving) Astra reviews are limited
   to important changes, with normally one re-review; other changes are reviewed by a
   separate Sol / `xhigh` plus agy. Scope and acceptance rules:
   `docs/codex-cli-usage.md` (Astra のレビューを絞る).
