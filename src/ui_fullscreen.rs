@@ -36164,11 +36164,6 @@ impl App {
             // close_fs = true になり、cancel + close が同フレームで走ってしまうので、
             // この呼び出し前後でスキャン状態の変化 (= ESC で cancel された) を検出して
             // close 判定をスキップする。
-            let favorite_picker_modal = self.favorite_picker_owner_matches(
-                crate::app::ActionSurface::Viewer,
-                ctx.viewport_id(),
-            ) && self
-                .favorite_picker_modal_open(crate::app::ActionSurface::Viewer);
             let normalize_active_before = self.normalize_state.is_some();
             if !self.sidecar_restore_blocks_projected_context()
                 && let Some(nav) = self.handle_favorite_picker_keys(ctx)
@@ -36177,10 +36172,7 @@ impl App {
                     self.mouse_ring_nav = Some(Box::new(nav));
                 }
             }
-            if !self.sidecar_restore_blocks_projected_context()
-                && !self.ime_input_active(ctx)
-                && !favorite_picker_modal
-            {
+            if !self.sidecar_restore_blocks_projected_context() && !self.ime_input_active(ctx) {
                 for key in native_video_key_events_from_ctx(ctx) {
                     self.handle_native_video_key_event(ctx, fs_idx, key);
                 }
@@ -36190,7 +36182,6 @@ impl App {
             let close_requested = !self.sidecar_restore_blocks_projected_context()
                 && ctx.input(|i| i.viewport().close_requested());
             let escape_pressed = !self.sidecar_restore_blocks_projected_context()
-                && !favorite_picker_modal
                 && !self.ime_input_active(ctx)
                 && crate::keyboard_input::consume_fixed_escape(ctx, ctx.viewport_id());
             if (close_requested || escape_pressed) && !normalize_cancelled_this_frame {

@@ -953,7 +953,7 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 
 ## 18. マニュアルと更新履歴の下書き
 
-更新履歴の候補: お気に入り選択を開いたまま別のウィンドウへ移ってパッドを操作すると、選択画面が閉じ、操作はそのウィンドウで働くようにした。
+更新履歴の候補: 選択画面を開いたまま別の mIV のウィンドウへ移ると、選択画面は閉じる。
 
 以下は公開作業で `CHANGELOG.md` と `manual/changelog.html` に入れる案。まだ転記していない。
 文体は v6.6.0 に合わせ、実装の内部名・検証実績を利用者向けの変更点に混ぜない。
@@ -1070,18 +1070,15 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 対象外: 一覧にはキーがあり、画像・動画ではリング等からだけ使える場所の移動 (お気に入り 1〜20・ドライブ・本・コレクションなど)。
   画面ごとに `KeyAction` を足すと 100 前後の行が増えるため、この単位には入れない。
 
-### D3 選択画面の所有者 (P2 修正、検証待ち)
+### D3 選択画面の所有者 (単純化、検証待ち)
 
-- 所有者は MainWindow / Viewer(context ID) の1値。開く時に確定し、HWND や viewport は保存しない。現在の viewport は表示状態から求める。受付・パッド・描画・native overlay は同じ所有照合を使う。
-- 所有窓にモーダルが開いたら (右クリックメニューは含めない) 毎フレームのキー入口で閉じ、Esc/Enter は消費しない。native 到着キーも同じ終了判定を使う。文字入力・IME・popup は閉じずに入力を譲る。assigned_remote_owner_allowed を共用し、main の any_dialog_open (VST3管理画面を含む) も使う。
-- SessionEnded はお気に入りを閉じず、場所・マーカーだけ閉じる。release_gamepad_input_holds は sidecar 復元の1呼び出しだけなので全消去を維持。
-- パッドの操作の配り先が異なる場合は旧選択を閉じ、同じ操作を通常配送する。前面が移っただけ・スティックが中立のときは閉じない。native キーは別所有者なら通常の別窓終了へ渡す。
-- content reset は閉じる viewer が所有する選択だけを終了する。content reset を通らない context 破棄も retire_context_with_close_owner の共通境界で終了する。
-- 別の viewer が前面になって待機 (still / ParkedLive) に入るときは、ほかの viewer の一時パネルと同じ所で選択を閉じる。native の選択欄は待機中の poll が毎回消すため、状態だけを残さない。別の窓で開き直すときも、旧い所有者の overlay を消してから置き換える。legacy main から別 context へ資源を分離する場合は、旧 viewer の所有権終了として選択を閉じ、旧 native overlay も消す。新しい番号への付け替えはしない。
-- context ID は既存 allocate_id の next_serial.checked_add で単調増加し、retire 後も再利用しない。再起動時は選択状態を保存しない。
-- note_input_surface は従来のリング・他ピッカー・toast の表示先を保つため従来どおり呼ぶ。選択画面の所有判定には使わない。
-- 最初の直し (`be61a8be5`) は Codex の実装 (スティック中立の条件だけ Claude)。レビューの指摘 3 件の直し (`92dce8597`: メニューの除外・開き直し時の overlay 消去・待機時の終了) は、製品コードも Codex ではなく Claude が書いた。確認は別会話の gpt-6.1-sol。
-- コンパイル・試験は未実行。
+途中案の待機・分割・退役からの選択終了は撤去した。
+所有者 MainWindow / Viewer(context) は残し、再利用されない既存 context ID と面を区別する。viewport は現在の状態から求める。
+favorite_picker_valid は選択の存在・面/context・現在のviewport・モーダルなしを読み取るだけとする。egui/nativeキー・描画・native表示がこの1判定を見る。文字入力・IME・popup・右クリックメニューにキーを譲る既存受付も維持する。
+閉じる検査は dispatch_gamepad_batch_with_admission の sidecar 早期return後、dispatch_allowed前に1回だけ置く。パッド無効でも通り、前面が別アプリなら操作先変更とみなさない。有効でない選択は close_favorite_picker で閉じ、旧所有窓の native 表示を消す。開き直す前もこの終了処理を通す。
+SessionEnded はパッド有効なら出荷版の全overlay終了、設定で無効ならパッド専用の場所・マーカーだけ終了する。sidecar 復元は従来どおり全終了。content reset は v6.6.0 の無条件初期化へ戻す。
+viewerの待機・分割・破棄に favorite_picker 処理を置かない。plan_fork の pending 中に projected_viewer_context_id を呼ばず、分割完了後の安定した配送先でだけ確認する。
+実装は Codex (試験の一部は Claude)。別の mIV のウィンドウへ移ると閉じることは、統括の決定 (2026-12-25)。追加・変更試験は未実行。
 
 ### 実装の記録 — D3 (コンパイル・試験待ち)
 

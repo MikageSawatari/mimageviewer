@@ -1092,7 +1092,6 @@ pub(crate) fn take_video_audio_enter_requests_for_test() -> Vec<(usize, VideoAud
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeVideoKeyBlockReason {
-    FavoritePickerModal,
     MusicVstShell,
     NormalizeModal,
     AssignedArrowRepeat,
@@ -1102,7 +1101,6 @@ pub(crate) enum NativeVideoKeyBlockReason {
 impl NativeVideoKeyBlockReason {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::FavoritePickerModal => "favorite_picker_modal",
             Self::MusicVstShell => "music_vst_shell",
             Self::NormalizeModal => "normalize_modal",
             Self::AssignedArrowRepeat => "assigned_arrow_repeat",
@@ -1112,7 +1110,7 @@ impl NativeVideoKeyBlockReason {
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeVideoBookPreferredAppliedTo {
+pub(crate) enum NativeVideoBookPreferredAppliedTo {
     Book,
     Item,
     Unavailable,
@@ -14114,14 +14112,7 @@ impl App {
         close_owner: &mut Option<super::DetachedCloseOwner>,
     ) -> NativeVideoKeyOutcome {
         let picker_viewport = self.favorite_picker_viewport(crate::app::ActionSurface::Viewer);
-        if self.favorite_picker_modal_closed(
-            ctx,
-            crate::app::ActionSurface::Viewer,
-            picker_viewport,
-        ) {
-            return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::FavoritePickerModal);
-        }
-        if self.favorite_picker_owner_matches(crate::app::ActionSurface::Viewer, picker_viewport)
+        if self.favorite_picker_valid(crate::app::ActionSurface::Viewer, picker_viewport)
             && !key.ctrl
             && !key.shift
             && !key.alt

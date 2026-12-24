@@ -210,16 +210,29 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
             let mut app = picker_app();
             let ctx = egui::Context::default();
             crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-                assert!(
-                    app.handle_native_video_key_event(ctx, 0, native_picker_key(vk, false))
-                        .is_none(),
-                    "picker confirmation must not create a second close owner"
-                );
+                if refused {
+                    let key = if vk == 0x0D {
+                        egui::Key::Enter
+                    } else {
+                        egui::Key::Escape
+                    };
+                    let nav = app.dispatch_favorite_picker_key(ctx, key, false).unwrap();
+                    assert_eq!(nav.is_some(), vk == 0x0D);
+                    if let Some(AddressBarNav::WorkerFavorite(path)) = nav {
+                        assert_eq!(path, app.settings.favorites[1].path);
+                    }
+                } else {
+                    assert!(
+                        app.handle_native_video_key_event(ctx, 0, native_picker_key(vk, false))
+                            .is_none(),
+                        "picker confirmation must not create a second close owner"
+                    );
+                }
             })
             .drop_without_applying_deltas();
             assert!(app.gamepad_favorite_picker.is_none());
             assert_eq!(app.fullscreen_idx, pad_page);
-            if vk == 0x0D {
+            if vk == 0x0D && !refused {
                 let expected = app.settings.favorites[1].path.clone();
                 assert!(
                     matches!(app.mouse_ring_nav.as_deref(), Some(AddressBarNav::WorkerFavorite(path)) if *path == expected)
@@ -230,6 +243,19 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
             }
         }
     }
+}
+
+#[test]
+fn d3_native_picker_refused_modal_does_not_accept_native_confirmation() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut app = native_picker_app();
+    let root = app.tmp.path().to_owned();
+    crate::app::root_dialog_test_effects::refuse_close(&mut app, &root);
+    let ctx = egui::Context::default();
+    app.handle_native_video_key_event(&ctx, 0, native_picker_key(0x0D, false));
+    assert!(app.gamepad_favorite_picker.is_some());
+    assert!(app.mouse_ring_nav.is_none());
+    assert_eq!(app.fullscreen_idx, Some(0));
 }
 
 #[test]
@@ -597,10 +623,8 @@ fn d3_picker_other_viewport_and_ime_do_not_receive_keys() {
     })
     .drop_without_applying_deltas();
     let mut ime = raw(egui::Key::Escape, false);
-    ime.events
-        .insert(0, egui::Event::Ime(egui::ImeEvent::Enabled));
     ime.events.insert(
-        1,
+        0,
         egui::Event::Ime(egui::ImeEvent::Preedit {
             text: "あ".into(),
             active_range_chars: None,

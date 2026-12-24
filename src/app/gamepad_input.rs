@@ -4842,7 +4842,7 @@ impl App {
         let Some(picker) = self.gamepad_favorite_picker.as_ref() else {
             return;
         };
-        if !self.favorite_picker_owner_matches(surface, ui.ctx().viewport_id()) {
+        if !self.favorite_picker_valid(surface, ui.ctx().viewport_id()) {
             return;
         }
         ui.painter()
@@ -5333,6 +5333,16 @@ impl App {
                 saw_input_event,
             };
         }
+        if foreground_app_hwnd().is_some() {
+            let surface = if self.gamepad_targets_viewer() {
+                crate::app::ActionSurface::Viewer
+            } else {
+                crate::app::ActionSurface::MainWindow
+            };
+            if !self.favorite_picker_valid(surface, self.favorite_picker_viewport(surface)) {
+                self.close_favorite_picker(ctx);
+            }
+        }
         // Meaningful terminals are dispatched in receipt order in the mounted
         // context. They must also commit previews when operation admission is denied.
         let dispatch_allowed = admission(self, ctx);
@@ -5371,7 +5381,7 @@ impl App {
                 }
                 match event {
                     PadBatchEvent::SessionEnded => {
-                        self.clear_pad_only_input_overlays(ctx);
+                        self.clear_gamepad_session_overlays(ctx);
                         self.commit_ring_picker_in_owner(ctx);
                         self.gamepad.state.end_delivered_session();
                     }
@@ -5439,7 +5449,7 @@ impl App {
                 for event in events {
                     match event {
                         PadBatchEvent::SessionEnded => {
-                            self.clear_pad_only_input_overlays(ctx);
+                            self.clear_gamepad_session_overlays(ctx);
                             self.commit_ring_picker_in_owner(ctx);
                             self.gamepad.state.end_delivered_session();
                         }
@@ -5711,7 +5721,6 @@ impl App {
         action: PadAction,
         close_results: &mut super::ViewerCloseResults,
     ) -> Option<AddressBarNav> {
-        self.reconcile_gamepad_favorite_picker_owner(ctx);
         if action.kind == PadActionKind::SuppressedRelease {
             if action.button == PadButton::West
                 && self
@@ -5923,11 +5932,6 @@ impl App {
         now: Instant,
         close_results: &mut super::ViewerCloseResults,
     ) -> bool {
-        // This runs for every poll. A neutral stick is not an operation in the new
-        // window, so moving the foreground alone leaves the selector where it is.
-        if self.gamepad_analog_active() {
-            self.reconcile_gamepad_favorite_picker_owner(ctx);
-        }
         if self.page_overview.session().is_some() && self.gamepad_targets_viewer() {
             return self.dispatch_page_overview_gamepad_analog(ctx, now);
         }
@@ -6743,59 +6747,21 @@ impl App {
         }
     }
 
-    /// Parking gives up the foreground, as it does for the other viewer panels. The shared
-    /// native picker slot is cleared by the parked poll, so the state must end with it.
-    pub(crate) fn end_favorite_picker_for_park(&mut self) {
-        if self.end_favorite_picker_for_viewer(self.projected_viewer_context_id()) {
-            #[cfg(windows)]
-            self.set_native_video_ring_picker_overlay(None);
-        }
-    }
-
-    pub(crate) fn end_favorite_picker_for_viewer(
-        &mut self,
-        context: super::ViewerContextId,
-    ) -> bool {
-        if self
-            .gamepad_favorite_picker
-            .as_ref()
-            .is_some_and(|picker| picker.owner == (FavoritePickerOwner::Viewer { context }))
-        {
-            self.gamepad_favorite_picker = None;
-            return true;
-        }
-        false
-    }
-
     /// A menu keeps its own keys but leaves the selector open. Only a dialog ends it.
     pub(crate) fn favorite_picker_modal_open(&self, surface: crate::app::ActionSurface) -> bool {
         self.main_chrome_pointer_blocked()
             || (surface == crate::app::ActionSurface::MainWindow && self.show_vst3_manager)
     }
 
-    pub(crate) fn favorite_picker_modal_closed(
-        &mut self,
-        ctx: &egui::Context,
-        surface: crate::app::ActionSurface,
-        viewport: egui::ViewportId,
-    ) -> bool {
-        if self.favorite_picker_modal_open(surface)
-            && self.favorite_picker_owner_matches(surface, viewport)
-        {
-            self.close_favorite_picker(ctx);
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn favorite_picker_owner_matches(
+    pub(crate) fn favorite_picker_valid(
         &self,
         surface: crate::app::ActionSurface,
         viewport: egui::ViewportId,
     ) -> bool {
         let receiver = self.favorite_picker_owner_for_surface(surface);
         let target = self.favorite_picker_viewport(surface);
-        viewport == target
+        !self.favorite_picker_modal_open(surface)
+            && viewport == target
             && self
                 .gamepad_favorite_picker
                 .as_ref()
@@ -6814,20 +6780,6 @@ impl App {
         }
     }
 
-    fn reconcile_gamepad_favorite_picker_owner(&mut self, ctx: &egui::Context) {
-        let surface = if self.gamepad_targets_viewer() {
-            crate::app::ActionSurface::Viewer
-        } else {
-            crate::app::ActionSurface::MainWindow
-        };
-        let viewport = self.favorite_picker_viewport(surface);
-        if self.gamepad_favorite_picker.is_some()
-            && !self.favorite_picker_owner_matches(surface, viewport)
-        {
-            self.close_favorite_picker(ctx);
-        }
-    }
-
     // The picker owns these keys only in the viewport which paints it. Consume
     // the complete batch before dispatch, including repeat and release events.
     pub(crate) fn handle_favorite_picker_keys(
@@ -6843,8 +6795,7 @@ impl App {
         } else {
             crate::app::ActionSurface::MainWindow
         };
-        if self.favorite_picker_modal_closed(ctx, surface, ctx.viewport_id())
-            || !self.favorite_picker_owner_matches(surface, ctx.viewport_id())
+        if !self.favorite_picker_valid(surface, ctx.viewport_id())
             || !self.assigned_remote_owner_allowed(ctx, ctx.viewport_id())
             || crate::keyboard_input::keyboard_input_permits(ctx)
                 .current_level
@@ -7248,6 +7199,14 @@ impl App {
         }
         self.gamepad.state.clear();
         self.clear_gamepad_input_overlays(ctx);
+    }
+
+    fn clear_gamepad_session_overlays(&mut self, ctx: &egui::Context) {
+        if self.settings.gamepad_enabled {
+            self.clear_gamepad_input_overlays(ctx);
+        } else {
+            self.clear_pad_only_input_overlays(ctx);
+        }
     }
 
     fn clear_pad_only_input_overlays(&mut self, ctx: &egui::Context) {
@@ -8042,17 +8001,13 @@ impl App {
         #[cfg(windows)]
         {
             let viewport = self.favorite_picker_viewport(crate::app::ActionSurface::Viewer);
-            let overlay = (self
-                .favorite_picker_owner_matches(crate::app::ActionSurface::Viewer, viewport)
-                && self
-                    .fullscreen_idx
-                    .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx)))
-            .then(|| {
-                self.gamepad_favorite_picker
-                    .as_ref()
-                    .map(|picker| self.native_video_favorite_picker_overlay(picker))
-            })
-            .flatten();
+            if !self.favorite_picker_valid(crate::app::ActionSurface::Viewer, viewport) {
+                return;
+            }
+            let overlay = self
+                .gamepad_favorite_picker
+                .as_ref()
+                .map(|picker| self.native_video_favorite_picker_overlay(picker));
             if self
                 .set_native_video_ring_picker_overlay(overlay)
                 .is_some_and(|(_, changed)| changed)
@@ -11128,7 +11083,7 @@ impl App {
         ctx.request_repaint();
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     fn ring_minimize_target_hwnd(&self, context: RingShortcutContext) -> Option<u64> {
         let live_main = || {
             self.main_hwnd.and_then(|hwnd| {

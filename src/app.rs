@@ -73083,7 +73083,6 @@ impl App {
         // The same reason as in `close_fullscreen`: this is the other place that gives up the
         // fullscreen foreground, and a panel that only draws there must not outlive it.
         self.fs_overflow_panel_state = FsOverflowPanelState::Closed;
-        self.end_favorite_picker_for_park();
         self.fs_front_pointer = Default::default();
         self.fs_primary_suppression = Default::default();
         self.cancel_mouse_ring_flick();
@@ -73923,7 +73922,7 @@ impl App {
         self.active_detached_context_is_at_rest()
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     fn detached_viewer_host_owns_surface(&self) -> bool {
         matches!(self.viewer_presentation, ViewerPresentation::DetachedWindow)
             || self.active_viewer_context_id().is_some()
@@ -78199,7 +78198,6 @@ impl App {
             .with_viewer_context(active_id, |app| {
                 app.retire_exclusive_view_for_owner_change("park_active_live_media");
                 let snapshot = app.build_parked_live_media_window_snapshot(ctx)?;
-                app.end_favorite_picker_for_park();
                 let window_id = snapshot.id;
                 app.activate_mounted_as_independent_detached(window_id);
                 app.grid_scroll.renew_session();
@@ -79602,7 +79600,7 @@ impl App {
         self.observe_detached_window_host_placement(window_id, source)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     pub(crate) fn active_detached_placement_observation_authority(
         &self,
     ) -> DetachedPlacementObservationAuthority {
@@ -92828,7 +92826,7 @@ impl App {
         self.fs_secondary_press.cancel();
         self.mouse_ring_flick = None;
         self.mouse_gesture = None;
-        self.end_favorite_picker_for_viewer(self.projected_viewer_context_id());
+        self.gamepad_favorite_picker = None;
         self.gamepad_location_picker = None;
         self.gamepad_video_marker_picker = None;
         self.mouse_ring_grid_target_idx = None;
