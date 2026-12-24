@@ -896,3 +896,11 @@ JS は `command-core.test.mjs` と `app-runtime.test.mjs` に本の番号対応�
 `src/remote_ipc/container.rs`、`crates/remote-web/web/app.js`、`crates/remote-web/web/app-runtime.test.mjs`、本書。
 追加・変更する回帰テストの名前は `compiled_book_` で始め、連結読みの実際の組と構築回数、設定からの再読込、
 動画だけの絞り込み、通常フォルダの順不同の番号と保存順、Remote の表紙補完と番号条件を対象とする。
+
+### 17.9 レビューとテストの結果 (1 と 2)
+
+- 独立レビュー (GPT-6.3 Astra / high): 1 回目 (`9a0ad3505` と取り込み `2bebc2d46`) は REVISE、P2 2 件・P3 2 件。対応 (`a0f6b6904`) の再確認で ACCEPT、新しい指摘なし。静的レビュー。
+- 第 3 の意見 (agy、gemini-4-neon-high): REVISE。連結読みの組は Astra と同じ指摘。別に、段階 1 が作った Remote の不具合 (先頭が動画の本の最後の画像が、
+  表紙見開きで組から落ちる) を 1 件見つけ、`a0f6b6904` で直した。
+- テスト (メイン PC): 取り込み前の `9a0ad3505` で 474 件、`a0f6b6904` で 1,723 件、すべて成功。Remote の画面 (JS) は 396 件すべて成功。
+- 実機確認は未実施。3 と合わせて 1 回で依頼する。
