@@ -263,6 +263,17 @@ impl App {
         None
     }
 
+    /// Fixtures that replace `items` directly need the metadata a real load prepares.
+    #[cfg(test)]
+    pub(crate) fn rebuild_page_identities_for_test(&mut self) {
+        self.page_identity_index =
+            Arc::new(super::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &self.items,
+                None,
+                self.settings.file_type_visibility.clone(),
+            ));
+    }
+
     pub(crate) fn page_overview_available(&mut self) -> bool {
         // Replacing the page canvas would strand either owner's unpresented
         // target. Use the same navigation admission as Select, without queuing

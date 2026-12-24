@@ -174,8 +174,8 @@ fn key_event(repeat: bool) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
-#[test]
-fn assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_key_handler() {
+crate::test_parts::in_parts!(assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_key_handler => video_egui_owner_matrix [p0 p1 p2 p3 p4 p5]);
+fn video_egui_owner_matrix(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
     for mode in [
@@ -191,7 +191,7 @@ fn assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_ke
             if mode.starts_with("normalize") && !music {
                 continue;
             }
-            for action in keys() {
+            for action in crate::test_parts::rows_of(keys(), part, parts) {
                 if mode == "normal"
                     && !matches!(action, KeyAction::FsJumpFirst | KeyAction::FsJumpLast)
                 {
@@ -696,14 +696,13 @@ fn assigned_video_audio_mode_exit_reports_rebase() {
     .drop_without_applying_deltas();
     assert_eq!(app.video_audio_mode, None);
 }
-#[test]
-fn assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects()
-{
+crate::test_parts::in_parts!(assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects => video_public_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9]);
+fn video_public_entries(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
     let mut failures = Vec::new();
     for surface in 0..3 {
-        for action in keys() {
+        for action in crate::test_parts::rows_of(keys(), part, parts) {
             if surface == 0 && action == KeyAction::UndoLastAction {
                 continue;
             } // MusicOnly is the explicit assignment contract.

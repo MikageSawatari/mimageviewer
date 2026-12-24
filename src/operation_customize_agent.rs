@@ -1540,10 +1540,20 @@ mod input_assignment_1212_agent {
                 assert!(Slot::parse_with_screens(&name, &opened).is_err());
             }
         }
+        // The image screen is connected (A3): places open there from a mouse button too.
         let slot = Slot::Mouse(RingShortcutContext::ImageFullscreen, MouseButtonSlot::Back);
+        assert_eq!(
+            slot.checked_action(&json!("key:GridOpenFavorite1"), &opened)
+                .unwrap(),
+            RingActionId::OpenFavorite1
+        );
         assert!(
-            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &opened)
-                .is_err()
+            slot.assign_with_screens(
+                &mut b,
+                &json!("key:GridOpenFavorite1"),
+                NEW_ASSIGNMENT_SCREENS
+            )
+            .is_err()
         );
     }
 }

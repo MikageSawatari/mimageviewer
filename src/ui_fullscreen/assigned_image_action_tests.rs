@@ -52,6 +52,7 @@ pub(crate) fn ready(ctx: &egui::Context, key: KeyAction) -> crate::app::AppTestE
         app.rotation_cache
             .insert(idx, crate::rotation_db::Rotation::None);
     }
+    app.rebuild_page_identities_for_test();
     app
 }
 
@@ -301,12 +302,12 @@ fn assigned_image_table_has_no_unknown_execution_body() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_after_delivery_effects_match_physical_key_handler() {
+crate::test_parts::in_parts!(assigned_image_after_delivery_effects_match_physical_key_handler => image_after_delivery_effects [p0 p1 p2 p3 p4 p5]);
+fn image_after_delivery_effects(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
-    for key in image_keys() {
+    for key in crate::test_parts::rows_of(image_keys(), part, parts) {
         let mut expected = None;
         let mut expected_effects = None;
         for route in 0..6 {
@@ -658,12 +659,12 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_browser_repeats_match_event_based_keys_in_the_same_context() {
+crate::test_parts::in_parts!(assigned_image_browser_repeats_match_event_based_keys_in_the_same_context => image_browser_repeats [p0 p1 p2]);
+fn image_browser_repeats(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
-    for action in image_keys() {
+    for action in crate::test_parts::rows_of(image_keys(), part, parts) {
         // These keys additionally sample the OS's physical held state. Browser
         // repeats already mean held input; test that contract separately below.
         if matches!(action, KeyAction::FsPageNext | KeyAction::FsPagePrev) {
@@ -696,7 +697,9 @@ fn assigned_image_browser_repeats_match_event_based_keys_in_the_same_context() {
                             "egui repeat: {action:?}"
                         );
                         let outcome = if route == 0 {
-                            app.handle_fs_key_input(ctx, 1, false)
+                            // The first press can move the anchor; the next pass uses the new page.
+                            let current = app.fullscreen_idx.unwrap_or(1);
+                            app.handle_fs_key_input(ctx, current, false)
                         } else {
                             delivered(&mut app, ctx, action, route - 1, repeat)
                         };
@@ -799,13 +802,13 @@ fn assigned_image_browser_page_repeats_are_logical_held_deliveries() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-#[test]
-fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
+crate::test_parts::in_parts!(assigned_image_depth_admission_and_effects_match_the_key_handler => image_depth_admission [p0 p1 p2 p3]);
+fn image_depth_admission(part: usize, parts: usize) {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
     for panorama in [false, true] {
-        for action in image_keys() {
+        for action in crate::test_parts::rows_of(image_keys(), part, parts) {
             let mut expected = None;
             for assigned in [false, true] {
                 let ctx = egui::Context::default();

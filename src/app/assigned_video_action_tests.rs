@@ -787,12 +787,12 @@ fn assigned_native_public_browser_repeats_match_native_key_policy() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-#[test]
-fn assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold() {
+crate::test_parts::in_parts!(assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold => native_public_table_effects [p0 p1 p2 p3]);
+fn native_public_table_effects(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
     let mut failures = Vec::new();
-    for action in public_keys() {
+    for action in crate::test_parts::rows_of(public_keys(), part, parts) {
         let mut expected = None;
         for entry in 0..PUBLIC_ENTRIES.len() {
             let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -853,6 +853,8 @@ fn assigned_native_public_text_modal_tile_and_inherited_overview_do_not_leak() {
             if mode == "overview" {
                 let video = app.items[0].clone();
                 app.items[0] = GridItem::Image(app.tmp.path().join("before-video.png"));
+                app.items_generation += 1;
+                app.rebuild_page_identities_for_test();
                 ctx.run_pass(
                     egui::RawInput {
                         focused: true,

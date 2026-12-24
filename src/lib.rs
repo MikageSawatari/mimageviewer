@@ -64,6 +64,8 @@ pub(crate) mod test_gpu_group;
 #[cfg(test)]
 mod test_native_focus;
 #[cfg(test)]
+mod test_parts;
+#[cfg(test)]
 #[path = "../tests/support/ui_harness.rs"]
 mod test_ui_harness;
 #[cfg(test)]

@@ -277,9 +277,9 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
     crate::ui_fullscreen::root_key_effect_probe::normalize_fixture_effects(effects, app.tmp.path())
 }
 
-#[test]
-fn assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs() {
-    for action in [
+crate::test_parts::in_parts!(assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs => grid_key_handler_parity [p0 p1 p2 p3]);
+fn grid_key_handler_parity(part: usize, parts: usize) {
+    let actions = [
         KeyAction::ToggleDetachedViewerMode,
         KeyAction::GridPageNext,
         KeyAction::GridPagePrev,
@@ -302,7 +302,8 @@ fn assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs() {
         KeyAction::GridOpenPreferences,
         KeyAction::GridReload,
         KeyAction::HelpShowContextShortcuts,
-    ] {
+    ];
+    for action in crate::test_parts::rows_of(actions, part, parts) {
         for checked in [false, true] {
             for selected in [false, true] {
                 let expected = effect(action, None, checked, selected);
@@ -616,9 +617,9 @@ fn assigned_grid_bookmark_delete_resolves_the_same_targets() {
     }
 }
 
-#[test]
-fn assigned_grid_after_delivery_admission_matches_handlers() {
-    for action in grid_keys() {
+crate::test_parts::in_parts!(assigned_grid_after_delivery_admission_matches_handlers => grid_after_delivery_admission [p0 p1 p2 p3 p4 p5]);
+fn grid_after_delivery_admission(part: usize, parts: usize) {
+    for action in crate::test_parts::rows_of(grid_keys(), part, parts) {
         for state in 0..8 {
             let mut app = crate::app::setup_app_for_test();
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
@@ -916,6 +917,8 @@ fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
                 if state == 3 {
                     app.fullscreen_idx = Some(0);
                     app.viewer_presentation = ViewerPresentation::DetachedWindow;
+                    // The pad goes to the window in front; this case presses it over the list.
+                    app.main_hwnd = Some(1);
                 }
                 app.settings.ring_shortcuts.mouse_buttons_grid = MouseButtonProfile {
                     back: key_action.clone(),
