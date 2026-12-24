@@ -601,7 +601,7 @@ $dialogDirectory = Join-Path $fixture 'src/app/tests/dialog_stability'
 $dialogSitesPath = Join-Path $dialogDirectory 'construction_sites.rs'
 $dialogRootPath = Join-Path $dialogDirectory 'mod.rs'
 $dialogRoot = "case_tests! {`n"
-foreach ($index in 0..16) { $dialogRoot += "    dialog_stability_shared_$index => `"shared_$index`",`n" }
+foreach ($dialogNumber in 0..16) { $dialogRoot += "    dialog_stability_shared_$dialogNumber => `"shared_$dialogNumber`",`n" }
 $dialogRoot += "}`n"
 [IO.File]::WriteAllText($dialogRootPath, $dialogRoot, $utf8)
 $dialogSites = @'

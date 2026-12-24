@@ -306,6 +306,22 @@ fn dialog_stability_content_files_and_case_tests_match() {
             assert!(available.contains(name), "unknown content case: {name}");
         }
     }
+    // test-focused.ps1 selects cases from these two tables only. A case missing
+    // from both would never run when its own window changes.
+    let selected: BTreeSet<_> = SITES
+        .iter()
+        .flat_map(|site| site.cases.iter().copied())
+        .chain(
+            CONTENT_FILES
+                .iter()
+                .flat_map(|content| content.cases.iter().copied()),
+        )
+        .collect();
+    let unselected: Vec<_> = available.difference(&selected).collect();
+    assert!(
+        unselected.is_empty(),
+        "cases that no source file selects: {unselected:?}"
+    );
     let declarations = super::inventory::case_test_declarations();
     for name in available {
         assert_eq!(
