@@ -5306,7 +5306,11 @@ mod tests {
         );
         assert_eq!(settings.mouse_buttons_grid.back, RingActionId::None);
         assert_eq!(settings.mouse_buttons_image.forward, RingActionId::None);
-        assert_eq!(settings.mouse_buttons_image.middle, RingActionId::None);
+        // Opening a place is a valid button action in the viewer since every screen opened.
+        assert_eq!(
+            settings.mouse_buttons_image.middle,
+            RingActionId::OpenDriveC
+        );
         assert_eq!(settings.mouse_buttons_video.back, RingActionId::None);
         assert_eq!(settings.mouse_buttons_video.middle, RingActionId::None);
         assert_eq!(

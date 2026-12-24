@@ -333,9 +333,25 @@ fn draw_target(
             } else {
                 label.to_owned()
             };
-            let keys = row_owner::key(action, screen)
-                .map(|k| keymap.keymap.chord_labels(k).join(" / "))
-                .unwrap_or_default();
+            let keys = if grouped {
+                // The row stands for three screens, whose keys can differ.
+                let mut labels: Vec<String> = Vec::new();
+                for key in model::PRIMARY
+                    .iter()
+                    .filter_map(|&s| row_owner::key(action, s))
+                {
+                    for label in keymap.keymap.chord_labels(key) {
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                }
+                labels.join(" / ")
+            } else {
+                row_owner::key(action, screen)
+                    .map(|k| keymap.keymap.chord_labels(k).join(" / "))
+                    .unwrap_or_default()
+            };
             let selectable =
                 result.is_ok() && target.allows(action, input, state.assignment_screens);
             let response = ui
