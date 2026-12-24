@@ -3156,11 +3156,7 @@ impl crate::app::App {
         // (`fullscreen_idx.is_some()` の旧述語だと detached 窓を開いている間
         // グリッドの Delete キーが無効化される)。GridDelete は Grid コンテキストの
         // KeyAction なので、detached 窓側のキー入力がここへ流れることはない。
-        if self.viewer_session_blocks_main_window()
-            || self.address_has_focus
-            || self.any_dialog_open()
-            || !self.grid_item_input_allowed()
-        {
+        if !self.grid_delete_action_allowed() {
             return;
         }
         let del = self
@@ -3170,6 +3166,17 @@ impl crate::app::App {
             return;
         }
 
+        self.execute_grid_delete_action();
+    }
+
+    pub(crate) fn grid_delete_action_allowed(&self) -> bool {
+        !self.viewer_session_blocks_main_window()
+            && !self.address_has_focus
+            && !self.any_dialog_open()
+            && self.grid_item_input_allowed()
+    }
+
+    pub(crate) fn execute_grid_delete_action(&mut self) {
         if self.items_are_bookmark_view {
             self.delete_selected_bookmarks();
             return;

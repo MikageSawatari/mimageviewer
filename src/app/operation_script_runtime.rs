@@ -1209,6 +1209,20 @@ impl App {
     ) -> ScriptRunResult {
         match surface {
             ScriptInputSurface::Grid => {
+                if !crate::operation_script::ALLOWED_OPERATIONS
+                    .iter()
+                    .any(|entry| {
+                        entry.action == key_action
+                            && entry
+                                .contexts
+                                .contains(crate::operation_script::ScriptContext::Grid)
+                    })
+                {
+                    return ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    };
+                }
                 self.execute_grid_key_action(ctx, key_action, "script_grid")
             }
             ScriptInputSurface::Viewer => {

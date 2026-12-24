@@ -2203,7 +2203,13 @@ const RING_STICK_HYSTERESIS_DEGREES: f32 = 8.0;
 // Grid ring, gesture, and mouse-button commands share the same item-input gate.
 // Keep commands that leave the view or control the window available during a
 // stale aggregate refresh. An unrecognized/new action is item-owned by default.
-fn grid_ring_action_allowed_during_refresh(action: &RingActionId) -> bool {
+pub(super) fn grid_ring_action_allowed_during_refresh(action: &RingActionId) -> bool {
+    if let RingActionId::Key(key) = action {
+        return super::assigned_action::grid_key_action_allowed_during_refresh(
+            *key,
+            crate::filename_stack_ui::GridItemInputBlock::StackRefresh,
+        );
+    }
     action.saved_group_key_action().is_some()
         || action.favorite_slot_number().is_some()
         || action.drive_letter().is_some()
@@ -2935,7 +2941,7 @@ pub(crate) struct MouseFlickDispatchOutcome {
 /// Whether the caller can finish a fullscreen key result before drawing starts.
 /// Draw-owned requests are connected separately in stage 2b.
 #[derive(Clone, Copy)]
-enum RingScriptPhase {
+pub(crate) enum RingScriptPhase {
     DrawOwned,
     BeforeRender,
 }
@@ -8739,7 +8745,17 @@ impl App {
         .then(|| action.script_slot_key_action())
         .flatten()
         .and_then(super::operation_script_runtime::script_slot_number);
-        let result = self.apply_ring_action(ctx, context, action, source);
+        let mut result = RingActionOutcome::default();
+        result.navigation = self.apply_ring_action_in_phase(
+            ctx,
+            context,
+            action,
+            source,
+            RingScriptPhase::DrawOwned,
+            &mut result.close_results,
+            repeat,
+        );
+
         MouseButtonDispatchResult {
             navigation: result.navigation,
             close_results: result.close_results,
@@ -9107,6 +9123,7 @@ impl App {
             source,
             RingScriptPhase::DrawOwned,
             &mut result.close_results,
+            false,
         );
         result
     }
@@ -9127,6 +9144,7 @@ impl App {
             source,
             RingScriptPhase::BeforeRender,
             &mut result.close_results,
+            false,
         );
         result
     }
@@ -9139,6 +9157,7 @@ impl App {
         source: &'static str,
         phase: RingScriptPhase,
         close_results: &mut super::ViewerCloseResults,
+        repeat: bool,
     ) -> Option<AddressBarNav> {
         if context == RingShortcutContext::Grid && self.detached_viewer_editing_blocks_grid_input()
         {
@@ -9237,6 +9256,35 @@ impl App {
 
         match action {
             RingActionId::Key(action) => {
+                if context == RingShortcutContext::Grid {
+                    let outcome = self.run_assigned_action(
+                        ctx,
+                        super::assigned_action::AssignedPress {
+                            screen: crate::keymap::OperationScreenId::Grid,
+                            action,
+                            operation_id: None,
+                            repeat,
+                            source,
+                        },
+                        phase,
+                    );
+                    return match outcome {
+                        super::assigned_action::AssignedOutcome::Executed {
+                            navigation,
+                            close_results: closed,
+                        } => {
+                            close_results.merge(closed);
+                            navigation
+                        }
+                        super::assigned_action::AssignedOutcome::Rejected(reason) => {
+                            crate::logger::log(format!(
+                                "Assigned action rejected: {}: {reason}",
+                                action.ini_name()
+                            ));
+                            None
+                        }
+                    };
+                }
                 crate::logger::log(format!(
                     "Unconnected assigned action: {}",
                     action.ini_name()
@@ -9404,11 +9452,7 @@ impl App {
                 None
             }
             RingActionId::GridSelectAll if context == RingShortcutContext::Grid => {
-                for &idx in &self.visible_indices {
-                    if self.grid_item_can_be_checked(idx) {
-                        self.checked.insert(idx);
-                    }
-                }
+                self.execute_grid_select_all();
                 None
             }
             RingActionId::GridOpenSelectedAsPage if context == RingShortcutContext::Grid => self
@@ -9871,7 +9915,7 @@ impl App {
             *script_slot = Some(slot);
             return None;
         }
-        self.apply_ring_action_in_phase(ctx, context, action, source, phase, close_results)
+        self.apply_ring_action_in_phase(ctx, context, action, source, phase, close_results, false)
     }
 
     fn apply_ring_grid_column_count(&mut self, cols: usize) {

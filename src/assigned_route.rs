@@ -871,8 +871,8 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
                 Connection::Connected
             }
         }
-        RouteKind::Grid
-        | RouteKind::Image
+        RouteKind::Grid => Connection::Connected,
+        RouteKind::Image
         | RouteKind::Video
         | RouteKind::PageOverview
         | RouteKind::Erase

@@ -206,8 +206,16 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
                     assert!(!reason.message().is_empty());
                 }
                 if let Ok(route) = r.execution {
-                    assert_eq!(route.connection, Connection::Unconnected);
-                    assert!(r.selectable.is_err());
+                    let grid_connected = route.kind == RouteKind::Grid;
+                    assert_eq!(
+                        route.connection,
+                        if grid_connected {
+                            Connection::Connected
+                        } else {
+                            Connection::Unconnected
+                        }
+                    );
+                    assert_eq!(r.selectable.is_ok(), grid_connected);
                 }
                 let canonical = canonical(saved.clone(), s, i);
                 assert_eq!(canonical.clone(), super::canonical(canonical.clone(), s, i));

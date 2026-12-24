@@ -13992,6 +13992,66 @@ mod tests {
     }
 
     #[test]
+    fn assigned_grid_collection_delete_resolves_the_same_targets() {
+        use crate::keymap::{KeyAction, Keymap};
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let child = temp.path().join("child.png");
+        std::fs::write(&child, b"child").unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let snapshot = collection_with_sources(&client, &[(child, CollectionResolvedKind::Image)]);
+        app.open_collection_grid(snapshot.collection_id(), None);
+        wait_for_grid(&mut app, snapshot.collection_id());
+        app.keymap = Keymap::from_ini_str("[Grid]\nGridDelete = F13\n");
+        let ctx = egui::Context::default();
+        for checked in [false, true] {
+            for selected in [false, true] {
+                app.checked.clear();
+                if checked {
+                    app.checked.insert(0);
+                }
+                app.selected = selected.then_some(0);
+                ctx.begin_pass(egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F13,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                });
+                crate::keyboard_input::cache_keyboard_owner(
+                    &ctx,
+                    crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                        scope: crate::keyboard_input::ShortcutScope {
+                            viewport: ctx.viewport_id(),
+                            surface: crate::keyboard_input::ShortcutSurface::Main,
+                        },
+                    },
+                );
+                let (_, key) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                    app.handle_delete_key(&ctx)
+                });
+                let (_, assigned) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+                    app.apply_ring_action(
+                        &ctx,
+                        RingShortcutContext::Grid,
+                        RingActionId::Key(KeyAction::GridDelete),
+                        "collection-parity",
+                    )
+                });
+                assert_eq!(key, assigned);
+                assert_eq!(key.is_empty(), !checked && !selected);
+                assert!(!app.show_delete_confirm);
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
     fn stamped_remove_and_delete_invalidation_stay_with_the_owning_collection_surface() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();

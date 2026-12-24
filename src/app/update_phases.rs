@@ -1144,11 +1144,7 @@ impl App {
             let ctrl_a = self.keymap.pressed_action(ctx, KeyAction::GridSelectAll);
             let deselect = self.keymap.pressed_action(ctx, KeyAction::GridDeselect);
             if ctrl_a {
-                for &idx in &self.visible_indices {
-                    if self.grid_item_can_be_checked(idx) {
-                        self.checked.insert(idx);
-                    }
-                }
+                self.execute_grid_select_all();
             }
             if deselect {
                 self.checked.clear();
@@ -1292,12 +1288,7 @@ impl App {
         {
             let ctrl_o = self.keymap.pressed_action(ctx, KeyAction::GlobalOpenFolder);
             if ctrl_o {
-                self.open_folder_input = self
-                    .current_folder
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.open_folder_dialog.open();
+                self.execute_grid_open_folder();
             }
         }
 

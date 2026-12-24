@@ -1,0 +1,695 @@
+//! Immediate resolved assignment execution; no stored or deferred input.
+use super::operation_script_runtime::ScriptRunResult;
+use super::*;
+use crate::keymap::OperationScreenId as Screen;
+use crate::ui_fullscreen::ViewerOperationId;
+
+pub(crate) struct AssignedPress {
+    pub(crate) screen: Screen,
+    pub(crate) action: KeyAction,
+    pub(crate) operation_id: Option<ViewerOperationId>,
+    pub(crate) repeat: bool,
+    pub(crate) source: &'static str,
+}
+
+pub(crate) enum AssignedOutcome {
+    Executed {
+        navigation: Option<crate::ui_main::AddressBarNav>,
+        close_results: ViewerCloseResults,
+    },
+    Rejected(&'static str),
+}
+
+impl App {
+    pub(crate) fn execute_grid_select_all(&mut self) {
+        for &idx in &self.visible_indices {
+            if self.grid_item_can_be_checked(idx) {
+                self.checked.insert(idx);
+            }
+        }
+    }
+    pub(crate) fn execute_grid_open_folder(&mut self) {
+        self.open_folder_input = self
+            .current_folder
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.open_folder_dialog.open();
+    }
+    pub(crate) fn execute_grid_adjust_slot(&mut self, slot: usize) {
+        self.capture_adjust_full(
+            format!(
+                "スロット{}を一括適用",
+                crate::adjustment::slot_key_label(slot)
+            ),
+            |app| app.apply_slot_to_grid_selection(slot),
+        );
+    }
+}
+
+impl App {
+    fn grid_page_item_count(&self, nav_cols: usize) -> usize {
+        let cell_h = self.last_cell_h.max(1.0);
+        let visible_rows = (self.last_viewport_h / cell_h).floor() as usize;
+        visible_rows.max(1) * nav_cols
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn execute_grid_cursor_movement(
+        &mut self,
+        ctx: &egui::Context,
+        vi: &[usize],
+        cols: usize,
+        cursor_direction: Option<GridCursorDirection>,
+        home: bool,
+        end: bool,
+        page_down: bool,
+        page_up: bool,
+        ctrl_held: bool,
+        current_level_permitted: bool,
+        shift_override: Option<bool>,
+    ) {
+        let vi_len = vi.len();
+        let sel = self
+            .selected
+            .unwrap_or_else(|| vi.first().copied().unwrap_or(0));
+        // visible_indices 内での現在位置
+        let vis_pos = vi.iter().position(|&i| i == sel).unwrap_or(0);
+        let nav_cols = if self.settings.grid_view_mode == crate::settings::GridViewMode::Details {
+            1
+        } else {
+            cols.max(1)
+        };
+        let page_items = self.grid_page_item_count(nav_cols);
+        let shift = shift_override.unwrap_or_else(|| {
+            ctx.input(|i| {
+                (current_level_permitted && i.modifiers.shift)
+                    || i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if modifiers.shift
+                        )
+                    })
+            })
+        });
+        // Shift+矢印の範囲チェックは下で線形区間として扱う。端をループさせると
+        // 隣接する 1 回の移動で一覧全体が範囲に入るため、Shift 中だけ従来どおりクランプする。
+        let cursor_wrap = self.settings.grid_cursor_wrap && !shift;
+
+        // 画面上の表示順で移動し、raw index に変換する。
+        let new_vis_pos = if let Some(direction) = cursor_direction {
+            grid_cursor_nav_target_pos(vis_pos, vi_len, nav_cols, direction, cursor_wrap)
+        } else if home {
+            Some(0)
+        } else if end {
+            Some(vi_len - 1)
+        } else if page_down && !ctrl_held {
+            Some((vis_pos + page_items).min(vi_len - 1))
+        } else if page_up && !ctrl_held {
+            Some(vis_pos.saturating_sub(page_items))
+        } else {
+            None
+        };
+
+        let new_sel = new_vis_pos.and_then(|vp| vi.get(vp).copied());
+
+        if cursor_direction.is_none() && (home || end) && !shift {
+            self.move_grid_selection_to_edge(
+                ctx,
+                if home {
+                    gamepad_input::GridSelectionEdge::First
+                } else {
+                    gamepad_input::GridSelectionEdge::Last
+                },
+                "grid_key",
+            );
+        } else if let Some(s) = new_sel {
+            let movement = if shift {
+                GridCursorMove::Extend {
+                    anchor: grid_selection_anchor(
+                        self.grid_click_selection_anchor,
+                        self.items_generation,
+                        self.selected,
+                        vi,
+                        sel,
+                    ),
+                }
+            } else {
+                GridCursorMove::Move
+            };
+            // Shift+カーソル: 移動元から移動先までの画像をチェックに追加
+            if shift && new_vis_pos.is_some() {
+                let old_pos = vis_pos;
+                let new_pos = new_vis_pos.unwrap();
+                let (start, end) = if old_pos <= new_pos {
+                    (old_pos, new_pos)
+                } else {
+                    (new_pos, old_pos)
+                };
+                for vp in start..=end {
+                    if let Some(&idx) = vi.get(vp)
+                        && self.grid_item_can_be_checked(idx)
+                    {
+                        self.checked.insert(idx);
+                    }
+                }
+            }
+
+            self.move_grid_cursor(Some(s), GridCursorIntent::Explicit(movement));
+            self.grid_scroll.set_reveal_requested(true);
+            self.update_last_selected_image();
+            // perf: グリッドのカーソル移動イベントを記録
+            self.bump_input_seq("grid_key", Some(&format!("sel={s}")));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GridBody {
+    Existing,
+    Location,
+    Saved,
+    ExternalSlot,
+    Search(crate::ui_pinned_search::PinnedSearchKind),
+    NameSearch(crate::ui_pinned_search::PinnedSearchKind),
+    NamePart,
+    OpenFolder,
+    Deselect,
+    Cut,
+    Delete,
+    Rename,
+    Reload,
+    ExternalPicker,
+    ContainerPicker,
+    Help,
+    HelpAsk,
+    RefBoard,
+    Page(bool),
+    Pane,
+    Stack,
+    ManualOrder,
+    Convert,
+    TagApply,
+    TagView,
+    Rotate(bool),
+    Compare,
+    Export,
+    Combine,
+    Flipbook,
+    CombineReopen,
+    Adjust(usize),
+    ClearAdjust,
+    Erase(usize),
+    Conceal(usize),
+    DeleteErase,
+    DeleteConceal,
+    AlwaysOnTop,
+    Cvd,
+    ClearPosition,
+    Undo,
+    ExternalPlayer,
+}
+
+fn grid_body(action: KeyAction) -> Option<GridBody> {
+    use crate::ui_pinned_search::PinnedSearchKind as Kind;
+    use GridBody::*;
+    use KeyAction::*;
+    if LOCATION_NAVIGATION_ACTIONS.contains(&action) {
+        return Some(Location);
+    }
+    if SAVED_GROUP_ACTIONS.contains(&action) {
+        return Some(Saved);
+    }
+    if action.external_tool_slot_number().is_some() {
+        return Some(ExternalSlot);
+    }
+    if super::operation_script_grid::script_rating_key_edit(action).is_some()
+        || action.pinned_tag_slot_number().is_some()
+    {
+        return Some(Existing);
+    }
+    Some(match action {
+        GridOpenSelected => Existing,
+        GlobalLocalSearch => Search(Kind::Local),
+        GlobalFavSearch => Search(Kind::Container),
+        GlobalMetadataSearch => Search(Kind::Metadata),
+        GlobalEverythingSearch => Search(Kind::Everything),
+        GridSearchNameEverything => NameSearch(Kind::Everything),
+        GridSearchNameMetadata => NameSearch(Kind::Metadata),
+        GridSearchNameLocal => NameSearch(Kind::Local),
+        GridUseNamePart => NamePart,
+        GlobalOpenFolder => OpenFolder,
+        GridDeselect => Deselect,
+        GridCutFiles => Cut,
+        GridDelete => Delete,
+        GridRename => Rename,
+        GridReload => Reload,
+        ExternalToolPicker => ExternalPicker,
+        ExternalToolForContainer => ContainerPicker,
+        HelpShowContextShortcuts => Help,
+        GridHelpAskManual => HelpAsk,
+        GridRefBoardPlaceImage => RefBoard,
+        GridPagePrev => Page(false),
+        GridPageNext => Page(true),
+        GridToggleFolderTreePane => Pane,
+        GridToggleStackMode => Stack,
+        GridEnterFolderManualOrder => ManualOrder,
+        GridConvertEpubToPdf => Convert,
+        GridTagApply => TagApply,
+        GridTagView => TagView,
+        GridRotateCw => Rotate(true),
+        GridRotateCcw => Rotate(false),
+        GridComparePin => Compare,
+        GridExportSelection => Export,
+        GridCombineSelection => Combine,
+        GridFlipbook => Flipbook,
+        GridCombineReopen => CombineReopen,
+        GridAdjustSlot1 => Adjust(0),
+        GridAdjustSlot2 => Adjust(1),
+        GridAdjustSlot3 => Adjust(2),
+        GridAdjustSlot4 => Adjust(3),
+        GridAdjustSlot5 => Adjust(4),
+        GridAdjustSlot6 => Adjust(5),
+        GridAdjustSlot7 => Adjust(6),
+        GridAdjustSlot8 => Adjust(7),
+        GridAdjustSlot9 => Adjust(8),
+        GridAdjustSlot10 => Adjust(9),
+        GridClearAdjust => ClearAdjust,
+        GridApplyErase1 => Erase(1),
+        GridApplyErase2 => Erase(2),
+        GridApplyConceal1 => Conceal(1),
+        GridApplyConceal2 => Conceal(2),
+        GridDeleteEraseMask => DeleteErase,
+        GridDeleteConcealMask => DeleteConceal,
+        ToggleAlwaysOnTop => AlwaysOnTop,
+        ViewCvdSimToggle | ViewCvdSimCycle | ViewCvdSimProtan | ViewCvdSimDeutan
+        | ViewCvdSimTritan | ViewCvdSimAchromat => Cvd,
+        ClearVideoMediaMemory | ClearBookResumePositions => ClearPosition,
+        UndoLastAction => Undo,
+        GridOpenExternalPlayer => ExternalPlayer,
+        _ => return None,
+    })
+}
+
+impl App {
+    pub(crate) fn execute_grid_assigned_body(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+        source: &'static str,
+    ) -> Option<ScriptRunResult> {
+        use GridBody::*;
+        let body = grid_body(action)?;
+        if matches!(body, Existing) {
+            return None;
+        }
+        let mut nav = None;
+        match body {
+            Existing => unreachable!(),
+            Location => {
+                nav = self.apply_location_navigation_key_action(ctx, action, source);
+                let rejected = nav.is_none();
+                return Some(ScriptRunResult::Grid { nav, rejected });
+            }
+            Saved => {
+                return Some(match self.try_apply_saved_group_key_action(ctx, action) {
+                    Ok(nav) => ScriptRunResult::Grid {
+                        nav,
+                        rejected: false,
+                    },
+                    Err(()) => ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    },
+                });
+            }
+            ExternalSlot => {
+                self.execute_grid_external_slot_action(ctx, action);
+            }
+            Search(kind) => {
+                self.open_search_shortcut(ctx, kind);
+            }
+            NameSearch(kind) => {
+                if let Some(query) = self
+                    .selected
+                    .and_then(|idx| self.items.get(idx))
+                    .and_then(|item| self.grid_item_search_name(ctx, item))
+                {
+                    self.execute_grid_name_search(ctx, kind, query);
+                }
+            }
+            NamePart => {
+                if let Some(query) = self
+                    .selected
+                    .and_then(|idx| self.items.get(idx))
+                    .and_then(|item| self.grid_item_search_name(ctx, item))
+                {
+                    self.execute_grid_name_part(ctx, &query);
+                }
+            }
+            OpenFolder => {
+                self.execute_grid_open_folder();
+            }
+            Deselect => self.checked.clear(),
+            Cut => {
+                self.invoke_shell_clipboard_verb(
+                    ctx,
+                    crate::native_context_menu::ShellClipboardVerb::Cut,
+                );
+            }
+            Delete => {
+                self.execute_grid_delete_action();
+            }
+            Rename => {
+                self.request_grid_rename_dialog();
+            }
+            Reload => {
+                self.reload_top_level_grid(ctx);
+            }
+            ExternalPicker => {
+                self.request_grid_external_tool_picker();
+            }
+            ContainerPicker => {
+                self.request_container_external_tool_picker();
+            }
+            Help => self.show_context_shortcuts_help = true,
+            HelpAsk => {
+                self.open_help_ask(ctx);
+            }
+            RefBoard => {
+                self.execute_copy_key_action(ctx, action);
+            }
+            Page(forward) => {
+                self.move_grid_cursor(self.selected, GridCursorIntent::ExplicitKeep);
+                let vi = self.current_grid_order().to_vec();
+                if !vi.is_empty() {
+                    self.execute_grid_cursor_movement(
+                        ctx,
+                        &vi,
+                        self.settings.grid_cols.max(1),
+                        None,
+                        false,
+                        false,
+                        forward,
+                        !forward,
+                        false,
+                        false,
+                        Some(false),
+                    );
+                }
+            }
+            Pane => {
+                self.request_folder_tree_pane_toggle(
+                    crate::ui_folder_pane::FolderPaneToggleKind::CommitCursorOnClose,
+                );
+            }
+            Stack => {
+                self.toggle_stack_mode();
+            }
+            ManualOrder => {
+                self.select_folder_sort(FolderSortChoice::Manual);
+            }
+            Convert => {
+                self.start_batch_convert_to_pdf();
+            }
+            TagApply => {
+                self.open_tag_apply_dialog();
+            }
+            TagView => {
+                self.open_tag_search_shortcut(ctx);
+            }
+            Rotate(cw) => self.execute_grid_rotate(cw),
+            Compare => {
+                self.toggle_compare_pin_from_grid_selection(ctx);
+            }
+            Export => {
+                self.open_export_batch_dialog(ctx);
+            }
+            Combine => {
+                self.open_image_combine_dialog(ctx);
+            }
+            Flipbook => {
+                self.open_flipbook(ctx, self.selected, false);
+            }
+            CombineReopen => {
+                self.open_image_combine_reopen_context_dialog(ctx, self.selected, false);
+            }
+            Adjust(slot) => {
+                self.execute_grid_adjust_slot(slot);
+            }
+            ClearAdjust => {
+                self.execute_grid_clear_adjust();
+            }
+            Erase(slot) => {
+                self.apply_slot_to_selection(slot);
+            }
+            Conceal(slot) => {
+                self.apply_conceal_slot_to_selection(slot);
+            }
+            DeleteErase => {
+                self.delete_erase_masks_from_selection();
+            }
+            DeleteConceal => {
+                self.delete_conceal_masks_from_selection();
+            }
+            AlwaysOnTop => {
+                self.toggle_always_on_top(ctx, ActionSurface::MainWindow);
+            }
+            Cvd => {
+                self.execute_cvd_sim_action(ctx, action);
+            }
+            ClearPosition => {
+                self.execute_saved_position_clear(action, ActionSurface::MainWindow);
+            }
+            Undo => {
+                if self.edit_history_key_permit(ctx).is_some() {
+                    self.execute_meta_history_action(ctx, true, false);
+                }
+            }
+            ExternalPlayer => {
+                if self
+                    .selected
+                    .and_then(|idx| self.items.get(idx))
+                    .is_some_and(|item| matches!(item, GridItem::Video(_)))
+                {
+                    if let std::ops::ControlFlow::Break(next) =
+                        self.execute_grid_open_selected_with_flow(ctx, true).flow
+                    {
+                        nav = next;
+                    }
+                }
+            }
+        }
+        Some(ScriptRunResult::Grid {
+            nav,
+            rejected: false,
+        })
+    }
+}
+
+impl App {
+    pub(crate) fn execute_grid_clear_adjust(&mut self) {
+        self.capture_adjust_full("個別設定を一括解除".to_string(), |app| {
+            app.clear_page_params_for_selection()
+        });
+    }
+}
+
+/// The refresh handler's conditional stack/manual-order admission is shared with assignments.
+pub(crate) fn grid_key_action_allowed_during_refresh(
+    action: KeyAction,
+    block: crate::filename_stack_ui::GridItemInputBlock,
+) -> bool {
+    use crate::filename_stack_ui::GridItemInputBlock::*;
+    use KeyAction::*;
+    if matches!(action, GridToggleStackMode | GridEnterFolderManualOrder) {
+        return !matches!(block, DirectNavigationScan | ViewOrderRefreshScan);
+    }
+    matches!(
+        grid_body(action),
+        Some(
+            GridBody::Location
+                | GridBody::Saved
+                | GridBody::Search(_)
+                | GridBody::OpenFolder
+                | GridBody::TagView
+                | GridBody::AlwaysOnTop
+                | GridBody::Cvd
+                | GridBody::ClearPosition
+                | GridBody::Pane
+                | GridBody::Help
+                | GridBody::HelpAsk
+                | GridBody::Reload
+                | GridBody::Convert
+        )
+    )
+}
+
+fn grid_action_rejects_repeat(action: KeyAction) -> bool {
+    matches!(
+        grid_body(action),
+        Some(
+            GridBody::Saved
+                | GridBody::ExternalSlot
+                | GridBody::ExternalPicker
+                | GridBody::ContainerPicker
+                | GridBody::Help
+                | GridBody::HelpAsk
+                | GridBody::ManualOrder
+                | GridBody::NameSearch(_)
+                | GridBody::NamePart
+                | GridBody::AlwaysOnTop
+                | GridBody::Cvd
+                | GridBody::ClearPosition
+                | GridBody::Search(crate::ui_pinned_search::PinnedSearchKind::Everything)
+        )
+    )
+}
+
+impl App {
+    pub(crate) fn run_assigned_action(
+        &mut self,
+        ctx: &egui::Context,
+        press: AssignedPress,
+        phase: super::gamepad_input::RingScriptPhase,
+    ) -> AssignedOutcome {
+        let AssignedPress {
+            screen,
+            action,
+            operation_id,
+            repeat,
+            source,
+        } = press;
+        // Grid has no presentation operation; later viewer routes use these call-local values.
+        let _ = (operation_id, phase);
+        if screen != Screen::Grid {
+            return AssignedOutcome::Rejected("unconnected screen");
+        }
+        if super::operation_script_runtime::script_slot_number(action).is_some() {
+            crate::logger::log(format!(
+                "Noncanonical assigned script: {}",
+                action.ini_name()
+            ));
+            return AssignedOutcome::Rejected("noncanonical script");
+        }
+        let Some(body) = grid_body(action) else {
+            return AssignedOutcome::Rejected("unknown action");
+        };
+        if self.any_dialog_open()
+            || self.shortcuts_blocked_by_text_input(ctx)
+            || self.ime_input_active(ctx)
+            || ctx.text_edit_focused()
+            || crate::keyboard_input::popup_owns_keyboard(ctx)
+            || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+        {
+            return AssignedOutcome::Rejected("keyboard owner");
+        }
+        if repeat && grid_action_rejects_repeat(action) {
+            return AssignedOutcome::Rejected("repeat");
+        }
+        if let Some(block) = self.grid_item_input_block() {
+            if !grid_key_action_allowed_during_refresh(action, block) {
+                return AssignedOutcome::Rejected("grid refresh");
+            }
+        }
+        if self.folder_pane_blocks_grid_keyboard()
+            && !matches!(
+                body,
+                GridBody::Search(_)
+                    | GridBody::OpenFolder
+                    | GridBody::Deselect
+                    | GridBody::TagApply
+                    | GridBody::TagView
+                    | GridBody::AlwaysOnTop
+                    | GridBody::Cvd
+                    | GridBody::ClearPosition
+                    | GridBody::Pane
+                    | GridBody::Export
+                    | GridBody::Combine
+                    | GridBody::Flipbook
+                    | GridBody::CombineReopen
+            )
+        {
+            return AssignedOutcome::Rejected("folder pane");
+        }
+        if matches!(
+            body,
+            GridBody::Export | GridBody::Combine | GridBody::Flipbook | GridBody::CombineReopen
+        ) && self.fullscreen_idx.is_some()
+        {
+            return AssignedOutcome::Rejected("fullscreen");
+        }
+        if matches!(
+            body,
+            GridBody::Rotate(_)
+                | GridBody::Compare
+                | GridBody::Adjust(_)
+                | GridBody::ClearAdjust
+                | GridBody::Erase(_)
+                | GridBody::Conceal(_)
+                | GridBody::DeleteErase
+                | GridBody::DeleteConceal
+                | GridBody::ExternalPlayer
+        ) && self.current_grid_order().is_empty()
+        {
+            return AssignedOutcome::Rejected("empty grid");
+        }
+        if matches!(body, GridBody::Delete) && !self.grid_delete_action_allowed() {
+            return AssignedOutcome::Rejected("delete admission");
+        }
+        if matches!(body, GridBody::Cvd) && !self.cvd_sim_shortcuts_allowed(ctx) {
+            return AssignedOutcome::Rejected("color simulation admission");
+        }
+        if matches!(body, GridBody::ClearPosition) && !self.saved_position_clear_shortcuts_allowed()
+        {
+            return AssignedOutcome::Rejected("saved position admission");
+        }
+        if let GridBody::Search(kind) = body {
+            if self.search_shortcut_availability(kind, false).is_err() {
+                return AssignedOutcome::Rejected("search unavailable");
+            }
+        }
+        match self.execute_grid_key_action(ctx, action, source) {
+            ScriptRunResult::Grid {
+                nav,
+                rejected: false,
+            } => AssignedOutcome::Executed {
+                navigation: nav,
+                close_results: ViewerCloseResults::default(),
+            },
+            _ => AssignedOutcome::Rejected("action admission"),
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn execute_grid_rotate(&mut self, cw: bool) {
+        if let Some(idx) = self.selected {
+            if cw {
+                self.rotate_image_cw(idx);
+            } else {
+                self.rotate_image_ccw(idx);
+            }
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn execute_grid_external_slot_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: KeyAction,
+    ) {
+        let slot = action
+            .external_tool_slot_number()
+            .expect("external tool action array contains only numbered slots");
+        self.launch_grid_external_tool_slot(ctx, slot);
+    }
+}
+
+#[cfg(test)]
+#[path = "assigned_action_tests.rs"]
+mod tests;

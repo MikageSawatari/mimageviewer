@@ -461,6 +461,20 @@
 
 - A1 レビュー修正: `MusicOnly` を追加。キー自身の実行先と同義 ID、画面固有欄と継承・編集共通欄を分け、共有ファイルでは閉じた画面と同義 ID の正規化を無視件数に含めない。
 
+### 実装の記録 — A2
+
+- `app/assigned_action.rs` の `run_assigned_action` に一覧の `Key(..)` を接続。操作・画面・識別・repeat・source・phase を同じ呼出し内で受け、移動先と `ViewerCloseResults`、拒否理由を返す。
+- [機械的に展開した対象表](input-assignment-1212-a2-actions.md): 149 操作。既存関数を呼ぶもの117、本体を切り出したもの32。網羅検査は実際の `action_screens` × `canonical` から作る。
+- 全選択・フォルダ入力・カーソル/ページ移動・回転・補正スロット/解除・削除対象解決・名前による検索・外部ツール番号・Undo をキー側と共有。スクリプト許可表はスクリプト入口へ移した。
+- キーの問い合わせ順・consume/pressed・no-repeat・条件・早期 return を維持。ページ移動の割り当てでは Shift 範囲選択なし。フォルダ移動の本体と指定の分岐は変更しない。
+- 文字入力/IME/モーダル/ポップアップは既存の入力所有権述語を使用。更新待ちは操作別の分類と、stack/manual-order の共有述語で判定する。
+- Grid は Connected。`NEW_ASSIGNMENT_SCREENS` は空。画像・動画は未接続のまま。設定画面 B と detached の述語・配送先は変更しない。
+- 前提差: 現在の `RingActionId::is_valid_for_context` は `Key(..)` を受けない。マウス等の候補・受付を勝手に広げず、直接入口の網羅/一致と閉じた受付を検査する。実際のマウス・リング選択・ジェスチャ認識経由の新操作の一致試験は接続待ち。
+- 追加試験: `assigned_grid_table_has_no_unknown_execution_body`、`assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs`、`assigned_grid_text_ime_modal_ownership_rejects_only_key_actions`。
+- 追加試験: `assigned_grid_browser_repeat_matches_key_no_repeat_policy`、`assigned_grid_refresh_conditional_admission_matches_keyboard`、`assigned_grid_closed_mouse_candidate_remains_closed`。
+- 追加試験: `assigned_grid_help_opens_and_noncanonical_script_is_rejected`、`assigned_grid_refresh_handler_matches_ring_execution`、`assigned_grid_bookmark_delete_resolves_the_same_targets`、`assigned_grid_collection_delete_resolves_the_same_targets`。全画面を開く表の検査は Grid=Connected を厳密に期待する形へ更新し、空の定数の互換検査は変更していない。
+- 指示により check/test/build/nextest・実機確認・独立レビューは未実施。試験成功を示す記録ではない。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)
