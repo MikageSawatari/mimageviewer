@@ -79,6 +79,7 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
             .collect(),
         vec![Some((8, 6)); 30],
     );
+    app.visible_indices = (0..30).collect();
     app.selected = selected.then_some(1);
     let mut preset = crate::adjustment::AdjustParams::default();
     preset.brightness = 35.0;
