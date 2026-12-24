@@ -9773,6 +9773,29 @@ impl App {
         }
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn native_arrow_queries_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+    ) -> Vec<KeyAction> {
+        crate::keymap::arrow_query_probe::capture(|| {
+            self.dispatch_native_video_key_event(
+                ctx,
+                idx,
+                crate::video::native_window::NativeVideoKeyEvent {
+                    receipt: crate::mouse_seek_debug::test_receipt(1212),
+                    virtual_key: 0,
+                    scan_code: 0,
+                    extended: false,
+                    shift: false,
+                    ctrl: false,
+                    alt: false,
+                    repeat: false,
+                },
+            );
+        })
+    }
     #[cfg(windows)]
     fn native_overlay_fixed_help_rows(
         &self,
@@ -9809,7 +9832,33 @@ impl App {
                 .into_iter()
                 .map(move |(keys, mut label)| {
                     if label != *description {
-                        label.push_str("（タイル表示中はカーソル移動）");
+                        use crate::ui_fullscreen::arrow_owner::ArrowRoute;
+                        let direction = match keys.as_str() {
+                            "\u{2190}" => Some(crate::keymap::KeyName::Left),
+                            "\u{2192}" => Some(crate::keymap::KeyName::Right),
+                            _ => None,
+                        };
+                        if let Some(direction) = direction {
+                            let route = ArrowRoute::NativeVideo;
+                            label = self
+                                .keymap
+                                .plain_arrow_candidates(direction)
+                                .iter()
+                                .copied()
+                                .filter(|action| {
+                                    self.arrow_help_action_allowed(route, direction, *action)
+                                })
+                                .map(|action| {
+                                    let description = action.description();
+                                    if Self::arrow_action_before_tile(route, action) {
+                                        description.to_owned()
+                                    } else {
+                                        format!("{description}（タイル表示中はカーソル移動）")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" / ");
+                        }
                     }
                     NativeOverlayShortcutHelpRow {
                         keys,

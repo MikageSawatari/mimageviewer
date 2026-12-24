@@ -570,7 +570,8 @@
   | `FsToggleMetadata` | `fs_side_panel_key_owner` が受付経路と一致 |
   | `VideoExternalPlayer` | egui・native の動画。音楽には受け手なし |
   | `VideoPlayPause` | AnimationではFsVideoスコープの例外として認める。通常画像では除外 |
-  | `UndoLastAction` | 実キーの `edit_history_key_permit()` と所有者。egui動画でも受け取り、A4のMusicOnlyを持ち込まない |
+  | `UndoLastAction` | 矢印はFocusedUiを先に除外してから実キーの `edit_history_key_permit()`。非矢印のUndoは変更しない。egui動画でも受け取り、A4のMusicOnlyを持ち込まない |
+  | 音声ファイルの `FsPageNext/Prev`・`FsFixedJumpNext/Prev`・`FsFixedJumpNextNoRtl/PrevNoRtl` | `!is_video_fs` の問い合わせを反映。動画の音声モードには広げず、前面メニューの禁止も共有 |
   | 音楽の動画操作 | 実キーの受け手表で限定する。VideoCapture・VideoAddToActiveBook・VideoPin・VideoTileMode等は受け手なし。A4の割り当て用述語とは別 |
   | `FsPageOverviewToggle` の実入力 | 状態条件に加え、seek前の入力所有者条件も確認する。先読みは状態条件だけ |
   | `VideoAddToCollectionTarget` のnative受付 | `fullscreen_idx == Some(fs_idx)`。resolverも同じ下位判定を使う |
@@ -579,6 +580,7 @@
   実装のとき、画像・動画・音楽のキー処理にある条件つきの受け取りを全部数え直し、この表を関数の中の 1 つの `match` にする。
 - **受け取った後で何もしない操作** (比較する相手が無い、`FsZoomMode` が使えない表示で理由を出す等) は持ち主のまま。固定へは流さない。
 - **部品にフォーカスがあるとき (`FocusedUi`) は、割り当てを持ち主にしない。** 今、画像の固定の矢印はこの状態でも働き、普通の操作は受け付けられない。
+  スライダーの値が変わっても矢印を消費しない従来の動作を保ち、固定のページ移動も働く。矢印に割り当てたUndoもこの順で除外する。VST管理パネルは全画面のモーダル禁止には含めない。
   持ち主にすると両方働かなくなる。今の動きのままにする。文字入力・IME・モーダル・前面のメニューの条件も今のまま。
 - 矢印ごとの候補は `Keymap` を作るときに 1 回だけ集める。描画のたびに全操作は調べない。
 
@@ -665,8 +667,8 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 - `scrub_canvas` と画像の操作別context判定を共有。ページ一覧のseek前拒否条件を読み取り専用の下位関数に分離した。
 - raw `binding_conflicts` は維持し、設定画面・読込ログ・AIは `presented_binding_conflicts` を使う。矢印の置換案内は `plain_arrow_notice`。
 - ヘルプは経路・状態・タイル優先に合う実効操作名だけを表示する。見出し「固定キー」と既定行、残る固定方向のグループを維持する。nativeは実効操作列が同じなら同じArcを返し、固定行の文字列を作らない。既定INIも更新した。
-- 実キーの方向が来たpassだけegui/未消費Win32を調べ、候補を複製せず判定する。所有者がModalなら矢印の割り当ても持ち主にならない（一般のkeymap所有者判定は維持）。ヘルプは修飾・方向単位、置換案内は通常色・ツールチップなし。
-- `arrow_owner_1212_*` は候補キャッシュ行列と独立した物理受付表を分離。全disableを廃し候補ごとに構築し、`in_parts!`で候補16分割・受付表5分割（時間は未計測）。
+- 候補が空なら先に戻り、実キーの方向が来たpassだけegui/未消費Win32を調べる。モーダル禁止は `any_modal_dialog_open_for_fullscreen_keys` を使い、VST管理パネルを除外する。ヘルプは修飾・方向単位、置換案内は通常色・ツールチップなし。
+- `arrow_owner_1212_*` は候補キャッシュと物理問い合わせの記録を分離。全操作の行を実ハンドラの問い合わせと比較し、描画側のholdは独立した表で補う。長い試験は `in_parts!` で分割（未実行・時間未計測）。
 - 各不一致、スライダー、実Undo/シーク、native評価/再生連打・HUD、Shift、スクロール/連結読み、設定/ログ/AI、agyの指摘、実ダイアログ中の画像/root/egui動画/音楽/native入口を回帰試験化。長い行列はin_parts!で分割し、入力はRAIIで後片付けする（追加・変更分は未実行、所要時間未計測）。
 - cargoは最後のfmt1回のみ。コンパイル・試験・製品起動・commit・他モデルへの依頼は行わない。
 

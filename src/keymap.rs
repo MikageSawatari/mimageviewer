@@ -10246,6 +10246,8 @@ impl Keymap {
     /// The default policy is deliberately single-dispatch, so callers cannot
     /// accidentally multiply toggles or destructive actions by using this API.
     pub fn consume_action_press_count(&self, ctx: &egui::Context, action: KeyAction) -> usize {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10287,6 +10289,8 @@ impl Keymap {
         level_permit: Option<crate::keyboard_input::FocusedKeyStatePermit>,
         action: KeyAction,
     ) -> PageTurnConsumeResult {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10409,6 +10413,8 @@ impl Keymap {
         ctx: &egui::Context,
         action: KeyAction,
     ) -> Option<ActionPressInput> {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         debug_assert_eq!(
             action.press_multiplicity(),
@@ -10442,6 +10448,8 @@ impl Keymap {
     }
 
     pub fn consume_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         let accepted = self.consume_action_observed(ctx, action);
         #[cfg(test)]
         if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
@@ -10577,6 +10585,8 @@ impl Keymap {
     }
 
     pub fn consume_action_no_repeat(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         let accepted = self.consume_action_no_repeat_observed(ctx, action);
         #[cfg(test)]
         if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
@@ -10624,6 +10634,8 @@ impl Keymap {
     }
 
     pub fn pressed_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         let accepted = self.pressed_action_observed(ctx, action);
         #[cfg(test)]
         if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
@@ -10700,6 +10712,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::KeyHold);
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
@@ -10963,6 +10977,8 @@ impl Keymap {
         alt: bool,
     ) -> bool {
         #[cfg(test)]
+        arrow_query_probe::record(action);
+        #[cfg(test)]
         if self
             .effective_chords(action)
             .into_iter()
@@ -10989,6 +11005,8 @@ impl Keymap {
         action: KeyAction,
         key: &crate::video::native_window::NativeVideoKeyEvent,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         let matches = |chord: Chord| {
             chord.matches_win32_parts(
@@ -21635,5 +21653,33 @@ mod arrow_owner_1212_tests {
         })
         .drop_without_applying_deltas();
         crate::key_input::clear_test_frame();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod arrow_query_probe {
+    use super::KeyAction;
+    std::thread_local! { static QUERIES: std::cell::RefCell<Option<Vec<KeyAction>>> = const { std::cell::RefCell::new(None) }; }
+    pub(super) fn record(action: KeyAction) {
+        QUERIES.with_borrow_mut(|queries| {
+            if let Some(queries) = queries {
+                queries.push(action);
+            }
+        });
+    }
+    pub(crate) fn capture(run: impl FnOnce()) -> Vec<KeyAction> {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                QUERIES.with_borrow_mut(|queries| *queries = None);
+            }
+        }
+        QUERIES.with_borrow_mut(|queries| {
+            assert!(queries.is_none());
+            *queries = Some(Vec::new());
+        });
+        let _reset = Reset;
+        run();
+        QUERIES.with_borrow_mut(|queries| queries.take().unwrap())
     }
 }

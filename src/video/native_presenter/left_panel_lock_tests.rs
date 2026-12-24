@@ -2253,6 +2253,8 @@ fn arrow_owner_1212_native_fixed_help_heading_is_unchanged() {
         ..Default::default()
     });
     overlay.open_shortcut_help_from_assignment();
+    draw(&mut overlay);
+    draw(&mut overlay);
     let output = overlay.render_logical_once(false, true).unwrap();
     let mut shapes = Vec::new();
     for shape in &output.full_output.shapes {
