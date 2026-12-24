@@ -611,6 +611,7 @@ fn material_demand_revision_existing_ai_outcomes_do_not_hydrate_input() {
                         job_id: 9001,
                         cancel: Arc::new(AtomicBool::new(true)),
                         retained_key: None,
+                        retained_source_stamp: crate::app::RetainedSourceStamp(None),
                         retained_epoch,
                         allow_retained_orphan: false,
                         cancel_on_drop: true,

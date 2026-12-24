@@ -2221,7 +2221,13 @@ live の元画像・final AI・final composite は同じ AI 窓を加えた sour
   keep-set eviction で live 表示対象から外れても、保持 LRU が有効なら最大 1 件だけ
   `retained_final_ai_orphans` に `FinalAiKey + job_id` で移して cancel せず完走させる。
   これは「完了前キャンセルで retained LRU に入らない」問題を避けるための例外で、live
-  `final_ai_cache` には戻さず stable item key 付きの `retained_final_ai_cache` だけへ保存する。
+  `final_ai_cache` には戻さず job の stable item key で保持する（PDF は `retained_pdf_page_cache`）。
+  job は開始時の `RetainedSourceStamp` を entry に渡す。キーには含めず、参照時に両方が既知で
+  異なる場合だけ無視する。片方が不明なら従来どおり使う。現在の既知 stamp の entry は、
+  同じページの異なる既知 stamp の遅い job で置き換えない。追加 I/O は行わず、一覧情報から
+  ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを使う。None・固定 (0, 0) と
+  ブックマーク一覧の作成日時は不明。検索 ZIP 絞り込みとブックマーク一覧だけで閲覧すると、
+  従来どおり古い絵が出る場合がある。更新時刻は秒単位で、一覧を読み直すまでは古い値を使う。
   外部変更や AI 設定変更で retained epoch が進んだ古い結果は store 時に捨てる。
 - **結果回収**: 全ジョブ共有の単一 mpsc (`final_ai_rx`)。`poll_final_ai` が毎フレーム
   drain し、**pending に残っている key** または **retained orphan として追跡中の key** の

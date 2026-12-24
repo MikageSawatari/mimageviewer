@@ -33,6 +33,7 @@ fn prepare_pdf_return(app: &mut App, root: &Path) {
             job_id: 801,
             cancel: Arc::new(AtomicBool::new(false)),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             allow_retained_orphan: false,
             cancel_on_drop: true,

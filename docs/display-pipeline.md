@@ -4599,7 +4599,13 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
   だけを受け取る。
 - **AI 結果の保持 LRU**: 完了済みの final AI pixels は `retained_final_ai_cache` にも
   `metadata_cache_key(idx) + edit_size + color_ai_hash + bg` で保持する。entry には
-  smart sharpen 判定用の `used_upscale` も保持する。通常の
+  smart sharpen 判定用の `used_upscale` も保持する。キーに stamp は含めず、entry と AI job に
+  `RetainedSourceStamp` を持たせる。両方が既知で異なるときだけ再利用せず、片方が不明なら使う。
+  一覧情報だけで ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを採用する。
+  `None`・`Some((0, 0))`・ブックマーク一覧由来の日時は不明。追加 I/O はない。
+  遅い AI 結果は開始時の stamp を使い、現在の既知 stamp の結果を古い既知 stamp で置換しない。
+  検索 ZIP 絞り込み・ブックマーク一覧だけの閲覧は従来どおり古い絵が出る場合がある。
+  時刻は秒単位で、一覧の再読込みまでは古い値を使う。通常の
   `final_ai_cache` は fullscreen keep-set や `close_fullscreen()` で消えるが、保持 LRU は
   `retained_final_ai_cache_max_entries` / `retained_final_ai_cache_max_mib` の範囲で残る。
   再表示時は `final_ai_cache` miss の後に保持 LRU を参照し、ヒットした entry を live cache

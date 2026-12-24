@@ -1197,6 +1197,7 @@ fn initial_placement_r4_incomplete_final_retains_until_actual_completed_ai_mater
             job_id: 1726,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch,
             allow_retained_orphan: false,
             cancel_on_drop: true,
