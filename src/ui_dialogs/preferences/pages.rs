@@ -2258,8 +2258,12 @@ pub(super) fn page_slideshow(ui: &mut egui::Ui, state: &mut PreferencesState) {
             SlideshowOrder::Random,
             SlideshowOrder::Random.label(),
         );
-        ui.small(
-            "ランダムでは、一覧の画像を 1 枚ずつ順不同に表示します (見開き表示でも 1 枚ずつ)。本の中のページは順番どおりです",
+        ui.label(
+            egui::RichText::new(
+                "ランダムでは、一覧の画像を 1 枚ずつ順不同に表示します (見開き表示でも 1 枚ずつ)。本の中のページは順番どおりです",
+            )
+            .size(11.0)
+            .weak(),
         );
     });
 

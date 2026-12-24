@@ -61,6 +61,7 @@ fn fixture() -> crate::app::AppTestEnvForTest {
 #[test]
 fn slideshow_order_preferences_radios_edit_only_draft_and_snapshots() {
     use crate::settings::SlideshowOrder;
+    let mut snapshots = egui_kittest::SnapshotResults::default();
     for (order, name) in [
         (
             SlideshowOrder::List,
@@ -123,7 +124,9 @@ fn slideshow_order_preferences_radios_edit_only_draft_and_snapshots() {
             order
         );
         harness.snapshot(name);
+        snapshots.extend(harness.take_snapshot_results());
     }
+    snapshots.unwrap();
 }
 
 #[test]
