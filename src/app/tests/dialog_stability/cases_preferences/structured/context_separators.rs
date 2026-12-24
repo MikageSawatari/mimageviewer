@@ -34,12 +34,21 @@ const FIRST: &[Item] = &[
 fn layout() -> ContextMenuLayoutSettings {
     let mut layout = ContextMenuLayoutSettings::default();
     layout.show_all();
-    // context_menu_model.rs:442/904: the actual builder consumes saved draft
-    // order. Reverse peers so canonical First rows can acquire a prefix.
-    // Fixed dynamic apps precede OpenWith's sole configurable item instead.
-    for parent in [ContextMenuParentId::Root, ContextMenuParentId::SearchByName] {
+    // input():727 always supplies an Explorer folder. Both builder branches
+    // (1971/2333) emit that non-target; apply_context_menu_layout:1647 admits
+    // it into the first configurable slot. No target can become Root's First.
+    // Search's three static children are always emitted together (1531).
+    // OpenWith retains its fixed dynamic app ahead of Settings (1491-1523).
+    for (parent, first) in [
+        (ContextMenuParentId::Root, Item::OpenFolderInExplorer),
+        (
+            ContextMenuParentId::SearchByName,
+            Item::SearchByNameMetadata,
+        ),
+    ] {
         let mut items = layout.resolved_order(parent);
-        items.reverse();
+        items.retain(|item| *item != first);
+        items.insert(0, first);
         layout.set_order(parent, &items);
     }
     layout
@@ -97,6 +106,37 @@ const FIRST_SCENES: &[Scene] = &[
     ),
 ];
 
+fn scene_diagnostics(items: &[Item]) -> String {
+    let layout = layout();
+    let previews: Vec<_> = CONTAINER_SCENES
+        .iter()
+        .chain(STACK_SCENES)
+        .chain(SURFACE_SCENES)
+        .chain(FIRST_SCENES)
+        .map(|(scenario, _)| (*scenario, context_menu_layout_preview(*scenario, &layout)))
+        .collect();
+    items
+        .iter()
+        .map(|item| {
+            let states = previews
+                .iter()
+                .map(|(scenario, preview)| format!("{scenario:?}={:?}", preview.state(*item)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}: [{states}]", item.stable_name())
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn declaration_error(case: &mut Case, reason: String, items: &[Item]) {
+    let items = if items.is_empty() { Item::ALL } else { items };
+    case.declaration_errors.push(format!(
+        "{reason}; target states: {}",
+        scene_diagnostics(items)
+    ));
+}
+
 fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
     let mut case = make(
         name,
@@ -127,21 +167,47 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
         .iter()
         .map(|(scenario, _)| context_menu_layout_preview(*scenario, &layout))
         .collect();
-    assert!((1..=3).contains(&scenes.len()));
+    if !(1..=3).contains(&scenes.len()) {
+        declaration_error(
+            &mut case,
+            format!("scene count {} is outside 1..=3", scenes.len()),
+            targets,
+        );
+    }
     // Two samples each require a popup-button press plus an item press.
-    assert!(targets.len() * 4 <= 60);
+    if targets.is_empty() || targets.len() * 4 > 60 {
+        declaration_error(
+            &mut case,
+            format!(
+                "target count {} is empty or exceeds 60 presses",
+                targets.len()
+            ),
+            targets,
+        );
+    }
     for &item in Item::ALL {
         let label = leak(format!("{}の前の区切り線", item.label()));
         if targets.contains(&item) {
             // Independent enum census: a declared scene must draw a real combo.
-            assert!(
-                previews.iter().any(|preview| matches!(
+            if !previews.iter().any(|preview| {
+                matches!(
                     preview.state(item),
                     ContextMenuPreviewItemState::Available { .. }
-                )),
-                "no eligible separator fixture for {}",
-                item.stable_name()
-            );
+                )
+            }) {
+                declaration_error(
+                    &mut case,
+                    format!(
+                        "no eligible separator fixture for {} in assigned scenes {:?}",
+                        item.stable_name(),
+                        scenes
+                            .iter()
+                            .map(|(scenario, _)| scenario)
+                            .collect::<Vec<_>>()
+                    ),
+                    &[item],
+                );
+            }
             case.choices.push(Choice::combo(label, &["非表示", "表示"]));
         } else {
             case.choices.push(Choice::skip(
@@ -177,74 +243,147 @@ pub(super) fn cases() -> Vec<Case> {
     let mut canonical = ContextMenuLayoutSettings::default();
     canonical.show_all();
     let preview = context_menu_layout_preview(ContextMenuPreviewScenario::default(), &canonical);
-    let targets: Vec<_> = CONTAINERS
-        .iter()
-        .chain(STACK)
-        .chain(SURFACES)
-        .chain(FIRST)
-        .copied()
-        .collect();
-    assert_eq!(targets.len(), 20);
-    for &item in Item::ALL {
-        assert_eq!(
-            targets.contains(&item),
-            !matches!(
-                preview.state(item),
-                ContextMenuPreviewItemState::Available { .. }
-            ),
-            "canonical separator coverage changed for {}",
-            item.stable_name()
-        );
-        assert_eq!(
-            targets.iter().filter(|&&target| target == item).count(),
-            usize::from(targets.contains(&item))
-        );
-    }
-    let cases = vec![
-        complement(
+    // Keep counts with their case owner, so a malformed global declaration only
+    // marks the affected cases. get() also turns slice drift into diagnostics.
+    let declarations: &[(&'static str, &[Item], &[Scene], usize)] = &[
+        (
             "preferences_context_separators_containers",
             CONTAINERS,
             CONTAINER_SCENES,
+            7,
         ),
-        complement("preferences_context_separators_stack", STACK, STACK_SCENES),
-        complement(
+        (
+            "preferences_context_separators_stack",
+            STACK,
+            STACK_SCENES,
+            1,
+        ),
+        (
             "preferences_context_separators_surfaces",
-            &SURFACES[..3],
+            SURFACES.get(..3).unwrap_or(&[]),
             SURFACE_SCENES,
+            3,
         ),
-        complement(
+        (
             "preferences_context_separators_surfaces_part2",
-            &SURFACES[3..],
+            SURFACES.get(3..).unwrap_or(&[]),
             SURFACE_SCENES,
+            3,
         ),
-        complement(
+        (
             "preferences_context_separators_first",
-            &FIRST[..3],
+            FIRST.get(..3).unwrap_or(&[]),
             FIRST_SCENES,
+            3,
         ),
-        complement(
+        (
             "preferences_context_separators_first_part2",
-            &FIRST[3..],
+            FIRST.get(3..).unwrap_or(&[]),
             FIRST_SCENES,
+            3,
         ),
     ];
+    let targets: Vec<_> = declarations
+        .iter()
+        .flat_map(|(_, targets, _, _)| targets.iter())
+        .copied()
+        .collect();
+    let global_count = targets.len();
+    let mut cases: Vec<_> = declarations
+        .iter()
+        .map(|(name, targets, scenes, _)| complement(name, targets, scenes))
+        .collect();
+    for (index, (_, targets, _, expected)) in declarations.iter().enumerate() {
+        if targets.len() != *expected {
+            declaration_error(
+                &mut cases[index],
+                format!(
+                    "case target count {} != {expected}; global count {global_count}, audited 20",
+                    targets.len()
+                ),
+                targets,
+            );
+        }
+    }
     // Check the actual emitted actions as well as the enum census: splitting a
     // case must neither omit a target nor activate the same target in siblings.
     for &item in Item::ALL {
         let label = format!("{}の前の区切り線", item.label());
-        let owners = cases
+        let owners: Vec<_> = cases
             .iter()
-            .flat_map(|case| &case.choices)
-            .filter(|choice| {
-                choice.text == label && matches!(choice.action, ChoiceAction::Combo(_))
+            .enumerate()
+            .flat_map(|(index, case)| {
+                let count = case
+                    .choices
+                    .iter()
+                    .filter(|choice| {
+                        choice.text == label && matches!(choice.action, ChoiceAction::Combo(_))
+                    })
+                    .count();
+                (0..count).map(move |_| index)
             })
-            .count();
-        assert_eq!(
-            owners,
-            usize::from(targets.contains(&item)),
-            "separator owner changed for {}",
-            item.stable_name()
-        );
+            .collect();
+        let declared = targets.iter().filter(|&&target| target == item).count();
+        let expected = usize::from(!matches!(
+            preview.state(item),
+            ContextMenuPreviewItemState::Available { .. }
+        ));
+        if declared != expected || owners.len() != expected {
+            let mut related: Vec<_> = declarations
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, items, _, _))| {
+                    (items.contains(&item) || owners.contains(&index)).then_some(index)
+                })
+                .collect();
+            // A missing owner belongs to the first case whose declared scenes
+            // can actually render it, rather than failing unrelated cases.
+            if related.is_empty() {
+                let layout = layout();
+                if let Some(index) = declarations.iter().position(|(_, _, scenes, _)| {
+                    scenes.iter().any(|(scenario, _)| {
+                        matches!(
+                            context_menu_layout_preview(*scenario, &layout).state(item),
+                            ContextMenuPreviewItemState::Available { .. }
+                        )
+                    })
+                }) {
+                    related.push(index);
+                } else {
+                    // No declared scene admits it: the first case owns the
+                    // complement inventory and reports the missing scene recipe.
+                    related.push(0);
+                }
+            }
+            for index in related {
+                declaration_error(
+                    &mut cases[index],
+                    format!(
+                        "separator census/owner changed for {}: canonical={:?}, expected={expected}, declared={declared}, owners={owners:?}",
+                        item.stable_name(),
+                        preview.state(item)
+                    ),
+                    &[item],
+                );
+            }
+        }
+    }
+    // The dedicated declaration test joins every failed case. Include later
+    // targets too, so one failure never hides the remaining scene audit.
+    for (index, case) in cases.iter_mut().enumerate() {
+        if !case.declaration_errors.is_empty() {
+            let targets = declarations[index].1;
+            let targets = if targets.is_empty() {
+                Item::ALL
+            } else {
+                targets
+            };
+            case.declaration_errors.push(format!(
+                "{} complete assigned-target scene table: {}",
+                case.name,
+                scene_diagnostics(targets)
+            ));
+        }
     }
     cases
 }

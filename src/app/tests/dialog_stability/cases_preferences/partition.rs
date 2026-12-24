@@ -38,7 +38,7 @@ fn exif_gps(app: &mut App, _: &egui::Context) {
 }
 pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
     let mut result = Vec::new();
-    for case in input {
+    for mut case in input {
         let names: &'static [&'static str] = match case.name {
             "preferences_thumbnail" => &[
                 "preferences_thumbnail",
@@ -71,7 +71,13 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 continue;
             }
         };
-        assert!(case.phases.is_empty());
+        if !case.phases.is_empty() {
+            case.declaration_errors.push(format!(
+                "partition {} requires no phases; found {}",
+                case.name,
+                case.phases.len()
+            ));
+        }
         let (mut group, mut weight) = (0, 0);
         let declared_cost = |choice: &Choice| match &choice.action {
             ChoiceAction::Click if choice.role == Role::CheckBox => 2,
@@ -80,8 +86,13 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
             _ => 0,
         };
         let total_cost: usize = case.choices.iter().map(declared_cost).sum();
-        assert!(total_cost > 0);
-        let groups: Vec<_> = case
+        if total_cost == 0 {
+            case.declaration_errors.push(format!(
+                "partition {} has no executable action cost",
+                case.name
+            ));
+        }
+        let mut groups: Vec<_> = case
             .choices
             .iter()
             .map(|choice| {
@@ -107,7 +118,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                     return group;
                 }
                 if case.name == "preferences_spread_mode" {
-                    group = (weight * names.len() / total_cost).min(names.len() - 1);
+                    group = (weight * names.len() / total_cost.max(1)).min(names.len() - 1);
                     weight += cost;
                 } else {
                     if cost != 0 && weight + cost > 40 {
@@ -120,12 +131,21 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
             })
             .collect();
         // Distribute the current explicit action costs across all declared parts.
-        assert_eq!(
-            groups.iter().copied().max().unwrap() + 1,
-            names.len(),
-            "partition declaration drift for {}",
-            case.name
-        );
+        let actual_groups = groups.iter().copied().max().map_or(0, |last| last + 1);
+        if actual_groups != names.len() {
+            case.declaration_errors.push(format!(
+                "partition declaration drift for {}: actual {actual_groups}, declared {}",
+                case.name,
+                names.len()
+            ));
+        }
+        // Preserve every action even if a future census produces too many
+        // groups. All derived cases retain the error and fail before opening.
+        for owner in &mut groups {
+            if *owner >= names.len() {
+                *owner = names.len() - 1;
+            }
+        }
         for (index, &name) in names.iter().enumerate() {
             let choices = case
                 .choices
@@ -179,7 +199,8 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 open,
                 ready: case.ready,
                 choices,
-                phases: Vec::new(),
+                phases: case.phases.clone(),
+                declaration_errors: case.declaration_errors.clone(),
                 before_frame: case.before_frame,
                 ordered_choices: case.ordered_choices,
                 position_checks: index == 0 && case.position_checks,
@@ -266,6 +287,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 weight += value;
             }
         }
+        let mut split_errors = Vec::new();
         if let Some(labels) = &speed_labels {
             for part in [&left, &sibling] {
                 let assigned = part
@@ -277,24 +299,32 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                             && matches!(choice.action, ChoiceAction::Click)
                     })
                     .count();
-                assert!(
-                    assigned > 0 && labels.len() - assigned >= 2,
-                    "speed partition must keep two sibling speeds enabled: {}",
-                    part.name
-                );
+                if assigned == 0 || assigned > labels.len().saturating_sub(2) {
+                    split_errors.push(format!("speed partition must keep two sibling speeds enabled: {} (assigned {assigned}, speeds {})", part.name, labels.len()));
+                }
             }
         }
         let mut actual = action_signature(&left.choices);
-        assert!(!actual.is_empty());
+        if actual.is_empty() {
+            left.declaration_errors
+                .push(format!("split has no executable actions: {}", left.name));
+        }
         let other = action_signature(&sibling.choices);
-        assert!(!other.is_empty());
+        if other.is_empty() {
+            sibling
+                .declaration_errors
+                .push(format!("split has no executable actions: {}", sibling.name));
+        }
         actual.extend(other);
         actual.sort();
-        assert_eq!(
-            expected, actual,
-            "split lost or duplicated an action: {}",
-            left.name
-        );
+        if expected != actual {
+            split_errors.push(format!(
+                "split lost or duplicated an action: {} (expected {expected:?}, actual {actual:?})",
+                left.name
+            ));
+        }
+        left.declaration_errors.extend(split_errors.iter().cloned());
+        sibling.declaration_errors.extend(split_errors);
         split.extend([left, sibling]);
     }
     split

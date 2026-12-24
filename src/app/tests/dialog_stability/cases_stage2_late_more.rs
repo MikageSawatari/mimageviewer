@@ -5,7 +5,8 @@ use egui::accesskit::Role;
 use std::sync::{Arc, atomic::AtomicBool};
 
 fn about_inventory() -> Representative {
-    let (all, selected) = App::dialog_stability_license_inventory();
+    // Parse errors are attached to the about Case before its runtime guard.
+    let (all, selected, _) = App::dialog_stability_license_inventory();
     Representative {
         max_positions: Some(3),
         max_hover_centers: Some(3),
@@ -159,10 +160,14 @@ pub(super) fn cases() -> Vec<Case> {
         // preferences.rs::show_preferences_dialog owns this child; the parent owns the overlay reason.
         c.reason = Some("preferences");
     }
-    out.iter_mut()
-        .find(|case| case.name == "about")
-        .unwrap()
-        .representative = Some(about_representative);
+    if let Some(about) = out.iter_mut().find(|case| case.name == "about") {
+        let (_, _, errors) = App::dialog_stability_license_inventory();
+        about.declaration_errors.extend(errors);
+        about
+            .declaration_errors
+            .extend(representative_errors(&about_inventory()));
+        about.representative = Some(about_representative);
+    }
     out.extend(super::cases_stage2_late_viewer::cases());
     out
 }

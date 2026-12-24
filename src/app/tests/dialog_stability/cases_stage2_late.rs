@@ -19,6 +19,7 @@ pub(super) fn case(
     choices: Vec<Choice>,
 ) -> Case {
     Case {
+        declaration_errors: Vec::new(),
         before_frame: None,
         ordered_choices: false,
         position_checks: true,

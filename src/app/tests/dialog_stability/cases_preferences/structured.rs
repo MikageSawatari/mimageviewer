@@ -165,11 +165,20 @@ pub(super) fn scenario_case() -> Case {
     let mut choices = context_choices(ContextMenuParentId::Root);
     for choice in &mut choices {
         if choice.text == "確認する表示場面" {
-            choice.action = ChoiceAction::Combo(Box::leak(Box::new([
-                ContextMenuPreviewScenario::ALL[1].label(),
-                ContextMenuPreviewScenario::ALL[0].label(),
-                ContextMenuPreviewScenario::ALL.last().unwrap().label(),
-            ])));
+            let scenes = ContextMenuPreviewScenario::ALL;
+            if scenes.len() < 2 {
+                case.declaration_errors
+                    .push("scenario samples require at least two scenes".into());
+            }
+            let samples: Vec<_> = scenes
+                .iter()
+                .skip(1)
+                .take(1)
+                .chain(scenes.iter().take(1))
+                .chain(scenes.iter().rev().take(1))
+                .map(|scene| scene.label())
+                .collect();
+            choice.action = ChoiceAction::Combo(Box::leak(samples.into_boxed_slice()));
         } else if matches!(
             choice.action,
             ChoiceAction::Click | ChoiceAction::ClickWitness(_) | ChoiceAction::Combo(_)

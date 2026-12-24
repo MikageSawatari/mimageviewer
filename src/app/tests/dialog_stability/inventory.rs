@@ -9,37 +9,6 @@ enum Coverage {
 use Coverage::{Cases, NotWindow, Unavailable};
 
 #[test]
-fn dialog_stability_partition_position_owners() {
-    let cases = super::cases();
-    let mut owners = std::collections::BTreeMap::<_, Vec<_>>::new();
-    let partition = regex::Regex::new(r"_part[0-9]+[a-z]?$").unwrap();
-    for case in &cases {
-        assert!(
-            case.position_checks || case.position_owner.is_some(),
-            "idle/hover checks have no owner: {}",
-            case.name
-        );
-        if partition.is_match(case.name) {
-            assert!(
-                case.position_owner.is_some(),
-                "partition has no idle/hover declaration: {}",
-                case.name
-            );
-        }
-        if let Some(owner) = case.position_owner {
-            owners.entry(owner).or_default().push(case);
-        }
-    }
-    assert!(!owners.is_empty());
-    for (owner, members) in owners {
-        let active: Vec<_> = members.iter().filter(|case| case.position_checks).collect();
-        assert_eq!(active.len(), 1, "exactly one idle/hover owner: {owner}");
-        assert_eq!(active[0].name, owner);
-        assert!(cases.iter().any(|case| case.name == owner));
-    }
-}
-
-#[test]
 fn dialog_stability_combine_partition_action_coverage() {
     super::cases_stage2_extra::assert_combine_partitions_preserve_every_action();
 }

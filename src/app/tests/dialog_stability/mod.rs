@@ -47,6 +47,7 @@ struct Representative {
 
 #[derive(Clone)]
 struct Case {
+    declaration_errors: Vec<String>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
     position_checks: bool,
@@ -174,7 +175,7 @@ enum Anchor {
     None(&'static str),
 }
 fn cases() -> Vec<Case> {
-    cases_a::cases()
+    let mut registered: Vec<Case> = cases_a::cases()
         .into_iter()
         .chain(cases_b::cases())
         .chain(cases_stage2_early::cases())
@@ -182,7 +183,87 @@ fn cases() -> Vec<Case> {
         .chain(cases_stage2_extra::cases())
         .chain(cases_stage2_late_animation::cases())
         .chain(cases_preferences::cases())
-        .collect()
+        .collect();
+    let names: Vec<_> = registered.iter().map(|case| case.name).collect();
+    for case in &mut registered {
+        if names.iter().filter(|&&name| name == case.name).count() != 1 {
+            case.declaration_errors
+                .push("case name is not unique".into());
+        }
+        if case
+            .position_budget
+            .is_some_and(|(positions, centers)| positions == 0 || centers < 3)
+        {
+            case.declaration_errors
+                .push("invalid position/hover budget".into());
+        }
+    }
+    let owners: Vec<_> = registered
+        .iter()
+        .map(|case| (case.name, case.position_owner, case.position_checks))
+        .collect();
+    for case in &mut registered {
+        let part = case
+            .name
+            .rsplit_once("_part")
+            .is_some_and(|(_, tail)| tail.as_bytes().first().is_some_and(u8::is_ascii_digit));
+        if (!case.position_checks || part) && case.position_owner.is_none() {
+            case.declaration_errors
+                .push("idle/hover checks have no declared owner".into());
+        }
+        if let Some(owner) = case.position_owner {
+            let active: Vec<_> = owners
+                .iter()
+                .filter(|(_, declared, active)| *declared == Some(owner) && *active)
+                .collect();
+            if active.len() != 1 || active.first().is_none_or(|value| value.0 != owner) {
+                case.declaration_errors
+                    .push(format!("exactly one idle/hover owner required: {owner}"));
+            }
+        }
+    }
+    registered
+}
+
+fn representative_errors(value: &Representative) -> Vec<String> {
+    let mut errors = Vec::new();
+    if value.all.is_empty() || value.reason.is_empty() || value.source.is_empty() {
+        errors.push("representative requires rows, source and reason".into());
+    }
+    for name in &value.selected {
+        if !value.all.contains(name) {
+            errors.push(format!("representative row absent: {name}"));
+        }
+    }
+    if value.max_positions == Some(0) || value.max_hover_centers.is_some_and(|n| n < 3) {
+        errors.push("invalid representative position/hover budget".into());
+    }
+    errors
+}
+
+fn checked_case(case: &Case) -> Result<&Case, String> {
+    if case.declaration_errors.is_empty() {
+        Ok(case)
+    } else {
+        Err(format!(
+            "case {} declaration errors:\n{}",
+            case.name,
+            case.declaration_errors.join("\n")
+        ))
+    }
+}
+
+#[test]
+fn dialog_stability_case_declarations() {
+    let registered = cases();
+    let mut errors: Vec<_> = registered
+        .iter()
+        .filter_map(|case| checked_case(case).err())
+        .collect();
+    if !registered.iter().any(|case| case.name == "about") {
+        errors.push("about representative owner is missing".into());
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n\n"));
 }
 
 #[derive(Clone, Copy)]
@@ -804,7 +885,10 @@ impl Harness {
                 .collect();
             let mut indices: Vec<usize> = (0..clickable.len()).collect();
             if let Some(limit) = hover_limit {
-                assert!(limit >= 3);
+                if limit < 3 {
+                    self.issue(case, report, "declaration", "hover budget below three");
+                    return;
+                }
                 indices = vec![0, clickable.len().saturating_sub(1)];
                 if let Some((index, _)) = clickable
                     .iter()
@@ -863,13 +947,13 @@ impl Harness {
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
         if let Some(declaration) = case.representative {
             let declaration = declaration(&mut self.env.app);
-            assert!(!declaration.all.is_empty() && !declaration.reason.is_empty());
-            assert!(
-                declaration
-                    .selected
-                    .iter()
-                    .all(|name| declaration.all.contains(name))
-            );
+            let errors = representative_errors(&declaration);
+            if !errors.is_empty() {
+                for error in errors {
+                    self.issue(case, report, "declaration", &error);
+                }
+                return;
+            }
             // Both production grids use ui.label(&row.label); licenses use
             // CollapsingHeader. Check the census independently against the UI.
             let matches = |w: &probe::Widget, name: &str| {
@@ -1742,6 +1826,7 @@ fn run(name: &str) {
         .into_iter()
         .find(|c| c.name == name)
         .expect("registered case");
+    let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
     let mut coverage = ChoiceCoverage::default();
     for screen in [

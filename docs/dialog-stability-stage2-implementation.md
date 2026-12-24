@@ -1,5 +1,14 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## t1249j の宣言修正（5e48c7983上、未実行）
+
+サブ PC の出力 t1249j は515件中303件が補完区切り線の宣言assertで停止した。
+Root逆順でRemoveReadingHistoryが先頭になる試験側の誤りを修正した。
+20対象の場面・先頭・製品ソース行と宣言検査の棚卸しは
+[今回の表と記録](dialog-stability-j-separators.md) を参照。
+宣言はCase.declaration_errorsへ集め、dialog_stability_case_declarationsが全件を報告する。
+個別runは選んだcaseだけ描画前に検査する。cargo・テスト・fmt・commit・製品起動は未実施。
+
 ## t1249h の修正 (f1076d631上、未実行)
 
 出どころはサブ PC の出力 t1249h (`095b4f6e6`、並列10、300秒打切り)。503件中464成功・37失敗・2時間切れ。

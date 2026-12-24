@@ -936,3 +936,23 @@ fn dialog_stability_selftest_not_shown_rejects_actual_visible_control() {
     );
     assert_eq!(report.findings[0].operation, "NotShown requires a reason");
 }
+
+#[test]
+fn dialog_stability_selftest_declaration_failure_is_local() {
+    let mut neighbors = super::cases_a::cases();
+    neighbors[0].declaration_errors.extend([
+        "deliberate first error".into(),
+        "deliberate second error".into(),
+    ]);
+    let mut fixture = WindowFixture::new(Behavior::Stable);
+    let mut results = Vec::new();
+    for case in &neighbors[..2] {
+        results.push(checked_case(case).map(|_| {
+            fixture.tick(Vec::new());
+        }));
+    }
+    let error = results[0].as_ref().unwrap_err();
+    assert!(error.contains("first error") && error.contains("second error"));
+    assert!(results[1].is_ok());
+    assert_eq!(fixture.frame, 1, "only the valid neighbor draws a frame");
+}

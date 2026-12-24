@@ -11,6 +11,7 @@ fn case(
     ready: fn(&App) -> bool,
 ) -> Case {
     Case {
+        declaration_errors: Vec::new(),
         before_frame: None,
         ordered_choices: false,
         position_checks: true,

@@ -9,6 +9,7 @@ fn case(
     open: fn(&mut App, &egui::Context),
 ) -> Case {
     Case {
+        declaration_errors: Vec::new(),
         name,
         reason: Some(reason),
         area,
