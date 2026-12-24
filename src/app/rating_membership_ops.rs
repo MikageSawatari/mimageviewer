@@ -16,6 +16,19 @@ pub(crate) struct RatingMembershipSnapshot {
     page_origin: RatingPageOrigin,
     media: bool,
     generation: u64,
+    rows: RatingMembershipRows,
+}
+
+struct RatingMembershipRows {
+    grid: Vec<usize>,
+    reader: Vec<usize>,
+    selected: Option<usize>,
+    shift_anchor: Option<usize>,
+    page: Option<usize>,
+}
+
+fn rating_row_key(index: usize) -> String {
+    format!("row:{index}")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,7 +219,7 @@ impl App {
             .collect()
     }
 
-    fn rating_membership_full_order(&mut self, media: Option<bool>) -> Vec<String> {
+    fn rating_membership_full_indices(&mut self, media: Option<bool>) -> Vec<usize> {
         let mut indices = (0..self.items.len()).collect::<Vec<_>>();
         if self.details_header_sort_active()
             && !(self.settings.details_sort_key == crate::settings::DetailsSortKey::PageCount
@@ -265,6 +278,11 @@ impl App {
                     || (media && matches!(self.items[idx], GridItem::Video(_) | GridItem::Audio(_)))
             });
         }
+        indices
+    }
+
+    fn rating_membership_full_order(&mut self, media: Option<bool>) -> Vec<String> {
+        let indices = self.rating_membership_full_indices(media);
         self.rating_membership_keys(&indices)
     }
 
@@ -274,6 +292,7 @@ impl App {
         anchor: Option<&str>,
         current: &[String],
         media: Option<bool>,
+        same_generation: bool,
     ) -> RatingNeighborDecision {
         let needs_basis = anchor.is_some_and(|anchor| !current.iter().any(|key| key == anchor))
             && {
@@ -281,7 +300,14 @@ impl App {
                 !old.iter().any(|key| current_keys.contains(key.as_str()))
             };
         let basis = if needs_basis {
-            self.rating_membership_full_order(media)
+            if same_generation {
+                self.rating_membership_full_indices(media)
+                    .into_iter()
+                    .map(rating_row_key)
+                    .collect()
+            } else {
+                self.rating_membership_full_order(media)
+            }
         } else {
             Vec::new()
         };
@@ -313,8 +339,11 @@ impl App {
         let deferred = self.sidecar_restore_rating_deferred_target();
         let endpoint = deferred.or(self.fullscreen_idx);
         let media = endpoint.is_some_and(|idx| self.viewer_item_is_media(idx));
-        let reader = self
-            .current_reader_order()
+        let reader_order = endpoint.map_or_else(
+            || self.viewer_sequence_order(),
+            |index| self.viewer_navigation_order(index),
+        );
+        let reader = reader_order
             .iter()
             .copied()
             .filter(|&idx| {
@@ -348,17 +377,31 @@ impl App {
             },
             media,
             generation: self.items_generation,
+            rows: RatingMembershipRows {
+                grid: self.current_grid_order().to_vec(),
+                reader,
+                selected: self.selected,
+                shift_anchor: self
+                    .grid_click_selection_anchor
+                    .and_then(|anchor| anchor.index_for_generation(self.items_generation)),
+                page: endpoint,
+            },
         }
     }
 
     /// Explicit predicate/settings adoption places previously hidden entrants in the
     /// same canonical/Details order, rather than skipping ahead to old visible survivors.
+    /// A random reader retains its outgoing sequence so surviving pages stay its neighbors.
     pub(crate) fn capture_rating_membership_for_filter_change(
         &mut self,
     ) -> RatingMembershipSnapshot {
         let mut old = self.capture_rating_membership();
-        old.grid = self.rating_membership_full_order(None);
-        old.reader = self.rating_membership_full_order(Some(old.media));
+        old.rows.grid = self.rating_membership_full_indices(None);
+        old.grid = self.rating_membership_keys(&old.rows.grid);
+        if old.media || !self.slideshow_shuffle_active() {
+            old.rows.reader = self.rating_membership_full_indices(Some(old.media));
+            old.reader = self.rating_membership_keys(&old.rows.reader);
+        }
         old
     }
 
@@ -392,7 +435,7 @@ impl App {
 
     pub(crate) fn adopt_rating_membership(
         &mut self,
-        old: RatingMembershipSnapshot,
+        mut old: RatingMembershipSnapshot,
         intent: RatingAdoptionIntent,
     ) {
         if old.owner != self.projected_viewer_context_id().serial()
@@ -400,14 +443,59 @@ impl App {
         {
             return;
         }
+        // An index identifies an occurrence until items are replaced. Path identity is
+        // deliberately used only across generations, where row identity has expired.
+        let same_generation = old.generation == self.items_generation;
+        let key_for = |app: &Self, idx| {
+            if same_generation {
+                Some(rating_row_key(idx))
+            } else {
+                app.rating_membership_key(idx)
+            }
+        };
+        if same_generation {
+            old.grid = old.rows.grid.iter().copied().map(rating_row_key).collect();
+            old.reader = old
+                .rows
+                .reader
+                .iter()
+                .copied()
+                .map(rating_row_key)
+                .collect();
+            old.selected = old.rows.selected.map(rating_row_key);
+            old.shift_anchor = old.rows.shift_anchor.map(rating_row_key);
+            old.page = old.rows.page.map(rating_row_key);
+        }
         let positions = (0..self.items.len())
-            .filter_map(|idx| self.rating_membership_key(idx).map(|key| (key, idx)))
+            .filter_map(|idx| key_for(self, idx).map(|key| (key, idx)))
             .collect::<HashMap<_, _>>();
-        let grid = self.rating_membership_keys(self.current_grid_order());
+        let origin_key = match &intent {
+            RatingAdoptionIntent::RestoreOrigin(origin) => origin.target.key().and_then(|key| {
+                old.rows
+                    .page
+                    .into_iter()
+                    .chain(old.rows.selected)
+                    .filter(|_| same_generation)
+                    .chain(0..self.items.len())
+                    .find(|&idx| self.rating_membership_key(idx).as_ref() == Some(key))
+                    .and_then(|idx| key_for(self, idx))
+            }),
+            _ => None,
+        };
+        let grid = self
+            .current_grid_order()
+            .iter()
+            .filter_map(|&idx| key_for(self, idx))
+            .collect::<Vec<_>>();
         let media = old.media
-            || matches!(&intent, RatingAdoptionIntent::RestoreOrigin(origin) if origin.viewer_key().and_then(|key| positions.get(key)).is_some_and(|&idx| self.viewer_item_is_media(idx)));
-        let reader_indices = self
-            .current_reader_order()
+            || matches!(&intent, RatingAdoptionIntent::RestoreOrigin(origin) if origin.viewer_key().is_some() && origin_key.as_ref().and_then(|key| positions.get(key)).is_some_and(|&idx| self.viewer_item_is_media(idx)));
+        self.refresh_slideshow_sequence();
+        let reader_order = if media {
+            self.current_reader_order()
+        } else {
+            self.viewer_sequence_order()
+        };
+        let reader_indices = reader_order
             .iter()
             .copied()
             .filter(|&idx| {
@@ -421,12 +509,18 @@ impl App {
                 })
             })
             .collect::<Vec<_>>();
-        let reader = self.rating_membership_keys(&reader_indices);
+        let reader = reader_indices
+            .iter()
+            .filter_map(|&idx| key_for(self, idx))
+            .collect::<Vec<_>>();
         let restore = match &intent {
             RatingAdoptionIntent::RestoreOrigin(origin)
                 if origin.owner == old.owner && origin.listing_identity == old.listing =>
             {
-                origin.viewer_key().filter(|key| reader.contains(key))
+                origin
+                    .viewer_key()
+                    .and(origin_key.as_ref())
+                    .filter(|key| reader.contains(key))
             }
             _ => None,
         };
@@ -442,6 +536,7 @@ impl App {
                 old.page.as_deref(),
                 &reader,
                 Some(media),
+                same_generation,
             ))
         } else {
             None
@@ -453,8 +548,8 @@ impl App {
                     && origin.listing_identity == old.listing
                     && old.page.is_none() =>
             {
-                match &origin.target {
-                    RatingOriginTarget::Grid(key)
+                match (&origin.target, origin_key.as_ref()) {
+                    (RatingOriginTarget::Grid(_), Some(key))
                         if grid.contains(key) && old.selected.as_ref() != Some(key) =>
                     {
                         Some(RatingNeighborDecision::Move(key.clone()))
@@ -464,10 +559,17 @@ impl App {
                         old.selected.as_deref(),
                         &grid,
                         None,
+                        same_generation,
                     )),
                 }
             }
-            _ => Some(self.decide_rating_neighbor(&old.grid, old.selected.as_deref(), &grid, None)),
+            _ => Some(self.decide_rating_neighbor(
+                &old.grid,
+                old.selected.as_deref(),
+                &grid,
+                None,
+                same_generation,
+            )),
         };
         match &page {
             Some(RatingNeighborDecision::Move(key)) => {
@@ -531,11 +633,7 @@ impl App {
             None => {}
         }
         if let RatingAdoptionIntent::RestoreOrigin(origin) = intent {
-            if origin
-                .target
-                .key()
-                .is_some_and(|key| !positions.contains_key(key))
-            {
+            if origin.target.key().is_some_and(|_| origin_key.is_none()) {
                 let restore_viewer = origin.viewer_key().is_some();
                 let pending_intent = RatingAdoptionIntent::RestoreOrigin(origin);
                 let mut preparing = false;
@@ -549,7 +647,9 @@ impl App {
                         "評価は戻しましたが、元のページは現在の一覧にありません".into(),
                     );
                 }
-            } else if origin.viewer_key().is_some_and(|key| !reader.contains(key)) {
+            } else if origin.viewer_key().is_some()
+                && origin_key.as_ref().is_some_and(|key| !reader.contains(key))
+            {
                 self.show_feedback_warning(
                     "評価は戻しましたが、元のページは現在の表示条件に含まれません".into(),
                 );
@@ -663,5 +763,125 @@ impl App {
         }
         self.refresh_smart_folder_rating_navigation_entries();
         self.adopt_rating_membership(old, intent);
+    }
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    use super::*;
+
+    #[test]
+    fn same_generation_filter_keeps_each_duplicate_row_and_its_neighbors() {
+        for random in [false, true] {
+            for current in [0, 1] {
+                let mut app = crate::app::setup_app_for_test();
+                app.items = vec![
+                    GridItem::Image(PathBuf::from("C:/fixture/duplicate.jpg")),
+                    GridItem::Image(PathBuf::from("C:/fixture/duplicate.jpg")),
+                    GridItem::Image(PathBuf::from("C:/fixture/other.jpg")),
+                ];
+                app.thumbnails = vec![ThumbnailState::Pending; 3];
+                app.image_metas = vec![None; 3];
+                app.visible_indices = vec![0, 1, 2];
+                app.fullscreen_idx = Some(current);
+                app.selected = Some(current);
+                app.grid_click_selection_anchor =
+                    Some(GridClickSelectionAnchor::new(current, app.items_generation));
+                if random {
+                    app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+                    let start = app.fullscreen_idx.unwrap();
+                    app.begin_slideshow_playback(start);
+                }
+                let old = app.capture_rating_membership_for_filter_change();
+                app.visible_indices = if current == 1 { vec![1, 2] } else { vec![0, 2] };
+                app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+                assert_eq!(app.fullscreen_idx, Some(current));
+                assert_eq!(app.selected, Some(current));
+                assert_eq!(
+                    app.grid_click_selection_anchor
+                        .and_then(|anchor| anchor.index_for_generation(app.items_generation)),
+                    Some(current)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn removing_duplicate_row_selects_the_surviving_row_in_outgoing_sequence() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let path = app.tmp.path().join("duplicate.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]))
+            .save(&path)
+            .unwrap();
+        app.items = vec![GridItem::Image(path.clone()), GridItem::Image(path)];
+        app.thumbnails = vec![ThumbnailState::Pending; 2];
+        app.image_metas = vec![None; 2];
+        app.visible_indices = vec![0, 1];
+        app.fullscreen_idx = Some(0);
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        let start = app.fullscreen_idx.unwrap();
+        app.begin_slideshow_playback(start);
+        let old = app.capture_rating_membership_for_filter_change();
+        app.visible_indices = vec![1];
+        app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+        assert_eq!(
+            app.fullscreen_idx
+                .or(app.sidecar_restore_rating_deferred_target()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn random_filter_adoption_keeps_old_effective_reader_and_selects_its_survivor() {
+        let mut app = crate::app::tests::phase_c_support::setup_app();
+        let folder = app.tmp.path().join("shuffle-rating");
+        std::fs::create_dir_all(&folder).unwrap();
+        app.items = (0..4)
+            .map(|index| {
+                let path = folder.join(format!("{index}.png"));
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([80, 90, 100, 255]))
+                    .save(&path)
+                    .unwrap();
+                GridItem::Image(path)
+            })
+            .collect();
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.current_folder = Some(folder);
+        app.fullscreen_idx = Some(3);
+        app.viewer_presentation = ViewerPresentation::Fullscreen;
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        let start = app.fullscreen_idx.unwrap();
+        app.begin_slideshow_playback(start);
+        let order = app.viewer_sequence_order().to_vec();
+        assert_eq!(order[0], 3);
+        let expected_keys = app.rating_membership_keys(&order);
+        let old = app.capture_rating_membership_for_filter_change();
+        assert_eq!(old.reader, expected_keys);
+        assert_eq!(old.grid, app.rating_membership_full_order(None));
+        app.visible_indices = vec![0, 1, 2];
+        app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+        assert_eq!(
+            app.fullscreen_idx
+                .or(app.sidecar_restore_rating_deferred_target()),
+            Some(order[1])
+        );
+        assert!(!app.viewer_sequence_order().contains(&3));
+    }
+
+    #[test]
+    fn list_filter_capture_keeps_full_reader_basis() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items = (0..3)
+            .map(|index| GridItem::Image(PathBuf::from(format!("C:/fixture/{index}.jpg"))))
+            .collect();
+        app.visible_indices = vec![0, 2];
+        app.fullscreen_idx = Some(2);
+        let full = app.rating_membership_full_order(Some(false));
+        assert_eq!(
+            app.capture_rating_membership_for_filter_change().reader,
+            full
+        );
     }
 }

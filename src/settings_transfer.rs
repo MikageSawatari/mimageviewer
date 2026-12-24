@@ -472,6 +472,7 @@ preferences_policy! {
         skip_recycle_bin_delete_confirmation: bool => ("ごみ箱への削除確認を省略", |_, _| true, plain, plain);
         rating_sort_unrated_position: crate::rating_sort::RatingSortUnratedPosition => ("未評価項目の位置", |_, _| true, plain, plain);
         slideshow_interval_secs: f32 => ("スライドショーの間隔", |v, _raw| (0.5..=30.0).contains(v) && raw_range(_raw, 0.5, 30.0), plain, plain);
+        slideshow_order: SlideshowOrder => ("スライドショーの順番", |_, _| true, plain, plain);
         flipbook_fps: u32 => ("パラパラ再生の速さ", |v, _raw| crate::flipbook::model::normalize_flipbook_fps(*v) == *v, plain, plain);
         flipbook_mode: crate::flipbook::model::FlipbookMode => ("パラパラ再生のモード", |_, _raw| true, plain, plain);
         flipbook_order: crate::flipbook::model::FlipbookOrder => ("パラパラ再生の順", |_, _raw| true, plain, plain);
@@ -2126,6 +2127,10 @@ mod tests {
             } else {
                 100
             };
+        settings.slideshow_order = different_enum(
+            &settings.slideshow_order,
+            &[SlideshowOrder::List, SlideshowOrder::Random],
+        );
         settings.slideshow_end_action = different_enum(
             &settings.slideshow_end_action,
             &[
@@ -3566,13 +3571,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 571); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 572); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            202 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+            203 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         );
         assert_eq!(
             entries
@@ -3624,6 +3629,12 @@ mod tests {
         assert!(
             entries
                 .iter()
+                .any(|(field, reason)| *field == "slideshow_order" && reason.is_none())
+        );
+        assert!(wire.contains(&"slideshow_order"));
+        assert!(
+            entries
+                .iter()
                 .any(|(field, reason)| *field == "folder_thumb_layout" && reason.is_none())
         );
         assert!(wire.contains(&"folder_thumb_layout"));
@@ -3658,8 +3669,8 @@ mod tests {
                 "AI permissions must not become writable: {key}"
             );
         }
-        // 202 transferable fields include thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069), music_bass_analysis (§1.1162) and three still-chrome fields grouped into one wire key.
-        assert_eq!(wire.len(), 200); // 202 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        // Three still-chrome fields are grouped into one wire key.
+        assert_eq!(wire.len(), 201); // 203 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -4444,6 +4455,44 @@ mod tests {
             destination.fullscreen_manual_nav_end_action(),
             crate::settings::FsManualNavEndAction::AdvanceFolder
         );
+    }
+
+    #[test]
+    fn slideshow_order_transfer_roundtrip_legacy_invalid_and_mcp_choices() {
+        for order in [SlideshowOrder::List, SlideshowOrder::Random] {
+            let source = Settings {
+                slideshow_order: order,
+                ..Settings::default()
+            };
+            let exported = export_preferences(&source).unwrap();
+            let mut destination = Settings::default();
+            let report = parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert!(report.issues.is_empty());
+            assert_eq!(destination.slideshow_order, order);
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.slideshow_order, order);
+            let changes = json!({"slideshow_order": order});
+            let candidate = stage1_validate(&destination, changes.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.slideshow_order, order);
+            let row = capture_stage1(&source, false, false)
+                .into_iter()
+                .find(|row| row.key == "slideshow_order")
+                .unwrap();
+            assert_eq!(row.value, json!(order));
+            assert_eq!(row.choices.as_ref().unwrap().len(), 2);
+            for invalid in [json!("Future"), json!(1), Value::Null] {
+                let changes = json!({"slideshow_order": invalid});
+                let parsed = parse_preferences(&document(changes.clone())).unwrap();
+                assert_eq!(parsed.issues.len(), 1);
+                parsed.apply_to(&mut destination);
+                assert_eq!(destination.slideshow_order, order);
+                assert!(stage1_validate(&destination, changes.as_object().unwrap()).is_err());
+            }
+        }
     }
 
     #[test]

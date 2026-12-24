@@ -3266,6 +3266,7 @@ typed event の送信だけを行い、前面化しない。受付できない�
 |--------|-----|---------|------|
 | `exif_hidden_tags` | Vec\<String\> | [MakerNote, UserComment, ...] | EXIF 表示で非表示にするタグ名リスト |
 | `slideshow_interval_secs` | f32 | 3.0 | スライドショーの切り替え間隔（秒） |
+| `slideshow_order` | SlideshowOrder | List | スライドショーの順番。`List`=一覧順 / `Random`=再生中だけ、一覧の静止画を順不同に 1 回ずつ（見開きでも 1 枚ずつ、本の中のページは順番どおり）。設計は `slideshow-shuffle-plan.md` |
 | `slideshow_continuous_wait_secs` | f32 | 1.5 | 縦/横連結読み中スライドショーのスクロール間隔（秒） |
 | `slideshow_continuous_scroll_secs` | f32 | 0.2 | 縦/横連結読み中スライドショーの1回のスクロール時間（秒）。0 の場合は即時スクロール |
 | `slideshow_continuous_scroll_percent` | u32 | 50 | 縦/横連結読み中スライドショーの1回のスクロール量。現在の表示領域の幅または高さに対する % で指定する |

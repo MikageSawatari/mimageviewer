@@ -576,11 +576,12 @@ impl App {
 
 #[cfg(test)]
 pub(crate) fn assert_prepared_viewer_frame_idx(ctx: &egui::Context, idx: usize) {
+    let viewport = ctx.viewport_id();
     let sample = ctx
         .data(|data| {
             data.get_temp::<FsOriginalPreviewFrameSample>(egui::Id::unique((
                 "fs_original_preview_active",
-                ctx.viewport_id(),
+                viewport,
             )))
         })
         .expect("production frame preparation must record its existing observation");

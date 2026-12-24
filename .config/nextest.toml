@@ -81,6 +81,7 @@ filter = '''
     | test(/^panorama_wgpu::gpu_tests::/)
     | test(/^ui_adjustment_panel::creative_lut_ui_tests::/)
     | test(/^ui_dialogs::preferences::pages::plain_folder_spread_tests::/)
+    | test(=ui_dialogs::preferences::pages::panel_slider_tests::slideshow_order_preferences_radios_edit_only_draft_and_snapshots)
     | test(/^ui_dialogs::preferences::operation_script::tests::operation_script_preferences_snapshot_(light|dark)$/)
     | test(/^keymap::shortcut_literal_tests::ui_shortcut_labels_(default|custom|unassigned)_snapshot$/)
     | test(/^ui_dialogs::preferences::audio_output::tests::preferences_audio_output_(exclusive_)?(regular|narrow)_snapshot$/)

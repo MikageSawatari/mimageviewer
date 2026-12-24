@@ -757,8 +757,7 @@ impl App {
         .collect();
         let pairing_origins = if surface == ScriptInputSurface::Viewer {
             (
-                self.spread_shift
-                    .anchor_idx()
+                self.spread_shift_anchor_idx()
                     .and_then(|idx| self.items.get(idx))
                     .map(item_identity),
                 self.spread_step
@@ -802,12 +801,15 @@ impl App {
     /// composition service, build topology, or include publication/generation tokens.
     /// Adopted composition inputs share their immutable allocation; late geometry is omitted.
     pub(crate) fn operation_script_page_identity(&self) -> ScriptPageIdentity {
+        let reader_order = self.fullscreen_idx.map_or_else(
+            || self.viewer_sequence_order(),
+            |idx| self.viewer_navigation_order(idx),
+        );
         ScriptPageIdentity {
             location: self.operation_script_location(),
             scalars: self.operation_script_page_scalars(),
             unit_source: self.operation_script_unit_source(),
-            reader_order: self
-                .current_reader_order()
+            reader_order: reader_order
                 .iter()
                 .filter_map(|&idx| self.items.get(idx))
                 .map(item_identity)
@@ -840,8 +842,7 @@ impl App {
                 .canonical_reading_direction()
                 .unwrap_or(self.reading_direction),
             pairing_origins: (
-                self.spread_shift
-                    .anchor_idx()
+                self.spread_shift_anchor_idx()
                     .and_then(|idx| self.items.get(idx))
                     .map(item_identity),
                 self.spread_step

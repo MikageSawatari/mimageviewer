@@ -8,6 +8,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [slideshow-shuffle-plan.md](slideshow-shuffle-plan.md) | §1.1198 スライドショーの一覧順 / ランダム。静止画の派生列、context 所有、巡の成立時の採用、設定・本の除外・手動送り・先読み・Collection の契約 |
 | [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) | 音響調整の保存しない一時オフ、ローカル pump の reset と FX 操作 |
 | [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
 | [reference-board-975-plan.md](reference-board-975-plan.md) | §1.975 資料ボード。画像をフレームレスの窓でデスクトップに置き、ワークスペースとして保存・切り替える。他アプリ (PureRef・Snipaste・PixPin ほか) の調査、専用スレッドのネイティブ窓 (egui viewport・detached とは別)、取り込み時の複製の保存 (`ref_board.db`)、非破壊の切り抜き、配置 / 固定モード、利用者への質問。設計段階・未実装 |
@@ -121,6 +122,7 @@
 | [dependency-update-20260912.md](dependency-update-20260912.md) | PDFium 8044更新とFFmpeg現行維持の理由、ライセンス、非対話試験、確認buildの内包照合 |
 | [dependency-update-20261028.md](dependency-update-20261028.md) | 依存物更新 段A/B/C。Rust・通常crate・PDFium 8125・LibRaw 0.22.3、ort rc.15 / ORT DirectML 1.24.4、tantivy 0.27.0の版・資産照合・旧索引互換・検証と保留事項 |
 | [dependency-update-20261110.md](dependency-update-20261110.md) | §1.754 PDFium 8138 更新。取得手順・資産と DLL の hash、8125 との差 (ヘッダ・ライセンス同一)、上流の変更点、検証の範囲 |
+| [dependency-update-20261224.md](dependency-update-20261224.md) | §1.1270 PDFium 8230 と通常 crate の更新 (v6.7)。資産の hash、Rust 標準ライブラリの表記のまとめ方、公開済みの指摘の確認、未確認の項目 |
 | [msstore-startup-hang-vcrt-investigation-20260915.md](msstore-startup-hang-vcrt-investigation-20260915.md) | §1.241 VC++ ランタイムの無い Windows で起動が終わらない (Store 審査却下) の原因。onnxruntime.dll の依存、ort の失敗経路のデッドロック、Sandbox での陽性対照と修正候補 |
 | [section241-ort-vcrt-startup-fix-plan.md](section241-ort-vcrt-startup-fix-plan.md) | §1.241 の修正設計と検収記録。upstream ort backport、process 共通 AI runtime owner、app-local Microsoft VC runtime、TensorRT typed failure、全 PE 配布 gate |
 | [sidecar-first-visit-investigation-20260912.md](sidecar-first-visit-investigation-20260912.md) | §1.226 初訪問の旧XMPタグ読み取り待ちの調査と自動取り込み廃止。現在のタグDB・一般XMP・サイドカー復元を維持する境界 |
@@ -134,6 +136,8 @@
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
+| [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
+| [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
@@ -196,7 +200,7 @@
 | [fullscreen-side-panel-mode-plan.md](fullscreen-side-panel-mode-plan.md) | **実装済み・手動実機確認は記録上未確認**。静止画・動画・音楽で共通のサイドパネル表示モード仕様 |
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |
 | [fullscreen-specified-scale-plan.md](fullscreen-specified-scale-plan.md) | §1.342 の決定仕様と実装記録（2026-10-10の利用者改訂まで反映）。初期幅・高さ80％、表示領域％ / logical point相当のpx、AI前原寸の共通最大倍率（既定5倍）・OFF値保持・PDF需要の収束、連結の中央pair基準、favorite保存 / 共通値転送 |
-| [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **設計案 (レビュー前)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
+| [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **実装済み (v6.6.0)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
 | [converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md) | §1.886 RAR・7z など変換して開く書庫を mIV の中で改名・移動したとき、変換キャッシュ ZIP のパスをキーにした行 (読書位置・ページの編集など) も同じ transaction で移す。改名の worker が配下を FS から列挙して journal に記録、移行 job がストアごとに `cache(old)` → `cache(new)` を移す |
 | [edit-content-identity-plan.md](edit-content-identity-plan.md) | **Phase 1 実装済み・実機確認済み (A1〜A6)**。OS 側でファイルを移動・コピーしたときに、内容ハッシュで編集内容 (補正 / 消しゴム / モザイク / 注釈 / トリミング / ★ / タグ) を再結合して復元する機能。size → 先頭 64KB → 全体の 3 段照合、`rename_key_migration::STORES` 駆動の batch copy、変換アーカイブの 4 面キー、モーダル確認ウィンドウ |
 | [next-release-backlog.md](next-release-backlog.md) | **次リリース検討バックログ**。いま着手できる未対応の P2/P3、ユーザー要望、依存ライブラリ更新、リリース手順の未解決点だけを恒久管理。完了した項目はこのファイルから削除する |

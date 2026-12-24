@@ -840,12 +840,12 @@ impl App {
         self.fs_exclusive_view.is_depth()
             && self.slideshow_playing
             && self.reading_flow.is_paged()
-            && !self.spread_mode.is_split()
+            && !self.viewer_unit_mode().is_split()
     }
 
     pub(crate) fn next_unit_final_prepare_enabled(&self) -> bool {
         self.reading_flow.is_paged()
-            && !self.spread_mode.is_split()
+            && !self.viewer_unit_mode().is_split()
             && !self.remote_session_blocks_local_control()
             && (self.settings.page_turn_animation_enabled || self.depth_slideshow_prefetch_active())
     }

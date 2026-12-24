@@ -45,6 +45,12 @@ CPU式・遷移・resolver・naga検証・PDF配置枠の比較はこの子modul
 
 ## 含める経路
 
+§1.1198 の `ui_dialogs::preferences::pages::panel_slider_tests::slideshow_order_preferences_radios_edit_only_draft_and_snapshots`
+は、最後の `Harness::snapshot` が共有の `LazyRenderer` から実 device を作るため、完全名 equality でgpu groupへ登録する。
+同じmoduleのdraft編集・数値入力・高さ検査は `run` / query だけなので含めない。
+同機能の全画面メニューの押下・高さ検査、単ページの描画receipt・めくり・連結測定のテストも、ContextとCPU側のtexture/描画命令を使い、実rendererを初期化しない。
+3D先読み先のテストは `DepthViewState` だけを作り、`RootDepthViewer` / `install_pages` を使わないため対象外。
+
 §1.1201 の `ui_previous_run_notice::tests::ai_1201_notice_snapshot_small_light` と
 `ai_1201_notice_snapshot_small_200_dark` は、前回終了の窓の既存4件と同じ完全名regexへ追加する。
 共有 snapshot renderer が実 device を作るため。App の通知順序・全画面からの復帰・実際に閉じた後の

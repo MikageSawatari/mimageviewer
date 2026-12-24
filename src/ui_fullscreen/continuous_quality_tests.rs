@@ -4,6 +4,47 @@ use crate::app::fs_load_test_probe::{Probe, Request};
 use crate::fs_animation::FsLoadResult;
 use crate::grid_item::ThumbnailState;
 
+#[test]
+fn shuffled_spread_continuous_layout_reuses_single_page_measurements() {
+    let ctx = egui::Context::default();
+    let mut app =
+        crate::ui_fullscreen::page_turn_submission_tests::ready_app(&ctx, SpreadMode::LtrCover);
+    app.reading_flow = ReadingFlow::Horizontal;
+    app.settings.fullscreen_fit_mode = FullscreenFitMode::Original;
+    app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+    app.begin_slideshow_playback(0);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0));
+    let (units, current) = app.continuous_reading_units_and_pos(0).unwrap();
+    assert!(units.iter().all(|unit| unit.presentation.len() == 1));
+    for _ in 0..2 {
+        app.permitted_continuous_reading_layout(&ctx, rect, &units, current, false)
+            .unwrap();
+    }
+    assert!(
+        !app.spread_display_units_cache
+            .continuous_measurements
+            .is_empty()
+    );
+    assert!(
+        app.retained_continuous_measurement_sources(&units[current])
+            .is_some()
+    );
+    let mut placeholders = units.clone();
+    for unit in &mut placeholders {
+        unit.presentation.clear();
+    }
+    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| count.set(0));
+    let (paint, _, _, _) = app
+        .continuous_reading_layout_with_canonical(&ctx, rect, &placeholders, &units, current, false)
+        .unwrap();
+    assert!(
+        paint.is_empty(),
+        "retained geometry grants no page-paint authority"
+    );
+    CONTINUOUS_RETAINED_IDENTITY_BUILDS.with(|count| assert!(count.get() > 0));
+    assert_eq!(app.spread_mode, SpreadMode::LtrCover);
+}
+
 fn book(
     ctx: &egui::Context,
     pdf: bool,

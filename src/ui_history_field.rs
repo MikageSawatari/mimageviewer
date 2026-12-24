@@ -880,8 +880,9 @@ pub(crate) fn clear_interaction_for(ctx: &Context, owner: Id) -> bool {
     if crate::ime_focus::ime_composition_unfinished(ctx) {
         return false;
     }
+    let viewport = ctx.viewport_id();
     let Some(button) =
-        ctx.data(|data| data.get_temp::<ClearButton>(clear_button_key(ctx.viewport_id(), owner)))
+        ctx.data(|data| data.get_temp::<ClearButton>(clear_button_key(viewport, owner)))
     else {
         return false;
     };
@@ -908,8 +909,9 @@ pub(crate) fn arrow_rect_for_test(ctx: &Context, owner: Id) -> egui::Rect {
 
 #[cfg(test)]
 pub(crate) fn clear_rect_for_test(ctx: &Context, owner: Id) -> Option<egui::Rect> {
+    let viewport = ctx.viewport_id();
     ctx.data(|data| {
-        data.get_temp::<ClearButton>(clear_button_key(ctx.viewport_id(), owner))
+        data.get_temp::<ClearButton>(clear_button_key(viewport, owner))
             .map(|button| button.rect)
     })
 }
@@ -2468,8 +2470,9 @@ mod tests {
             h.state_mut().options.clear_input = true;
             h.run_steps(3);
             let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
+            let viewport = h.ctx.viewport_id();
             let arrow = h.ctx.data(|data| {
-                data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+                data.get_temp::<egui::Rect>(arrow_rect_key(viewport, field_id()))
                     .unwrap()
             });
             h.event(egui::Event::PointerGone);
@@ -2512,8 +2515,9 @@ mod tests {
         let mut h = harness(true);
         h.state_mut().options.clear_input = true;
         h.run_steps(3);
+        let viewport = h.ctx.viewport_id();
         let arrow = h.ctx.data(|data| {
-            data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+            data.get_temp::<egui::Rect>(arrow_rect_key(viewport, field_id()))
                 .unwrap()
         });
         let clear = clear_rect_for_test(&h.ctx, field_id()).unwrap();
@@ -2538,8 +2542,9 @@ mod tests {
         let mut h = harness(true);
         h.state_mut().options.availability = Err("履歴はありません");
         h.run_steps(3);
+        let viewport = h.ctx.viewport_id();
         let arrow = h.ctx.data(|data| {
-            data.get_temp::<egui::Rect>(arrow_rect_key(h.ctx.viewport_id(), field_id()))
+            data.get_temp::<egui::Rect>(arrow_rect_key(viewport, field_id()))
                 .unwrap()
         });
         h.hover_at(arrow.center());

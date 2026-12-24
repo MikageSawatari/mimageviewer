@@ -281,10 +281,11 @@ fn left_panel_lock_music_right_handle_and_hover_fit_central_gutter() {
             .music_side_panel_reserve(egui::Rect::from_min_size(egui::Pos2::ZERO, size), 0)
             .media_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
         let margin = music_visualization_side_margin(central.width());
+        let viewport = ctx.viewport_id();
         let rect = ctx.memory(|m| {
             m.area_rect(egui::Id::unique((
                 "music_touch_panel_handle",
-                ctx.viewport_id(),
+                viewport,
                 crate::ui_helpers::PanelEdge::Right,
             )))
         });

@@ -1,7 +1,7 @@
 //! Handler regressions for composition permission after a manual endpoint wrap.
 use super::*;
 use crate::{
-    app::{AppTestEnvForTest, file_type_resume::PreparedPageIdentityIndex},
+    app::{AppTestEnvForTest, FsHoldover, file_type_resume::PreparedPageIdentityIndex},
     book_composition::fixtures::document_page,
     fs_animation::{FsCacheEntry, StaticAnimationState},
     grid_item::{GridItem, ThumbnailState},
@@ -1337,7 +1337,7 @@ fn boundary_advance_1023_hidden_exhaustion_excludes_first_explicit_and_zip_dfs()
             panic!("expected permission before hidden exhaustion");
         };
         match kind {
-            "first" => intent.purpose = BookTargetPurpose::FirstInBook,
+            "first" => intent.purpose = BookTargetPurpose::FirstInBook(None),
             "explicit" => intent.purpose = BookTargetPurpose::Explicit,
             "dfs" => {
                 intent.route =
@@ -1437,7 +1437,7 @@ fn section1069_hidden_first_in_book_never_routes_for_all_settings() {
         else {
             panic!("expected pending permission");
         };
-        intent.purpose = BookTargetPurpose::FirstInBook;
+        intent.purpose = BookTargetPurpose::FirstInBook(None);
         env.settings.fullscreen_manual_nav_wrap = wrap;
         env.settings.fullscreen_manual_nav_advance_folder = advance;
         env.settings.fullscreen_manual_nav_advance_backward = backward;
@@ -1445,4 +1445,195 @@ fn section1069_hidden_first_in_book_never_routes_for_all_settings() {
         assert!(env.folder_nav_pending.is_none());
         owner.shutdown_and_join();
     }
+}
+
+#[test]
+fn random_hidden_manual_edge_keeps_fullscreen_and_wraps_once() {
+    for (wrap, hidden, expected) in [
+        (false, &[3][..], 2),
+        (true, &[3][..], 0),
+        (true, &[0, 1, 2, 3][..], 2),
+    ] {
+        let (mut env, ctx, owner) = fixture(SpreadMode::LtrCover, hidden, None);
+        env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        env.settings.fullscreen_manual_nav_wrap = wrap;
+        env.fullscreen_idx = Some(0);
+        env.begin_slideshow_playback(0);
+        let keyed = crate::slideshow_shuffle::keyed_items(&env.items, env.current_reader_order());
+        let first = env.slideshow_shuffle.as_ref().unwrap().first;
+        let seed = (0..10000)
+            .find(|&seed| {
+                crate::slideshow_shuffle::rank_keyed(&keyed, seed, first, None) == vec![0, 1, 2, 3]
+            })
+            .unwrap();
+        env.slideshow_shuffle.as_mut().unwrap().seed = seed;
+        env.items_generation += 1;
+        env.refresh_slideshow_sequence();
+        env.fullscreen_idx = Some(2);
+        navigate(&mut env, &ctx, 2, 1);
+        for _ in 0..16 {
+            if matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Checking { .. }
+            ) {
+                complete_current(&mut env, &ctx);
+            } else {
+                break;
+            }
+        }
+        assert_eq!(env.fullscreen_idx, Some(expected));
+        assert!(!env.book_composition_permission.open_pending());
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn random_hidden_round_defers_previous_visible_page_only_at_first_landing() {
+    for only_previous in [false, true] {
+        let (mut env, ctx, owner) = fixture(
+            SpreadMode::LtrCover,
+            if only_previous {
+                &[0, 1, 3][..]
+            } else {
+                &[3][..]
+            },
+            None,
+        );
+        env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        env.settings.slideshow_end_action = crate::settings::SlideshowEndAction::LoopFolder;
+        env.fullscreen_idx = Some(2);
+        env.begin_slideshow_playback(2);
+        let keyed = crate::slideshow_shuffle::keyed_items(&env.items, env.current_reader_order());
+        let seed = (0..10000)
+            .find(|&seed| {
+                let order = crate::slideshow_shuffle::rank_keyed(&keyed, seed, None, None);
+                order[0] == 3 && order[1] == 2
+            })
+            .unwrap();
+        let round = crate::slideshow_shuffle::ShuffleRound {
+            from_seed: env.slideshow_shuffle.as_ref().unwrap().seed,
+            seed,
+            last: None,
+        };
+        run_pass(&ctx, |ctx| {
+            env.complete_book_slideshow_target(
+                ctx,
+                3,
+                None,
+                BookTargetPurpose::FirstInBook(Some(round)),
+            )
+        });
+        for _ in 0..16 {
+            if matches!(
+                env.book_composition_permission.open,
+                OpenPermission::Checking { .. }
+            ) {
+                complete_current(&mut env, &ctx);
+            } else {
+                break;
+            }
+        }
+        if only_previous {
+            assert_eq!(env.fullscreen_idx, Some(2));
+        } else {
+            assert_ne!(env.fullscreen_idx, Some(2));
+        }
+        assert_eq!(env.slideshow_shuffle.as_ref().unwrap().seed, seed);
+        assert_eq!(env.viewer_sequence_order().last(), Some(&2));
+        owner.shutdown_and_join();
+    }
+}
+
+#[test]
+fn random_manual_hidden_permission_wait_defers_automatic_end_and_preserves_fullscreen() {
+    let (mut env, ctx, owner) = fixture(SpreadMode::LtrCover, &[0], None);
+    env.visible_indices = vec![0, 1, 2]; // Listing: Hidden, A, B.
+    env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+    env.settings.slideshow_end_action = crate::settings::SlideshowEndAction::Stop;
+    env.settings.fullscreen_manual_nav_wrap = false;
+    env.fullscreen_idx = Some(1);
+    env.begin_slideshow_playback(1);
+    let keyed = crate::slideshow_shuffle::keyed_items(&env.items, env.current_reader_order());
+    let first = env.slideshow_shuffle.as_ref().unwrap().first;
+    let seed = (0..10000)
+        .find(|&seed| {
+            crate::slideshow_shuffle::rank_keyed(&keyed, seed, first, None) == vec![1, 0, 2]
+        })
+        .unwrap();
+    env.slideshow_shuffle.as_mut().unwrap().seed = seed;
+    env.items_generation += 1;
+    env.refresh_slideshow_sequence();
+    assert_eq!(env.viewer_sequence_order(), &[1, 0, 2]);
+    env.fullscreen_idx = Some(2);
+    navigate(&mut env, &ctx, 2, -1);
+    assert_checking(&env, 0, BookTargetPurpose::Previous);
+    let held = hold_current_completion(&mut env);
+    env.slideshow_next_at = std::time::Instant::now() - Duration::from_secs(1);
+    run_pass(&ctx, |ctx| env.advance_slideshow(ctx, 2));
+    assert!(env.slideshow_playing);
+    assert_eq!(env.fullscreen_idx, Some(2));
+    assert_eq!(env.slideshow_shuffle.as_ref().unwrap().seed, seed);
+    assert!(env.slideshow_next_at > std::time::Instant::now());
+    assert_checking(&env, 0, BookTargetPurpose::Previous);
+    for (deliver, reply) in held {
+        deliver.send(reply).unwrap();
+    }
+    run_pass(&ctx, |ctx| env.poll_book_presentation_permission(ctx));
+    for _ in 0..8 {
+        if !matches!(
+            env.book_composition_permission.open,
+            OpenPermission::Checking { .. }
+        ) {
+            break;
+        }
+        complete_current(&mut env, &ctx);
+    }
+    assert_eq!(env.fullscreen_idx, Some(1));
+    assert!(env.slideshow_playing);
+    assert!(!env.book_composition_permission.open_pending());
+    owner.shutdown_and_join();
+}
+
+#[test]
+fn random_to_list_retires_manual_permission_without_releasing_other_folder_holdover() {
+    let (mut env, ctx, owner) = fixture(SpreadMode::LtrCover, &[0], None);
+    env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+    env.fullscreen_idx = Some(1);
+    env.begin_slideshow_playback(1);
+    // This navigation uses the real permission handler; its reply is withheld.
+    run_pass(&ctx, |ctx| {
+        env.complete_book_navigation_target_with_landing(
+            ctx,
+            0,
+            HistoryTrigger::UserChosen,
+            FsPageLoadContract::Sequential,
+            BookTargetPurpose::Previous,
+            None,
+            None,
+        )
+    });
+    assert_checking(&env, 0, BookTargetPurpose::Previous);
+    let held = hold_current_completion(&mut env);
+    env.begin_fs_folder_navigation_sequence(&ctx, 1);
+    let folder_owner = env.fs_holdover_tex.as_deref().unwrap() as *const FsHoldover;
+    env.slideshow_next_at = std::time::Instant::now() - Duration::from_secs(1);
+    env.settings.slideshow_order = crate::settings::SlideshowOrder::List;
+    env.refresh_slideshow_sequence();
+    assert!(env.slideshow_playing);
+    assert!(!env.slideshow_shuffle_active());
+    assert!(!env.book_composition_permission.open_pending());
+    assert_eq!(env.viewer_sequence_order(), env.current_reader_order());
+    assert!(env.slideshow_next_at > std::time::Instant::now());
+    assert!(env.fs_nav_is_locked());
+    assert_eq!(
+        env.fs_holdover_tex.as_deref().unwrap() as *const FsHoldover,
+        folder_owner
+    );
+    for (deliver, reply) in held {
+        let _ = deliver.send(reply);
+    }
+    run_pass(&ctx, |ctx| env.poll_book_presentation_permission(ctx));
+    assert_eq!(env.fullscreen_idx, Some(1));
+    assert!(env.slideshow_playing);
+    owner.shutdown_and_join();
 }

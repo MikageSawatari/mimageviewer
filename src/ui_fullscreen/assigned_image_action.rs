@@ -133,7 +133,7 @@ impl App {
             ]);
         }
         let composition = self.peek_spread_display_composition_for_anchor(idx)?;
-        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let pages = composition.pages_in_screen_order(self.viewer_unit_mode());
         let mut result = [None, None];
         for (slot, page) in pages.iter().enumerate() {
             let side = if pages.len() == 1 {
@@ -1040,7 +1040,7 @@ impl App {
     }
     pub(super) fn apply_image_check_key(&mut self, fs_idx: usize) {
         if self.slideshow_playing {
-            self.stop_slideshow_playback();
+            self.stop_slideshow_by_user();
         } else {
             match self.items.get(fs_idx) {
                 Some(GridItem::Image(_))
