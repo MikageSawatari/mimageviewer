@@ -77,6 +77,8 @@ const TAB_ROW_H: f32 = 24.0;
 const SECTION_FONT: f32 = 12.0;
 
 const ADJUST_SLOT_GAP: f32 = 4.0;
+// Keep seven-character names readable; only slot-row buttons use this padding.
+const ADJUST_SLOT_BUTTON_PADDING_X: f32 = 2.0;
 
 fn adjustment_slot_save_button() -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new("💾").size(11.0)).min_size(egui::vec2(22.0, 22.0))
@@ -97,6 +99,7 @@ fn measured_adjustment_slot_save_width(ui: &mut egui::Ui) -> f32 {
             .invisible()
             .sizing_pass(),
     );
+    measure.spacing_mut().button_padding.x = ADJUST_SLOT_BUTTON_PADDING_X;
     measure.add(adjustment_slot_save_button()).rect.width()
 }
 
@@ -107,10 +110,11 @@ fn draw_adjustment_slot_row(
     slots: &crate::adjustment::PresetSlots,
     load_enabled: bool,
 ) -> [(egui::Response, egui::Response); 2] {
-    let save_width = measured_adjustment_slot_save_width(ui);
-    let name_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
     ui.horizontal(|ui| {
+        ui.spacing_mut().button_padding.x = ADJUST_SLOT_BUTTON_PADDING_X;
         ui.spacing_mut().item_spacing.x = ADJUST_SLOT_GAP;
+        let save_width = measured_adjustment_slot_save_width(ui);
+        let name_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
         std::array::from_fn(|col| {
             let index = row * 2 + col;
             let key = crate::adjustment::slot_key_label(index);
@@ -148,6 +152,69 @@ mod adjustment_slot_width_tests {
                     assert!(name < 60.0);
                     let old_name = ((content - 2.0 * 22.0 - 3.0 * ADJUST_SLOT_GAP) * 0.5).max(60.0);
                     assert!(2.0 * old_name + 2.0 * save + 3.0 * ADJUST_SLOT_GAP > content);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjustment_slot_seven_character_names_fit_without_additional_truncation() {
+        let content_width =
+            LEFT_PANEL_WIDTH - BODY_PAD_LEFT - BODY_PAD_RIGHT - BODY_SCROLLBAR_RESERVE;
+        for scale in [1.0, 1.25, 1.5] {
+            for full_name in ["画像補正保存用", "長い日本語の画像補正保存スロット名"]
+            {
+                let short_name = crate::ui_helpers::truncate_name(full_name, 7);
+                assert_eq!(short_name.chars().count(), 7);
+                let slots = crate::adjustment::PresetSlots {
+                    slots: std::array::from_fn(|_| {
+                        Some(PresetSlot {
+                            name: full_name.into(),
+                            params: AdjustParams::default(),
+                        })
+                    }),
+                };
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                ctx.set_pixels_per_point(scale);
+                for _ in 0..3 {
+                    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(10.0, 10.0), egui::vec2(content_width, 300.0),
+                            );
+                            let mut body = ui.new_child(
+                                egui::UiBuilder::new().max_rect(rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            body.set_width(content_width);
+                            let original_padding = body.spacing().button_padding;
+                            let original_spacing = body.spacing().item_spacing;
+                            let save_width = measured_adjustment_slot_save_width(&mut body);
+                            assert_eq!(body.spacing().button_padding, original_padding);
+                            let expected_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
+                            // Measure every key, including 0, using the same RichText font
+                            // and size as the name button, without egui's truncation.
+                            let required_width = (0..10).map(|index| {
+                                let label = format!("{}:{short_name}", crate::adjustment::slot_key_label(index));
+                                egui::WidgetText::from(egui::RichText::new(label).size(10.5))
+                                    .into_galley(&body, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                                    .size().x
+                            }).fold(0.0, f32::max);
+                            let padding: egui::Margin = egui::vec2(ADJUST_SLOT_BUTTON_PADDING_X, original_padding.y).into();
+                            for row in 0..5 {
+                                for (name, save) in draw_adjustment_slot_row(&mut body, content_width, row, &slots, true) {
+                                    let text_width = name.rect.width() - padding.sum().x;
+                                    assert!((name.rect.width() - expected_width).abs() <= 0.01);
+                                    assert!(required_width <= text_width,
+                                        "scale={scale}, name={full_name}, required={required_width}, available={text_width}, button={:?}", name.rect);
+                                    assert!(save.rect.right() <= rect.right() + 0.01);
+                                }
+                                assert_eq!(body.spacing().button_padding, original_padding);
+                                assert_eq!(body.spacing().item_spacing, original_spacing);
+                            }
+                        });
+                    });
                 }
             }
         }
