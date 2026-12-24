@@ -52,6 +52,21 @@ pub struct Row {
     pub ring: Vec<InputGroup>,
     pub conflict: bool,
 }
+fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
+    match target {
+        Target::Key(k) => {
+            route::row_key(action, screen) == Some(*k)
+                || route::canonical(
+                    RingActionId::Key(*k),
+                    screen,
+                    route::AssignmentInput::Gesture,
+                ) == *action
+        }
+        Target::Ring { action: a, context } => {
+            route::screen_for_context(*context) == screen && *a == *action
+        }
+    }
+}
 pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
     if let Some(rows) = &state.operation_view.rows {
         if rows.ring == state.settings.ring_shortcuts
