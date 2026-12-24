@@ -1431,3 +1431,159 @@ fn ai_colorize_method_switch_rejects_inputless_retained_pdf_final_ai() {
         RetainedPdfPageCacheKind::FinalAi { sana_input: None, pixels, color_ai_hash, .. }
             if Arc::ptr_eq(pixels, &retained_pixels) && *color_ai_hash == old_key.color_ai_hash));
 }
+
+fn adjustment_end_preserves_colorize_subscription(terminal: u8) {
+    use crate::adjustment::PostFilter;
+    use crate::app::AdjustScopeSelection;
+    use crate::ring_shortcut::RingShortcutContext;
+    for finishing in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        app.settings.page_turn_animation_enabled = false;
+        if terminal == 1 {
+            // Keep a real page override distinct from the standard at commit.
+            app.settings.global_preset.brightness = -7.0;
+        } else {
+            app.adjustment_page_params.clear();
+        }
+        let before = app.effective_params(0).clone();
+        if terminal < 2 {
+            let scope = if terminal == 0 {
+                AdjustScopeSelection::Standard
+            } else {
+                AdjustScopeSelection::Page
+            };
+            for brightness in [10.0, before.brightness] {
+                let old = app.effective_params(0).clone();
+                let mut next = old.clone();
+                next.brightness = brightness;
+                app.apply_adjustment_panel_edit_frame(0, scope, old, next, true, true, false);
+            }
+        } else {
+            app.ring_picker = Some(Box::new(
+                app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+            ));
+            for filter in [PostFilter::Sepia, before.post_filter] {
+                app.set_ring_picker_post_filter_selection_for_test(&ctx, filter);
+            }
+        }
+        // Publish after returning to the starting value, while the operation is still open.
+        let (key, base, texture) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+        app.post_filter_bypassed = true;
+        let (bypass, _, _) = install_pending(&mut app, &ctx, ticket.clone(), false, 100);
+        app.post_filter_bypassed = false;
+        assert_ne!(key, bypass);
+        if !finishing {
+            // A completed bypass has no colorize subscription, but is still a
+            // current rendition and must survive even though it is not Applied.
+            let entry = app.final_composite_cache.get_mut(&bypass).unwrap();
+            entry.complete = true;
+            entry.ai_colorize = EntryAiColorize::NotApplicable;
+        }
+        let cancel = if finishing {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            let cancel = app.final_effect_pending[&key].cancel.clone();
+            receive_finish(&mut app, key);
+            Some(cancel)
+        } else {
+            None
+        };
+        match terminal {
+            0 | 1 => {
+                let scope = if terminal == 0 {
+                    AdjustScopeSelection::Standard
+                } else {
+                    AdjustScopeSelection::Page
+                };
+                app.apply_adjustment_panel_edit_frame(
+                    0,
+                    scope,
+                    before.clone(),
+                    before.clone(),
+                    false,
+                    false,
+                    false,
+                );
+            }
+            2 => app.commit_ring_picker(&ctx),
+            3 => app.finish_rating_picker_for_manual_navigation(),
+            _ => unreachable!(),
+        }
+        let entry = &app.final_composite_cache[&key];
+        assert_eq!(entry.texture.id(), texture);
+        let EntryAiColorize::Pending {
+            base: retained,
+            ticket: retained_ticket,
+            ..
+        } = &entry.ai_colorize
+        else {
+            panic!("operation end must retain the subscribed entry");
+        };
+        assert!(Arc::ptr_eq(retained, &base));
+        assert!(app.final_composite_cache.contains_key(&bypass));
+        if let Some(cancel) = cancel {
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert!(Arc::ptr_eq(&cancel, &app.final_effect_pending[&key].cancel));
+        } else {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            assert!(
+                matches!(retained_ticket.state(), TicketState::Ready(_)),
+                "original subscription remains live"
+            );
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            receive_finish(&mut app, key);
+        }
+        clear_texture_delta(&ctx);
+        app.poll_final_effects(&ctx);
+        let entry = &app.final_composite_cache[&key];
+        assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+        assert_ne!(entry.texture.id(), texture);
+        assert_eq!(
+            entry.pixels.as_ref(),
+            &crate::ai::sana_colorize::compose::compose(&base, &result(), 100)
+        );
+    }
+}
+
+#[test]
+fn composite_1226_standard_release_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(0);
+}
+#[test]
+fn composite_1226_page_release_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(1);
+}
+#[test]
+fn composite_1226_picker_commit_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(2);
+}
+#[test]
+fn composite_1226_picker_cancel_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(3);
+}
+
+#[test]
+fn composite_1226_end_keeps_unfinished_renditions_but_parameter_invalidation_removes_them() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+    let (current, _, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 100);
+    let mut old = current;
+    old.params_hash = old.params_hash.wrapping_add(1);
+    let entry = app.final_composite_cache.remove(&current).unwrap();
+    app.final_composite_cache.insert(old, entry);
+    app.final_composite_cache.get_mut(&old).unwrap().complete = false;
+    app.finish_adjustment_composites([0]);
+    assert!(app.final_composite_cache.contains_key(&old));
+    // The previous-key request can still be nonterminal even with complete=true.
+    app.final_composite_cache.get_mut(&old).unwrap().complete = true;
+    app.finish_adjustment_composites([0]);
+    assert!(app.final_composite_cache.contains_key(&old));
+    install_pending(&mut app, &ctx, ticket, false, 120);
+    app.finish_adjustment_composites([0]);
+    assert!(app.final_composite_cache.contains_key(&current));
+    let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+    app.clear_final_stage_only_caches(0, conditions);
+    assert!(!app.final_composite_cache.contains_key(&current));
+    assert!(!app.final_composite_cache.contains_key(&old));
+}

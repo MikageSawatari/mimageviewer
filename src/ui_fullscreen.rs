@@ -63397,11 +63397,8 @@ impl App {
             && display_pages
                 .iter()
                 .any(|&idx| self.ai_colorize_display_pending(idx));
-        let colorize_prefetch_plan = self
-            .settings
-            .fullscreen_prefetch_status_visible
-            .then(|| self.colorize_prefetch_plan(fs_idx))
-            .flatten();
+        let colorize_prefetch_plan =
+            ai_prefetch_plan.map(|plan| self.filter_colorize_prefetch_plan(plan));
         let ai_colorize_indicator = colorize_prefetch_plan
             .as_ref()
             .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
