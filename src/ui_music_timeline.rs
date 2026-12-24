@@ -1972,8 +1972,8 @@ fn timeline_metric_name(kind: TimelineMetricKind) -> &'static str {
 
 fn timeline_metric_description(kind: TimelineMetricKind) -> &'static str {
     match kind {
-        TimelineMetricKind::LoudnessBassRoot => "Height low-band loudness, color bass root",
-        TimelineMetricKind::Key => "Height confidence, color key",
+        TimelineMetricKind::LoudnessBassRoot => "高さ: 低音の強さ / 色: ベースの音",
+        TimelineMetricKind::Key => "高さ: 判定の確かさ / 色: 調",
     }
 }
 
@@ -2663,13 +2663,17 @@ mod tests {
         );
         bin.band_energy[0] = 0.45; // An unpitched kick retains a gray, nonzero bar.
         assert!(timeline_low_loudness_value(&bin) > 0.0);
+    }
+
+    #[test]
+    fn timeline_metric_descriptions_are_japanese() {
         assert_eq!(
             timeline_metric_description(TimelineMetricKind::LoudnessBassRoot),
-            "Height low-band loudness, color bass root"
+            "高さ: 低音の強さ / 色: ベースの音"
         );
         assert_eq!(
             timeline_metric_description(TimelineMetricKind::Key),
-            "Height confidence, color key"
+            "高さ: 判定の確かさ / 色: 調"
         );
     }
 

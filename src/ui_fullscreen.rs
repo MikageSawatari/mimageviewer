@@ -114888,6 +114888,7 @@ pub(crate) mod page_turn_submission_tests {
 
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
+    include!("ui_fullscreen/music_overflow_1278_tests.rs");
     #[test]
     fn music_click_1211_note_color_menu_dismiss_does_not_toggle_or_seek() {
         let _input = crate::key_input::lock_test_input();
