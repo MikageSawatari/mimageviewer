@@ -37,6 +37,15 @@ def number(value: object) -> float | None:
     return None
 
 
+def time_le(value: float, limit: float, tolerance: float = 0) -> bool:
+    """Inclusive seconds comparison, allowing only 1ns of arithmetic error.
+
+    Pass the existing timestamp tolerance explicitly; negate for strict excess.
+    Never use a relative tolerance, which would grow with session duration.
+    """
+    return value <= limit + tolerance + 1e-9
+
+
 def uint(value: object, *, positive: bool = False) -> bool:
     return type(value) is int and (1 if positive else 0) <= value <= U64_MAX
 
@@ -350,7 +359,7 @@ def chord_errors(events: list[dict], evidence: dict, *, navigation: bool = True)
                 and e.get("shift") is False and e.get("alt") is False
                 and e.get("pressed") is True and e.get("repeat") is False
                 and e.get("target_viewport") == "ROOT" and e.get("target_hwnd") == hwnd
-                and number(e.get("t")) is not None and start - .001 <= e["t"] <= end + .001]
+                and number(e.get("t")) is not None and time_le(start, e["t"], .001) and time_le(e["t"], end, .001)]
 
     def bounds(value: dict) -> tuple[float, float] | None:
         start, end = number(value.get("start_t")), number(value.get("end_t"))
@@ -380,7 +389,8 @@ def chord_errors(events: list[dict], evidence: dict, *, navigation: bool = True)
     elif len(presses("G", *span)) != 1:
         errors.append("Ctrl+G lacks exactly one ROOT materialized nonrepeat chord")
     elif not any(e.get("cat") == "qa" and e.get("kind") == "text" and e.get("text") == query
-                 and e.get("root_hwnd") == hwnd and span[0] - .001 <= e.get("t", -1) <= span[1] + .001
+                 and e.get("root_hwnd") == hwnd and time_le(span[0], e.get("t", -1), .001)
+                 and time_le(e.get("t", -1), span[1], .001)
                  for e in events):
         errors.append("fixed search text was not delivered to the same ROOT interval")
     return errors
@@ -638,10 +648,10 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
                  and startup and startup_end is not None and e.get("seq", 0) == startup.get("seq", 0)
                  and interval(e, "ms") is not None
                  and (e.get("n") == n or (e.get("n") is None and
-                     row["start_t"] - .001 <= interval(e, "ms")[0]
-                     and interval(e, "ms")[1] <= row["end_t"] + .001))
-                 and startup["t"] - .001 <= interval(e, "ms")[0]
-                 and interval(e, "ms")[1] <= startup_end + .001]
+                     time_le(row["start_t"], interval(e, "ms")[0], .001)
+                     and time_le(interval(e, "ms")[1], row["end_t"], .001)))
+                 and time_le(startup["t"], interval(e, "ms")[0], .001)
+                 and time_le(interval(e, "ms")[1], startup_end, .001)]
         scan = max((number(e.get("ms")) or 0 for e in scans), default=0)
         category, dominant = "unexplained", None
         if not stages:
@@ -702,11 +712,11 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
                 return False
             # Completion is sampled before event t. The worker may be suspended
             # between them; only completion beyond t's rounding range conflicts.
-            if init_end > init["t"] + .0005:
+            if not time_le(init_end, init["t"], .0005):
                 return False
             init_pending = init_end > update["end_t"]
         else:
-            init_pending = init["t"] > update["end_t"] + .001
+            init_pending = not time_le(init["t"], update["end_t"], .001)
         # early_return alone also describes fullscreen/navigation exits. Prove
         # that the startup init worker was still pending after this update, so
         # the earlier startup-overlay guard owned the return. Only legacy logs
@@ -716,13 +726,15 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
                 and tail.get("early_return") is True and tail.get("action") == "request_repaint"
                 and number(tail.get("delay_ms")) == 0 and 1 not in pre_grid_numbers
                 and update["outer_measured"] and update["total_ms"] <= HITCH_MS
-                and gap["start_t"] - .001 <= tail["t"] <= update["end_t"] + .001
+                and time_le(gap["start_t"], tail["t"], .001)
+                and time_le(tail["t"], update["end_t"], .001)
                 and first_operation_t is not None and gap["end_t"] < first_operation_t
                 and len(startup_first_frames) == 1
                 # Both are 1ms-rounded; .807 - .806 is slightly over .001 in binary floats.
-                and abs(startup_first_frames[0]["t"] - gap["start_t"]) <= .001 + 1e-9
+                and time_le(abs(startup_first_frames[0]["t"] - gap["start_t"]), .001)
                 and (init_span := interval(init, "ms")) is not None
-                and update["start_t"] - .001 <= init_span[0] <= update["end_t"]
+                and time_le(update["start_t"], init_span[0], .001)
+                and time_le(init_span[0], update["end_t"])
                 and init_pending)
 
     for gap in gaps:
@@ -733,7 +745,7 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
             gap["categories"] = list(slow_by_n[n]["categories"])
             outside_ms = (gap["end_t"] - updates[n]["end_t"]) * 1000
             if (any(c.startswith("known-") for c in gap["categories"]) and tail.get("action") != "none"
-                    and outside_ms > HITCH_MS and "unexplained" not in gap["categories"]):
+                    and not time_le(outside_ms / 1000, HITCH_MS / 1000) and "unexplained" not in gap["categories"]):
                 gap["categories"].append("unexplained")
         elif startup_first_frame_gap(gap, tail):
             gap["categories"] = ["known-startup-first-frame"]
@@ -745,12 +757,13 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
             delay = number(tail.get("idle_upgrade_delay_ms"))
             # Scheduled wake begins after update ends, not frame.begin.
             wake = (gap["end_t"] - updates[n]["end_t"]) * 1000
-            if delay is not None and delay > 0 and abs(wake - delay) <= 20:
+            if delay is not None and delay > 0 and time_le(abs(wake - delay) / 1000, .020):
                 gap["categories"] = ["normal-idle-upgrade-wake"]
             else:
                 gap["categories"] = ["unexplained"]
                 next_update = updates.get(gap["next_n"])
-                if delay is not None and delay > 0 and 0 <= wake < delay - 20 and next_update:
+                if (delay is not None and delay > 0 and 0 <= wake
+                        and not time_le(delay / 1000, wake / 1000, .020) and next_update):
                     # frame.begin is inside update; W ends at the next actual
                     # update start, measured by the following frame (or inner).
                     start, end = updates[n]["end_t"], next_update["start_t"]
