@@ -4,35 +4,6 @@ use crate::ring_shortcut::format_mouse_gesture_pattern;
 use controls::OperationOverviewTarget as Target;
 use std::sync::Arc;
 
-// Measure the full content, never the clipped viewport: using the viewport here
-// would feed this frame's allocation back into the next frame's allocation.
-pub(crate) struct EditorHeight {
-    target: Target,
-    width: f32,
-    rows: Arc<Vec<Row>>,
-    pixels_per_point: f32,
-    key_open: bool,
-    targets: Vec<Screen>,
-    height: f32,
-}
-impl EditorHeight {
-    fn matches(
-        &self,
-        state: &PreferencesState,
-        target: &Target,
-        width: f32,
-        rows: &Arc<Vec<Row>>,
-        pixels_per_point: f32,
-    ) -> bool {
-        self.target == *target
-            && self.width == width
-            && self.pixels_per_point == pixels_per_point
-            && Arc::ptr_eq(&self.rows, rows)
-            && self.key_open == state.operation_edit.key_open()
-            && self.targets == state.operation_view.targets
-    }
-}
-
 pub(crate) struct Rows {
     revision: u64,
     opened: &'static [Screen],
@@ -381,17 +352,12 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         },
     );
     let selected_at_start = state.operation_view.selected.clone();
-    let measured = selected_at_start.as_ref().and_then(|target| {
+    let minimum_list = (2.0 * row_step(ui) - ui.spacing().item_spacing.y).max(64.0);
+    let reserve = if selected_at_start.is_some() {
         state
             .operation_view
             .editor_height
-            .as_ref()
-            .filter(|m| m.matches(state, target, editor_width, &rows, pixels_per_point))
-    });
-    let minimum_list = (2.0 * row_step(ui) - ui.spacing().item_spacing.y).max(64.0);
-    let reserve = if selected_at_start.is_some() {
-        measured
-            .map_or(240.0, |m| m.height)
+            .unwrap_or(240.0)
             .min((ui.available_height() - minimum_list - ui.spacing().item_spacing.y).max(0.0))
     } else {
         0.0
@@ -409,6 +375,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         d.insert_temp(
             egui::Id::new("operation_height_budget"),
             (ui.available_height(), reserve, list_height),
+        );
+        d.insert_temp(
+            egui::Id::new("operation_height_spacing"),
+            ui.spacing().item_spacing.y,
         )
     });
     let content_height =
@@ -564,38 +534,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.ctx().request_repaint();
             return;
         }
-        let measure = !state
-            .operation_view
-            .editor_height
-            .as_ref()
-            .is_some_and(|m| m.matches(state, &target, editor_width, &rows, pixels_per_point));
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::new("operation_editor_cache_key"),
-                state.operation_view.editor_height.as_ref().map(|m| {
-                    (
-                        m.width,
-                        editor_width,
-                        m.pixels_per_point,
-                        pixels_per_point,
-                        Arc::ptr_eq(&m.rows, &rows),
-                        m.key_open == state.operation_edit.key_open(),
-                        m.targets == state.operation_view.targets,
-                        m.target == target,
-                    )
-                }),
-            );
-        });
-        let geometry = measure.then(|| EditorHeight {
-            target: target.clone(),
-            width: editor_width,
-            rows: Arc::clone(&rows),
-            pixels_per_point,
-            key_open: state.operation_edit.key_open(),
-            targets: state.operation_view.targets.clone(),
-            height: 0.0,
-        });
+        // Reserve the same text width with or without a solid scrollbar. Height
+        // changes therefore cannot change wrapping and feed back into themselves.
+        let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
         let editor_top = ui.cursor().top();
         let output = egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
@@ -607,21 +548,29 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .min_scrolled_height(0.0)
             .max_height(ui.available_height().max(0.0))
             .auto_shrink([false, true])
-            .show(ui, |ui| editor(ui, state, &target));
-        if let Some(mut geometry) = geometry {
-            let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
-            geometry.height =
-                ((output.content_size.y + chrome) * pixels_per_point).ceil() / pixels_per_point;
-            #[cfg(test)]
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("operation_editor_outer_height"),
-                    geometry.height,
-                )
+            .show(ui, |ui| {
+                ui.set_width(content_width);
+                editor(ui, state, &target)
             });
-            state.operation_view.editor_height = Some(geometry);
+        let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
+        let outer_height =
+            ((output.content_size.y + chrome) * pixels_per_point).ceil() / pixels_per_point;
+        let measure = state
+            .operation_view
+            .editor_height
+            .is_none_or(|old| (old - outer_height).abs() > 0.5);
+        if measure {
+            state.operation_view.editor_height = Some(outer_height);
             ui.ctx().request_repaint();
         }
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::new("operation_editor_outer_height"), outer_height);
+            d.insert_temp(
+                egui::Id::new("operation_editor_viewport"),
+                output.inner_rect,
+            );
+        });
         #[cfg(test)]
         ui.ctx().data_mut(|d| {
             d.insert_temp(
@@ -1314,13 +1263,22 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     return;
                 }
                 if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
-                    egui::ScrollArea::horizontal()
+                    let diagram = egui::ScrollArea::horizontal()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
                             ..Default::default()
                         })
                         .id_salt("operation_keyboard_diagram")
                         .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("operation_keyboard_diagram_viewport"),
+                            diagram.inner_rect,
+                        );
+                    });
+                    #[cfg(not(test))]
+                    let _ = diagram;
                     let source = state.key_edit().source;
                     if ui
                         .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))

@@ -44,7 +44,7 @@ pub(crate) struct View {
     pub reveal_selected: bool,
     pub reset_confirm: bool,
     pub selected: Option<controls::OperationOverviewTarget>,
-    pub editor_height: Option<by_operation::EditorHeight>,
+    pub editor_height: Option<f32>,
     pub targets: Vec<Screen>,
     pub rows: Option<by_operation::Rows>,
     pub candidates: Option<candidates::Cache>,

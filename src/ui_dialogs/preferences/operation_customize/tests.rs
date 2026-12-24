@@ -450,20 +450,31 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
             .ctx
             .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
             .unwrap();
-        assert!(!measure, "measurement must settle");
-        assert!(list >= 64.0);
+        let gap = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::new("operation_height_spacing")))
+            .unwrap();
+        let details = format!(
+            "available={available}, reserve={reserve}, list={list}, content={content}, viewport={viewport}, outer={full_height}, gap={gap}"
+        );
+        assert!(!measure, "measurement must settle: {details}");
+        assert!(list >= 64.0, "{details}");
         if available >= full_height + 64.0 + 8.0 {
-            assert!(content <= viewport + 0.5, "unnecessary editor scroll");
+            assert!(
+                content <= viewport + 0.5,
+                "unnecessary editor scroll: {details}"
+            );
         }
-        assert!(reserve <= full_height, "{size:?}: {content}, {reserve}");
-        if reserve < full_height {
-            assert_eq!(settled, 64.0); // Only the two-row minimum can constrain the editor.
+        assert!(reserve <= full_height + 1.0, "{details}");
+        if reserve + 1.0 < full_height {
+            assert_eq!(settled, 64.0, "{details}");
         } else if reserve < 240.0 {
-            assert!(list > (available - 240.0).max(64.0));
+            assert!(list > (available - 240.0).max(64.0), "{details}");
         }
-        if scale == 1.0 {
-            assert!(list > (available - 240.0).max(64.0));
+        if list > 64.0 + 1.0 {
+            assert!((reserve - full_height).abs() <= 1.0, "{details}");
         }
+        assert!((list + reserve + gap - available).abs() <= 1.0, "{details}");
         assert_eq!(list, settled);
         let ok = h.get_by_label("  OK  ").rect();
         let cancel = h.get_by_label("キャンセル").rect();
@@ -478,12 +489,11 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
                 .ctx
                 .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
                 .unwrap();
-            let key = h.ctx.data(|d| {
-                d.get_temp::<Option<(f32, f32, f32, f32, bool, bool, bool, bool)>>(egui::Id::new(
-                    "operation_editor_cache_key",
-                ))
-            });
-            assert!(!editor.2, "editor cache invalidated: {key:?}");
+            assert!(!editor.2, "measurement must remain unchanged: {editor:?}");
+            assert!(
+                !h.ctx.has_requested_repaint(),
+                "settled editor keeps requesting repaint"
+            );
             assert_eq!(h.get_by_label("  OK  ").rect(), ok);
         }
         {
@@ -589,6 +599,57 @@ macro_rules! stage6_strokes {
         }
         $h.get_by_label($finish).click();
         $h.run();
+    }};
+}
+// Reveal controls by the actual wheel route through the nested horizontal
+// diagram. No ScrollIntoView is used: the inner area consumes that action.
+macro_rules! stage8_wheel_reveal {
+    ($h:ident,$label:expr) => {{
+        let mut reached = false;
+        let mut diagram_wheels = 0;
+        for _ in 0..32 {
+            let viewport = $h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("operation_editor_viewport")))
+                .unwrap();
+            let target = $h.get_by_label($label).rect();
+            if viewport.contains_rect(target) {
+                reached = true;
+                break;
+            }
+            let diagram = $h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<egui::Rect>(egui::Id::new("operation_keyboard_diagram_viewport"))
+                })
+                .unwrap();
+            let visible_diagram = viewport.intersect(diagram);
+            let point = if visible_diagram.height() > 8.0 && visible_diagram.width() > 8.0 {
+                diagram_wheels += 1;
+                visible_diagram.center()
+            } else {
+                viewport.center()
+            };
+            $h.hover_at(point);
+            $h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(
+                    0.0,
+                    if target.center().y > viewport.center().y {
+                        -80.0
+                    } else {
+                        80.0
+                    },
+                ),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Default::default(),
+            });
+            $h.run_steps(8);
+            $h.run();
+        }
+        assert!(reached, "wheel could not reveal {} within 32 steps", $label);
+        diagram_wheels
     }};
 }
 macro_rules! stage5_record {
@@ -1452,18 +1513,29 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
     h.get_by_label("操作を選ぶ").click();
     h.run();
     stage5_search!(h, "割り当て候補を検索", "ミュート");
-    assert!(
-        h.get_by_label("画像に割り当てる: ミュート")
-            .accesskit_node()
-            .is_disabled()
+    let action = RingActionId::Key(KeyAction::VideoMute);
+    let name = candidates::assignment_name(
+        Screen::Image,
+        false,
+        action.label_for_context(RingShortcutContext::ImageFullscreen),
     );
+    assert_eq!(h.get_all_by_label(&name).count(), 1);
+    assert!(
+        h.query_by_label(&candidates::assignment_name(
+            Screen::Image,
+            false,
+            "ミュート"
+        ))
+        .is_none()
+    );
+    assert!(h.get_by_label(&name).accesskit_node().is_disabled());
     let s = h.state_mut().operation_customize_state.as_mut().unwrap();
     // Exercise the same boundary again even if a stale candidate was retained.
     model::write_candidate(
         &mut s.settings.ring_shortcuts,
         model::CandidateTarget::Screen(Screen::Image),
         &Input::Gesture(pattern),
-        Some(RingActionId::VideoMute),
+        Some(action),
         s.assignment_screens,
     );
     assert_eq!(
@@ -4215,8 +4287,22 @@ fn closing_key_editor_changing_operation_and_input_cancel_capture() {
     h.get_by_label("キーを追加").click();
     h.run();
     h.state_mut().key_edit_mut().capture = Some(1);
-    let name = crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder);
-    h.get_by_label(&format!("操作を選ぶ: 全体共通 / {name}"))
+    let current = format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
+    );
+    let viewport = h
+        .ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap()
+        .0;
+    h.query_all_by_label_contains("操作を選ぶ: ")
+        .find(|n| {
+            use egui_kittest::kittest::NodeT;
+            viewport.contains_rect(n.rect())
+                && n.accesskit_node().label().as_deref() != Some(current.as_str())
+        })
+        .expect("another visible operation")
         .click();
     h.run();
     assert!(!h.state().operation_edit.capturing());
@@ -5377,8 +5463,19 @@ fn stage5_recording_selects_an_unregistered_input_and_leaving_discards_it() {
     assert_eq!(s.operation_view.input_screen, Some(Screen::Image));
     assert_eq!(s.settings.ring_shortcuts, before);
     h.get_by_label("入力を選ぶ: ↑←↓→↑ (未登録)");
+    h.get_by_label("入力を選ぶ: 進むボタン").scroll_to_me();
+    h.run();
     h.get_by_label("入力を選ぶ: 進むボタン").click();
     h.run();
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .input,
+        Input::Button(MouseButtonSlot::Forward)
+    );
     assert!(h.query_by_label("入力を選ぶ: ↑←↓→↑ (未登録)").is_none());
     assert_eq!(
         h.state()
@@ -5887,11 +5984,10 @@ fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_ho
         let s = h.state().operation_customize_state.as_ref().unwrap();
         (s.key_edit().inputs.clone(), s.settings.keymap.clone())
     };
-    // The diagram scrolls sideways inside the editor, so show all of it at once.
-    h.set_size(egui::vec2(1400.0, 1700.0));
-    h.run();
+    let mut diagram_wheels = stage8_wheel_reveal!(h, "Ctrl");
     h.get_by_label("Ctrl").click();
     h.run();
+    diagram_wheels += stage8_wheel_reveal!(h, "F15");
     h.get_by_label("F15").click();
     h.run();
     assert_eq!(
@@ -5903,8 +5999,11 @@ fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_ho
             .source,
         Some(Chord::ctrl(KeyName::F15))
     );
-    h.get_by_label("選んだキーを追加").scroll_to_me();
-    h.run();
+    diagram_wheels += stage8_wheel_reveal!(h, "選んだキーを追加");
+    assert!(
+        diagram_wheels > 0,
+        "must also wheel over the horizontal diagram"
+    );
     h.get_by_label("選んだキーを追加").click();
     h.run();
     let s = h.state().operation_customize_state.as_ref().unwrap();
@@ -6104,27 +6203,34 @@ fn stage5_disabled_candidate_reason_appears_on_hover() {
     h.get_all_by_label("操作を選ぶ").next().unwrap().click();
     h.run();
     stage5_search!(h, "割り当て候補を検索", "ミュート");
-    let row = h.get_by_label("画像に割り当てる: ミュート");
+    let action = RingActionId::Key(KeyAction::VideoMute);
+    let name = candidates::assignment_name(
+        Screen::Image,
+        false,
+        action.label_for_context(RingShortcutContext::ImageFullscreen),
+    );
+    assert_eq!(h.get_all_by_label(&name).count(), 1);
+    assert!(
+        h.query_by_label(&candidates::assignment_name(
+            Screen::Image,
+            false,
+            "ミュート"
+        ))
+        .is_none()
+    );
+    let row = h.get_by_label(&name);
     assert!(row.accesskit_node().is_disabled());
     let pos = row.rect().center();
     h.hover_at(pos);
     h.run_steps(8);
     let tooltip = format!(
         "{} / {}\n{}",
-        RingActionId::VideoMute.label_for_context(RingShortcutContext::ImageFullscreen),
-        route::assigned_route(
-            &RingActionId::VideoMute,
-            Screen::Image,
-            route::AssignmentInput::Gesture,
-            &[]
-        )
-        .selectable
-        .unwrap_err()
-        .message(),
-        controls::ring_action_detail_label(
-            &RingActionId::VideoMute,
-            RingShortcutContext::ImageFullscreen
-        )
+        action.label_for_context(RingShortcutContext::ImageFullscreen),
+        route::assigned_route(&action, Screen::Image, route::AssignmentInput::Gesture, &[])
+            .selectable
+            .unwrap_err()
+            .message(),
+        controls::ring_action_detail_label(&action, RingShortcutContext::ImageFullscreen)
     );
     h.get_by_label(&tooltip);
 }
@@ -6172,6 +6278,8 @@ fn stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed() {
             MouseGestureBinding::new(p, RingActionId::ImageRotateRight)
         ]
     );
+    h.get_by_label("形の描き直し・順番・削除").scroll_to_me();
+    h.run();
     h.get_by_label("形の描き直し・順番・削除").click();
     h.run();
     h.get_by_label("先の行が使われるため働きません");
