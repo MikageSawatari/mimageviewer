@@ -102810,7 +102810,7 @@ impl App {
                 if !pages.contains(&key.edit_key.idx) {
                     return true;
                 }
-                if current.contains(key) || !entry.complete || !entry.ai_colorize.is_terminal() {
+                if current.contains(key) {
                     return true;
                 }
                 retained.get(&key.edit_key.idx).is_some_and(|selected| {

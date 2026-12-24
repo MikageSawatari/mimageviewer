@@ -1564,26 +1564,140 @@ fn composite_1226_picker_cancel_preserves_pending_and_finishing_subscription() {
 }
 
 #[test]
-fn composite_1226_end_keeps_unfinished_renditions_but_parameter_invalidation_removes_them() {
+fn composite_1226_end_removes_stale_unfinished_pending_and_finishing_entries() {
+    for stage in 0..3 {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        let before = app.effective_params(0).clone();
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+        let (old, _, _) = install_pending(&mut app, &ctx, ticket.clone(), stage != 0, 100);
+        if stage == 2 {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            receive_finish(&mut app, old);
+        }
+        app.adjustment_page_params.insert(0, before);
+        app.finish_adjustment_composites([0]);
+        assert!(!app.final_composite_cache.contains_key(&old));
+        app.poll_final_effects(&ctx);
+        assert!(!app.final_composite_cache.contains_key(&old));
+    }
+}
+
+fn publish_real_colorize_wait(app: &mut App, ctx: &egui::Context) -> FinalCompositeKey {
+    let (key, source, size, plan, stages) = app.final_prepare_plan_from_resident(0).unwrap();
+    assert!(app.spawn_final_effect_job(ctx, key, source, size, plan, true, false, stages));
+    receive_finish(app, key);
+    app.poll_final_effects(ctx);
+    assert!(matches!(
+        app.final_composite_cache[&key].ai_colorize,
+        EntryAiColorize::Pending { .. }
+    ));
+    key
+}
+
+fn wait_real_colorize_ticket(app: &App, key: FinalCompositeKey) {
+    let EntryAiColorize::Pending { ticket, .. } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        panic!("live subscription");
+    };
+    assert!(matches!(
+        ticket.wait_blocking(&AtomicBool::new(false)),
+        Ok(TicketState::Ready(_))
+    ));
+}
+
+#[test]
+fn composite_1226_pruning_old_subscription_keeps_current_inference_running() {
+    use crate::ai::sana_colorize::service::gated_service_for_test;
     let ctx = egui::Context::default();
-    let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
-    let (current, _, _) = install_pending(&mut app, &ctx, ticket.clone(), true, 100);
-    let mut old = current;
-    old.params_hash = old.params_hash.wrapping_add(1);
-    let entry = app.final_composite_cache.remove(&current).unwrap();
-    app.final_composite_cache.insert(old, entry);
-    app.final_composite_cache.get_mut(&old).unwrap().complete = false;
+    let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+    let (service, entered, resume) = gated_service_for_test();
+    service.set_admission(previous.admission());
+    app.sana_colorize.service.take();
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    app.settings.page_turn_animation_enabled = false;
+    with_ai_colorize_directml_available_for_test(|| app.reconcile_sana_colorize_service(&ctx));
+    app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+    let old = publish_real_colorize_wait(&mut app, &ctx);
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first inference started");
+    app.adjustment_page_params.get_mut(&0).unwrap().brightness = 0.0;
+    let current = publish_real_colorize_wait(&mut app, &ctx);
+    assert_ne!(old, current);
+    assert_eq!(
+        service.pending_count(),
+        1,
+        "two independent subscriptions share one inference"
+    );
     app.finish_adjustment_composites([0]);
-    assert!(app.final_composite_cache.contains_key(&old));
-    // The previous-key request can still be nonterminal even with complete=true.
-    app.final_composite_cache.get_mut(&old).unwrap().complete = true;
-    app.finish_adjustment_composites([0]);
-    assert!(app.final_composite_cache.contains_key(&old));
-    install_pending(&mut app, &ctx, ticket, false, 120);
-    app.finish_adjustment_composites([0]);
-    assert!(app.final_composite_cache.contains_key(&current));
-    let conditions = AiColorizeConditions::from_params(app.effective_params(0));
-    app.clear_final_stage_only_caches(0, conditions);
-    assert!(!app.final_composite_cache.contains_key(&current));
     assert!(!app.final_composite_cache.contains_key(&old));
+    assert!(app.final_composite_cache.contains_key(&current));
+    resume.send(()).unwrap();
+    wait_real_colorize_ticket(&app, current);
+    assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert!(entered.try_recv().is_err(), "no replacement inference");
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    receive_finish(&mut app, current);
+    app.poll_final_effects(&ctx);
+    assert!(matches!(
+        app.final_composite_cache[&current].ai_colorize,
+        EntryAiColorize::Applied(_)
+    ));
+}
+
+#[test]
+fn composite_1226_last_old_subscription_restarts_on_display_same_as_save_cleanup() {
+    use crate::ai::sana_colorize::service::gated_service_for_test;
+    for save_cleanup in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+        let (service, entered, resume) = gated_service_for_test();
+        service.set_admission(previous.admission());
+        app.sana_colorize.service.take();
+        assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+        app.settings.page_turn_animation_enabled = false;
+        with_ai_colorize_directml_available_for_test(|| app.reconcile_sana_colorize_service(&ctx));
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+        let old = publish_real_colorize_wait(&mut app, &ctx);
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("old inference started");
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 0.0;
+        if save_cleanup {
+            let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+            app.clear_final_stage_only_caches(0, conditions);
+        } else {
+            app.finish_adjustment_composites([0]);
+        }
+        assert!(!app.final_composite_cache.contains_key(&old));
+        let current = app.final_prepare_plan_from_resident(0).unwrap().0;
+        // The next actual display ensure must submit the current parameter key.
+        with_ai_colorize_directml_available_for_test(|| {
+            let _ = app.ensure_final_composite_material(&ctx, 0);
+        });
+        receive_finish(&mut app, current);
+        app.poll_final_effects(&ctx);
+        assert_eq!(
+            service.pending_count(),
+            2,
+            "abandoned active request plus a new queued request"
+        );
+        resume.send(()).unwrap();
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("replacement inference started");
+        resume.send(()).unwrap();
+        wait_real_colorize_ticket(&app, current);
+        assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+        assert!(entered.try_recv().is_err());
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        receive_finish(&mut app, current);
+        app.poll_final_effects(&ctx);
+        assert!(matches!(
+            app.final_composite_cache[&current].ai_colorize,
+            EntryAiColorize::Applied(_)
+        ));
+    }
 }
