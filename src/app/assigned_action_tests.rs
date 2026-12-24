@@ -68,7 +68,7 @@ fn assigned_grid_table_has_no_unknown_execution_body() {
 }
 
 // Each fixture is dropped before creating another: the test profile has a global lock.
-fn effect(action: KeyAction, assigned: bool, checked: bool, selected: bool) -> Vec<String> {
+fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool) -> Vec<String> {
     let mut app = crate::app::setup_app_for_test();
     let folder = app.tmp.path().join("grid");
     std::fs::create_dir_all(&folder).unwrap();
@@ -103,14 +103,13 @@ fn effect(action: KeyAction, assigned: bool, checked: bool, selected: bool) -> V
     });
     owner(&ctx);
     let (_, mut effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
-        if assigned {
+        if let Some(route) = route {
             let action = canonical(
                 RingActionId::Key(action),
                 Screen::Grid,
                 AssignmentInput::Ring,
             );
-            let _ =
-                app.apply_ring_action(&ctx, RingShortcutContext::Grid, action, "assigned-parity");
+            app.assigned_grid_input_for_test(&ctx, action, route, false);
         } else {
             app.input_main_grid_shortcuts(&ctx, false);
             app.handle_keyboard(&ctx);
@@ -185,11 +184,14 @@ fn assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs() {
     ] {
         for checked in [false, true] {
             for selected in [false, true] {
-                assert_eq!(
-                    effect(action, false, checked, selected),
-                    effect(action, true, checked, selected),
-                    "{action:?} checked={checked} selected={selected}"
-                );
+                let expected = effect(action, None, checked, selected);
+                for route in 0..6 {
+                    assert_eq!(
+                        expected,
+                        effect(action, Some(route), checked, selected),
+                        "{action:?} route={route} checked={checked} selected={selected}"
+                    );
+                }
             }
         }
     }
@@ -301,13 +303,35 @@ fn assigned_grid_refresh_conditional_admission_matches_keyboard() {
 }
 
 #[test]
-fn assigned_grid_closed_mouse_candidate_remains_closed() {
-    assert!(crate::assigned_route::NEW_ASSIGNMENT_SCREENS.is_empty());
-    for action in grid_keys() {
-        assert!(
-            !RingActionId::Key(action).is_valid_for_mouse_button_context(RingShortcutContext::Grid)
+fn assigned_grid_closed_reader_removes_key_before_dispatch() {
+    use crate::ring_shortcut::RingShortcutSettings;
+    let raw = serde_json::json!({"mouse_buttons_grid":{"back":"key:GridDeselect"}});
+    let mut loaded: RingShortcutSettings = serde_json::from_value(raw.clone()).unwrap();
+    loaded.sanitize_with_screens(&[]);
+    let shared = serde_json::json!({"format":crate::operation_customize_share::OPERATION_CUSTOMIZE_FORMAT,"format_version":1,"ring_shortcuts":raw});
+    let imported =
+        crate::operation_customize_share::parse_json_with_screens(&shared.to_string(), &[])
+            .unwrap();
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    ctx.begin_pass(Default::default());
+    owner(&ctx);
+    for settings in [loaded, imported.bundle.ring_shortcuts] {
+        assert!(!matches!(
+            settings.mouse_buttons_grid.back,
+            RingActionId::Key(_)
+        ));
+        app.settings.ring_shortcuts = settings;
+        app.checked.insert(0);
+        app.dispatch_mouse_button(
+            &ctx,
+            crate::ring_shortcut::MouseButtonSlot::Back,
+            ActionSurface::MainWindow,
+            "closed-reader",
         );
+        assert!(app.checked.contains(&0));
     }
+    ctx.end_pass().drop_without_applying_deltas();
 }
 
 #[test]
@@ -465,6 +489,201 @@ fn assigned_grid_bookmark_delete_resolves_the_same_targets() {
             assert!(!app.show_delete_confirm);
             assert!(app.bookmark_delete_pending.is_none());
             ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn assigned_grid_all_actions_admission_matches_handlers_through_six_inputs() {
+    for action in grid_keys() {
+        for state in 0..4 {
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            app.keymap = Keymap::from_ini_str(&format!(
+                "[{:?}]\n{} = F13\n",
+                action.context(),
+                action.ini_name()
+            ));
+            if state == 2 {
+                let view = std::sync::Arc::new(crate::filename_stack::StackView::build(
+                    Default::default(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    app.settings.stack_separator,
+                    app.settings.sort_order,
+                ));
+                app.stack_view = Some(std::sync::Arc::clone(&view));
+                app.stack_return_state =
+                    Some(crate::filename_stack_ui::StackReturnState::Refreshing { view });
+            }
+            if state == 3 {
+                app.settings.folder_tree_pane_visible = true;
+                app.folder_pane.has_focus = true;
+            }
+            let ctx = egui::Context::default();
+            let repeat = state == 1;
+            let mut expected = Vec::new();
+            for route in 0..7 {
+                ctx.begin_pass(egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::F13,
+                        physical_key: None,
+                        pressed: true,
+                        repeat,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                });
+                owner(&ctx);
+                let (_, effects) =
+                    crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
+                        if route == 0 {
+                            app.input_main_grid_shortcuts(&ctx, false);
+                            app.handle_keyboard(&ctx);
+                            app.handle_clipboard_shortcuts(&ctx);
+                            app.handle_delete_key(&ctx);
+                        } else {
+                            app.assigned_grid_input_for_test(
+                                &ctx,
+                                RingActionId::Key(action),
+                                route - 1,
+                                repeat && route <= 3,
+                            );
+                        }
+                    });
+                if route == 0 {
+                    expected = effects;
+                } else if !repeat || route <= 3 {
+                    assert_eq!(effects, expected, "{action:?} state={state} route={route}");
+                }
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_keys() {
+    for action in grid_keys() {
+        assert_eq!(
+            RingActionId::Key(action).label_for_context(RingShortcutContext::Grid),
+            action.description()
+        );
+    }
+    for &action in KeyAction::all() {
+        for screen in Screen::all().filter(|s| *s != Screen::Grid) {
+            for input in AssignmentInput::all() {
+                assert!(!crate::assigned_route::runtime_action_allowed(
+                    &RingActionId::Key(action),
+                    screen,
+                    input
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_grid_main_viewer_admission_matches_key_phase_including_f12() {
+    for detached in [false, true] {
+        for action in [
+            KeyAction::GlobalLocalSearch,
+            KeyAction::GlobalOpenFolder,
+            KeyAction::GridTagApply,
+            KeyAction::GridDeselect,
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+            app.visible_indices = vec![0];
+            app.selected = Some(0);
+            app.fullscreen_idx = Some(0);
+            app.viewer_presentation = if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::MainWindow
+            };
+            let blocked =
+                app.viewer_session_blocks_main_window() || app.viewer_mutation_modal_active();
+            assert_eq!(blocked, !detached);
+            app.keymap = Keymap::from_ini_str(&format!(
+                "[{:?}]\n{} = F13\n",
+                action.context(),
+                action.ini_name()
+            ));
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F13,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            });
+            owner(&ctx);
+            let (_, expected) =
+                crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
+                    app.input_main_grid_shortcuts(&ctx, blocked)
+                });
+            for route in [0, 1, 2, 3, 5] {
+                let (_, got) =
+                    crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
+                        app.assigned_grid_input_for_test(
+                            &ctx,
+                            RingActionId::Key(action),
+                            route,
+                            false,
+                        )
+                    });
+                assert_eq!(
+                    expected, got,
+                    "{action:?} detached={detached} route={route}"
+                );
+            }
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn assigned_runtime_legacy_checks_are_unchanged() {
+    let ids: Vec<String> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/input_assignment_1212/ring_ids_v650.json"
+    ))
+    .unwrap();
+    for id in ids {
+        let action = RingActionId::from_str(&id).unwrap();
+        for screen in [Screen::Grid, Screen::Image, Screen::Video, Screen::Erase] {
+            for input in AssignmentInput::all() {
+                let context = crate::assigned_route::legacy_context(screen);
+                let expected = match input {
+                    AssignmentInput::Ring => action.is_valid_for_context(context),
+                    AssignmentInput::MouseButton => {
+                        action.is_valid_for_mouse_button_context(context)
+                    }
+                    AssignmentInput::Gesture => {
+                        action.is_valid_for_right_drag_context(if screen == Screen::Erase {
+                            crate::ring_shortcut::RightDragContext::EditMode
+                        } else {
+                            match screen {
+                                Screen::Grid => crate::ring_shortcut::RightDragContext::Grid,
+                                Screen::Video => {
+                                    crate::ring_shortcut::RightDragContext::VideoFullscreen
+                                }
+                                _ => crate::ring_shortcut::RightDragContext::ImageFullscreen,
+                            }
+                        })
+                    }
+                };
+                assert_eq!(
+                    crate::assigned_route::runtime_action_allowed(&action, screen, input),
+                    expected
+                );
+            }
         }
     }
 }

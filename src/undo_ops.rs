@@ -380,6 +380,11 @@ impl App {
             permit,
             crate::keymap::EditHistoryKey::Action(crate::keymap::KeyAction::UndoLastAction),
         );
+        #[cfg(test)]
+        let undo = undo
+            && !crate::ui_fullscreen::root_key_effect_probe::admission(
+                crate::keymap::KeyAction::UndoLastAction,
+            );
         self.execute_meta_history_action(ctx, undo, redo);
     }
 

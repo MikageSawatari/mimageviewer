@@ -9712,6 +9712,14 @@ impl Keymap {
                 consumed = true;
             }
         }
+        #[cfg(test)]
+        if consumed
+            && crate::ui_fullscreen::root_key_effect_probe::admission(
+                KeyAction::HelpShowContextShortcuts,
+            )
+        {
+            return false;
+        }
         consumed
     }
 
@@ -10287,6 +10295,15 @@ impl Keymap {
     }
 
     pub fn consume_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        let accepted = self.consume_action_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn consume_action_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10413,6 +10430,15 @@ impl Keymap {
     }
 
     pub fn consume_action_no_repeat(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        let accepted = self.consume_action_no_repeat_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn consume_action_no_repeat_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10451,6 +10477,15 @@ impl Keymap {
     }
 
     pub fn pressed_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        let accepted = self.pressed_action_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn pressed_action_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::peek_pending_action(ctx, action) {

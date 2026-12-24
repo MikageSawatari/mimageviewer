@@ -4112,7 +4112,11 @@ impl App {
                 direction,
                 source,
             } => {
-                if !action.is_valid_for_context(context) {
+                if !crate::assigned_route::runtime_action_allowed(
+                    &action,
+                    crate::assigned_route::screen_for_context(context),
+                    crate::assigned_route::AssignmentInput::Ring,
+                ) {
                     crate::logger::log(format!(
                         "ring shortcut ignored invalid action={} context={context:?}",
                         action.as_str()
@@ -4140,7 +4144,11 @@ impl App {
                 show_result_toast,
             } => {
                 let action_context = context.gesture_action_context();
-                if !action.is_valid_for_right_drag_context(context) {
+                if !crate::assigned_route::runtime_action_allowed(
+                    &action,
+                    crate::assigned_route::screen_for_right_drag(context),
+                    crate::assigned_route::AssignmentInput::Gesture,
+                ) {
                     crate::logger::log(format!(
                         "mouse gesture ignored invalid action={} context={context:?}",
                         action.as_str()
@@ -8714,7 +8722,11 @@ impl App {
         if repeat && action.script_slot_key_action().is_some() {
             return MouseButtonDispatchResult::default();
         }
-        if !action.is_valid_for_mouse_button_context(context) {
+        if !crate::assigned_route::runtime_action_allowed(
+            &action,
+            crate::assigned_route::screen_for_context(context),
+            crate::assigned_route::AssignmentInput::MouseButton,
+        ) {
             crate::logger::log(format!(
                 "[input-nav] source={source} ignored invalid mouse button action={} context={context:?}",
                 action.as_str()
@@ -17810,6 +17822,113 @@ mod section1463_input_close_tests {
             );
             assert!(result.close_results.detached.is_empty());
             assert!(app.fullscreen_idx.is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// Exercise the real producer/recognizer and dispatcher without desktop input.
+    pub(crate) fn assigned_grid_input_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        action: RingActionId,
+        route: usize,
+        repeat: bool,
+    ) {
+        let context = RingShortcutContext::Grid;
+        if route < 3 {
+            let slot = [
+                MouseButtonSlot::Back,
+                MouseButtonSlot::Forward,
+                MouseButtonSlot::Middle,
+            ][route];
+            let button_context =
+                self.ring_shortcut_context_for_surface(super::ActionSurface::MainWindow);
+            let profile = self
+                .settings
+                .ring_shortcuts
+                .mouse_button_profile_mut(button_context);
+            match slot {
+                MouseButtonSlot::Back => profile.back = action,
+                MouseButtonSlot::Forward => profile.forward = action,
+                MouseButtonSlot::Middle => profile.middle = action,
+            }
+            self.dispatch_mouse_button_with_repeat(
+                ctx,
+                slot,
+                super::ActionSurface::MainWindow,
+                "assigned-test",
+                repeat,
+            );
+            return;
+        }
+        let direction = RingDirection::Up;
+        self.settings.ring_shortcuts.profile_mut(context).slots[direction.slot_index()] =
+            action.clone();
+        if route == 4 {
+            let now = Instant::now();
+            self.gamepad
+                .state
+                .set_button_down(PadButton::West, true, now);
+            self.gamepad.state.mark_west_ring_direction(direction);
+            self.gamepad
+                .state
+                .set_button_down(PadButton::West, false, now);
+            self.finish_gamepad_west_release(ctx);
+            return;
+        }
+        let start = egui::pos2(200.0, 200.0);
+        let end = egui::pos2(200.0, 80.0);
+        if route == 3 {
+            self.settings.ring_shortcuts.right_drag_grid = Some(RightDragMode::RingShortcut);
+            self.start_mouse_ring_flick(ctx, RightDragOwner::Root, context, start, None);
+            self.update_mouse_ring_flick_with_pos(
+                ctx,
+                RightDragOwner::Root,
+                context,
+                end,
+                true,
+                false,
+            );
+            self.update_mouse_ring_flick_with_pos(
+                ctx,
+                RightDragOwner::Root,
+                context,
+                end,
+                false,
+                true,
+            );
+        } else {
+            self.settings.ring_shortcuts.right_drag_grid = Some(RightDragMode::MouseGesture);
+            self.settings.ring_shortcuts.mouse_gestures_grid.bindings =
+                vec![crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Up],
+                    action,
+                )];
+            self.start_mouse_gesture(
+                ctx,
+                RightDragOwner::Root,
+                RightDragContext::Grid,
+                start,
+                None,
+            );
+            self.update_mouse_gesture_with_pos(
+                ctx,
+                RightDragOwner::Root,
+                RightDragContext::Grid,
+                end,
+                true,
+                false,
+            );
+            self.update_mouse_gesture_with_pos(
+                ctx,
+                RightDragOwner::Root,
+                RightDragContext::Grid,
+                end,
+                false,
+                true,
+            );
         }
     }
 }

@@ -5,6 +5,20 @@ All 149 rows are user-facing Press actions. Runtime coverage is independently en
 `assigned_grid_table_has_no_unknown_execution_body`, using the actual `canonical` function for all inputs.
 This source expansion was generated without building or executing Rust.
 
+Runtime: `assigned_route::runtime_action_allowed` checks Key execution + Connected,
+without consulting NEW_ASSIGNMENT_SCREENS; legacy validity methods remain unchanged.
+The settings/shared readers still remove Key values for closed screens.
+
+Coverage added (not executed): all table actions through Back/Forward/Middle,
+mouse ring recognition, pad X-direction release and gesture recognition. Admission-only
+handler comparisons cover ordinary input, Browser repeat, StackRefresh and tree focus;
+effects are compared separately for representative operations, with checked/no-checked
+and selected/no-selection cases. DirectNavigationScan/ViewOrderRefreshScan conditional
+stack/manual-order admission uses the same predicate as the keyboard.
+F12/main-viewer blocking has a separate key-phase versus producer comparison.
+The admission capture stops before bodies: it does not prove every operation's effect,
+real HWND focus, desktop input, or every asynchronous refresh owner combination.
+
 | KeyAction | Body family | Shared body |
 | --- | --- | --- |
 | `GlobalLocalSearch` | `Search` | existing function |

@@ -1269,6 +1269,29 @@ fn input_assignment_1212_screen_gesture_unknown_direction_does_not_shadow() {
 }
 
 #[test]
+fn input_assignment_1212_screen_gesture_array_row_does_not_shadow() {
+    let mut settings: RingShortcutSettings = serde_json::from_value(json!({
+        "screens": {"erase": {"gestures": [
+            [["up", "bogus"], "none"],
+            {"pattern": ["up"], "action": "key:EraseUndo"}
+        ]}},
+        "mouse_gestures_edit": {"bindings": [[["up", "bogus"], "none"]]}
+    }))
+    .unwrap();
+    assert_eq!(settings.screens["erase"].gestures.len(), 1);
+    assert_eq!(settings.mouse_gestures_edit.bindings.len(), 1);
+    settings.sanitize_with_screens(&[Screen::Erase]);
+    assert_eq!(
+        settings.screens["erase"].gestures[0].action,
+        RingActionId::Key(KeyAction::EraseUndo)
+    );
+    assert_eq!(
+        settings.mouse_gestures_edit.bindings[0].pattern,
+        [MouseGestureDirection::Up]
+    );
+}
+
+#[test]
 fn input_assignment_1212_edit_common_rejection_distinguishes_edit_destination() {
     for (action, expected) in [
         (

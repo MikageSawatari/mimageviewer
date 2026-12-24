@@ -3157,6 +3157,10 @@ fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
                         // Screen overrides must not shorten a malformed pattern into a
                         // different binding that shadows a later, valid row. The shipped
                         // common profiles keep their permissive pattern deserializer.
+                        if !row.is_object() {
+                            log::warn!("Invalid assignment: {}.{}", name, field);
+                            continue;
+                        }
                         if row
                             .get("pattern")
                             .and_then(serde_json::Value::as_array)

@@ -111,6 +111,42 @@ pub fn screen_for_context(c: RingShortcutContext) -> Screen {
         RingShortcutContext::VideoFullscreen => Screen::Video,
     }
 }
+/// Runtime admission is independent of the release gate used by readers and candidates.
+/// Legacy IDs retain their shipped per-input checks.
+pub(crate) fn runtime_action_allowed(
+    action: &RingActionId,
+    screen: Screen,
+    input: AssignmentInput,
+) -> bool {
+    if matches!(action, RingActionId::Key(_)) {
+        return assigned_route(action, screen, input, &[])
+            .execution
+            .is_ok_and(|route| route.connection == Connection::Connected);
+    }
+    let context = legacy_context(screen);
+    match input {
+        AssignmentInput::MouseButton => action.is_valid_for_mouse_button_context(context),
+        AssignmentInput::Ring => action.is_valid_for_context(context),
+        AssignmentInput::Gesture => action.is_valid_for_right_drag_context(if screen.is_edit() {
+            RightDragContext::EditMode
+        } else {
+            match context {
+                RingShortcutContext::Grid => RightDragContext::Grid,
+                RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
+                RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
+            }
+        }),
+    }
+}
+pub(crate) fn screen_for_right_drag(context: RightDragContext) -> Screen {
+    match context {
+        RightDragContext::Grid => Screen::Grid,
+        RightDragContext::ImageFullscreen => Screen::Image,
+        RightDragContext::VideoFullscreen => Screen::Video,
+        RightDragContext::EditMode => Screen::Erase,
+    }
+}
+
 fn route_kind(s: Screen) -> RouteKind {
     match s {
         Screen::Grid => RouteKind::Grid,

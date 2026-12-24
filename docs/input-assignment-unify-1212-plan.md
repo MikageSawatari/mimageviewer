@@ -469,10 +469,14 @@
 - キーの問い合わせ順・consume/pressed・no-repeat・条件・早期 return を維持。ページ移動の割り当てでは Shift 範囲選択なし。フォルダ移動の本体と指定の分岐は変更しない。
 - 文字入力/IME/モーダル/ポップアップは既存の入力所有権述語を使用。更新待ちは操作別の分類と、stack/manual-order の共有述語で判定する。
 - Grid は Connected。`NEW_ASSIGNMENT_SCREENS` は空。画像・動画は未接続のまま。設定画面 B と detached の述語・配送先は変更しない。
-- 前提差: 現在の `RingActionId::is_valid_for_context` は `Key(..)` を受けない。マウス等の候補・受付を勝手に広げず、直接入口の網羅/一致と閉じた受付を検査する。実際のマウス・リング選択・ジェスチャ認識経由の新操作の一致試験は接続待ち。
+- 続き: 実行時は `assigned_route::runtime_action_allowed` で Key の execution=Ok/Connected を判定。既存 ID は元の入力別判定を維持。候補・保存用の `is_valid_for_*` と sanitize は変更せず、閉じた設定の読み込み→配送で Key が残らないことを検査する。
 - 追加試験: `assigned_grid_table_has_no_unknown_execution_body`、`assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs`、`assigned_grid_text_ime_modal_ownership_rejects_only_key_actions`。
-- 追加試験: `assigned_grid_browser_repeat_matches_key_no_repeat_policy`、`assigned_grid_refresh_conditional_admission_matches_keyboard`、`assigned_grid_closed_mouse_candidate_remains_closed`。
+- 追加試験: `assigned_grid_browser_repeat_matches_key_no_repeat_policy`、`assigned_grid_refresh_conditional_admission_matches_keyboard`、`assigned_grid_closed_reader_removes_key_before_dispatch`。
 - 追加試験: `assigned_grid_help_opens_and_noncanonical_script_is_rejected`、`assigned_grid_refresh_handler_matches_ring_execution`、`assigned_grid_bookmark_delete_resolves_the_same_targets`、`assigned_grid_collection_delete_resolves_the_same_targets`。全画面を開く表の検査は Grid=Connected を厳密に期待する形へ更新し、空の定数の互換検査は変更していない。
+- `main_viewer_blocked` は入口で常に偽とは保証できず、キーと同じ viewer-session/mutation-modal 述語を追加。F12 はこの既存述語の DetachedWindow 判定に従い、新しい前面窓判定は加えない。App の実行本体と割り当て入口は2つの impl に整理。
+- `assigned_grid_all_actions_admission_matches_handlers_through_six_inputs` は149操作×通常/repeat/StackRefresh/ツリーフォーカスの受付を比較。試験専用の捕捉でキー照合後/割り当て本体前に止める。代表効果試験は6入力の認識→配送へ拡張。全効果・実 HWND・全更新 owner の検証ではない。
+- `assigned_grid_main_viewer_admission_matches_key_phase_including_f12`、`assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_keys`、`assigned_runtime_legacy_checks_are_unchanged` を追加。案内は既存 `label_for_context` の操作名を使用。
+- A1 P3: 画面別ジェスチャはオブジェクト行だけ読む。`input_assignment_1212_screen_gesture_array_row_does_not_shadow` を隣接追加し、旧来の配列行の読み取りは維持。
 - 指示により check/test/build/nextest・実機確認・独立レビューは未実施。試験成功を示す記録ではない。
 
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
