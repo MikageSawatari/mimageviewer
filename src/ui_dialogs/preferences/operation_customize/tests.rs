@@ -1731,10 +1731,11 @@ fn current_rows_keep_lazy_tooltips_and_accessible_full_descriptions() {
         s.settings.ring_shortcuts.grid.slots[0] = RingActionId::CopyFiles;
     }
     h.run();
-    let node = h.get_by_label(&format!(
+    let row = format!(
         "操作を選ぶ: 一覧 / {}",
         crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
-    ));
+    );
+    let node = h.get_by_label(&row);
     let description = node.accesskit_node().description().unwrap();
     assert!(description.contains(controls::key_action_detail_label(KeyAction::GridCopyFiles)));
     for name in ["キー: ", "マウス: ", "ジェスチャ: ", "リング: "] {
