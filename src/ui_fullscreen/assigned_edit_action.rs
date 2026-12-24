@@ -84,20 +84,35 @@ impl App {
         let Some(idx) = self.fullscreen_idx else {
             return AssignedOutcome::Rejected("viewer closed");
         };
+        let remote_viewport = self.assigned_remote_target(ctx, press);
+        let remote_target = remote_viewport.is_some();
+        if remote_viewport.is_some_and(|target| {
+            self.page_overview.session().is_some()
+                || self.capture_region_selection.is_some()
+                || (self.fs_overflow_panel_state == FsOverflowPanelState::Slideshow
+                    && ctx.memory(|memory| memory.focused_in(target).is_some()))
+        }) {
+            return AssignedOutcome::Rejected("edit foreground surface");
+        }
         if !self.page_edit_tools_owned_by_projected_context()
-            || !matches!(
-                self.resolve_fs_key_surface_route(ctx, idx).disposition,
-                FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
-            )
+            || (!remote_target
+                && !matches!(
+                    self.resolve_fs_key_surface_route(ctx, idx).disposition,
+                    FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
+                ))
         {
             return AssignedOutcome::Rejected("edit owner or foreground surface");
         }
         let key = press.action;
-        self.keyboard_owner_for_pass(ctx);
+        if !remote_target {
+            self.keyboard_owner_for_pass(ctx);
+        }
         if !crate::assigned_route::action_screens(key).contains(&screen) {
             return AssignedOutcome::Rejected("not for editor");
         }
-        if self.any_modal_dialog_open_for_fullscreen_keys() || self.ime_input_active(ctx) {
+        if self.any_modal_dialog_open_for_fullscreen_keys()
+            || (!remote_target && self.ime_input_active(ctx))
+        {
             return AssignedOutcome::Rejected("modal or IME");
         }
         let history = matches!(
@@ -110,11 +125,12 @@ impl App {
                 | KeyAction::TextRedo
                 | KeyAction::UndoLastAction
         );
-        if (history && self.edit_history_key_permit(ctx).is_none())
-            || (!history
-                && self
-                    .keyboard_owner_for_pass(ctx)
-                    .blocks_legacy_keymap_shortcuts())
+        if !remote_target
+            && ((history && self.edit_history_key_permit(ctx).is_none())
+                || (!history
+                    && self
+                        .keyboard_owner_for_pass(ctx)
+                        .blocks_legacy_keymap_shortcuts()))
         {
             return AssignedOutcome::Rejected("keyboard owner");
         }
@@ -124,12 +140,16 @@ impl App {
             Screen::LocalAdjust => self.local_adjust_mask_input_blocked(),
             _ => self.book_structural_op.is_some(),
         };
-        self.prepare_edit_key_pass(ctx);
+        // Physical holds and drag releases belong to the target's drawing pass.
+        // A mounted command must not sample the dispatching viewport's input.
+        if !remote_target {
+            self.prepare_edit_key_pass(ctx);
+        }
         if blocked {
             return AssignedOutcome::Rejected("editor blocked");
         }
         match screen {
-            Screen::Crop if key != KeyAction::HelpShowContextShortcuts => {
+            Screen::Crop if !remote_target && key != KeyAction::HelpShowContextShortcuts => {
                 self.service_export_crop_drag(ctx, idx, &Default::default())
             }
             Screen::SnsSplit => {
@@ -141,7 +161,7 @@ impl App {
                         close_results: crate::app::ViewerCloseResults::default(),
                     };
                 }
-                if key != KeyAction::HelpShowContextShortcuts {
+                if !remote_target && key != KeyAction::HelpShowContextShortcuts {
                     self.service_sns_split_drag(ctx, &Default::default());
                 }
             }
@@ -152,6 +172,7 @@ impl App {
                 return AssignedOutcome::Rejected("help repeat");
             }
             if matches!(screen, Screen::Text | Screen::LocalAdjust)
+                && !remote_target
                 && ctx.egui_wants_keyboard_input()
             {
                 return AssignedOutcome::Rejected("editor focus");
@@ -162,7 +183,7 @@ impl App {
             // UndoLastAction itself is the resolved meta operation, not that fixed chord.
             self.execute_meta_history_action(ctx, true, false);
         } else {
-            if key == KeyAction::LaToolBucket && ctx.egui_wants_keyboard_input() {
+            if key == KeyAction::LaToolBucket && !remote_target && ctx.egui_wants_keyboard_input() {
                 return AssignedOutcome::Rejected("bucket focus");
             }
             let result = match screen {

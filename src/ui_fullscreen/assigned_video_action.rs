@@ -137,7 +137,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
         key: KeyAction,
-        remote_pad: bool,
+        remote_target: bool,
     ) -> bool {
         use KeyAction::*;
         let music = self.fs_music_view_active(idx);
@@ -156,7 +156,7 @@ impl App {
         }
         #[cfg(windows)]
         if music
-            && if remote_pad {
+            && if remote_target {
                 self.music_bookmark_modal_open() || self.music_normalize_modal_active(idx)
             } else {
                 self.music_fullscreen_editor_or_modal_blocks_input(ctx, idx)
@@ -177,7 +177,7 @@ impl App {
             ) {
                 return true;
             }
-            return if remote_pad {
+            return if remote_target {
                 self.music_normalize_modal_active(idx)
                     && !self.music_bookmark_modal_open()
                     && matches!(key, VideoPrevFile | VideoNextFile)
@@ -190,7 +190,7 @@ impl App {
         }
         if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)
             && (self.fs_context_menu_idx.is_some()
-                || (music && (!remote_pad && ctx.egui_wants_keyboard_input())))
+                || (music && (!remote_target && ctx.egui_wants_keyboard_input())))
         {
             return false;
         }
@@ -209,7 +209,7 @@ impl App {
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
             if self.normalize_scan_is_modal_for_current_player(idx)
-                || (!remote_pad && ctx.egui_wants_keyboard_input())
+                || (!remote_target && ctx.egui_wants_keyboard_input())
             {
                 return false;
             }
@@ -246,6 +246,7 @@ impl App {
         key: KeyAction,
         surface: VideoKeyActionSurface,
         out: &mut FsKeyAction,
+        remote_target: bool,
     ) -> ImageActionResult {
         if key == KeyAction::FsOpenFolderInExplorer {
             return self.execute_d2_key_action(ctx, key).is_ok().into();
@@ -277,7 +278,7 @@ impl App {
                     | FsDisplayMirrorToggle
             )
         {
-            return self.apply_assigned_image_key_body(ctx, idx, key, out);
+            return self.apply_assigned_image_key_body(ctx, idx, key, out, remote_target);
         }
         #[cfg(windows)]
         {

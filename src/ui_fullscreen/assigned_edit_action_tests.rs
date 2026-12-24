@@ -1757,3 +1757,63 @@ fn assigned_c2b_after_canvas_home_end_end_the_old_page() {
         });
     }
 }
+
+crate::test_parts::in_parts!(assigned_edit_rejecting_legacy_parts => assigned_edit_rejecting_legacy_bodies_are_not_offered_or_dispatched [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15]);
+fn assigned_edit_rejecting_legacy_bodies_are_not_offered_or_dispatched(part: usize, parts: usize) {
+    let _guard = crate::key_input::lock_test_input();
+    let mut actions: Vec<_> = RingActionId::available_for_context(
+        crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
+    )
+    .into_iter()
+    .filter(|action| {
+        action.script_slot_key_action().is_some()
+            || matches!(
+                action,
+                RingActionId::ImagePageOverview
+                    | RingActionId::ImageSlideshow
+                    | RingActionId::ImageZoomMode
+                    | RingActionId::CopyEditedImage
+                    | RingActionId::QuitApplication
+                    | RingActionId::ImageFitModeCycle
+            )
+    })
+    .collect();
+    actions.push(RingActionId::CloseMainWindow);
+    assert_eq!(actions.len(), 27);
+    let cases = Screen::all()
+        .filter(|s| s.is_edit())
+        .flat_map(|screen| {
+            actions
+                .iter()
+                .flat_map(move |action| [1, 2, 3, 6].map(|entry| (screen, action, entry)))
+        })
+        .collect::<Vec<_>>();
+    for (screen, action, entry) in crate::test_parts::rows_of(cases, part, parts) {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, screen, KeyAction::HelpShowContextShortcuts);
+        install(&mut app, screen, action.clone());
+        let input = if entry == 6 {
+            AssignmentInput::Gesture
+        } else {
+            AssignmentInput::MouseButton
+        };
+        assert!(
+            assigned_route(action, screen, input, &[screen])
+                .selectable
+                .is_err(),
+            "{action:?} {screen:?}"
+        );
+        let before = snapshot(&app);
+        crate::test_ui::run_1212_pass(&ctx, egui::RawInput::default(), |ctx| {
+            deliver(&mut app, ctx, screen, entry, &[screen]);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            snapshot(&app),
+            before,
+            "{action:?} {screen:?} entry={entry}"
+        );
+        assert!(!app.slideshow_playing);
+        assert!(!app.fs_zoom_active);
+    }
+}
