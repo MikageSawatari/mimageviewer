@@ -1630,3 +1630,19 @@ mod arrow_owner_1212_presentation_tests {
         assert!(map.binding_conflicts().len() > presented.len());
     }
 }
+
+#[cfg(test)]
+mod eight_motion_contract {
+    use super::*;
+    #[test]
+    fn ai_gesture_parser_and_mcp_schema_accept_eight_motions() {
+        for (text, n) in [("ULDRU", 5), ("URURUR", 6), ("URDLURDL", 8)] {
+            assert_eq!(parse_pattern(text).unwrap().len(), n);
+        }
+        assert!(parse_pattern("URDLURDLU").is_none());
+        assert!(
+            include_str!("../crates/mcp-server/src/operations_tools.json")
+                .contains("U/R/D/L,1..8,")
+        );
+    }
+}

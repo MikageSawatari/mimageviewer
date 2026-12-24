@@ -1644,7 +1644,6 @@ pub(crate) struct PreferencesState {
     pub operation_keyboard_ctrl: bool,
     pub operation_keyboard_shift: bool,
     pub operation_keyboard_alt: bool,
-    pub operation_mouse_gesture_inputs: HashMap<(RightDragContext, usize), String>,
     /// EXIF タグ設定で折りたたみ中のグループ。`HashSet` に入っているものが折りたたみ。
     pub exif_collapsed_groups: HashSet<crate::exif_reader::TagGroup>,
     pub duplicate_priority_scroll_y: f32,
@@ -2273,7 +2272,6 @@ impl PreferencesState {
             operation_keyboard_ctrl: false,
             operation_keyboard_shift: false,
             operation_keyboard_alt: false,
-            operation_mouse_gesture_inputs: HashMap::new(),
             exif_collapsed_groups: HashSet::new(),
             duplicate_priority_scroll_y: 0.0,
             exif_scroll_to_added: None,
@@ -4828,30 +4826,7 @@ impl App {
                 }
                 let state = self.operation_customize_state.as_mut().unwrap();
 
-                draw_operation_customize_tabs(ui, state);
-                ui.separator();
-
-                let footer = super::measured_footer::MeasuredFooter::new(ui, |ui| {
-                    draw_operation_customize_footer(ui, state)
-                });
-                let available = ui.available_size();
-                let main_height = footer.body_height_at_least(ui, 140.0);
-                let panel_size = egui::vec2(available.x, main_height);
-                ui.allocate_ui_with_layout(
-                    panel_size,
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_size(panel_size);
-                        ui.set_max_size(panel_size);
-                        ui.spacing_mut().scroll = pref_panel_scroll_style();
-                        #[cfg(test)]
-                        footer_state_tests::body_input(ui, state, true);
-                        draw_operation_customize_page(ui, state, keyboard_capture_blocked);
-                        super::measured_footer::MeasuredFooter::record_body_end(ui);
-                    },
-                );
-
-                let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
+                let intent = operation_customize::contents(ui, state, keyboard_capture_blocked);
                 apply |= intent.0;
                 cancel |= intent.1;
                 operation_customize::apply_footer_intent(state, intent.2);
@@ -4985,7 +4960,10 @@ impl App {
     ) {
         let old_keymap_settings = self.settings.keymap.clone();
         let old_ring_shortcuts = self.settings.ring_shortcuts.clone();
-        bundle.ring_shortcuts.sanitize_with_screens(opened);
+        // A read-only OK must not normalize an unchanged stored group.
+        if bundle.ring_shortcuts != old_ring_shortcuts {
+            bundle.ring_shortcuts.sanitize_with_screens(opened);
+        }
         bundle.apply_to(&mut self.settings);
 
         if old_keymap_settings != self.settings.keymap {
@@ -15183,6 +15161,9 @@ fn draw_operation_customize_footer(
     ui: &mut egui::Ui,
     state: &PreferencesState,
 ) -> (bool, bool, bool) {
+    if let Some(message) = &state.command_edit_error {
+        ui.label(message);
+    }
     let capture_waiting = state.operation_edit.capturing();
     #[cfg(test)]
     if !ui.is_sizing_pass() {

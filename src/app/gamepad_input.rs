@@ -18804,3 +18804,58 @@ mod assigned_image_identity_review_tests {
         .drop_without_applying_deltas();
     }
 }
+
+#[cfg(test)]
+mod eight_motion_recognition_tests {
+    use super::*;
+    #[test]
+    fn real_drag_recognition_dispatches_five_six_eight_and_ignores_the_ninth() {
+        use crate::ring_shortcut::{MouseGestureBinding, MouseGestureState};
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let owner = RightDragOwner::Root;
+        let context = RightDragContext::Grid;
+        for (registered, drawn, expected) in [
+            ("ULDRU", "ULDRU", true),
+            ("URURUR", "URURUR", true),
+            ("URDLURDL", "URDLURDL", true),
+            ("URDLURDL", "URDLURDLU", true),
+            ("URDL", "URDLU", false),
+        ] {
+            let pattern = crate::ring_shortcut::parse_mouse_gesture_pattern(registered).unwrap();
+            app.settings.ring_shortcuts.mouse_gestures_grid.bindings =
+                vec![MouseGestureBinding::new(
+                    pattern.clone(),
+                    RingActionId::CopyFiles,
+                )];
+            let mut pos = egui::pos2(400.0, 400.0);
+            app.mouse_gesture = Some(MouseGestureState::new(owner, context, Instant::now(), pos));
+            for symbol in drawn.chars() {
+                pos += match symbol {
+                    'U' => egui::vec2(0.0, -80.0),
+                    'D' => egui::vec2(0.0, 80.0),
+                    'L' => egui::vec2(-80.0, 0.0),
+                    _ => egui::vec2(80.0, 0.0),
+                };
+                let _ =
+                    app.recognize_mouse_gesture_with_pos(&ctx, owner, context, pos, true, false);
+            }
+            assert!(app.mouse_gesture.as_ref().unwrap().pattern.len() <= 8);
+            let recognition =
+                app.recognize_mouse_gesture_with_pos(&ctx, owner, context, pos, false, true);
+            let Some(RightDragCommand::MouseGesture { action, .. }) = &recognition.command else {
+                panic!("missing gesture command")
+            };
+            assert_eq!(
+                *action,
+                if expected {
+                    RingActionId::CopyFiles
+                } else {
+                    RingActionId::None
+                }
+            );
+            let outcome = app.dispatch_right_drag_recognition(&ctx, owner, recognition);
+            assert_eq!(outcome.outcome, MouseFlickOutcome::Fired);
+        }
+    }
+}

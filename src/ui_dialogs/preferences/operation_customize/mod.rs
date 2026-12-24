@@ -37,6 +37,7 @@ impl OperationCustomizeTab {
 pub(crate) struct View {
     pub cache: cache::DraftCache,
     pub candidate_key_search: String,
+    pub keyboard_diagram_open: bool,
     pub input: Input,
     pub filter_screen: Option<Screen>,
     pub input_screen: Option<Screen>,
@@ -518,6 +519,18 @@ fn table_row(
         )
     });
     access(&response, name);
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_description(
+            cells
+                .iter()
+                .map(|c| match c.kind {
+                    CellKind::Keys(keys) | CellKind::WarningKeys(keys, _) => keys.join(" / "),
+                    _ => c.text.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" / "),
+        );
+    });
     let fill = if selected {
         ui.visuals().selection.bg_fill
     } else if response.hovered() {
@@ -619,4 +632,33 @@ fn filter_slot<R>(
             contents(ui)
         },
     )
+}
+
+/// Production layout, shared by image fixtures and the real dialog.
+pub(crate) fn contents(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keyboard_capture_blocked: bool,
+) -> (bool, bool, bool) {
+    draw_operation_customize_tabs(ui, state);
+    ui.separator();
+
+    let footer = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, |ui| {
+        draw_operation_customize_footer(ui, state)
+    });
+    let available = ui.available_size();
+    let main_height = footer.body_height_at_least(ui, 140.0);
+    let panel_size = egui::vec2(available.x, main_height);
+    ui.allocate_ui_with_layout(panel_size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_min_size(panel_size);
+        ui.set_max_size(panel_size);
+        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        #[cfg(test)]
+        super::footer_state_tests::body_input(ui, state, true);
+        draw_operation_customize_page(ui, state, keyboard_capture_blocked);
+        crate::ui_dialogs::measured_footer::MeasuredFooter::record_body_end(ui);
+    });
+
+    let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
+    intent
 }

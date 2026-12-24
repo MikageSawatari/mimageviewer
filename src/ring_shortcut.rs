@@ -256,7 +256,7 @@ impl<'de> Deserialize<'de> for ViewerShortRightClickAction {
         Ok(Self::from_str(&value).unwrap_or(Self::Unknown(value)))
     }
 }
-pub const MOUSE_GESTURE_MAX_STROKES: usize = 4;
+pub const MOUSE_GESTURE_MAX_STROKES: usize = 8;
 pub const MOUSE_GESTURE_STEP_THRESHOLD_PX: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -4361,6 +4361,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn eight_motion_gestures_roundtrip_and_legacy_four_motion_cleanup_is_local() {
+        let mut settings = RingShortcutSettings::default();
+        settings.mouse_gestures_image.bindings = ["URDL", "ULDRU", "URURUR", "URDLURDL"]
+            .iter()
+            .map(|p| {
+                MouseGestureBinding::new(
+                    parse_mouse_gesture_pattern(p).unwrap(),
+                    RingActionId::CopyFiles,
+                )
+            })
+            .collect();
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: RingShortcutSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.mouse_gestures_image.bindings,
+            settings.mouse_gestures_image.bindings
+        );
+        // Copy of the shipped four-motion normalizer: skip just an overlong row.
+        let old_cleanup = |ring: &mut RingShortcutSettings| {
+            ring.mouse_gestures_image
+                .bindings
+                .retain(|b| !b.pattern.is_empty() && b.pattern.len() <= 4);
+        };
+        let mut old = restored.clone();
+        old_cleanup(&mut old);
+        assert_eq!(old.mouse_gestures_image.bindings.len(), 1);
+        assert_eq!(old.mouse_buttons_grid, restored.mouse_buttons_grid);
+        let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
+        bundle.ring_shortcuts = restored;
+        let mut loaded: crate::operation_customize_share::OperationCustomizeBundle =
+            serde_json::from_str(&serde_json::to_string(&bundle).unwrap()).unwrap();
+        old_cleanup(&mut loaded.ring_shortcuts);
+        assert_eq!(loaded.ring_shortcuts, old);
+        assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
+    }
+
+    #[test]
     fn physical_parent_assignment_is_grid_only_and_roundtrips_without_defaults() {
         let action = RingActionId::GridPhysicalParentFolder;
         assert_eq!(action.as_str(), "grid_physical_parent_folder");
@@ -4642,7 +4679,8 @@ mod tests {
             parse_mouse_gesture_pattern("URDL"),
             Some(vec![Up, Right, Down, Left])
         );
-        assert_eq!(parse_mouse_gesture_pattern("URDLU"), None);
+        assert_eq!(parse_mouse_gesture_pattern("URDLU").unwrap().len(), 5);
+        assert_eq!(parse_mouse_gesture_pattern("URDLURDLU"), None);
         assert_eq!(format_mouse_gesture_pattern(&[Down, Right]), "↓→");
     }
 

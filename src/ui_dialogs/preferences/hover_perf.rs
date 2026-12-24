@@ -57,22 +57,7 @@ fn draw(
             .max_size(safe.size())
             .constrain_to(safe)
             .show(ctx, |ui| {
-                draw_operation_customize_tabs(ui, state);
-                ui.separator();
-                let measured = super::super::measured_footer::MeasuredFooter::new(ui, |ui| {
-                    draw_operation_customize_footer(ui, state)
-                });
-                let panel = egui::vec2(
-                    ui.available_width(),
-                    measured.body_height_at_least(ui, 140.0),
-                );
-                ui.allocate_ui_with_layout(panel, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_min_size(panel);
-                    ui.set_max_size(panel);
-                    ui.spacing_mut().scroll = pref_panel_scroll_style();
-                    draw_operation_customize_page(ui, state, false);
-                    super::super::measured_footer::MeasuredFooter::record_body_end(ui);
-                });
+                let intent = operation_customize::contents(ui, state, false);
                 if matches!(scene, Scene::Commands) {
                     scroll = ctx.data(|d| {
                         let (viewport, _) = d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(
@@ -88,7 +73,6 @@ fn draw(
                         })
                     });
                 }
-                let intent = measured.show(ui, |ui| draw_operation_customize_footer(ui, state));
                 assert!(!intent.0 && !intent.1 && !intent.2);
             });
     } else {
@@ -330,6 +314,9 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     let initial_settings = serde_json::to_value(&state.settings).unwrap();
     let initial_expanded = state.expanded.clone();
     let mut shapes = Vec::new();
+    if scene == Scene::Keyboard {
+        state.operation_view.keyboard_diagram_open = true;
+    }
     for frame in 0..WARMUP {
         shapes = sample(&ctx, &mut state, scene, frame, None, false, 0.0).1;
     }

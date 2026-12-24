@@ -300,7 +300,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         });
     }
     let rows = build(state);
-    let query = state.command_filter.to_lowercase();
+    let query = state.command_filter.trim().to_lowercase();
     let visible: Vec<_> = rows
         .iter()
         .filter(|r| {
@@ -322,6 +322,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                                 .to_lowercase()
                                 .contains(&query)
                             || k.context().description().to_lowercase().contains(&query)
+                            || operation_keyboard_context_filter_label(Some(k.context()))
+                                .contains(&query)
                     }
                     Target::Ring { context, action } => {
                         context.label().to_lowercase().contains(&query)
@@ -332,10 +334,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 })
                 && (state.operation_view.category.is_empty()
                     || state.operation_view.category == r.category)
-                && (state.command_key_filter.is_empty()
+                && (state.command_key_filter.trim().is_empty()
                     || r.keys.iter().any(|k| {
                         k.to_lowercase()
-                            .contains(&state.command_key_filter.to_lowercase())
+                            .contains(&state.command_key_filter.trim().to_lowercase())
                     }))
                 && (state.command_assignment_filter != CommandAssignmentFilter::Assigned
                     || assigned)
@@ -380,11 +382,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             table_header(
                 ui,
                 &[
-                    ("操作", 0.30),
-                    ("キー", 0.16),
-                    ("マウス", 0.18),
-                    ("ジェスチャ", 0.18),
-                    ("リング / X+方向", 0.18),
+                    ("操作", 0.26),
+                    ("キー", 0.28),
+                    ("マウス", 0.14),
+                    ("ジェスチャ", 0.16),
+                    ("リング / X+方向", 0.16),
                 ],
             )
         },
@@ -486,19 +488,24 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 state.operation_view.selected.as_ref() == Some(&r.target),
                 i % 2 == 1,
                 &[
-                    Cell::new(&r.label, 0.30).suffix(
+                    Cell::new(&r.label, 0.26).suffix(
                         state
                             .operation_view
                             .filter_screen
                             .is_none()
                             .then_some(context),
                     ),
-                    Cell::new("", 0.16).kind(CellKind::WarningKeys(&r.keys, &warning_keys)),
-                    Cell::new(&mouse, 0.18),
-                    Cell::new(&gestures, 0.18),
-                    Cell::new(&ring, 0.18),
+                    Cell::new("", 0.28).kind(CellKind::WarningKeys(&r.keys, &warning_keys)),
+                    Cell::new(&mouse, 0.14),
+                    Cell::new(&gestures, 0.16),
+                    Cell::new(&ring, 0.16),
                 ],
             );
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_description(format!(
+                    "キー: {keys} / マウス: {mouse} / ジェスチャ: {gestures} / リング: {ring}"
+                ))
+            });
             let clicked = response.clicked();
             let hover = match &r.target {
                 Target::Key(k) => controls::key_action_detail_label(*k),
@@ -589,6 +596,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             targets: state.operation_view.targets.clone(),
             height: 0.0,
         });
+        let editor_top = ui.cursor().top();
         let output = egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: egui::scroll_area::DragScroll::Always,
@@ -601,7 +609,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             .auto_shrink([false, false])
             .show(ui, |ui| editor(ui, state, &target, blocked));
         if let Some(mut geometry) = geometry {
-            geometry.height = (output.content_size.y * pixels_per_point).ceil() / pixels_per_point;
+            let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
+            geometry.height =
+                ((output.content_size.y + chrome) * pixels_per_point).ceil() / pixels_per_point;
             state.operation_view.editor_height = Some(geometry);
             ui.ctx().request_repaint();
         }

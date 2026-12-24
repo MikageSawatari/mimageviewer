@@ -111,6 +111,53 @@ impl OperationCustomizeSnapshot {
                     .keymap
                     .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F13)]);
             }
+            "operation_video_dark" => {
+                state.operation_tab = OperationCustomizeTab::Commands;
+                state.operation_view.filter_screen = Some(Screen::Video);
+                state.operation_view.category = "再生".into();
+                state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                    KeyAction::VideoPlayPause,
+                ));
+                state.operation_view.targets = vec![Screen::Video];
+                for input in [
+                    Input::Button(MouseButtonSlot::Middle),
+                    Input::Ring(RingDirection::Up),
+                ] {
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Video,
+                        &input,
+                        Some(RingActionId::Key(KeyAction::VideoPlayPause)),
+                    );
+                }
+                model::write(
+                    &mut state.settings.ring_shortcuts,
+                    Screen::Video,
+                    &Input::Gesture(vec![D::Left, D::Up]),
+                    Some(RingActionId::VideoMute),
+                );
+            }
+            "input_back_screens_dark" => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                state.operation_view.input_screen = Some(Screen::Image);
+                state.operation_view.expanded_screens = true;
+                state.settings.ring_shortcuts.mouse_buttons_image.back =
+                    RingActionId::ImageSlideshow;
+                state.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::VideoMute;
+            }
+            "input_gestures_long_dark" => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                state.operation_view.input = Input::Gestures;
+                state.operation_view.input_screen = Some(Screen::Image);
+                state.settings.ring_shortcuts.mouse_gestures_image.bindings = (0..8)
+                    .map(|n| {
+                        MouseGestureBinding::new(
+                            (0..8).map(|i| D::all()[(i + n) % 4]).collect(),
+                            RingActionId::CopyFiles,
+                        )
+                    })
+                    .collect();
+            }
             "behavior" => {
                 state.operation_tab = OperationCustomizeTab::Settings;
             }
@@ -216,35 +263,21 @@ impl OperationCustomizeSnapshot {
         }
         Self { state }
     }
+    pub(crate) fn into_state(self) -> PreferencesState {
+        self.state
+    }
     pub fn draw(&mut self, ctx: &egui::Context) {
         let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
         egui::Window::new("操作カスタマイズ")
-            .id(egui::Id::unique("operation_customize_snapshot"))
+            .id(egui::Id::unique("operation_customize_dialog_v2"))
             .collapsible(false)
-            .fixed_pos(safe.min)
-            .fixed_size(DIALOG_SIZE.min(safe.size()))
+            .default_pos(
+                egui::Rect::from_center_size(safe.center(), DIALOG_SIZE.min(safe.size())).min,
+            )
+            .default_size(DIALOG_SIZE.min(safe.size()))
+            .max_size(safe.size())
             .show(ctx, |ui| {
-                ui.spacing_mut().scroll = pref_panel_scroll_style();
-                tabs(ui, &mut self.state);
-                ui.separator();
-                let measured = crate::ui_dialogs::measured_footer::MeasuredFooter::new(ui, |ui| {
-                    super::super::draw_operation_customize_footer(ui, &self.state)
-                });
-                let height = measured.body_height_at_least(ui, 140.0);
-                let panel_size = egui::vec2(ui.available_width(), height);
-                ui.allocate_ui_with_layout(
-                    panel_size,
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_size(panel_size);
-                        ui.set_max_size(panel_size);
-                        draw(ui, &mut self.state, true);
-                    },
-                );
-                crate::ui_dialogs::measured_footer::MeasuredFooter::record_body_end(ui);
-                let intent = measured.show(ui, |ui| {
-                    super::super::draw_operation_customize_footer(ui, &self.state)
-                });
+                let intent = contents(ui, &mut self.state, true);
                 apply_footer_intent(&mut self.state, intent.2);
             });
     }

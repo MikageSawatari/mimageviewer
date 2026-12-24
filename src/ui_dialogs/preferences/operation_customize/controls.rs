@@ -337,11 +337,12 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
         .default_size([460.0, 360.0])
         .min_width(420.0)
         .show(ctx, |ui| {
-            ui.small("下の枠内で右ボタンを押しながらマウスを動かして、ジェスチャを記録します。上下左右の最大 4 stroke まで登録できます。");
+            ui.small(format!("下の枠内で右ボタンを押しながらマウスを動かして記録します。最大 {} 動作まで登録できます。",crate::ring_shortcut::MOUSE_GESTURE_MAX_STROKES));
             ui.add_space(8.0);
 
             let desired = egui::vec2(ui.available_width().max(320.0), 190.0);
             let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
+            operation_customize::access(&response,"ジェスチャを描く領域");
             ui.painter()
                 .rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
             ui.painter().rect_stroke(
@@ -408,11 +409,7 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
             if let Some(error) = &recorder.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            if let Some(conflict) = mouse_gesture_duplicate_label(
-                &state.settings.ring_shortcuts,
-                recorder.context(),
-                &recorder.pattern,
-            )
+            if let Some(conflict) = recording_duplicate_label(&state.settings.ring_shortcuts,&recorder)
             {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
@@ -503,22 +500,16 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 recorder.pattern.clone(),
                 recorder.action.clone(),
             );
-            let idx = if let Some(idx) = recorder.replace_index {
+            if let Some(idx) = recorder.replace_index {
                 if let Some(slot) = profile.bindings.get_mut(idx) {
                     *slot = binding;
-                    idx
                 } else {
                     operation_customize::close_edit(state);
                     return;
                 }
             } else {
                 profile.bindings.push(binding);
-                profile.bindings.len() - 1
-            };
-            state.operation_mouse_gesture_inputs.insert(
-                (recorder.context(), idx),
-                format_mouse_gesture_pattern(&recorder.pattern),
-            );
+            }
         }
         state.operation_view.input = if matches!(
             recorder.destination,
@@ -554,7 +545,10 @@ pub(crate) fn update_mouse_gesture_recording(
     };
     if recorder.pattern.last().copied() != Some(direction) {
         if recorder.pattern.len() >= crate::ring_shortcut::MOUSE_GESTURE_MAX_STROKES {
-            recorder.error = Some("最大 4 stroke までです。".to_owned());
+            recorder.error = Some(format!(
+                "最大 {} 動作までです",
+                crate::ring_shortcut::MOUSE_GESTURE_MAX_STROKES
+            ));
         } else {
             recorder.pattern.push(direction);
             recorder.error = None;
@@ -967,8 +961,6 @@ pub(in crate::ui_dialogs::preferences) fn cached_keyboard_chord_tooltip(
 #[cfg(test)]
 thread_local! {
     pub(crate) static KEYBOARD_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static COMMAND_ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static COMMAND_WIDTH_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static COMMAND_ROW_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1366,7 +1358,7 @@ pub(crate) fn modifier_hold_command_editor(ui: &mut egui::Ui, state: &mut Prefer
             state.command_edit_error = None;
         }
     });
-    ui.small("左右不問または右側限定の修飾キー、もしくは割り当て解除を選んでから「適用して閉じる」を押します。");
+    ui.small("左右不問または右側限定の修飾キー、もしくは割り当て解除を選んでから「キーの変更を適用」を押します。");
 }
 
 pub(crate) fn modifier_hold_editor_choice(inputs: &[String; 3]) -> Option<ModKind> {
@@ -1696,7 +1688,7 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                 ui.add_sized(
                     [204.0, 88.0],
                     egui::Label::new(
-                        egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は下のリング設定")
+                        egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は「入力から決める」のリングで設定")
                             .size(11.0),
                     )
                     .wrap()
@@ -1928,4 +1920,29 @@ pub(crate) fn gamepad_right_stick_tooltip(context: RingShortcutContext) -> &'sta
         RingShortcutContext::ImageFullscreen => "画像ではズームに使います。",
         RingShortcutContext::VideoFullscreen => "動画・音声では未使用です。",
     }
+}
+
+fn recording_duplicate_label(
+    settings: &RingShortcutSettings,
+    recorder: &OperationMouseGestureRecorder,
+) -> Option<String> {
+    let rows = match &recorder.destination {
+        operation_customize::GestureDestination::Screen(screen) => settings
+            .screens
+            .get(screen.name())
+            .map(|f| f.gestures.as_slice())
+            .unwrap_or_default(),
+        _ => settings
+            .mouse_gesture_profile(recorder.context())
+            .bindings
+            .as_slice(),
+    };
+    rows.iter()
+        .enumerate()
+        .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
+        .map(|(_, b)| {
+            b.action
+                .label_for_context(recorder.context().gesture_action_context())
+                .to_owned()
+        })
 }

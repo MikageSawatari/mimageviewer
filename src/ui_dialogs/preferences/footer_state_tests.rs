@@ -139,12 +139,25 @@ fn operation_footer_measurement_is_read_only_and_reset_click_is_delivered_once()
     h.run();
     h.run_steps(3);
     assert_eq!(h.state().1, 1);
-    assert!(
+    assert_eq!(
         h.state()
             .0
             .settings
             .keymap
-            .override_chord_labels(KeyAction::GridCopyFiles)
-            .is_none()
+            .override_chord_labels(KeyAction::GridCopyFiles),
+        Some(Vec::<String>::new())
+    );
+    assert!(
+        !crate::keymap::Keymap::from_settings(&h.state().0.settings.keymap)
+            .effective_chords(KeyAction::GridCopyFiles)
+            .contains(&Chord::key(KeyName::F24))
+    );
+    assert!(
+        h.state()
+            .0
+            .command_edit_error
+            .as_ref()
+            .unwrap()
+            .contains("はキーが無くなります")
     );
 }

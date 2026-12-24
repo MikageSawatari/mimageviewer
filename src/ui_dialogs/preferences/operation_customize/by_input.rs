@@ -274,6 +274,12 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
                             .selected(state.operation_view.input == Input::Ring(d)),
                     );
                     access(&r, format!("リングの方向を選ぶ: {}", d.label()));
+                    r.clone().on_hover_text(model::description(
+                        &state.settings.ring_shortcuts,
+                        state.operation_view.input_screen.unwrap_or(Screen::Image),
+                        &Input::Ring(d),
+                        state.assignment_screens,
+                    ));
                     if r.clicked() && state.operation_edit.proposal().is_none() {
                         cancel_capture(state);
                         state.operation_view.input = Input::Ring(d);
@@ -399,6 +405,9 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         _ => {}
     }
     screen_restore(ui, state);
+    if let Input::Ring(_) = input {
+        ring_overview(ui, state);
+    }
     let common = model::common(
         &state.settings.ring_shortcuts,
         &input,
@@ -844,15 +853,18 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         }
     });
     let cache = state.command_keymap();
-    ui.collapsing("キーボードの図から選ぶ", |ui| {
-        egui::ScrollArea::horizontal()
-            .scroll_source(egui::scroll_area::ScrollSource {
-                drag: egui::scroll_area::DragScroll::Always,
-                ..Default::default()
-            })
-            .id_salt("input_keyboard_diagram")
-            .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
-    });
+    egui::CollapsingHeader::new("キーボードの図から選ぶ")
+        .id_salt(egui::Id::unique("input_keyboard_diagram_header"))
+        .default_open(state.operation_view.keyboard_diagram_open)
+        .show(ui, |ui| {
+            egui::ScrollArea::horizontal()
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Always,
+                    ..Default::default()
+                })
+                .id_salt("input_keyboard_diagram")
+                .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
+        });
     if let Some(OperationAssignmentEditor {
         target: OperationAssignmentTarget::Chord(c),
         ..
@@ -950,32 +962,39 @@ pub(super) fn key_assignments(
             }
         }
         ui.horizontal(|ui| {
-            ui.label(action.context().description());
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let width = (ui.available_width() - 12.0).max(0.0);
+            ui.add_sized(
+                [width * 0.18, ui.spacing().interact_size.y],
+                egui::Label::new(action.context().description()).truncate(),
+            )
+            .on_hover_text(action.context().description());
             let suffix = kinds
                 .iter()
                 .map(|&k| controls::binding_conflict_kind_label(k))
                 .collect::<Vec<_>>()
                 .join(" / ");
-            let suffix_width = (ui
-                .painter()
-                .layout_no_wrap(
-                    suffix.clone(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().warn_fg_color,
-                )
-                .size()
-                .x
-                + ui.spacing().item_spacing.x)
-                .min(ui.available_width() * 0.55);
+            let suffix_width = width * 0.31;
             let name = crate::keymap::compact_key_action_label(action);
-            let name_width = (ui.available_width() - suffix_width - 32.0).max(0.0);
+            let name_width = width * 0.43;
             ui.add_sized(
                 egui::vec2(name_width, ui.spacing().interact_size.y),
                 egui::Label::new(&name).truncate().halign(egui::Align::Min),
             )
             .on_hover_text(&name);
-            let r = ui.button("×");
-            access(&r, format!("{}のキーを外す", name));
+            let r = ui.add_sized(
+                [width * 0.08, ui.spacing().interact_size.y],
+                egui::Button::new("×"),
+            );
+            access(
+                &r,
+                format!(
+                    "{} / {}のキーを外す: {}",
+                    action.context().description(),
+                    name,
+                    chord.display_name()
+                ),
+            );
             if r.clicked() {
                 let chords = keymap
                     .effective_chords(action)
@@ -1015,4 +1034,50 @@ pub(super) fn key_assignments(
             controls::binding_conflict_kind_help(crate::keymap::BindingConflictKind::Reserved)
         ));
     }
+}
+
+fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
+    ui.strong(format!("{}のリング (8方向)", screen.label()));
+    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+    egui::Grid::new(("ring_overview", screen))
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (i, &direction) in RingDirection::all().iter().enumerate() {
+                let input = Input::Ring(direction);
+                let text = format!(
+                    "{}: {}",
+                    direction.label(),
+                    model::description(
+                        &state.settings.ring_shortcuts,
+                        screen,
+                        &input,
+                        state.assignment_screens
+                    )
+                );
+                let r = ui.add_sized(
+                    [width, ui.spacing().interact_size.y],
+                    egui::Button::new(egui::RichText::new(&text))
+                        .truncate()
+                        .selected(state.operation_view.input == input),
+                );
+                access(
+                    &r,
+                    format!(
+                        "リング全体から選ぶ: {} / {}",
+                        screen.label(),
+                        direction.label()
+                    ),
+                );
+                let clicked = r.clicked();
+                r.on_hover_text(&text);
+                if clicked {
+                    close_edit(state);
+                    state.operation_view.input = input;
+                }
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
 }

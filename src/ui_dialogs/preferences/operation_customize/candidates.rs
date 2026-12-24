@@ -258,6 +258,17 @@ fn draw_target(
                 .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(&query)))
             && (category_query.is_empty() || category(a, screen) == category_query)
     };
+    ui.menu_button("選べない操作と理由", |ui| {
+        for (action, result) in candidates.iter().filter(|(a, r)| r.is_err() && matches(a)) {
+            if let Err(reason) = result {
+                ui.weak(format!(
+                    "{}: {}",
+                    action.label_for_context(route::legacy_context(screen)),
+                    reason.message()
+                ));
+            }
+        }
+    });
     let mut available: Vec<_> = candidates
         .iter()
         .filter(|(a, r)| {
@@ -329,20 +340,13 @@ fn draw_target(
             } else {
                 format!("{} / {}", label, condition)
             };
-            response.on_hover_text(hover);
+            response.on_hover_text(format!(
+                "{}\n{}",
+                hover,
+                controls::ring_action_detail_label(action, route::legacy_context(screen))
+            ));
             if clicked {
                 selected = Some(Some(action.clone()));
-            }
-        }
-    });
-    ui.collapsing("選べない操作と理由", |ui| {
-        for (action, result) in candidates.iter().filter(|(a, r)| r.is_err() && matches(a)) {
-            if let Err(reason) = result {
-                ui.weak(format!(
-                    "{}: {}",
-                    action.label_for_context(route::legacy_context(screen)),
-                    reason.message()
-                ));
             }
         }
     });
@@ -427,7 +431,8 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                     .to_lowercase()
                     .contains(&query)
                     || a.description().to_lowercase().contains(&query)
-                    || a.menu_search_alias().to_lowercase().contains(&query))
+                    || a.menu_search_alias().to_lowercase().contains(&query)
+                    || operation_keyboard_context_filter_label(Some(a.context())).contains(&query))
         })
         .collect();
     let mut selected = None;

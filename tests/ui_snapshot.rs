@@ -7517,3 +7517,7 @@ fn help_ask_chat_small_screen() {
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0,614.0)).contains_rect(input));
     h.snapshot("help_ask_chat_small_screen");
 }
+
+operation_customize_shot!(operation_video_dark,"operation_video_dark",1400.0,900.0,1.0,false);
+operation_customize_shot!(input_back_screens_dark,"input_back_screens_dark",1400.0,900.0,1.0,false);
+operation_customize_shot!(input_gestures_long_dark,"input_gestures_long_dark",1093.0,614.0,1.0,false);

@@ -617,6 +617,12 @@ pub fn reset_key(
         if default.contains(&chord) {
             after.push(chord);
         }
+        if after.is_empty() && !before.is_empty() {
+            errors.push(format!(
+                "〈{}〉はキーが無くなります",
+                crate::keymap::compact_key_action_label(action)
+            ));
+        }
         if after != before {
             if let Err(error) = write_keys(settings, action, after.clone()) {
                 errors.push(error);
