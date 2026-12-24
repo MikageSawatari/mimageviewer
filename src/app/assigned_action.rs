@@ -6,7 +6,139 @@ use crate::keymap::OperationScreenId as Screen;
 use crate::ui_fullscreen::ViewerOperationId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssignedSurface {
+    Grid,
+    Image,
+    EguiVideo,
+    Music,
+    NativeVideo,
+}
+impl AssignedSurface {
+    pub(crate) fn is_drawn(self) -> bool {
+        matches!(self, Self::Image | Self::EguiVideo | Self::Music)
+    }
+}
+
+/// A synchronous native event owns its surface even while its output is pending.
+/// This scoped fact is restored before returning; it is never carried to another pass.
+#[cfg(windows)]
+pub(crate) struct NativeAssignedIngressScope {
+    ctx: egui::Context,
+    previous: bool,
+}
+#[cfg(windows)]
+pub(crate) fn native_assigned_ingress(ctx: &egui::Context) -> NativeAssignedIngressScope {
+    let previous = ctx.data_mut(|d| {
+        let old = d
+            .get_temp::<bool>(egui::Id::new("assigned-native-ingress"))
+            .unwrap_or(false);
+        d.insert_temp(egui::Id::new("assigned-native-ingress"), true);
+        old
+    });
+    NativeAssignedIngressScope {
+        ctx: ctx.clone(),
+        previous,
+    }
+}
+#[cfg(windows)]
+impl Drop for NativeAssignedIngressScope {
+    fn drop(&mut self) {
+        self.ctx.data_mut(|d| {
+            if self.previous {
+                d.insert_temp(egui::Id::new("assigned-native-ingress"), true);
+            } else {
+                d.remove::<bool>(egui::Id::new("assigned-native-ingress"));
+            }
+        });
+    }
+}
+impl App {
+    pub(crate) fn assigned_surface(&self, ctx: &egui::Context, screen: Screen) -> AssignedSurface {
+        if screen == Screen::Video
+            && ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::new("assigned-native-ingress"))
+                    .unwrap_or(false)
+            })
+        {
+            return AssignedSurface::NativeVideo;
+        }
+        self.assigned_surface_for_screen(screen)
+    }
+    pub(crate) fn assigned_surface_for_screen(&self, screen: Screen) -> AssignedSurface {
+        match screen {
+            Screen::Grid => AssignedSurface::Grid,
+            Screen::Video => {
+                #[cfg(windows)]
+                if self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.native_video_assigned_surface(idx))
+                {
+                    return AssignedSurface::NativeVideo;
+                }
+                if self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.fs_music_view_active(idx))
+                {
+                    AssignedSurface::Music
+                } else {
+                    AssignedSurface::EguiVideo
+                }
+            }
+            _ => AssignedSurface::Image,
+        }
+    }
+    pub(crate) fn assigned_press_repeat_allowed(&self, press: AssignedPress) -> bool {
+        if !press.repeat {
+            return true;
+        }
+        match press.surface {
+            #[cfg(windows)]
+            AssignedSurface::NativeVideo => {
+                Self::native_video_assigned_repeat_allowed(press.action, press.repeat)
+            }
+            AssignedSurface::EguiVideo | AssignedSurface::Music => self
+                .fullscreen_idx
+                .is_some_and(|idx| !self.assigned_egui_video_rejects_repeat(idx, press.action)),
+            AssignedSurface::Image => {
+                self.assigned_image_repeat_allowed(press.action, press.repeat)
+            }
+            _ => true,
+        }
+    }
+    pub(crate) fn current_assigned_viewer_surface(&self, ctx: &egui::Context) -> AssignedSurface {
+        let screen = if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
+        {
+            Screen::Video
+        } else {
+            Screen::Image
+        };
+        self.assigned_surface(ctx, screen)
+    }
+    pub(crate) fn assigned_press(
+        &self,
+        ctx: &egui::Context,
+        screen: Screen,
+        action: KeyAction,
+        operation_id: Option<ViewerOperationId>,
+        repeat: bool,
+        source: &'static str,
+    ) -> AssignedPress {
+        AssignedPress {
+            surface: self.assigned_surface(ctx, screen),
+            screen,
+            action,
+            operation_id,
+            repeat,
+            source,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AssignedPress {
+    pub(crate) surface: AssignedSurface,
     pub(crate) screen: Screen,
     pub(crate) action: KeyAction,
     pub(crate) operation_id: Option<ViewerOperationId>,
@@ -666,22 +798,20 @@ impl App {
         press: AssignedPress,
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
-        if matches!(press.screen, Screen::Image | Screen::Video) {
+        match press.surface {
             #[cfg(windows)]
-            if press.screen == Screen::Video
-                && self
-                    .fullscreen_idx
-                    .is_some_and(|idx| self.native_video_assigned_surface(idx))
-            {
-                return self.run_assigned_native_video_action(
-                    ctx,
-                    press,
-                    RingScriptPhase::BeforeRender,
-                );
+            AssignedSurface::NativeVideo => {
+                return self.run_assigned_native_video_action(ctx, press, phase);
             }
-            return self.run_assigned_image_action(ctx, press, phase);
+            AssignedSurface::Image | AssignedSurface::EguiVideo | AssignedSurface::Music => {
+                return self.run_assigned_image_action(ctx, press, phase);
+            }
+            #[cfg(not(windows))]
+            AssignedSurface::NativeVideo => return AssignedOutcome::Rejected("native unavailable"),
+            AssignedSurface::Grid => {}
         }
         let AssignedPress {
+            surface: _,
             screen,
             action,
             operation_id,
@@ -798,3 +928,7 @@ mod tests;
 #[cfg(all(test, windows))]
 #[path = "assigned_image_window_tests.rs"]
 mod image_window_tests;
+
+#[cfg(all(test, windows))]
+#[path = "assigned_location_action_tests.rs"]
+mod assigned_location_action_tests;

@@ -51,6 +51,7 @@ fn assigned_grid_table_has_no_unknown_execution_body() {
                 app.run_assigned_action(
                     &ctx,
                     AssignedPress {
+                        surface: crate::app::assigned_action::AssignedSurface::Grid,
                         screen: Screen::Grid,
                         action,
                         operation_id: None,
@@ -375,6 +376,7 @@ fn assigned_grid_browser_repeat_matches_key_no_repeat_policy() {
         app.run_assigned_action(
             &ctx,
             AssignedPress {
+                surface: crate::app::assigned_action::AssignedSurface::Grid,
                 screen: Screen::Grid,
                 action: KeyAction::ExternalToolPicker,
                 operation_id: None,
@@ -479,6 +481,7 @@ fn assigned_grid_help_opens_and_noncanonical_script_is_rejected() {
         app.run_assigned_action(
             &ctx,
             AssignedPress {
+                surface: crate::app::assigned_action::AssignedSurface::Grid,
                 screen: Screen::Grid,
                 action: KeyAction::GridScriptSlot1,
                 operation_id: None,
@@ -1027,6 +1030,7 @@ fn assigned_grid_undo_focused_ui_and_rejected_bodies() {
         app.run_assigned_action(
             &ctx,
             AssignedPress {
+                surface: crate::app::assigned_action::AssignedSurface::Grid,
                 screen: Screen::Grid,
                 action: KeyAction::UndoLastAction,
                 operation_id: None,
@@ -1050,6 +1054,7 @@ fn assigned_grid_undo_focused_ui_and_rejected_bodies() {
                 app.run_assigned_action(
                     &ctx,
                     AssignedPress {
+                        surface: crate::app::assigned_action::AssignedSurface::Grid,
                         screen: Screen::Grid,
                         action,
                         operation_id: None,
@@ -1149,6 +1154,7 @@ fn assigned_grid_empty_projection_and_external_player_refusal_propagate() {
     app.visible_indices.clear();
     assert!(app.current_grid_order().is_empty());
     let press = |action| AssignedPress {
+        surface: crate::app::assigned_action::AssignedSurface::Grid,
         screen: Screen::Grid,
         action,
         operation_id: None,

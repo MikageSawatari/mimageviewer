@@ -25,11 +25,16 @@ fn ready(action: KeyAction) -> crate::app::AppTestEnvForTest {
             load_seq: 0,
         },
     );
+    assert_eq!(
+        app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+        crate::app::assigned_action::AssignedSurface::NativeVideo
+    );
     app
 }
 fn press(action: KeyAction, repeat: bool) -> AssignedPress {
     AssignedPress {
         screen: crate::keymap::OperationScreenId::Video,
+        surface: crate::app::assigned_action::AssignedSurface::NativeVideo,
         action,
         operation_id: None,
         repeat,
@@ -466,6 +471,10 @@ fn public_ready(action: KeyAction, preparing: bool) -> crate::app::AppTestEnvFor
             vec![crate::ring_shortcut::MouseGestureDirection::Right],
             key,
         )];
+    assert_eq!(
+        app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+        crate::app::assigned_action::AssignedSurface::NativeVideo
+    );
     app
 }
 fn public_snapshot(app: &mut App) -> String {
@@ -895,7 +904,7 @@ fn assigned_native_public_text_modal_tile_and_inherited_overview_do_not_leak() {
 }
 
 #[test]
-fn assigned_native_public_browser_close_returns_the_mounted_owner_once() {
+fn assigned_native_public_legacy_browser_close_keeps_navigation_only_result() {
     use crate::app::detached_window_manager::DetachedWindowPurpose;
     use crate::app::external_open::MainReturn;
     let _serial = crate::key_input::lock_test_input();
@@ -905,69 +914,80 @@ fn assigned_native_public_browser_close_returns_the_mounted_owner_once() {
         DetachedWindowPurpose::Normal,
         DetachedWindowPurpose::BrowserView,
     ] {
-        for entry in 1..PUBLIC_ENTRIES.len() {
-            let mut app =
-                super::super::section1463_close_route_tests::fixture_for(purpose, MainReturn::Keep);
-            let owner = app
-                .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
-                .unwrap();
-            if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
-                player.configure_native_timing_for_test(100., 300., false, false);
-            }
-            let key = crate::ring_shortcut::RingActionId::Key(KeyAction::VideoCloseFullscreen);
-            app.settings.ring_shortcuts.mouse_buttons_video.back = key.clone();
-            app.settings.ring_shortcuts.mouse_buttons_video.forward = key.clone();
-            app.settings.ring_shortcuts.mouse_buttons_video.middle = key.clone();
-            for d in [
-                crate::ring_shortcut::RingDirection::Right,
-                crate::ring_shortcut::RingDirection::Up,
-            ] {
-                app.settings.ring_shortcuts.video.slots[d.slot_index()] = key.clone();
-            }
-            app.settings.ring_shortcuts.mouse_gestures_video.bindings =
-                vec![crate::ring_shortcut::MouseGestureBinding::new(
-                    vec![crate::ring_shortcut::MouseGestureDirection::Right],
-                    key,
-                )];
-            let ctx = egui::Context::default();
-            let sibling_path = app.tmp.path().join("unrelated-video.mp4");
-            let sibling = app.push_window_context_for_test(&ctx, 9121204, |other| {
-                other.items = vec![GridItem::Video(sibling_path)];
-                other.visible_indices = vec![0];
-                other.details_order = vec![0];
-                other.fullscreen_idx = Some(0);
-                other.video_perf_overlay_visible = true;
-            });
-            let sibling_before = app.with_window_context_for_test(sibling, |other| {
-                (
-                    other
-                        .items
-                        .iter()
-                        .map(|item| item.file_operation_path().map(std::path::Path::to_path_buf))
-                        .collect::<Vec<_>>(),
-                    other.items_generation,
-                    other.fullscreen_idx,
-                    other.video_perf_overlay_visible,
-                )
-            });
-            let actual = public_pass(&mut app, &ctx, entry, false);
-            let sibling_after = app.with_window_context_for_test(sibling, |other| {
-                (
-                    other
-                        .items
-                        .iter()
-                        .map(|item| item.file_operation_path().map(std::path::Path::to_path_buf))
-                        .collect::<Vec<_>>(),
-                    other.items_generation,
-                    other.fullscreen_idx,
-                    other.video_perf_overlay_visible,
-                )
-            });
-            if sibling_before != sibling_after {
-                failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: mutated sibling",PUBLIC_ENTRIES[entry]));
-            }
-            if actual != [owner] || app.fullscreen_idx.is_some() {
-                failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: owners={actual:?}, closed={}",PUBLIC_ENTRIES[entry],app.fullscreen_idx.is_none()));
+        for main_return in [MainReturn::Keep, MainReturn::Tray, MainReturn::Minimize] {
+            for entry in 1..PUBLIC_ENTRIES.len() {
+                let mut app =
+                    super::super::section1463_close_route_tests::fixture_for(purpose, main_return);
+                let owner = app
+                    .projected_detached_close_owner(crate::app::ViewerCloseCause::User)
+                    .unwrap();
+                if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+                    player.configure_native_timing_for_test(100., 300., false, false);
+                }
+                let key = crate::ring_shortcut::RingActionId::CloseFullscreen;
+                app.settings.ring_shortcuts.mouse_buttons_video.back = key.clone();
+                app.settings.ring_shortcuts.mouse_buttons_video.forward = key.clone();
+                app.settings.ring_shortcuts.mouse_buttons_video.middle = key.clone();
+                for d in [
+                    crate::ring_shortcut::RingDirection::Right,
+                    crate::ring_shortcut::RingDirection::Up,
+                ] {
+                    app.settings.ring_shortcuts.video.slots[d.slot_index()] = key.clone();
+                }
+                app.settings.ring_shortcuts.mouse_gestures_video.bindings =
+                    vec![crate::ring_shortcut::MouseGestureBinding::new(
+                        vec![crate::ring_shortcut::MouseGestureDirection::Right],
+                        key,
+                    )];
+                let ctx = egui::Context::default();
+                let sibling_path = app.tmp.path().join("unrelated-video.mp4");
+                let sibling = app.push_window_context_for_test(&ctx, 9121204, |other| {
+                    other.items = vec![GridItem::Video(sibling_path)];
+                    other.visible_indices = vec![0];
+                    other.details_order = vec![0];
+                    other.fullscreen_idx = Some(0);
+                    other.video_perf_overlay_visible = true;
+                });
+                let sibling_before = app.with_window_context_for_test(sibling, |other| {
+                    (
+                        other
+                            .items
+                            .iter()
+                            .map(|item| {
+                                item.file_operation_path().map(std::path::Path::to_path_buf)
+                            })
+                            .collect::<Vec<_>>(),
+                        other.items_generation,
+                        other.fullscreen_idx,
+                        other.video_perf_overlay_visible,
+                    )
+                });
+                let actual = public_pass(&mut app, &ctx, entry, false);
+                let sibling_after = app.with_window_context_for_test(sibling, |other| {
+                    (
+                        other
+                            .items
+                            .iter()
+                            .map(|item| {
+                                item.file_operation_path().map(std::path::Path::to_path_buf)
+                            })
+                            .collect::<Vec<_>>(),
+                        other.items_generation,
+                        other.fullscreen_idx,
+                        other.video_perf_overlay_visible,
+                    )
+                });
+                if sibling_before != sibling_after {
+                    failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: mutated sibling",PUBLIC_ENTRIES[entry]));
+                }
+                let expected_owners = if matches!(entry, 3 | 4) {
+                    Vec::new()
+                } else {
+                    vec![owner]
+                };
+                if actual != expected_owners || app.fullscreen_idx.is_some() {
+                    failures.push(format!("VideoCloseFullscreen: surface=native purpose={purpose:?} entry={}: owners={actual:?}, closed={}",PUBLIC_ENTRIES[entry],app.fullscreen_idx.is_none()));
+                }
             }
         }
     }
@@ -1027,57 +1047,117 @@ fn assigned_native_public_preparation_transition_and_terminal_close_admission() 
 }
 
 #[test]
-fn assigned_native_source_swap_origin_events_do_not_mutate_replacement() {
+fn assigned_native_source_swap_pending_drain_uses_native_surface_and_snapshot() {
     use crate::app::detached_window_manager::DetachedWindowPurpose;
     use crate::app::external_open::MainReturn;
-    use crate::video::native_window::{NativeVideoMouseButton as B, NativeVideoWindowEvent as E};
+    use crate::video::{NativeVideoOutputEvent as O, native_window::NativeVideoWindowEvent as E};
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
     let mut failures = Vec::new();
-    for browser in [false, true] {
-        let mut app = super::super::section1463_close_route_tests::fixture_for(
-            DetachedWindowPurpose::Normal,
-            MainReturn::Keep,
-        );
-        super::super::section1463_close_route_tests::install_swap(&mut app, false);
-        let epoch = app
-            .native_video_source_swap_pending
-            .as_ref()
-            .unwrap()
-            .native_output
-            .source_epoch();
-        let before = (app.fullscreen_idx, app.video_perf_overlay_visible);
-        app.settings.ring_shortcuts.mouse_buttons_video.back =
-            crate::ring_shortcut::RingActionId::Key(KeyAction::VideoPerfOverlay);
-        let event = if browser {
-            let mut k = native_key(false);
-            k.virtual_key = 0xa6;
-            E::KeyDown(k)
-        } else {
-            E::MouseButton(crate::video::native_window::NativeVideoMouseButtonEvent {
-                receipt: crate::mouse_seek_debug::test_receipt(121205),
-                owner: crate::video::native_window::NativeVideoMouseInputOwner {
-                    window_source: crate::video::native_window::NativeVideoWindowSource::Presenter,
-                    receiver_hwnd: 0x1234,
-                    window_generation: 1,
+    for (text, modal) in [(false, false), (true, false), (false, true)] {
+        let blocked = text || modal;
+        for browser in [false, true] {
+            let mut app = super::super::section1463_close_route_tests::fixture_for(
+                DetachedWindowPurpose::Normal,
+                MainReturn::Keep,
+            );
+            app.keymap = crate::keymap::Keymap::from_ini_str("[FsVideo]\nVideoPerfOverlay = F16\n");
+            app.settings.ring_shortcuts.mouse_buttons_video.back =
+                crate::ring_shortcut::RingActionId::Key(KeyAction::VideoPerfOverlay);
+            let probe = super::super::section1463_close_route_tests::install_swap(&mut app, false);
+            assert_eq!(
+                app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+                crate::app::assigned_action::AssignedSurface::NativeVideo
+            );
+            probe.send_event(O::OverlayInputRouting(
+                crate::video::native_presenter::NativeOverlayInputRouting {
+                    text_input_active: text,
+                    modal_dialog_active: modal,
+                    ..Default::default()
                 },
-                button: B::Extra1,
-                down: true,
-                double_click: false,
-                x: 120,
-                y: 80,
-                shift: false,
-                ctrl: false,
-                #[cfg(feature = "test-script")]
-                smoke_metadata: None,
-            })
-        };
-        app.handle_native_video_output_event(
-            &egui::Context::default(),
-            0,
-            epoch,
-            crate::video::NativeVideoOutputEvent::Window(event),
-        );
-        if (app.fullscreen_idx, app.video_perf_overlay_visible) != before {
-            failures.push(format!("VideoPerfOverlay: surface=native source-swap entry=Browser:{browser}: mutated replacement"));
+            ));
+            let mut key = native_key(false);
+            if browser {
+                key.virtual_key = 0xa6;
+            }
+            // The text/modal-owning presenter does not forward the physical F16 key.
+            if browser || !blocked {
+                probe.send_event(O::Window(E::KeyDown(key)));
+            }
+            let before = app.video_perf_overlay_visible;
+            app.drain_native_video_source_swap_pending_events(&egui::Context::default());
+            if app.video_perf_overlay_visible != (before ^ !blocked) {
+                failures.push(format!("VideoPerfOverlay: pending-drain Browser={browser} text={text} modal={modal}: wrong effect"));
+            }
+            if app.fullscreen_idx != Some(1) {
+                failures.push(format!(
+                    "VideoPerfOverlay: pending-drain Browser={browser}: replacement changed"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_pending_drain_key_and_browser_use_same_source_and_target() {
+    use crate::app::detached_window_manager::DetachedWindowPurpose;
+    use crate::app::external_open::MainReturn;
+    use crate::video::{NativeVideoOutputEvent as O, native_window::NativeVideoWindowEvent as E};
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for action in [
+        KeyAction::VideoVolumeUp,
+        KeyAction::VideoPlayPause,
+        KeyAction::RatingItem3,
+    ] {
+        let mut expected = None;
+        for browser in [false, true] {
+            let mut app = super::super::section1463_close_route_tests::fixture_for(
+                DetachedWindowPurpose::Normal,
+                MainReturn::Keep,
+            );
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[{}]\n{} = F16\n",
+                action.context().ini_name(),
+                action.ini_name()
+            ));
+            app.settings.ring_shortcuts.mouse_buttons_video.back =
+                crate::ring_shortcut::RingActionId::Key(action);
+            let probe = super::super::section1463_close_route_tests::install_swap(&mut app, false);
+            assert_eq!(
+                app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+                crate::app::assigned_action::AssignedSurface::NativeVideo
+            );
+            let source_rating = app.get_rating(0);
+            let mut key = native_key(false);
+            if browser {
+                key.virtual_key = 0xa6;
+            }
+            probe.send_event(O::Window(E::KeyDown(key)));
+            app.drain_native_video_source_swap_pending_events(&egui::Context::default());
+            let source_after = app.get_rating(0);
+            let target_after = app.get_rating(1);
+            let cached = [0, 1].map(|idx| {
+                app.fs_video_player(idx)
+                    .map(|p| (p.volume(), p.intent_playing()))
+            });
+            let after = (source_after, target_after, cached, app.fullscreen_idx);
+            if source_after != source_rating
+                || (action == KeyAction::RatingItem3 && target_after != 3)
+            {
+                failures.push(format!("{action:?}: pending-drain Browser={browser}: wrong source/target rating: {after:?}"));
+            }
+            if let Some(expected) = &expected {
+                if &after != expected {
+                    failures.push(format!(
+                        "{action:?}: pending-drain Browser={browser}: {after:?} != {expected:?}"
+                    ));
+                }
+            } else {
+                expected = Some(after);
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -1134,4 +1214,113 @@ fn assigned_native_public_video_audio_vst_toggle_uses_existing_exception() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_help_request_is_observed_for_each_public_entry_and_vst_shell() {
+    let _serial = crate::key_input::lock_test_input();
+    let _focus = crate::test_native_focus::scoped(0x1234, 0x1234, true);
+    let mut failures = Vec::new();
+    for entry in 1..PUBLIC_ENTRIES.len() {
+        let ctx = egui::Context::default();
+        let mut app = public_ready(KeyAction::HelpShowContextShortcuts, false);
+        let probe = match app.fs_cache.get_mut(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        public_pass(&mut app, &ctx, entry, false);
+        if probe.drain_assigned_feedback_requests().0 != 1 {
+            failures.push(format!("HelpShowContextShortcuts: native public entry={entry}: OpenShortcutHelp not sent once"));
+        }
+    }
+    for context_menu in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(KeyAction::HelpShowContextShortcuts);
+        app.music_vst_shell = Some(crate::app::MusicVstShell {
+            fs_idx: 0,
+            phase: crate::app::MusicVstShellPhase::Active,
+        });
+        app.fs_context_menu_idx = context_menu.then_some(0);
+        let probe = match app.fs_cache.get_mut(&0).unwrap() {
+            FsCacheEntry::Video { player, .. } => player.install_native_ui_probe_for_test(),
+            _ => unreachable!(),
+        };
+        let outcome = app.run_assigned_native_video_action(
+            &ctx,
+            press(KeyAction::HelpShowContextShortcuts, false),
+            RingScriptPhase::BeforeRender,
+        );
+        if matches!(outcome, AssignedOutcome::Rejected(_))
+            || probe.drain_assigned_feedback_requests().0 != 1
+        {
+            failures.push(format!("HelpShowContextShortcuts: native music-VST context-menu={context_menu} did not send open"));
+        }
+    }
+    let mut app = super::super::section1463_close_route_tests::fixture_for(
+        crate::app::detached_window_manager::DetachedWindowPurpose::Normal,
+        crate::app::external_open::MainReturn::Keep,
+    );
+    app.settings.ring_shortcuts.mouse_buttons_video.back =
+        crate::ring_shortcut::RingActionId::Key(KeyAction::HelpShowContextShortcuts);
+    let probe = super::super::section1463_close_route_tests::install_swap(&mut app, false);
+    let mut key = native_key(false);
+    key.virtual_key = 0xa6;
+    probe.send_event(crate::video::NativeVideoOutputEvent::Window(
+        crate::video::native_window::NativeVideoWindowEvent::KeyDown(key),
+    ));
+    app.drain_native_video_source_swap_pending_events(&egui::Context::default());
+    if probe.drain_assigned_feedback_requests().0 != 1 {
+        failures
+            .push("HelpShowContextShortcuts: pending native output did not receive open".into());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_native_rejected_body_preserves_hud_activity_request() {
+    let ctx = egui::Context::default();
+    let mut app = ready(KeyAction::VideoScaleFilterNext);
+    app.fs_cache.remove(&0);
+    let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sink = observed.clone();
+    for _ in 0..3 {
+        ctx.run_pass(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+    }
+    ctx.set_request_repaint_callback(move |_| {
+        sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    let result = app.run_assigned_native_video_action(
+        &ctx,
+        press(KeyAction::VideoScaleFilterNext, false),
+        RingScriptPhase::BeforeRender,
+    );
+    assert!(matches!(
+        result,
+        AssignedOutcome::Rejected("action admission")
+    ));
+    assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn assigned_native_canonical_table_never_returns_detached_close_owner() {
+    let keys = public_keys();
+    assert_eq!(keys.len(), 83);
+    for action in keys {
+        let mut app = ready(action);
+        let ctx = egui::Context::default();
+        let (result, _) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+            app.run_assigned_native_video_action(
+                &ctx,
+                press(action, false),
+                RingScriptPhase::BeforeRender,
+            )
+        });
+        if let AssignedOutcome::Executed { close_results, .. } = result {
+            assert!(
+                close_results.detached.is_empty(),
+                "{action:?}: canonical83 close owner"
+            );
+        }
+    }
 }

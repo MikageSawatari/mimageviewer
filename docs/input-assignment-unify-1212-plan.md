@@ -161,6 +161,7 @@
 
 - 描画の途中で実行できない操作を描画の所有者へ返す形は、スクリプトの割り当てが既に使っている (`apply_right_drag_action_in_phase` の
   `script_slot`、`gamepad_input.rs:9827`)。これを「スクリプトの番号」から「実行する操作」に広げる。**次の pass には持ち越さない**。
+- **実行面**: 受付時に画像・egui動画・音楽・native動画を1回だけ決め、`AssignedPress.surface` に保持する。実行と結果の形はこの面だけで決める。描画へ渡す要求は直前に今の面と照合し、変化したらログだけ残して捨てる。nativeのイベント入口はnativeと明示し、source切替中は所有するpending出力の文字/モーダル状態を使う。要求を捨てるwrapperはviewer KeyをBeforeRenderで実行する。
 - **対象が決まる時点**: その場で実行するものは、認識したとき。描画の所有者へ返すものは、認識したときの対象 (スクリプトが使っている表示の
   識別) を戻り値に添え、実行の直前に比べて、変わっていたら実行せずログに書く。割り当ては表示先・items世代・現在ページのindexと鍵・表示構成の値だけを保持し、全項目の一覧は写さない。スクリプトの `fs_script_display_identity` は従来どおり。別の対象には当てない。
   止まっている窓の命令は、取り出して今の確認を通った時点 (§5.4)。移動・閉じる・モーダルの開始が同じ pass にあるときの優先は、今の描画の所有者の決まりに従う。
@@ -176,7 +177,7 @@
 - 同じpassの先行移動は `fs_frame_navigation_accepted()`（action・frame で受け継いだ受付・continuation_committed）を割り当て全種に適用し、後の `Key(..)` を実行せずログに残す。画像・動画・音楽で共通。前面メニューの受付だけを操作種別で区別する。
 - **閉じる操作**は 1 つにまとめない。`FsClose` と「一覧に戻る」(`native_video.rs:14161`) は今の別々の終わり方のまま。
   戻る・進むが Browser キーで届く経路は、今 `navigation` しか返していない (`gamepad_input.rs:8552`)。
-  `browse-nav-bundle` の側では既に閉じる結果を受け渡す形になっている。こちらを先に作るので (§9.1)、同じ `ViewerCloseResults` で返し、2 重に処理しない。
+  `browse-nav-bundle` の側では既に閉じる結果を受け渡す形になっている。この単位では48c24aa2cのnavigationだけのwrapperを維持する。Videoのcanonical後83操作にはDetachedCloseOwnerを返すKeyはなく、既存IDの変更はbrowse-nav-bundle側で行う。他の入口は同じ `ViewerCloseResults` で返し、2重に処理しない。
 
 ### 5.3 連打 (押しっぱなし) と 2 回届く件
 
@@ -375,6 +376,9 @@
   既にある入口を呼ぶだけにし、**その本体・受け付け・回数の数え方には触れない**。
 - 閉じる結果は、両方のブランチにある `ViewerCloseResults` (`src/app/close_return.rs`) で渡す。新しい型を作らない。
 - キー処理の分岐を関数に出すときは、移動の分岐の行を動かさない。関係のない整形・並べ替えをしない。
+- **`browse-nav-bundle` で直る分 (この枝では master のまま)**: 動画で戻る・進むが Browser キーとして届く経路 (`dispatch_native_video_key_event_owned` の `0xA6` / `0xA7`) は、
+  閉じる結果 (`DetachedCloseOwner`) を捨てている。直すと、出荷済みの割り当て (`CloseFullscreen`) で、閉じた後のメインの窓のトレイ・最小化への復帰が変わるので、この枝では直さない。
+  あちらの `873ce5fe2` は、同じ 2 つの分岐をもう `close_results` で渡している。取り込みで重なったら**あちらの形を残し**、`MainReturn::Keep` 以外の復帰まで見る試験があることを確かめる (2026-12-24 に §1.1080 の担当へ連絡済み)。
 
 ### 9.2 master への入れ方
 
@@ -495,11 +499,11 @@
 - 入力識別は既存の `gamepad_operation_for_navigation` だけを使う。パッド配送スコープ外はNoneで、生イベントの対応付けを削除。連打不可の判定は識別の取得より前。
 - Browser の no-repeat はキーと同じ。スクロールは1回分で、scroll-or-turn の Browser repeat は既存 AutoRepeat の端の規則を使う。ほかの入口は初回押下1回分。
 - FsClose と一覧へ戻る終了は既存の `FsKeyAction` / `ViewerCloseResults` のまま。parked は既存の確認・mount 後に即時実行し、命令型・配送先・前面判定・時限・再試行を変更しない。
-- 今回の追加接続はImageだけ。Video・ページ一覧・編集は未接続、`NEW_ASSIGNMENT_SCREENS` は空のまま。候補・保存・共有・AI連携は開放しない。案内は既存の操作名を使う。
+- Imageに加えA4でVideoを接続済み。ページ一覧・編集は未接続、`NEW_ASSIGNMENT_SCREENS` は空。Image/VideoのLegacyLocationも接続し、開放時のボタン候補・保存・実行は同じ表を使い、閉鎖中は従来のまま。
 - フォルダ/本への移動の既存分岐・キーの受付・回数は変更しない。`detached-rework-plan.md` は未変更で、触れた範囲は所有者での入力実行とその試験に限る。
 - 試験名の全件は対象表の末尾。比較は不一致を操作名・入口とともに集めて最後に失敗させる。Popup一律禁止を廃しキーのowner/操作別述語を共有、追加本体は割り当てだけに接続。パス正規化・360度の成立・スクロール着地点・Windows試験の可視性を修正。
 - agy追加分: Eの連続表示案内はtool/animation判定より先。保留wheelの警告はscriptだけ。前面メニュー中の一覧戻りと回転/見開き/fit・連続表示+補正/animationを比較し、PageNext/PrevのBrowser連打をOSの押下状態の試験から分離した。
-- 拒否されたポインター割り当ては編集中のoverflowを閉じず、キーの先行dismissとの差を維持。generic右ドラッグの製品呼び元はGrid/native動画だけで、画像は描画所有者/parkedの既存経路を通る。
+- 拒否されたポインター割り当ては編集中のoverflowを閉じず、キーの先行dismissとの差を維持。実行面を受付時に固定し、描画直前の面変更は捨てる。要求を捨てるwrapperはviewer KeyをBeforeRenderで実行する。
 - 実入口・F12・parked の試験は `assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entries`、`assigned_image_parked_command_executes_once_only_in_its_validated_mounted_window` ほか。スクリプト既存試験は型の機械変更だけ。
 - 指示により試験・check/build/nextest・exe起動・commit・独立レビューは未実施。最後の cargo fmt 1回だけを行う。実行成功を示す記録ではない。
 
@@ -507,17 +511,17 @@
 
 - [動画の対象表](input-assignment-1212-a4-actions.md): Video の画面別 canonical 後に残る Press・user-facing を83操作列挙。Rust の実表による全入力の照合試験を追加（未実行）。
 - native の物理キーの順・repeat・固定キー・診断は元の dispatcher に残し、解決済みの実行を `app/assigned_video_action.rs` へ切り出した。★の複合結果とパネル本体も共有する。
-- native の入力所有は presenter の snapshot を使い、正規化中の移動の例外・VST の FX と音声モード離脱を保つ。スクリプト固有の制限は割り当てへ広げない。
-- egui 動画・音楽は既存の media executor と A3 の共有本体を使い、追加本体を `ui_fullscreen/assigned_video_action.rs` に置く。面の選択も同じ関数を使う。
+- native の入力所有は切替中の所有するpending出力を優先したpresenter snapshotを使う。実イベントとpending排出はnative面を明示。正規化/VST例外を保ち、VST殻のヘルプも既存permitで開く。
+- egui 動画・音楽は既存の media executor と A3 の共有本体を使い、追加本体を `ui_fullscreen/assigned_video_action.rs` に置く。受付時の実行面を型で固定し、実行時にnative判定で結果の形を変えない。
 - A3 の軽い `AssignedImageIdentity`・`FsScriptRequest`・`FsKeyAction`・finisher を共有し、同 pass の先行移動・閉じる・切り替えと対象変更を尊重する。別の待ち行列・持ち越しはない。
 - 入力識別は既存のパッド配送スコープのものだけ。Browser repeat は面ごとのキーの規則、ほかは初回1回分。新しい seek hold は足さない。
 - 音楽で動画専用の操作を拒否し、native にキー本体がない Undo も拒否する。アニメーション画像の再生は A3 のまま。
 - native の `OpenShortcutHelp` だけを指示に追加し、既存の `can_open_shortcut_help` で開く。割り当ては閉じず、キーの開閉は変更しない。
-- フォルダ・本の凍結した移動分岐、前面の判定、時間窓、repaint の条件を追加・変更しない。スクリプトの実行範囲は広げない。
-- native と egui の代表・全表・連打・入力所有の試験名は対象表の末尾。実行・コンパイル・ビルド・独立レビューは未実施。
+- フォルダ・本の凍結した移動分岐、前面の判定、時間窓は変更しない。nativeの拒否でもキーと同じhud_activityのrepaintを要求する。スクリプトの実行範囲は広げない。
+- egui動画/音楽83操作の受付を再照合し、対象表に条件列を追加。投影は画像キー本体、前面メニュー移動/再生/360の操作別判定を共有。試験名は対象表末尾。nativeを除去したegui fixture、両方向の面変更、実pending排出、ヘルプ送信、HUD、開放locationを検査（未実行）。
 - 設計担当の決定によりVideoとそのlocation経路をConnectedへ変更し、A3の途中状態の試験も更新。公開のマウス・Browser・中クリック・リング・ジェスチャ・パッドの比較を追加（未実行）。ページ一覧・編集6種はKeyを引き継いでも未接続。
 - UndoはMusicOnlyと非音楽の拒否を正とする（設計担当決定）。nativeにキー本体がなく説明も動画対象外のため、egui動画の物理キーへの到達可否で広げない。音声ファイルの音声モード切替もVideoFile条件で拒否する（キーは消費してno-op）。
-- `NEW_ASSIGNMENT_SCREENS` は空。ページ一覧・編集への接続や候補・保存の開放はしない。`detached-rework-plan.md` は未変更（既存の実行所有者と閉じる結果の受け渡しだけを利用）。
+- `NEW_ASSIGNMENT_SCREENS` は空。ページ一覧・編集への接続や候補・保存の開放はしない。`detached-rework-plan.md` は未変更（既存の実行所有者を利用し、Browserの既存IDはnavigation-onlyへ復元）。
 - 最後の cargo fmt 1回以外の cargo、exe 起動、git mutation は行わない。ここは検証成功の記録ではない。
 
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)

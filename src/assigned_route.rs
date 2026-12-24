@@ -111,15 +111,26 @@ pub fn screen_for_context(c: RingShortcutContext) -> Screen {
         RingShortcutContext::VideoFullscreen => Screen::Video,
     }
 }
-/// Runtime admission is independent of the release gate used by readers and candidates.
-/// Legacy IDs retain their shipped per-input checks.
+/// Key execution follows the route table independently of candidate visibility.
+/// Opened location routes use that same table; other legacy IDs keep shipped checks.
 pub(crate) fn runtime_action_allowed(
     action: &RingActionId,
     screen: Screen,
     input: AssignmentInput,
 ) -> bool {
-    if matches!(action, RingActionId::Key(_)) {
-        return assigned_route(action, screen, input, &[])
+    runtime_action_allowed_with_screens(action, screen, input, NEW_ASSIGNMENT_SCREENS)
+}
+
+pub(crate) fn runtime_action_allowed_with_screens(
+    action: &RingActionId,
+    screen: Screen,
+    input: AssignmentInput,
+    opened: &[Screen],
+) -> bool {
+    if matches!(action, RingActionId::Key(_))
+        || (opened.contains(&screen) && action.is_location_navigation_action())
+    {
+        return assigned_route(action, screen, input, opened)
             .execution
             .is_ok_and(|route| route.connection == Connection::Connected);
     }
@@ -897,7 +908,9 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
                 Connection::Connected
             }
         }
-        RouteKind::LegacyLocation if screen == Screen::Video => Connection::Connected,
+        RouteKind::LegacyLocation if matches!(screen, Screen::Image | Screen::Video) => {
+            Connection::Connected
+        }
         RouteKind::LegacyLocation => {
             if screen.is_edit()
                 || screen == Screen::PageOverview

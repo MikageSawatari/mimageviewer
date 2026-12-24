@@ -774,11 +774,7 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             .execution
             .unwrap()
             .connection,
-            if screen == Screen::Video {
-                Connection::Connected
-            } else {
-                Connection::Unconnected
-            }
+            Connection::Connected
         );
         assert_eq!(
             assigned_route(

@@ -48,7 +48,11 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
     use KeyAction::*;
     matches!(
         key,
-        FsPageNext
+        FsJumpFirst
+            | FsJumpLast
+            | VideoPrevFile
+            | VideoNextFile
+            | FsPageNext
             | FsPagePrev
             | FsFixedJumpNext
             | FsFixedJumpPrev
@@ -150,6 +154,7 @@ impl App {
     pub(crate) fn assigned_image_repeat_allowed(&self, action: KeyAction, repeat: bool) -> bool {
         !repeat || !image_action_rejects_repeat(action)
     }
+    #[cfg(test)]
     pub(crate) fn assigned_image_draw_input(
         &self,
         action: KeyAction,
@@ -157,21 +162,29 @@ impl App {
         repeat: bool,
         source: &'static str,
     ) -> FsScriptRequest {
+        let screen = if self
+            .fullscreen_idx
+            .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
+        {
+            crate::keymap::OperationScreenId::Video
+        } else {
+            crate::keymap::OperationScreenId::Image
+        };
+        self.assigned_draw_input(crate::app::assigned_action::AssignedPress {
+            surface: self.assigned_surface_for_screen(screen),
+            screen,
+            action,
+            operation_id,
+            repeat,
+            source,
+        })
+    }
+    pub(crate) fn assigned_draw_input(
+        &self,
+        press: crate::app::assigned_action::AssignedPress,
+    ) -> FsScriptRequest {
         FsScriptRequest {
-            slot: FsScriptInput::Assigned(crate::app::assigned_action::AssignedPress {
-                screen: if self
-                    .fullscreen_idx
-                    .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
-                {
-                    crate::keymap::OperationScreenId::Video
-                } else {
-                    crate::keymap::OperationScreenId::Image
-                },
-                action,
-                operation_id,
-                repeat,
-                source,
-            }),
+            slot: FsScriptInput::Assigned(press),
             entry: FsScriptEntry::Pointer,
             identity: FsInputDisplayIdentity::Assigned(self.assigned_image_identity()),
             duplicate_slots: Vec::new(),
@@ -194,7 +207,9 @@ impl App {
             let FsInputDisplayIdentity::Assigned(identity) = &request.identity else {
                 unreachable!()
             };
-            if self.fs_frame_navigation_accepted(action, frame, continuation_committed)
+            if !press.surface.is_drawn()
+                || press.surface != self.current_assigned_viewer_surface(ctx)
+                || self.fs_frame_navigation_accepted(action, frame, continuation_committed)
                 || identity.destination != pass_destination
                 || *identity != self.assigned_image_identity()
             {
@@ -230,7 +245,9 @@ impl App {
                     ))
                 }
                 crate::app::assigned_action::AssignedOutcome::Executed { .. } => {
-                    unreachable!("draw-owned image input")
+                    crate::logger::log(
+                        "Assigned drawing input returned an immediate result".to_owned(),
+                    );
                 }
             }
             return;
@@ -290,14 +307,18 @@ impl App {
             ));
             return AssignedOutcome::Rejected("noncanonical script");
         }
-        let video = press.screen == crate::keymap::OperationScreenId::Video;
+        let video = matches!(
+            press.surface,
+            crate::app::assigned_action::AssignedSurface::EguiVideo
+                | crate::app::assigned_action::AssignedSurface::Music
+        );
         if !crate::assigned_route::action_screens(press.action).contains(&press.screen)
             || self.items.get(idx).is_none()
             || video != self.fullscreen_uses_video_ring_context(idx)
         {
             return AssignedOutcome::Rejected("viewer screen");
         }
-        if !self.assigned_image_owner_allowed(ctx, idx, press.action)
+        if !self.assigned_image_owner_allowed(ctx, idx, press.action, press.surface)
             || (video && !self.assigned_egui_video_owner_allowed(ctx, idx, press.action))
         {
             return AssignedOutcome::Rejected("keyboard owner");
@@ -324,7 +345,17 @@ impl App {
         let before_video_audio_mode = self.video_audio_mode;
         let mut action = FsKeyAction::default();
         let accepted = if video {
-            self.apply_assigned_egui_video_action(ctx, idx, press.action, &mut action)
+            self.apply_assigned_egui_video_action(
+                ctx,
+                idx,
+                press.action,
+                if press.surface == crate::app::assigned_action::AssignedSurface::Music {
+                    VideoKeyActionSurface::EguiMusic
+                } else {
+                    VideoKeyActionSurface::EguiVideo
+                },
+                &mut action,
+            )
         } else if matches!(
             press.action,
             KeyAction::FsPageScrollOrTurnNext | KeyAction::FsPageScrollOrTurnPrev
@@ -409,6 +440,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
         key: KeyAction,
+        surface: crate::app::assigned_action::AssignedSurface,
     ) -> bool {
         // Producer ownership/focus is already resolved. Reuse the physical handler's
         // state-only prefix, without requiring a discrete keyboard edge for pointer input.
@@ -455,11 +487,21 @@ impl App {
         {
             return false;
         }
-        if matches!(key, FsDisplayMirrorToggle | VideoPlayPause) && ctx.egui_wants_keyboard_input()
+        if (key == FsDisplayMirrorToggle
+            || (key == VideoPlayPause
+                && surface != crate::app::assigned_action::AssignedSurface::EguiVideo))
+            && ctx.egui_wants_keyboard_input()
         {
             return false;
         }
-        if image_action_is_navigation(key) && self.fs_navigation_front_menu_presented(ctx) {
+        #[cfg(windows)]
+        let normalize_nav = self.music_normalize_file_nav_allowed(ctx, idx, key);
+        #[cfg(not(windows))]
+        let normalize_nav = false;
+        if image_action_is_navigation(key)
+            && !normalize_nav
+            && self.fs_navigation_front_menu_presented(ctx)
+        {
             return false;
         }
         true

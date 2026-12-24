@@ -57,7 +57,7 @@ impl App {
             VideoKeyActionSurface::EguiVideo
         }
     }
-    pub(crate) fn assigned_egui_video_rejects_repeat(&self, idx: usize, key: KeyAction) -> bool {
+    pub(crate) fn assigned_egui_video_rejects_repeat(&self, _idx: usize, key: KeyAction) -> bool {
         use KeyAction::*;
         matches!(
             key,
@@ -73,7 +73,7 @@ impl App {
                 | ClearBookResumePositions
                 | HelpShowContextShortcuts
                 | FsPanorama
-                | FsPanoramaProjection
+                | FsToggleWindowMode
                 | FsToggleMetadata
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
@@ -90,8 +90,22 @@ impl App {
                 | VideoSpeedReset
                 | VideoSpeedCycle
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
-            || (self.fs_music_view_active(idx) && key == FsToggleWindowMode)
     }
+    #[cfg(windows)]
+    pub(super) fn music_normalize_file_nav_allowed(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+    ) -> bool {
+        self.fs_music_view_active(idx)
+            && self.music_normalize_modal_active(idx)
+            && !ctx.egui_wants_keyboard_input()
+            && !self.ime_input_active(ctx)
+            && !self.music_bookmark_modal_open()
+            && matches!(key, KeyAction::VideoPrevFile | KeyAction::VideoNextFile)
+    }
+
     pub(super) fn assigned_egui_video_owner_allowed(
         &self,
         ctx: &egui::Context,
@@ -130,11 +144,7 @@ impl App {
             ) {
                 return true;
             }
-            return self.music_normalize_modal_active(idx)
-                && !ctx.egui_wants_keyboard_input()
-                && !self.ime_input_active(ctx)
-                && !self.music_bookmark_modal_open()
-                && matches!(key, VideoPrevFile | VideoNextFile);
+            return self.music_normalize_file_nav_allowed(ctx, idx, key);
         }
         if music
             && (matches!(
@@ -162,7 +172,7 @@ impl App {
         {
             return false;
         }
-        if key.context() == crate::keymap::KeyContext::FsVideo
+        if (key.context() == crate::keymap::KeyContext::FsVideo || key == FsPanorama)
             && (self.fs_context_menu_idx.is_some() || (music && ctx.egui_wants_keyboard_input()))
         {
             return false;
@@ -179,7 +189,6 @@ impl App {
                 | VideoSpeedReset
                 | VideoSpeedCycle
                 | FsPanorama
-                | FsPanoramaProjection
         ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
         {
             if self.normalize_scan_is_modal_for_current_player(idx)
@@ -218,6 +227,7 @@ impl App {
         ctx: &egui::Context,
         idx: usize,
         key: KeyAction,
+        surface: VideoKeyActionSurface,
         out: &mut FsKeyAction,
     ) -> ImageActionResult {
         use KeyAction::*;
@@ -226,7 +236,6 @@ impl App {
         {
             return ImageActionResult::Unknown;
         }
-        let surface = self.egui_media_key_surface(idx);
         match self.apply_fullscreen_shared_key_action(ctx, idx, key, out) {
             ImageActionResult::Unknown => {}
             result => return result,
@@ -308,11 +317,14 @@ impl App {
                     return ImageActionResult::Executed;
                 }
                 FsPanoramaProjection => {
-                    self.apply_egui_video_projection_key(idx);
+                    if !self.is_panorama_mode_active(idx) {
+                        return ImageActionResult::Rejected;
+                    }
+                    self.apply_image_projection_key(ctx);
                     return ImageActionResult::Executed;
                 }
                 VideoNextAudioTrack => {
-                    self.apply_egui_video_next_audio_track(idx);
+                    self.apply_egui_video_next_audio_track_for_surface(idx, surface);
                     return ImageActionResult::Executed;
                 }
                 _ => {}
@@ -369,48 +381,21 @@ impl App {
     }
     #[cfg(windows)]
     pub(super) fn apply_egui_video_next_audio_track(&mut self, idx: usize) {
+        let surface = self.egui_media_key_surface(idx);
+        self.apply_egui_video_next_audio_track_for_surface(idx, surface);
+    }
+    #[cfg(windows)]
+    fn apply_egui_video_next_audio_track_for_surface(
+        &mut self,
+        idx: usize,
+        surface: VideoKeyActionSurface,
+    ) {
         if let Some(label) = self.cycle_video_audio_track(idx) {
-            if self.egui_media_key_surface(idx) == VideoKeyActionSurface::EguiMusic {
+            if surface == VideoKeyActionSurface::EguiMusic {
                 self.show_music_feedback(Some(idx), label, crate::feedback::FeedbackKind::Info);
             } else {
                 self.show_native_video_overlay_toast(label, false);
             }
         }
-    }
-
-    #[cfg(windows)]
-    pub(super) fn apply_egui_video_projection_key(&mut self, idx: usize) {
-        if self.native_video_panorama_input_active(idx)
-            && self.cycle_panorama_projection().is_some()
-        {
-            self.sync_native_video_panorama_state(idx);
-        }
-    }
-
-    pub(crate) fn assigned_fullscreen_uses_native_video(&self) -> bool {
-        #[cfg(windows)]
-        {
-            self.fullscreen_idx
-                .is_some_and(|idx| self.native_video_assigned_surface(idx))
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
-    }
-    pub(crate) fn assigned_fullscreen_repeat_allowed(&self, key: KeyAction, repeat: bool) -> bool {
-        if !repeat {
-            return true;
-        }
-        #[cfg(windows)]
-        if self.assigned_fullscreen_uses_native_video() {
-            return Self::native_video_assigned_repeat_allowed(key, repeat);
-        }
-        if let Some(idx) = self.fullscreen_idx {
-            if self.fullscreen_uses_video_ring_context(idx) {
-                return !self.assigned_egui_video_rejects_repeat(idx, key);
-            }
-        }
-        self.assigned_image_repeat_allowed(key, repeat)
     }
 }

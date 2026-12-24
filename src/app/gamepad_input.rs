@@ -4057,14 +4057,26 @@ impl App {
         ctx: &egui::Context,
         command: RightDragCommand,
     ) -> RingActionOutcome {
-        // Production callers dispatch Grid or native Video commands only. Image
-        // recognition returns its request to the fullscreen render owner; parked
-        // Image commands execute through the before-fullscreen-render entry.
+        // This entry cannot return a drawing request; resolved Key inputs finish here.
+        let phase = if matches!(
+            &command,
+            RightDragCommand::RingShortcut {
+                action: RingActionId::Key(_),
+                ..
+            } | RightDragCommand::MouseGesture {
+                action: RingActionId::Key(_),
+                ..
+            }
+        ) {
+            RingScriptPhase::BeforeRender
+        } else {
+            RingScriptPhase::DrawOwned
+        };
         let mut result = RingActionOutcome::default();
         result.navigation = self.execute_right_drag_command_in_phase(
             ctx,
             command,
-            RingScriptPhase::DrawOwned,
+            phase,
             &mut None,
             &mut result.close_results,
         );
@@ -8723,6 +8735,37 @@ impl App {
         source: &'static str,
         repeat: bool,
     ) -> MouseButtonDispatchResult {
+        self.dispatch_mouse_button_with_repeat_and_screens(
+            ctx,
+            slot,
+            surface,
+            source,
+            repeat,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn dispatch_mouse_button_with_screens_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        slot: MouseButtonSlot,
+        surface: crate::app::ActionSurface,
+        source: &'static str,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> MouseButtonDispatchResult {
+        self.dispatch_mouse_button_with_repeat_and_screens(
+            ctx, slot, surface, source, false, opened,
+        )
+    }
+    fn dispatch_mouse_button_with_repeat_and_screens(
+        &mut self,
+        ctx: &egui::Context,
+        slot: MouseButtonSlot,
+        surface: crate::app::ActionSurface,
+        source: &'static str,
+        repeat: bool,
+        opened: &[crate::keymap::OperationScreenId],
+    ) -> MouseButtonDispatchResult {
         self.note_input_surface(surface);
         let context = self.ring_shortcut_context_for_surface(surface);
         let action = self
@@ -8733,10 +8776,11 @@ impl App {
         if repeat && action.script_slot_key_action().is_some() {
             return MouseButtonDispatchResult::default();
         }
-        if !crate::assigned_route::runtime_action_allowed(
+        if !crate::assigned_route::runtime_action_allowed_with_screens(
             &action,
             crate::assigned_route::screen_for_context(context),
             crate::assigned_route::AssignmentInput::MouseButton,
+            opened,
         ) {
             crate::logger::log(format!(
                 "[input-nav] source={source} ignored invalid mouse button action={} context={context:?}",
@@ -8763,23 +8807,45 @@ impl App {
             action.as_str()
         ));
         let dispatched_action = action.clone();
-        if context != RingShortcutContext::Grid
-            && !self.assigned_fullscreen_uses_native_video()
-            && let RingActionId::Key(key) = &action
-        {
-            if !self.assigned_fullscreen_repeat_allowed(*key, repeat) {
+        if let RingActionId::Key(key) = &action {
+            let press = self.assigned_press(
+                ctx,
+                crate::assigned_route::screen_for_context(context),
+                *key,
+                self.gamepad_operation_for_navigation(ctx),
+                repeat,
+                source,
+            );
+            if !self.assigned_press_repeat_allowed(press) {
                 return MouseButtonDispatchResult::default();
             }
-            return MouseButtonDispatchResult {
+            if press.surface.is_drawn() {
+                return MouseButtonDispatchResult {
+                    dispatched_action: Some(dispatched_action),
+                    script_slot: Some(self.assigned_draw_input(press)),
+                    ..Default::default()
+                };
+            }
+            let mut result = MouseButtonDispatchResult {
                 dispatched_action: Some(dispatched_action),
-                script_slot: Some(self.assigned_image_draw_input(
-                    *key,
-                    self.gamepad_operation_for_navigation(ctx),
-                    repeat,
-                    source,
-                )),
                 ..Default::default()
             };
+            match self.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender) {
+                super::assigned_action::AssignedOutcome::Executed {
+                    navigation,
+                    close_results,
+                } => {
+                    result.navigation = navigation;
+                    result.close_results = close_results;
+                }
+                super::assigned_action::AssignedOutcome::Rejected(reason) => crate::logger::log(
+                    format!("Assigned action rejected: {}: {reason}", key.ini_name()),
+                ),
+                super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
+                    crate::logger::log("Immediate assigned input returned a draw result".to_owned())
+                }
+            }
+            return result;
         }
         let script_slot = (context != RingShortcutContext::Grid
             && !self.operation_script_uses_native_video())
@@ -9158,13 +9224,12 @@ impl App {
         source: &'static str,
     ) -> RingActionOutcome {
         let mut result = RingActionOutcome::default();
-        let phase = if context == RingShortcutContext::ImageFullscreen
-            && matches!(action, RingActionId::Key(_))
-        {
-            RingScriptPhase::BeforeRender
-        } else {
-            RingScriptPhase::DrawOwned
-        };
+        let phase =
+            if context != RingShortcutContext::Grid && matches!(action, RingActionId::Key(_)) {
+                RingScriptPhase::BeforeRender
+            } else {
+                RingScriptPhase::DrawOwned
+            };
         result.navigation = self.apply_ring_action_in_phase(
             ctx,
             context,
@@ -9311,14 +9376,15 @@ impl App {
                 {
                     let outcome = self.run_assigned_action(
                         ctx,
-                        super::assigned_action::AssignedPress {
-                            screen: crate::assigned_route::screen_for_context(context),
+                        self.assigned_press(
+                            ctx,
+                            crate::assigned_route::screen_for_context(context),
                             action,
-                            operation_id: self.gamepad_operation_for_navigation(ctx),
+                            self.gamepad_operation_for_navigation(ctx),
                             repeat,
                             source,
-                        },
-                        phase,
+                        ),
+                        RingScriptPhase::BeforeRender,
                     );
                     return match outcome {
                         super::assigned_action::AssignedOutcome::Executed {
@@ -9336,7 +9402,10 @@ impl App {
                             None
                         }
                         super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
-                            unreachable!("draw-owned image actions return through script_slot")
+                            crate::logger::log(
+                                "Immediate assigned input returned a draw result".to_owned(),
+                            );
+                            None
                         }
                     };
                 }
@@ -9970,18 +10039,41 @@ impl App {
             *script_slot = Some(self.fullscreen_script_input(slot));
             return None;
         }
-        if matches!(phase, RingScriptPhase::DrawOwned)
-            && context != RingShortcutContext::Grid
-            && !self.assigned_fullscreen_uses_native_video()
-            && let RingActionId::Key(key) = &action
-        {
-            *script_slot = Some(self.assigned_image_draw_input(
+        if let RingActionId::Key(key) = &action {
+            let press = self.assigned_press(
+                ctx,
+                crate::assigned_route::screen_for_context(context),
                 *key,
                 self.gamepad_operation_for_navigation(ctx),
                 false,
                 source,
-            ));
-            return None;
+            );
+            if matches!(phase, RingScriptPhase::DrawOwned) && press.surface.is_drawn() {
+                *script_slot = Some(self.assigned_draw_input(press));
+                return None;
+            }
+            return match self.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender) {
+                super::assigned_action::AssignedOutcome::Executed {
+                    navigation,
+                    close_results: closed,
+                } => {
+                    close_results.merge(closed);
+                    navigation
+                }
+                super::assigned_action::AssignedOutcome::Rejected(reason) => {
+                    crate::logger::log(format!(
+                        "Assigned action rejected: {}: {reason}",
+                        key.ini_name()
+                    ));
+                    None
+                }
+                super::assigned_action::AssignedOutcome::Fullscreen { .. } => {
+                    crate::logger::log(
+                        "Immediate assigned input returned a draw result".to_owned(),
+                    );
+                    None
+                }
+            };
         }
         self.apply_ring_action_in_phase(ctx, context, action, source, phase, close_results, false)
     }

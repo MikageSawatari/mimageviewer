@@ -77,6 +77,7 @@ fn key(repeat: bool) -> egui::Event {
 }
 fn press(action: KeyAction, repeat: bool) -> AssignedPress {
     AssignedPress {
+        surface: crate::app::assigned_action::AssignedSurface::Image,
         screen: Screen::Image,
         action,
         operation_id: None,
@@ -1452,6 +1453,7 @@ fn assigned_viewer_frame_and_continuation_alone_block_every_later_key_body() {
                 let screen = if surface == "image" { Screen::Image } else { Screen::Video };
                 let mut initial = press(KeyAction::HelpShowContextShortcuts, false);
                 initial.screen = screen;
+                initial.surface = app.assigned_surface(ctx, screen);
                 let _ = app.run_assigned_action(ctx, initial, RingScriptPhase::DrawOwned);
                 if !app.show_context_shortcuts_help { failures.push(format!("HelpShowContextShortcuts: {surface}: control input did not open help")); }
                 app.show_context_shortcuts_help = false;
@@ -1595,4 +1597,78 @@ fn assigned_video_and_music_identity_contains_only_the_single_display_unit() {
             "media has no spread partner"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn assigned_viewer_surface_is_fixed_and_queued_surface_changes_are_discarded() {
+    use crate::app::assigned_action::AssignedSurface;
+    let mut failures = Vec::new();
+    for (initial_native, change) in [(false, false), (false, true), (true, true)] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::VideoPerfOverlay);
+        let path = app.tmp.path().join("fixed-surface.mp4");
+        app.items[1] = GridItem::Video(path.clone());
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        player.set_native_presenter_hidden_for_test(!initial_native);
+        app.fs_cache.insert(
+            1,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        ctx.run_pass(raw(vec![]), |ctx| {
+            let press = app.assigned_press(
+                ctx,
+                Screen::Video,
+                KeyAction::VideoPerfOverlay,
+                None,
+                false,
+                "fixed-surface",
+            );
+            assert_eq!(
+                press.surface,
+                if initial_native {
+                    AssignedSurface::NativeVideo
+                } else {
+                    AssignedSurface::EguiVideo
+                }
+            );
+            let request = if initial_native {
+                None
+            } else {
+                Some(app.assigned_draw_input(press))
+            };
+            if change {
+                app.fs_video_player(1)
+                    .unwrap()
+                    .set_native_presenter_hidden_for_test(initial_native);
+            }
+            let before = app.video_perf_overlay_visible;
+            if initial_native {
+                if !matches!(
+                    app.run_assigned_action(ctx, press, RingScriptPhase::BeforeRender),
+                    AssignedOutcome::Executed { .. }
+                ) {
+                    failures
+                        .push("VideoPerfOverlay: native->hidden changed result form".to_owned());
+                }
+                if app.video_perf_overlay_visible == before {
+                    failures.push("VideoPerfOverlay: fixed native body did not execute".to_owned());
+                }
+            } else {
+                let mut frame = FsScriptFrame::default();
+                app.collect_fs_script_slot(&mut frame, request, FsScriptEntry::Pointer);
+                finish(&mut app, ctx, &mut frame, &mut FsKeyAction::default());
+                if (app.video_perf_overlay_visible != before) == change {
+                    failures.push(format!(
+                        "VideoPerfOverlay: egui->native={change}: wrong execution admission"
+                    ));
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

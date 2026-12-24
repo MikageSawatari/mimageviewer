@@ -2804,6 +2804,16 @@ pub(crate) enum NativeRingOverlayCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_assigned_feedback_requests(&self) -> (usize, usize) {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .fold((0, 0), |(help, repaint), command| match command {
+                NativeVideoOutputCommand::OpenShortcutHelp => (help + 1, repaint),
+                NativeVideoOutputCommand::RequestOverlayRender => (help, repaint + 1),
+                _ => (help, repaint),
+            })
+    }
     pub(crate) fn drain_ring_overlay_commands(&self) -> Vec<NativeRingOverlayCommandForTest> {
         self.command_rx
             .drain()

@@ -39972,11 +39972,7 @@ impl App {
         // (動画は native presenter 側で入力するので同問題は無い)。モーダル表示中は ESC/Space 等の
         // フルスクリーンショートカット (閉じる/再生トグル) も塞いでモーダル操作へ集中させる。
         #[cfg(windows)]
-        if fs_music_view_active
-            && self.music_normalize_modal_active(fs_idx)
-            && !ctx.egui_wants_keyboard_input()
-            && !self.ime_input_active(ctx)
-            && !self.music_bookmark_modal_open()
+        if self.music_normalize_file_nav_allowed(ctx, fs_idx, KeyAction::VideoPrevFile)
             && let Some(nav) = self.keymap.consume_first_action(
                 ctx,
                 FS_VIDEO_ACTIVE_SCOPES,

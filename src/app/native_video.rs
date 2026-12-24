@@ -3735,6 +3735,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<super::DetachedCloseOwner> {
+        let _assigned_ingress = super::assigned_action::native_assigned_ingress(ctx);
         // committed 世代は fs_cache ではなく **退避中の native_output** から読む。source
         // swap 中は presenter が pending 側にあり fs_cache の player は native_output を
         // 持たないため、fs_cache 経由だと committed=0 と誤認して旧世代 close を誤受理する
@@ -7531,6 +7532,7 @@ impl App {
         fs_idx: usize,
         event: crate::video::native_window::NativeVideoWindowEvent,
     ) -> Option<super::DetachedCloseOwner> {
+        let _assigned_ingress = super::assigned_action::native_assigned_ingress(ctx);
         crate::mouse_seek_debug::log_app_received(&event);
         if self.fullscreen_idx != Some(fs_idx) {
             return None;
@@ -14405,39 +14407,27 @@ impl App {
             // keystroke として届くケース (mouse driver や AutoHotkey が変換する経路)、または
             // 上で WM_APPCOMMAND を合成 KeyDown に変換した経路。マウス戻る/進む設定を通す。
             0xA6 => {
-                let result = self.dispatch_mouse_button_with_repeat(
-                    ctx,
-                    crate::ring_shortcut::MouseButtonSlot::Back,
-                    crate::app::ActionSurface::Viewer,
-                    "native-video-key",
-                    key.repeat,
-                );
-                self.mouse_ring_nav = result.navigation.map(Box::new);
-                debug_assert!(result.close_results.detached.len() <= 1);
-                *close_owner = result
-                    .close_results
-                    .detached
-                    .into_iter()
-                    .next()
-                    .or(*close_owner);
+                self.mouse_ring_nav = self
+                    .apply_mouse_back_forward_button_with_repeat(
+                        ctx,
+                        false,
+                        crate::app::ActionSurface::Viewer,
+                        "native-video-key",
+                        key.repeat,
+                    )
+                    .map(Box::new);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseBack)
             }
             0xA7 => {
-                let result = self.dispatch_mouse_button_with_repeat(
-                    ctx,
-                    crate::ring_shortcut::MouseButtonSlot::Forward,
-                    crate::app::ActionSurface::Viewer,
-                    "native-video-key",
-                    key.repeat,
-                );
-                self.mouse_ring_nav = result.navigation.map(Box::new);
-                debug_assert!(result.close_results.detached.len() <= 1);
-                *close_owner = result
-                    .close_results
-                    .detached
-                    .into_iter()
-                    .next()
-                    .or(*close_owner);
+                self.mouse_ring_nav = self
+                    .apply_mouse_back_forward_button_with_repeat(
+                        ctx,
+                        true,
+                        crate::app::ActionSurface::Viewer,
+                        "native-video-key",
+                        key.repeat,
+                    )
+                    .map(Box::new);
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseForward)
             }
             _ if resolved_action == Some(KeyAction::VideoPrevFile) => {

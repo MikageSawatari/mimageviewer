@@ -578,12 +578,43 @@ impl App {
         self.request_native_video_hud_repaint(ctx);
     }
     pub(crate) fn native_video_assigned_surface(&self, idx: usize) -> bool {
-        self.operation_script_uses_native_video()
+        (self.fullscreen_idx == Some(idx) && self.current_context_holds_source_swap_output())
+            || self.operation_script_uses_native_video()
             || self
                 .music_vst_shell
                 .as_ref()
                 .is_some_and(|s| s.fs_idx == idx)
             || self.video_audio_vst_active_for(idx)
+    }
+    pub(crate) fn native_assigned_input_blocked(&self, idx: usize) -> bool {
+        let routing = if self.fullscreen_idx == Some(idx) {
+            if let Some(pending) = self
+                .native_video_source_swap_pending
+                .as_ref()
+                .filter(|_| self.current_context_holds_source_swap_output())
+            {
+                pending.native_output.overlay_input_routing_snapshot()
+            } else if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
+                player.native_overlay_input_routing_snapshot()
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        };
+        routing.text_input_active || routing.modal_dialog_active
+    }
+    pub(crate) fn native_assigned_open_help(&self, idx: usize) -> bool {
+        if self.fullscreen_idx == Some(idx) {
+            if let Some(pending) = self
+                .native_video_source_swap_pending
+                .as_ref()
+                .filter(|_| self.current_context_holds_source_swap_output())
+            {
+                return pending.native_output.open_shortcut_help();
+            }
+        }
+        matches!(self.fs_cache.get(&idx), Some(FsCacheEntry::Video { player, .. }) if player.open_native_shortcut_help())
     }
     pub(super) fn native_video_normalize_allows_action(action: KeyAction) -> bool {
         matches!(
@@ -622,9 +653,9 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         press: super::super::assigned_action::AssignedPress,
-        phase: super::super::assigned_action::RingScriptPhase,
+        _phase: super::super::assigned_action::RingScriptPhase,
     ) -> super::super::assigned_action::AssignedOutcome {
-        use super::super::assigned_action::{AssignedOutcome, RingScriptPhase};
+        use super::super::assigned_action::{AssignedOutcome, AssignedSurface};
         use crate::ui_fullscreen::{FsKeyAction, FsKeyPageTransition};
         let Some(idx) = self.fullscreen_idx else {
             return AssignedOutcome::Rejected("viewer closed");
@@ -637,7 +668,8 @@ impl App {
             ));
             return AssignedOutcome::Rejected("noncanonical script");
         }
-        if press.screen != crate::keymap::OperationScreenId::Video
+        if press.surface != AssignedSurface::NativeVideo
+            || press.screen != crate::keymap::OperationScreenId::Video
             || !crate::assigned_route::action_screens(action).contains(&press.screen)
             || !Self::native_video_assigned_repeat_allowed(action, press.repeat)
         {
@@ -645,7 +677,7 @@ impl App {
         }
         if self.is_overlay_edit_mode_active()
             || self.page_overview.session().is_some()
-            || self.native_video_script_input_blocked()
+            || self.native_assigned_input_blocked(idx)
             || self
                 .video_presentation_transition
                 .has_pending_terminal_close()
@@ -658,8 +690,12 @@ impl App {
             .is_some_and(|s| s.fs_idx == idx);
         if shell
             && (self.music_vst_shell_returning()
-                || action != KeyAction::VideoAudioEffectsToggle
-                || self.fs_context_menu_idx.is_some()
+                || !matches!(
+                    action,
+                    KeyAction::VideoAudioEffectsToggle | KeyAction::HelpShowContextShortcuts
+                )
+                || (action != KeyAction::HelpShowContextShortcuts
+                    && self.fs_context_menu_idx.is_some())
                 || self.normalize_scan_is_modal_for_current_player(idx))
         {
             return AssignedOutcome::Rejected("music VST shell");
@@ -714,10 +750,7 @@ impl App {
             hud_activity = false;
             NativeVideoKeyOutcome::Action(action)
         } else if action == KeyAction::HelpShowContextShortcuts {
-            if !self.fs_cache.get(&idx).is_some_and(|entry| match entry {
-                FsCacheEntry::Video { player, .. } => player.open_native_shortcut_help(),
-                _ => false,
-            }) {
+            if !self.native_assigned_open_help(idx) {
                 return AssignedOutcome::Rejected("shortcut help unavailable");
             }
             hud_activity = false;
@@ -744,6 +777,9 @@ impl App {
                 &mut hud_activity,
             );
             if !resolved.accepted {
+                if hud_activity {
+                    self.request_native_video_hud_repaint(ctx);
+                }
                 return AssignedOutcome::Rejected("action admission");
             }
             resolved.outcome
@@ -769,20 +805,14 @@ impl App {
             }
             _ => {}
         }
-        match phase {
-            RingScriptPhase::DrawOwned => AssignedOutcome::Fullscreen {
-                action: result,
-                operation_id: press.operation_id,
-            },
-            RingScriptPhase::BeforeRender => AssignedOutcome::Executed {
-                navigation: None,
-                close_results: self.finish_fullscreen_key_action_with_operation(
-                    ctx,
-                    idx,
-                    result,
-                    press.operation_id,
-                ),
-            },
+        AssignedOutcome::Executed {
+            navigation: None,
+            close_results: self.finish_fullscreen_key_action_with_operation(
+                ctx,
+                idx,
+                result,
+                press.operation_id,
+            ),
         }
     }
 }
