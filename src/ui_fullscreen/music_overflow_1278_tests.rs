@@ -1,4 +1,5 @@
-// Investigation coverage for §1.1278. Uses the actual fullscreen renderer and
+// The first click after the note color panel closes must reach the button behind
+// it, however the panel was closed. Uses the actual fullscreen renderer and
 // disconnected player; no native window, real media, or replayed click is used.
 #[derive(Clone, Copy, Debug)]
 enum Overflow1278Close {
