@@ -292,11 +292,14 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    操作・既定の変更が無いリリースでは追記不要。追記したら
    `cargo test --lib version_highlights::` でテーブルがパースできることを確認。
    あわせて「重要な変更点」の起動時ダイアログのスナップショット (`tests/snapshots/startup_whats_new_1093x614.png`・`_1366x728.png`) も変わるので、`UPDATE_SNAPSHOTS=1` で `ui_snapshot::startup_dialogs_small_viewport` だけを流して更新し、目で確かめて同じコミットに入れる (v5.15.0 で漏れ、build-dist の全体テストで止まった)。
+   **暗い配色の 2 枚 (`startup_scale_parity_startup_whats_new_ui150_dark.png`・`_ui200_dark.png`) は本体 lib の別のテストなので、続けて**
+   `cargo nextest run -p mimageviewer --lib -E 'test(/startup_scale_parity_startup_whats_new/)'` も `UPDATE_SNAPSHOTS=1` で流す (v6.6.0 で漏れ、同じく全体テストで止まった)。
+   全体テストが途中の工程で失敗すると、後ろの工程 (doctest と vendor の egui 系) は流れない。直した後に `-SkipRustTests` で続けるなら、流れなかった工程を別に流す。
 6. `htdocs/` 以下 — 新機能がマニュアル・製品ページに反映されていることを確認
    - 製品ページのカードの長さを `python scripts/check_site_cards.py` で検査する (「製品ページのカードは短く保つ」)。
    - マニュアルのページ内の目次が見出しと揃っているかを `python scripts/check_manual_toc.py` で検査する
      (目次のあるページで、見出しを足したのに目次へ載せていない・id が無い、を見つける。§1.1121)。
-   - マニュアル左サイドバーを持つ通常ページ 39 ページでリンク一覧が揃っているか (2026-12-17 時点)
+   - マニュアル左サイドバーを持つ通常ページ 40 ページでリンク一覧が揃っているか (2026-12-24 時点)
      `htdocs/mimageviewer/manual/` 配下で一括確認:
      ```bash
      cd htdocs/mimageviewer/manual && for f in *.html; do
@@ -306,7 +309,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
          | grep -E 'href="[a-z-]+\.html"' | wc -l
      done
      ```
-     各ページが 39 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
+     各ページが 40 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
      ページを増減したらこの数も更新する (数そのものより、**全ページが同じ数で揃っている**ことが要件)。
      `tut-*.html` など `sidebar-section` を持たないチュートリアルページは別レイアウトなので対象外。
      新規の通常ページを追加した際はサイドバーを持つ全ページを更新すること
