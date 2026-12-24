@@ -388,10 +388,40 @@ const EXEMPTIONS: &[Entry] = &[
         "設定画面のキャプチャ先",
     ),
     exempt(
-        "src/ui_dialogs/preferences/pages.rs",
-        "&mut state.command_filter",
+        "src/ui_dialogs/preferences/operation_customize/by_input.rs",
+        "&mut state.operation_view.key_input",
         1,
-        "設定画面の操作一覧フィルタ",
+        "操作カスタマイズのキー欄。キー名を解釈するだけで、割り当ては OK で確定する",
+    ),
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
+        "&mut state.operation_view.filters.command_filter",
+        1,
+        "操作カスタマイズの操作一覧フィルタ。画面内の一覧だけを絞り込む",
+    ),
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
+        "&mut state.operation_view.filters.command_key_filter",
+        1,
+        "操作カスタマイズのキー名フィルタ。画面内の一覧だけを絞り込む",
+    ),
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/candidates.rs",
+        "&mut state.operation_view.filters.candidate_search",
+        2,
+        "操作カスタマイズの候補フィルタ。画面内の一覧だけを絞り込む",
+    ),
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/candidates.rs",
+        "&mut state.operation_view.filters.candidate_key_search",
+        1,
+        "操作カスタマイズの候補のキー名フィルタ。画面内の一覧だけを絞り込む",
+    ),
+    exempt(
+        "src/ui_dialogs/preferences/operation_customize/controls.rs",
+        "add_singleline(ui, input, None, |edit|",
+        1,
+        "操作カスタマイズのキー割り当て欄。キー名を解釈するだけで、割り当ては OK で確定する",
     ),
     exempt(
         "src/ui_dialogs/preferences/pages.rs",
