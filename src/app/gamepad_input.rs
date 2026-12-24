@@ -3056,6 +3056,11 @@ impl App {
         self.current_input_surface()
     }
 
+    #[cfg(test)]
+    pub(crate) fn note_viewer_input_surface_for_test(&mut self) {
+        self.note_input_surface(crate::app::ActionSurface::Viewer);
+    }
+
     #[cfg(windows)]
     pub(crate) fn gamepad_batch_goes_to_active_context(&self) -> bool {
         self.active_detached_context_is_at_rest()

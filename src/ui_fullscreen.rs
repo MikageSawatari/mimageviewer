@@ -37777,7 +37777,7 @@ impl App {
         self.finish_fullscreen_key_action_with_operation(ctx, fs_idx, key_action, None)
     }
 
-    fn finish_fullscreen_key_action_with_operation(
+    pub(crate) fn finish_fullscreen_key_action_with_operation(
         &mut self,
         ctx: &egui::Context,
         fs_idx: usize,

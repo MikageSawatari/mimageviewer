@@ -102,7 +102,7 @@ fn assigned_video_egui_common_effects_match_first_key_and_have_observable_effect
 let result=if assigned{
 let request=app.assigned_image_draw_input(action,None,false,"A4-egui-owner");
 let mut frame=FsScriptFrame::default();app.collect_fs_script_slot(&mut frame,Some(request),FsScriptEntry::Pointer);
-let mut result=FsKeyAction::default();app.finish_fs_script_frame(ctx,app.page_turn_destination(),&mut frame,&mut result,&mut None,false,false);result
+let mut result=FsKeyAction::default();let destination = app.page_turn_destination(); app.finish_fs_script_frame(ctx, destination,&mut frame,&mut result,&mut None,false,false);result
 }else{app.handle_fs_key_input(ctx,1,false)};
 let worked=match action{KeyAction::HelpShowContextShortcuts=>app.show_context_shortcuts_help,KeyAction::RatingItem3=>app.get_rating(1)==3,_=>result.close || result.close_to_page_list};
 if !worked{failures.push(format!("{action:?}: surface=egui music={music} assigned={assigned}: no effect"));}
@@ -173,7 +173,7 @@ fn assigned_video_egui_text_ime_modal_and_normalize_matrix_matches_key_handler()
                             let path = app.items[1].file_operation_path().unwrap().to_path_buf();
                             add_player(&mut app, path.clone());
                             app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
-                                owner_context_id: app.projected_viewer_context_id(),
+                                owner_context_id: app.projected_viewer_context_id_for_test(),
                                 fs_idx: 1,
                                 stream_index: 1,
                                 cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
@@ -313,9 +313,10 @@ fn assigned_video_mode_identity_expires_without_index_or_path_change() {
             app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
             app.video_audio_mode = Some(1);
             let mut action = FsKeyAction::default();
+            let destination = app.page_turn_destination();
             app.finish_fs_script_frame(
                 ctx,
-                app.page_turn_destination(),
+                destination,
                 &mut frame,
                 &mut action,
                 &mut None,
@@ -543,8 +544,7 @@ fn public_entry(app: &mut App, ctx: &egui::Context, route: usize) -> FsKeyAction
         8 => {
             use crate::gamepad::{PadButton, PadEvent};
             app.settings.gamepad_enabled = true;
-            app.detached_window_manager
-                .note_input_surface(crate::app::ActionSurface::Viewer);
+            app.note_viewer_input_surface_for_test();
             for events in [
                 vec![
                     PadEvent::ButtonPressed(PadButton::West),

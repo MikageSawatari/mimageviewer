@@ -86,15 +86,8 @@ fn press(action: KeyAction, repeat: bool) -> AssignedPress {
 }
 
 fn finish(app: &mut App, ctx: &egui::Context, frame: &mut FsScriptFrame, action: &mut FsKeyAction) {
-    app.finish_fs_script_frame(
-        ctx,
-        app.page_turn_destination(),
-        frame,
-        action,
-        &mut None,
-        false,
-        false,
-    );
+    let destination = app.page_turn_destination();
+    app.finish_fs_script_frame(ctx, destination, frame, action, &mut None, false, false);
 }
 
 fn recognized(action: KeyAction, gesture: bool) -> FsSecondaryAction {
@@ -1095,9 +1088,10 @@ fn assigned_image_prior_navigation_blocks_every_later_key_body() {
                         action.page_nav = FsPageNav::Delta(1).into();
                     }
                     let before = snapshot(&mut app, &action);
+                    let destination = app.page_turn_destination();
                     app.finish_fs_script_frame(
                         ctx,
-                        app.page_turn_destination(),
+                        destination,
                         &mut frame,
                         &mut action,
                         &mut None,
@@ -1466,7 +1460,7 @@ fn assigned_viewer_frame_and_continuation_alone_block_every_later_key_body() {
                 frame.navigation_accepted = prior == "frame";
                 let mut action = FsKeyAction::default();
                 assert!(!action.navigation_already_accepted());
-                app.finish_fs_script_frame(ctx, app.page_turn_destination(), &mut frame, &mut action, &mut None, false, prior == "continuation");
+                let destination = app.page_turn_destination(); app.finish_fs_script_frame(ctx, destination, &mut frame, &mut action, &mut None, false, prior == "continuation");
                 if app.show_context_shortcuts_help { failures.push(format!("HelpShowContextShortcuts: {surface}: owner executed after {prior}-only navigation")); }
             }).drop_without_applying_deltas();
         }
