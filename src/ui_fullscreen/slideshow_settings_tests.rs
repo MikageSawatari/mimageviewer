@@ -10,7 +10,7 @@ fn slideshow_order_fullscreen_choices_persist_without_starting_playback() {
     let generation = crate::settings::save_generation();
     {
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 900.0))
+            .with_size(egui::vec2(1093.0, 614.0))
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .build_ui(|root| {
                 let ctx = root.ctx().clone();
@@ -82,6 +82,62 @@ fn pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn slideshow_order_single_row_buttons_click_and_save_at_regular_and_narrow_widths() {
+    use crate::settings::SlideshowOrder;
+    for width in [1093.0, 240.0, 180.0] {
+        let mut app = crate::app::setup_app_for_test();
+        app.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
+        app.settings.slideshow_order = SlideshowOrder::List;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 614.0));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, viewport, vec![]);
+        }
+        let rect = |order: SlideshowOrder| {
+            ctx.data(|data| {
+                data.get_temp::<(egui::Rect, egui::Rect, egui::Rect)>(egui::Id::unique((
+                    "fs_overflow_row_test",
+                    ("slideshow_order", order as u8),
+                )))
+                .unwrap()
+                .0
+            })
+        };
+        let list = rect(SlideshowOrder::List);
+        let random = rect(SlideshowOrder::Random);
+        assert!(list.is_positive() && random.is_positive());
+        assert!(list.right() < random.left());
+        assert!((list.width() - random.width()).abs() < 0.01);
+        assert_eq!(list.center().y, random.center().y);
+        assert!(viewport.contains_rect(list) && viewport.contains_rect(random));
+        layout(&ctx).assert_height(
+            crate::test_ui::scroll_layout::HeightExpectation::Fits,
+            viewport,
+            ctx.pixels_per_point(),
+        );
+        for (order, button) in [
+            (SlideshowOrder::Random, random),
+            (SlideshowOrder::List, list),
+        ] {
+            let generation = crate::settings::save_generation();
+            let pos = button.center();
+            frame(
+                &mut app,
+                &ctx,
+                viewport,
+                vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
+            );
+            frame(&mut app, &ctx, viewport, vec![pointer(pos, false)]);
+            assert_eq!(app.settings.slideshow_order, order);
+            assert_eq!(crate::settings::save_generation(), generation + 1);
+            let stored = crate::settings_db::with_db_result(|db| db.load_into_settings()).unwrap();
+            assert_eq!(stored.slideshow_order, order);
+        }
     }
 }
 
@@ -181,7 +237,7 @@ fn slideshow_settings_root_entry_end_choice_and_keyboard_persist_without_resched
     {
         let mut fonts_ready = false;
         let mut harness = crate::test_ui::builder()
-            .with_size(egui::vec2(1093.0, 740.0))
+            .with_size(egui::vec2(1093.0, 614.0))
             .build_ui(|root| {
                 let ctx = root.ctx().clone();
                 if !fonts_ready {
@@ -209,7 +265,7 @@ fn slideshow_settings_root_entry_end_choice_and_keyboard_persist_without_resched
     // A focused slider receives keyboard changes through the same rendering/action boundary.
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
-    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 740.0));
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1093.0, 614.0));
     for _ in 0..4 {
         frame(&mut app, &ctx, viewport, vec![]);
     }
@@ -337,11 +393,7 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
     app.fs_overflow_panel_state = FsOverflowPanelState::Slideshow;
     let ctx = egui::Context::default();
     crate::ui_fonts::configure_fonts(&ctx);
-    for size in [
-        egui::vec2(1093.0, 740.0),
-        egui::vec2(1093.0, 614.0),
-        egui::vec2(1093.0, 300.0),
-    ] {
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(1093.0, 300.0)] {
         let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let panel = fs_overflow_panel_rect(viewport, FsOverflowPanelState::Slideshow).unwrap();
         for _ in 0..4 {
@@ -356,7 +408,7 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
         assert!(panel.contains_rect(back));
         assert!(before.inner.top() >= back.bottom());
         before.assert_height(
-            if size.y > 700.0 {
+            if size.y >= 614.0 {
                 HeightExpectation::Fits
             } else {
                 HeightExpectation::Scrolls
@@ -382,7 +434,7 @@ fn slideshow_settings_header_and_back_stay_fixed_when_body_scrolls() {
         for _ in 0..35 {
             frame(&mut app, &ctx, viewport, vec![]);
         }
-        if size.y < 700.0 {
+        if size.y < 614.0 {
             layout(&ctx).assert_scrolled_to_end(before, ctx.pixels_per_point());
         }
         assert_eq!(

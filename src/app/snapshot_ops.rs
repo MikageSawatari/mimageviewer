@@ -73,10 +73,37 @@ pub(crate) struct SnapshotEntryOpenContinuation {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum SnapshotSlideshowResume {
+    No,
+    WhilePlaying,
+    HandedOff,
+}
+
+impl SnapshotSlideshowResume {
+    fn for_admission(requested: bool, shuffle_active: bool) -> Self {
+        if !requested {
+            Self::No
+        } else if shuffle_active {
+            Self::HandedOff
+        } else {
+            Self::WhilePlaying
+        }
+    }
+
+    fn should_resume(self, playing: bool) -> bool {
+        match self {
+            Self::No => false,
+            Self::WhilePlaying => playing,
+            Self::HandedOff => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum SnapshotEntryMove {
     Fullscreen {
         request_id: u64,
-        resume_slideshow: bool,
+        resume_slideshow: SnapshotSlideshowResume,
         history_trigger: super::HistoryTrigger,
     },
     GridToLeaf {
@@ -96,7 +123,12 @@ impl SnapshotEntryOpenContinuation {
         match self.move_kind {
             SnapshotEntryMove::Fullscreen {
                 resume_slideshow, ..
-            } => ("fullscreen", "open", resume_slideshow, self.rescans),
+            } => (
+                "fullscreen",
+                "open",
+                !matches!(resume_slideshow, SnapshotSlideshowResume::No),
+                self.rescans,
+            ),
             SnapshotEntryMove::GridToLeaf { .. } => ("grid", "open", false, self.rescans),
             SnapshotEntryMove::GridOnly => ("grid", "grid", false, self.rescans),
         }
@@ -228,7 +260,10 @@ impl App {
         let move_kind = if let Some(presentation) = presentation.as_ref() {
             SnapshotEntryMove::Fullscreen {
                 request_id: presentation.request_id,
-                resume_slideshow,
+                resume_slideshow: SnapshotSlideshowResume::for_admission(
+                    resume_slideshow,
+                    self.slideshow_shuffle_active(),
+                ),
                 history_trigger,
             }
         } else if grid_only {
@@ -259,7 +294,13 @@ impl App {
         if let Some(presentation) = presentation {
             self.begin_snapshot_entry_navigation_sequence(&presentation);
         }
-        if resume_slideshow && self.slideshow_shuffle_active() {
+        if matches!(
+            move_kind,
+            SnapshotEntryMove::Fullscreen {
+                resume_slideshow: SnapshotSlideshowResume::HandedOff,
+                ..
+            }
+        ) {
             self.retire_slideshow_playback();
         }
         true
@@ -305,9 +346,7 @@ impl App {
                 resume_slideshow,
                 history_trigger,
             } => {
-                let resume_slideshow = resume_slideshow
-                    && (self.settings.slideshow_order == crate::settings::SlideshowOrder::Random
-                        || self.slideshow_playing);
+                let resume_slideshow = resume_slideshow.should_resume(self.slideshow_playing);
                 self.adopt_snapshot_entry_navigation_sequence(request_id);
                 self.snapshot_load_and_open_with_scan(
                     path,

@@ -1,5 +1,6 @@
 //! Exercise the production preferences renderers against the actual draft owner.
-//! No native window, GPU renderer, font discovery, or preview worker is used.
+//! No native window, font discovery, or preview worker is used. Snapshot cases
+//! use the shared GPU renderer; draft/input cases remain headless.
 use super::*;
 use crate::ui_helpers::panel_slider::{
     assert_numeric_entry_survives_conditional_rows, begin_panel_slider_recording,

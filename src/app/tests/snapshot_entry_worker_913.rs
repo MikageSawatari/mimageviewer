@@ -276,6 +276,67 @@ mod tests {
     }
 
     #[test]
+    fn slideshow_snapshot_scan_resumes_only_the_admitted_playback_policy() {
+        use crate::app::snapshot_ops::SnapshotSlideshowResume;
+        use crate::settings::SlideshowOrder;
+        for (order, book, stop, expected) in [
+            (SlideshowOrder::Random, true, true, false),
+            (SlideshowOrder::Random, true, false, true),
+            (SlideshowOrder::Random, false, false, true),
+            (SlideshowOrder::List, false, true, false),
+            (SlideshowOrder::List, false, false, true),
+        ] {
+            let (mut app, ctx, a, b) = fixture(false, true);
+            if book {
+                app.projection_recipe = book_materialization::ProjectionRecipe::Book(
+                    book_materialization::BookScope::CompiledFolder(a.clone()),
+                );
+            }
+            app.settings.slideshow_order = order;
+            app.begin_slideshow_playback(0);
+            let handed_off = order == SlideshowOrder::Random && !book;
+            assert_eq!(app.slideshow_shuffle_active(), handed_off);
+            if book {
+                assert_eq!(app.viewer_sequence_order(), app.current_reader_order());
+            }
+            ctx.begin_pass(Default::default());
+            app.capture_fs_nav_holdover(0);
+            assert!(app.snapshot_advance_for_slideshow(&ctx, true));
+            ctx.end_pass().drop_without_applying_deltas();
+            let (tx, result, _) = hold(&mut app);
+            let FolderOpenScanPurpose::SnapshotEntryOpen(call) =
+                &app.folder_pane_open_pending.as_ref().unwrap().purpose
+            else {
+                panic!("snapshot scan owner");
+            };
+            let SnapshotEntryMove::Fullscreen {
+                resume_slideshow, ..
+            } = call.move_kind
+            else {
+                panic!("fullscreen scan owner");
+            };
+            assert!(matches!(
+                (resume_slideshow, handed_off),
+                (SnapshotSlideshowResume::HandedOff, true)
+                    | (SnapshotSlideshowResume::WhilePlaying, false)
+            ));
+            assert_eq!(app.slideshow_playing, !handed_off);
+            if stop {
+                let current = app.fullscreen_idx.unwrap();
+                app.toggle_fullscreen_slideshow(current);
+                assert!(!app.slideshow_playing);
+            }
+            tx.send(result).unwrap();
+            app.finish_snapshot_entry_scan_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&b));
+            assert_eq!(
+                app.slideshow_playing, expected,
+                "order={order:?}, book={book}, stop={stop}"
+            );
+        }
+    }
+
+    #[test]
     fn section1913_s1_s4_worker_adoption_preserves_target_and_has_no_ui_scan_or_admission_focus() {
         for route in ["s1", "s2", "s3", "s4"] {
             let leaf = matches!(route, "s1" | "s3");

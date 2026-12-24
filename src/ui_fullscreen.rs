@@ -7064,8 +7064,8 @@ fn fs_overflow_panel_body_row_count(state: FsOverflowPanelState) -> usize {
         FsOverflowPanelState::PageTurnAnimation => 4,
         FsOverflowPanelState::SpreadAdjustment => 6,
         FsOverflowPanelState::MusicNoteColor => 2,
-        // Four sliders, three headings, order/end choices, and the fixed Back row.
-        FsOverflowPanelState::Slideshow => 12,
+        // Four sliders, two headings, one order row, three end choices, and Back.
+        FsOverflowPanelState::Slideshow => 10,
     }
 }
 
@@ -7429,6 +7429,58 @@ fn draw_fs_slideshow_heading(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// One row: the label, then the ordinary panel rows side by side at half width.
+fn draw_fs_slideshow_order(
+    ui: &mut egui::Ui,
+    current: crate::settings::SlideshowOrder,
+) -> Option<crate::settings::SlideshowOrder> {
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FS_OVERFLOW_PANEL_ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row.shrink2(egui::vec2(12.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let left = label_ui.label("順番:").rect.right() + 8.0;
+    let gap = 4.0;
+    let width = ((row.right() - left - gap) * 0.5).max(0.0);
+    let mut chosen = None;
+    for (position, order) in [
+        crate::settings::SlideshowOrder::List,
+        crate::settings::SlideshowOrder::Random,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(left + position as f32 * (width + gap), row.top()),
+            egui::vec2(width, row.height()),
+        );
+        let mut half = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("slideshow_order", order as u8))
+                .max_rect(rect),
+        );
+        let selected = current == order;
+        if draw_fs_overflow_panel_row(
+            &mut half,
+            ("slideshow_order", order as u8),
+            order.label(),
+            if selected { "選択中" } else { "" },
+            selected,
+            true,
+            None,
+        )
+        .clicked()
+        {
+            chosen = Some(order);
+        }
+    }
+    chosen
+}
+
 fn draw_fs_overflow_panel_surface(
     ui: &mut egui::Ui,
     panel_rect: egui::Rect,
@@ -7689,15 +7741,10 @@ fn draw_fs_overflow_panel_surface(
                             persist |= response.drag_stopped() || (response.changed() && !response.dragged());
                         };
                         record(draw_fs_slideshow_slider(ui, "ページ送り間隔:", crate::ui_helpers::PanelSlider::new(&mut values.interval_secs, 0.5..=30.0).id_salt("fs_slideshow_interval").suffix(" 秒").fixed_decimals(1)));
-                        draw_fs_slideshow_heading(ui, "順番:");
                         let mut order_changed = false;
-                        for order in [crate::settings::SlideshowOrder::List, crate::settings::SlideshowOrder::Random] {
-                            let selected = values.order == order;
-                            if draw_fs_overflow_panel_row(ui, ("slideshow_order", order as u8), order.label(),
-                                if selected { "選択中" } else { "" }, selected, true, None).clicked() {
-                                values.order = order;
-                                order_changed = true;
-                            }
+                        if let Some(order) = draw_fs_slideshow_order(ui, values.order) {
+                            values.order = order;
+                            order_changed = true;
                         }
                         draw_fs_slideshow_heading(ui, "連結読みスライドショー:");
                         record(draw_fs_slideshow_slider(ui, "待機時間:", crate::ui_helpers::PanelSlider::new(&mut values.wait_secs, 0.1..=30.0).id_salt("fs_slideshow_wait").suffix(" 秒").fixed_decimals(1)));
