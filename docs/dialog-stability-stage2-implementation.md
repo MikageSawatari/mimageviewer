@@ -1,5 +1,19 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## 113c357aaのメインPC出力後（修正後は未実行）
+
+target/ds/sample.logは262件中257成功・5失敗。ソース文字列117出現は114種類で、新理由は無かった。
+重複はapp.rs:26356～26358のexternal_tool_preparing / external_tool_launch_confirmation / external_tool_pickerで、各行の条件と返却値に同じ文字列がある。
+ソース側は集合、一覧側だけ重複検査を残した。wrapper解析はbare runとsuper修飾runの共通処理へ直し、登録行から引数を得る。段1専用許可は足さず、同型macroと誤引数の既存自己テストを拡張した。
+tooltip自己テストは同位置PointerMovedの連投を止め、クリック後frame49で一度移動して静止する。vendor/egui input_state/mod.rs:1270～1282、tooltip.rs:374～383/450～458の条件に合わせ、120コマと論理時刻は維持。
+Harnessも同じeguiの論理時刻で判定されるが、各点2回PointerMovedを送る現在のホバーは遅延tooltipを開かず、即時hoverだけを調べる（今回変更なし）。
+Gridの中間Rowで出る「辺のそろえ方」はimage_combine_row、Bandの中間Overlayで出る「ラベルの位置」はimage_combine_row_labels_outputを名指ししたSkipへ。
+両partへ宣言し、既存combine_partition_action_coverageに借り側Skip・担当側3samplesのactive Combo・COVERAGEの照合を追加した。NotShownは実際に見えるため使わない。
+画像結合options_ui.rs:98～480、export_batch.rs:201～520とwatermark分岐、単一exportのformat/metadata、preferences全pageのselection生成とcontrols/structured/backend/operation_controlsを再照合。
+環境設定の主要中間分岐はGeneralのviewer、ExternalTools、Thumbnail、Context scene、AI rule両shape、Video exclusive、Spreadのaxes/strip/flowで、既存宣言またはLabel/数値入力のみだった。追加の選択宣言漏れは確認できなかった。
+担当2ケースの実行記録は今回のsample.logでは確認できず、active宣言と画面別全sample完了を要求する実行経路の確認に留まる。辺ComboはRow/Columnの双方で常設、ラベル位置の担当はRow固定・Overlayを最後に維持するため、各3sample中に自身を消す操作はない。
+修正後の実押下・tooltip表示・コンパイルは未確認。cargo・テスト・fmt・commitは未実施。
+
 ## review1修正（cffe42963上、未実行）
 
 Astra/agyの指摘をソースで照合し、次を変更した。製品の非test本体は変更していない。

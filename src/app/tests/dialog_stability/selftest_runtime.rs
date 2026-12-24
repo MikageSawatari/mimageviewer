@@ -94,12 +94,26 @@ fn dialog_stability_selftest_logical_click_and_tooltip_time() {
         let ctx = egui::Context::default();
         let mut center = egui::pos2(30.0, 30.0);
         let mut tooltip = None;
+        let mut clicks = 0;
         for frame in 1..=120 {
             let mut input = Screen {
                 size: [1000.0, 700.0],
                 scale: 1.0,
             }
-            .input(vec![egui::Event::PointerMoved(center)]);
+            .input(Vec::new());
+            // input_state/mod.rs:1270-1282 updates last_move_time on every
+            // PointerMoved, even at the same coordinate. Move onto the measured
+            // button once; do not reset tooltip_delay during quiet frames.
+            // tooltip.rs:374-383 suppresses the tooltip after a click until a
+            // later movement. Frame49 is >0.1s after the release at41; move 1pt
+            // within the button, then let velocity and tooltip_delay settle.
+            if [1, 2].contains(&frame) {
+                input.events.push(egui::Event::PointerMoved(center));
+            } else if frame == 49 {
+                input
+                    .events
+                    .push(egui::Event::PointerMoved(center + egui::vec2(1.0, 0.0)));
+            }
             input.time = Some(raw_time);
             input.input_clock = Some(raw_time);
             set_frame_time(&mut input, frame);
@@ -115,8 +129,10 @@ fn dialog_stability_selftest_logical_click_and_tooltip_time() {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let response = ui.button("target").on_hover_text("tip");
                     center = response.rect.center();
+                    clicks += usize::from(response.clicked());
                     assert!(!response.double_clicked());
                     if response.is_tooltip_open() && tooltip.is_none() {
+                        assert!(frame > 49, "tooltip must follow post-click hover delay");
                         tooltip = Some(frame);
                     }
                 });
@@ -125,6 +141,7 @@ fn dialog_stability_selftest_logical_click_and_tooltip_time() {
             });
             output.drop_without_applying_deltas();
         }
+        assert_eq!(clicks, 2, "both timestamped clicks must reach the button");
         tooltip
     }
     let first = sequence(0.0);

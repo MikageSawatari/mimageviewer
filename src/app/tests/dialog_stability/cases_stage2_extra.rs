@@ -121,6 +121,13 @@ fn combine_choices(kind: u8, band: bool) -> Vec<Choice> {
     } else if kind == 1 {
         // image_combine/options_ui.rs:98: draft layout only; end in the grid branch.
         choices.push(Choice::combo("並べ方", &["横一列", "グリッド"]));
+        // options_ui.rs:120: the intermediate Row sample draws this existing
+        // combo; image_combine_row owns all three line-size samples.
+        choices.push(Choice::skip(
+            Role::ComboBox,
+            "辺のそろえ方",
+            "Intermediate Row branch; Combo samples are exercised by image_combine_row (COMBINE_PARTITIONS/COVERAGE)",
+        ));
         // image_combine/options_ui.rs:151: draft grid count mode only.
         choices.push(Choice::click(Role::CheckBox, "列数を自動で決める"));
         // image_combine/options_ui.rs:179: draft cell ratio only.
@@ -155,6 +162,13 @@ fn combine_choices(kind: u8, band: bool) -> Vec<Choice> {
     // image_combine/options_ui.rs:110: draft reading direction only.
     choices.push(Choice::combo("向き", &["右から左", "左から右"]));
     if band {
+        // options_ui.rs:358: placement's intermediate Overlay sample exposes
+        // the anchor. The fixed overlay owner keeps all three samples active.
+        choices.push(Choice::skip(
+            Role::ComboBox,
+            "ラベルの位置",
+            "Intermediate Overlay branch; Combo samples are exercised by image_combine_row_labels_output (COMBINE_PARTITIONS/COVERAGE)",
+        ));
         // image_combine/options_ui.rs:364: draft band color linkage only.
         choices.push(Choice::click(Role::CheckBox, "帯を背景と同じ色にする"));
         // image_combine/options_ui.rs:378: draft band alignment only.
@@ -618,5 +632,42 @@ pub(super) fn assert_combine_partitions_preserve_every_action() {
             assert_eq!(registered.iter().filter(|c| c.name == name).count(), 1);
             assert!(COVERAGE.iter().any(|(_, names)| names.contains(&name)));
         }
+    }
+    // A transient branch's Skip must point to an actual active owner, including
+    // registration and reason coverage, rather than merely naming another case.
+    for (borrower, control, owner) in [
+        ("image_combine_grid", "辺のそろえ方", "image_combine_row"),
+        (
+            "image_combine_grid_labels_output",
+            "辺のそろえ方",
+            "image_combine_row",
+        ),
+        (
+            "image_combine_band",
+            "ラベルの位置",
+            "image_combine_row_labels_output",
+        ),
+        (
+            "image_combine_band_labels_output",
+            "ラベルの位置",
+            "image_combine_row_labels_output",
+        ),
+    ] {
+        let borrower_case = registered
+            .iter()
+            .find(|case| case.name == borrower)
+            .unwrap();
+        assert!(borrower_case.choices.iter().any(|choice| {
+            choice.role == Role::ComboBox
+                && choice.text == control
+                && matches!(choice.action, ChoiceAction::Skip(reason) if reason.contains(owner))
+        }));
+        let owner_case = registered.iter().find(|case| case.name == owner).unwrap();
+        assert!(owner_case.choices.iter().any(|choice| {
+            choice.role == Role::ComboBox
+                && choice.text == control
+                && matches!(choice.action, ChoiceAction::Combo(items) if items.len() == 3)
+        }));
+        assert!(COVERAGE.iter().any(|(_, names)| names.contains(&owner)));
     }
 }

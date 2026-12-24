@@ -151,8 +151,15 @@ fn delimiter_end(code: &str, open: usize) -> usize {
 }
 fn run_argument(source: &str) -> Option<&str> {
     let code = super::super::typing::source_code_only_for_inventory(source);
-    let calls = regex::Regex::new(r"(?:super\s*::\s*)+run\s*(\()").unwrap();
-    let calls: Vec<_> = calls.captures_iter(&code).collect();
+    // Both module-local run(...) and ancestor-qualified wrappers use this API.
+    let calls = regex::Regex::new(r"(?:^|[^\w:.])(?:super\s*::\s*)*run\s*(\()").unwrap();
+    let calls: Vec<_> = calls
+        .captures_iter(&code)
+        .filter(|call| {
+            let prefix = code[..call.get(0).unwrap().start()].trim_end();
+            !prefix.ends_with('.') && !prefix.ends_with(':')
+        })
+        .collect();
     if calls.len() != 1 {
         return None;
     }
@@ -320,6 +327,27 @@ fn dialog_stability_test_declarations_read_all_wrapper_forms() {
             "dialog_stability_tuple",
         ]
     );
+    let local = r###"
+        macro_rules! local_cases { ($($test:ident => $case:literal),* $(,)?) => {
+            $(#[test] fn $test() { run($case); })*
+        }; }
+        local_cases! { dialog_stability_local => "local", }
+        macro_rules! nested_cases { ($($test:ident => $case:literal),*) => {
+            $(#[test] fn $test() { super::super::run($case); })*
+        }; }
+        nested_cases! { dialog_stability_nested => "nested" }
+    "###;
+    assert!(wrapper_run_errors(local, &["local", "nested"]).is_empty());
+    assert_eq!(
+        wrapper_run_errors(
+            &local.replace(r#"=> "local""#, r#"=> "wrong""#),
+            &["local", "nested"]
+        )
+        .len(),
+        1
+    );
+    assert!(run_argument(r#"{ other::run("local"); }"#).is_none());
+    assert!(run_argument(r#"{ runner.run("local"); }"#).is_none());
     let wrappers = r###"
         #[test] fn dialog_stability_right() { super::run("right"); }
         #[test] fn dialog_stability_wrong() { super::run("right"); }
@@ -821,11 +849,8 @@ fn dialog_stability_inventory_matches_source() {
     let source = include_str!("../../../app.rs");
     let reasons = source_reasons(source);
     let scanned: BTreeSet<_> = reasons.iter().copied().collect();
-    assert_eq!(
-        scanned.len(),
-        reasons.len(),
-        "duplicate modal reason in source"
-    );
+    // A reason may be both a condition literal and a returned literal.
+    // Only inventory declarations must be unique; source coverage is a set.
     assert_eq!(
         scanned.len(),
         114,
