@@ -1807,7 +1807,7 @@ impl App {
 
     // ── 入力処理 ──────────────────────────────────────────────────
 
-    fn erase_drawing_in_progress(&self) -> bool {
+    pub(crate) fn erase_drawing_in_progress(&self) -> bool {
         self.erase_last_paint_pos.is_some()
             || self.erase_line_start.is_some()
             || self.erase_shape_drag_start.is_some()

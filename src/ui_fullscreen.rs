@@ -60,6 +60,9 @@ mod ai_colorize_draw_tests;
 mod ai_colorize_frozen_tests;
 #[cfg(test)]
 mod anim_stream_1082_tests;
+mod assigned_edit_action;
+#[cfg(all(test, windows))]
+mod assigned_edit_action_tests;
 mod assigned_image_action;
 #[cfg(test)]
 pub(crate) mod assigned_image_action_tests;
@@ -37459,6 +37462,18 @@ impl App {
         if self.any_modal_dialog_open_for_fullscreen_keys() {
             return true;
         }
+        if self.assigned_edit_screen().is_some() && self.page_overview_has_navigation_assignments()
+        {
+            let (back, forward) = crate::take_pending_mouse_nav();
+            if self.dispatch_page_overview_mouse_navigation_with_screens(
+                ctx,
+                back,
+                forward,
+                crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+            ) {
+                return true;
+            }
+        }
         if self.page_overview.session().is_some() {
             // The overview owns root forwarding too, including user-remapped chords.
             // Its shared handler applies the runtime finite set and keyboard-owner gates.
@@ -39446,6 +39461,116 @@ impl App {
         }
     }
 
+    pub(crate) fn apply_local_adjust_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key_action: KeyAction,
+    ) -> crate::ui_erase::EditActionBodyOutcome {
+        match key_action {
+            KeyAction::LaShowSource => {
+                self.local_adjust_show_source = !self.local_adjust_show_source;
+                self.show_feedback_toast(if self.local_adjust_show_source {
+                    "補正レイヤー: 元画像表示 ON".to_string()
+                } else {
+                    "補正レイヤー: 元画像表示 OFF".to_string()
+                });
+            }
+            KeyAction::LaShowMask => {
+                self.local_adjust_show_mask = !self.local_adjust_show_mask;
+                self.show_feedback_toast(if self.local_adjust_show_mask {
+                    "補正レイヤー: マスク表示 ON".to_string()
+                } else {
+                    "補正レイヤー: マスク表示 OFF".to_string()
+                });
+            }
+            KeyAction::LaPaintAdd => {
+                self.local_adjust_mask_paint_add = true;
+                self.show_feedback_toast("手動マスク: 描画".to_string());
+            }
+            KeyAction::LaPaintErase => {
+                self.local_adjust_mask_paint_add = false;
+                self.show_feedback_toast("手動マスク: 消去".to_string());
+            }
+            KeyAction::LaToolBucket => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Bucket,
+                );
+            }
+            KeyAction::LaToolBrush => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Brush,
+                );
+            }
+            KeyAction::LaToolEdgeBrush => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::EdgeBrush,
+                );
+            }
+            KeyAction::LaToolGapFill => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::GapFillBrush,
+                );
+            }
+            KeyAction::LaToolLasso => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Lasso,
+                );
+            }
+            KeyAction::LaToolPolygon => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Polygon,
+                );
+            }
+            KeyAction::LaToolSelect => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Select,
+                );
+            }
+            KeyAction::LaToolLine => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Line,
+                );
+            }
+            KeyAction::LaToolVLine => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::VertLine,
+                );
+            }
+            KeyAction::LaToolHLine => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::HorizLine,
+                );
+            }
+            KeyAction::LaToolRect => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Rect,
+                );
+            }
+            KeyAction::LaToolEllipse => {
+                self.set_local_adjust_mask_tool_from_shortcut(
+                    crate::app::LocalAdjustMaskTool::Ellipse,
+                );
+            }
+            KeyAction::LaConfirmPolygon => {
+                if self.commit_local_adjust_polygon_from_shortcut(fs_idx) {
+                    self.show_feedback_toast("多角形マスクを確定しました".to_string());
+                    ctx.request_repaint();
+                    return crate::ui_erase::EditActionBodyOutcome::EndKeys;
+                }
+            }
+            KeyAction::LaDeleteShape => {
+                if self.delete_selected_local_adjust_shape_from_shortcut(fs_idx) {
+                    self.show_feedback_toast("図形マスクを削除しました".to_string());
+                    ctx.request_repaint();
+                    return crate::ui_erase::EditActionBodyOutcome::EndKeys;
+                }
+            }
+            _ => return crate::ui_erase::EditActionBodyOutcome::NotForScreen,
+        }
+        crate::ui_erase::EditActionBodyOutcome::Continue
+    }
+
     fn handle_fs_key_input_with_operation(
         &mut self,
         ctx: &egui::Context,
@@ -39546,6 +39671,19 @@ impl App {
             return action;
         }
 
+        if matches!(
+            route.disposition,
+            FsKeyDisposition::Terminal(FsKeyPrefixOwner::OverlayEdit(_))
+        ) && self.page_overview_has_navigation_assignments()
+            && self.dispatch_page_overview_mouse_navigation_with_screens(
+                ctx,
+                browser_back_presses,
+                browser_forward_presses,
+                crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+            )
+        {
+            return action;
+        }
         if matches!(
             route.disposition,
             FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
@@ -39730,100 +39868,66 @@ impl App {
             }
             self.handle_meta_undo_keys(ctx);
             if self.keymap.consume_action(ctx, KeyAction::LaShowSource) {
-                self.local_adjust_show_source = !self.local_adjust_show_source;
-                self.show_feedback_toast(if self.local_adjust_show_source {
-                    "補正レイヤー: 元画像表示 ON".to_string()
-                } else {
-                    "補正レイヤー: 元画像表示 OFF".to_string()
-                });
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaShowSource);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaShowMask) {
-                self.local_adjust_show_mask = !self.local_adjust_show_mask;
-                self.show_feedback_toast(if self.local_adjust_show_mask {
-                    "補正レイヤー: マスク表示 ON".to_string()
-                } else {
-                    "補正レイヤー: マスク表示 OFF".to_string()
-                });
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaShowMask);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaPaintAdd) {
-                self.local_adjust_mask_paint_add = true;
-                self.show_feedback_toast("手動マスク: 描画".to_string());
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaPaintAdd);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaPaintErase) {
-                self.local_adjust_mask_paint_add = false;
-                self.show_feedback_toast("手動マスク: 消去".to_string());
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaPaintErase);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolBrush) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Brush,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolBrush);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolEdgeBrush) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::EdgeBrush,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolEdgeBrush);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolGapFill) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::GapFillBrush,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolGapFill);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolLasso) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Lasso,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolLasso);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolPolygon) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Polygon,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolPolygon);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolSelect) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Select,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolSelect);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolLine) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Line,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolLine);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolVLine) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::VertLine,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolVLine);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolHLine) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::HorizLine,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolHLine);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolRect) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Rect,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolRect);
             }
             if self.keymap.consume_action(ctx, KeyAction::LaToolEllipse) {
-                self.set_local_adjust_mask_tool_from_shortcut(
-                    crate::app::LocalAdjustMaskTool::Ellipse,
-                );
+                self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaToolEllipse);
             }
-            if self.keymap.consume_action(ctx, KeyAction::LaConfirmPolygon)
-                && self.commit_local_adjust_polygon_from_shortcut(fs_idx)
-            {
-                self.show_feedback_toast("多角形マスクを確定しました".to_string());
-                ctx.request_repaint();
-                return action;
+            if self.keymap.consume_action(ctx, KeyAction::LaConfirmPolygon) {
+                if self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaConfirmPolygon)
+                    == crate::ui_erase::EditActionBodyOutcome::EndKeys
+                {
+                    return action;
+                }
             }
             // 消しゴム / 隠蔽の図形削除と同じく `KeyAction` を通す。ここだけ raw consume
             // だったので、再割り当てできず、Delete を別の Local Adjust 操作へ割り当てても
             // conflict 検出がこの消費者を見ていなかった (R-25)。
-            if self.keymap.consume_action(ctx, KeyAction::LaDeleteShape)
-                && self.delete_selected_local_adjust_shape_from_shortcut(fs_idx)
-            {
-                self.show_feedback_toast("図形マスクを削除しました".to_string());
-                ctx.request_repaint();
-                return action;
+            if self.keymap.consume_action(ctx, KeyAction::LaDeleteShape) {
+                if self.apply_local_adjust_key_action(ctx, fs_idx, KeyAction::LaDeleteShape)
+                    == crate::ui_erase::EditActionBodyOutcome::EndKeys
+                {
+                    return action;
+                }
             }
             // 図形が選択されているときだけ矢印 (nudge) / ブラケット (rotate) を consume する。
             // 未選択時に consume すると、補正パネルでフォーカス中のスライダー等へ矢印が

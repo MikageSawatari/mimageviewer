@@ -9,6 +9,7 @@ use crate::ui_fullscreen::ViewerOperationId;
 pub(crate) enum AssignedSurface {
     Grid,
     PageOverview,
+    Edit(Screen),
     Image,
     EguiVideo,
     Music,
@@ -69,6 +70,7 @@ impl App {
         match screen {
             Screen::Grid => AssignedSurface::Grid,
             Screen::PageOverview => AssignedSurface::PageOverview,
+            screen if screen.is_edit() => AssignedSurface::Edit(screen),
             Screen::Video => {
                 #[cfg(windows)]
                 if self
@@ -108,7 +110,9 @@ impl App {
         }
     }
     pub(crate) fn current_assigned_viewer_surface(&self, ctx: &egui::Context) -> AssignedSurface {
-        let screen = if self.page_overview.session().is_some() {
+        let screen = if let Some(screen) = self.assigned_edit_screen() {
+            screen
+        } else if self.page_overview.session().is_some() {
             Screen::PageOverview
         } else if self
             .fullscreen_idx
@@ -803,6 +807,9 @@ impl App {
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
         match press.surface {
+            AssignedSurface::Edit(screen) => {
+                return self.run_assigned_edit_action(ctx, press, screen, phase);
+            }
             AssignedSurface::PageOverview => {
                 if !self.page_overview_assignment_allowed(ctx, press.action, press.repeat) {
                     return AssignedOutcome::Rejected("page overview owner or repeat");

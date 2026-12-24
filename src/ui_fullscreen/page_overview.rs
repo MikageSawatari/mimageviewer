@@ -749,18 +749,29 @@ impl App {
         changed
     }
 
+    fn assigned_navigation_screen(&self) -> Option<crate::keymap::OperationScreenId> {
+        self.assigned_edit_screen().or_else(|| {
+            self.page_overview
+                .session()
+                .is_some()
+                .then_some(crate::keymap::OperationScreenId::PageOverview)
+        })
+    }
+
     pub(crate) fn page_overview_has_navigation_assignments(&self) -> bool {
         use crate::assigned_route::{AssignmentSlot, AssignmentSource};
-        use crate::keymap::OperationScreenId as Screen;
+        let Some(screen) = self.assigned_navigation_screen() else {
+            return false;
+        };
         use crate::ring_shortcut::MouseButtonSlot;
         let opened = crate::assigned_route::NEW_ASSIGNMENT_SCREENS;
-        opened.contains(&Screen::PageOverview)
+        opened.contains(&screen)
             && [MouseButtonSlot::Back, MouseButtonSlot::Forward]
                 .into_iter()
                 .any(|slot| {
                     crate::assigned_route::resolve(
                         &self.settings.ring_shortcuts,
-                        Screen::PageOverview,
+                        screen,
                         AssignmentSlot::Button(slot),
                         opened,
                     )
@@ -778,7 +789,9 @@ impl App {
         opened: &[crate::keymap::OperationScreenId],
     ) -> bool {
         use crate::assigned_route::{AssignmentSlot, AssignmentSource};
-        use crate::keymap::OperationScreenId as Screen;
+        let Some(screen) = self.assigned_navigation_screen() else {
+            return false;
+        };
         use crate::ring_shortcut::MouseButtonSlot;
         let mouse_back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
         let mouse_forward = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2));
@@ -794,7 +807,7 @@ impl App {
         };
         let resolved = crate::assigned_route::resolve(
             &self.settings.ring_shortcuts,
-            Screen::PageOverview,
+            screen,
             AssignmentSlot::Button(slot),
             opened,
         );

@@ -901,14 +901,10 @@ pub enum AssignmentScope {
 }
 pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Connection {
     match kind {
-        RouteKind::Legacy => {
-            if screen.is_added() && screen != Screen::PageOverview {
-                Connection::Unconnected
-            } else {
-                Connection::Connected
-            }
-        }
-        RouteKind::LegacyLocation if matches!(screen, Screen::Image | Screen::Video) => {
+        RouteKind::Legacy => Connection::Connected,
+        RouteKind::LegacyLocation
+            if matches!(screen, Screen::Image | Screen::Video) || screen.is_edit() =>
+        {
             Connection::Connected
         }
         RouteKind::LegacyLocation => {
@@ -924,14 +920,13 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
         RouteKind::Grid | RouteKind::PageOverview => Connection::Connected,
         RouteKind::Image if screen == Screen::Image => Connection::Connected,
         RouteKind::Video if screen == Screen::Video => Connection::Connected,
-        RouteKind::Image
-        | RouteKind::Video
-        | RouteKind::Erase
+        RouteKind::Erase
         | RouteKind::Conceal
         | RouteKind::Crop
         | RouteKind::SnsSplit
         | RouteKind::Text
-        | RouteKind::LocalAdjust => Connection::Unconnected,
+        | RouteKind::LocalAdjust => Connection::Connected,
+        RouteKind::Image | RouteKind::Video => Connection::Unconnected,
     }
 }
 fn route_for(

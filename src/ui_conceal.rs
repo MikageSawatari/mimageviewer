@@ -1533,7 +1533,7 @@ impl App {
         true
     }
 
-    fn conceal_drawing_in_progress(&self) -> bool {
+    pub(crate) fn conceal_drawing_in_progress(&self) -> bool {
         self.conceal_pointer_operation_in_progress() || !self.conceal_lasso_points.is_empty()
     }
 

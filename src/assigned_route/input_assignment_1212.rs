@@ -209,7 +209,8 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
                     let connected = route.kind == RouteKind::Grid
                         || (s == Screen::Image && route.kind == RouteKind::Image)
                         || (s == Screen::Video && route.kind == RouteKind::Video)
-                        || (s == Screen::PageOverview && route.kind == RouteKind::PageOverview);
+                        || (s == Screen::PageOverview && route.kind == RouteKind::PageOverview)
+                        || s.is_edit();
                     assert_eq!(
                         route.connection,
                         if connected {
@@ -720,7 +721,7 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             for input in AssignmentInput::all() {
                 let own = assigned_route(&action, screen, input, &open);
                 if let Ok(route) = own.execution {
-                    if screen == Screen::PageOverview {
+                    if screen == Screen::PageOverview || screen.is_edit() {
                         assert_eq!(route.connection, Connection::Connected);
                         assert!(own.selectable.is_ok());
                     } else {
@@ -1349,7 +1350,7 @@ fn input_assignment_1212_edit_common_rejection_distinguishes_edit_destination() 
             &[Screen::Erase]
         )
         .selectable,
-        Err(Unavailable::Unconnected)
+        Ok(())
     );
     assert_eq!(edit_common_action(action), Err(Unavailable::EditCommon));
 }

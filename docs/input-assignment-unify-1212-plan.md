@@ -539,6 +539,19 @@
 - `NEW_ASSIGNMENT_SCREENS` は空。C2b の実行接続、detached 設計書、他作業フォルダは変更しない。
 - 指示により check/test/build/nextest、exe、commit、独立レビューは未実施。最後の cargo fmt 1回のみ。コンパイルと実機確認は未了。
 
+### 実装の記録 — C2b
+
+- [対象操作表](input-assignment-1212-c2b-actions.md) は実表から71組、編集専用63操作。網羅比較と状態境界の試験を追加（未実行）。
+- `AssignedSurface::Edit(Screen)` と `run_assigned_edit_action` で受付時の面を固定し、別の編集画面になった要求を拒否する。
+- C2a の5本体を再利用し、補正レイヤーの17分岐とキャンバス側の Bucket を `apply_local_adjust_key_action` に共有した。キーの並び・consume・固定入力は元の位置。
+- 共通キーは現在の `action_screens` を正とする。画像の Key は引き継がず、既存 ID は従来の意味で配送する。
+- 欄の解決・ジェスチャ2段・候補案内は C1 の resolver を再利用。明示なしは共通へ落ちない。編集リングは拒否したまま。
+- C1 の戻る・進むの配送箇所を編集画面へ広げた。開放済みの欄がある場合だけ到達し、Browser/XButton の合流・優先・排出の仕組みは維持する。
+- 編集6種の route と既存 ID の connection を接続し、以前の未接続検査を更新。`NEW_ASSIGNMENT_SCREENS` は空。
+- 履歴 permit、preview キー前処理、crop/SNS の既存 drag service、SNS の回転拒否を再利用し、余分な確定や待ちは追加しない。
+- 消しゴム・隠蔽の右クリック抑止と、補正レイヤーの右クリック確定を維持。実機項目 E1〜E12 は確認待ち。
+- 指示により check/test/build/nextest、exe起動、commit、独立レビューは未実施。最後の cargo fmt 1回のみ。コンパイル・試験の成功記録ではない。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)

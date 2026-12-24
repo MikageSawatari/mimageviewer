@@ -2948,9 +2948,13 @@ pub(crate) enum RingScriptPhase {
 }
 
 impl App {
-    /// Only C1's surface is connected here; C2b will select its edit screen here too.
+    /// Resolve the mounted viewer surface once at recognition.
     fn assignment_screen(&self, context: RingShortcutContext) -> crate::keymap::OperationScreenId {
-        if context == RingShortcutContext::ImageFullscreen && self.page_overview.session().is_some()
+        if context == RingShortcutContext::ImageFullscreen && self.assigned_edit_screen().is_some()
+        {
+            self.assigned_edit_screen().unwrap()
+        } else if context == RingShortcutContext::ImageFullscreen
+            && self.page_overview.session().is_some()
         {
             crate::keymap::OperationScreenId::PageOverview
         } else {
@@ -2975,11 +2979,17 @@ impl App {
     ) -> RingActionId {
         let resolved = self.resolved_input_assignment(screen, slot, opened);
         // Image Key values never acquire a different meaning through inheritance.
-        if screen == crate::keymap::OperationScreenId::PageOverview
+        if (screen == crate::keymap::OperationScreenId::PageOverview || screen.is_edit())
             && resolved.source != crate::assigned_route::AssignmentSource::Screen
             && matches!(resolved.action, RingActionId::Key(_))
         {
             return RingActionId::None;
+        }
+        if screen.is_edit()
+            && resolved.source == crate::assigned_route::AssignmentSource::Screen
+            && let Some(key) = crate::assigned_route::row_key(&resolved.action, screen)
+        {
+            return RingActionId::Key(key);
         }
         if screen == crate::keymap::OperationScreenId::PageOverview
             && resolved.source == crate::assigned_route::AssignmentSource::Screen
@@ -3000,6 +3010,18 @@ impl App {
     ) -> String {
         let resolved = self.resolved_input_assignment(screen, slot, opened);
         let label = resolved.action.label_for_context(context).to_owned();
+        if screen.is_edit()
+            && opened.contains(&screen)
+            && resolved
+                .unavailable_message(
+                    screen,
+                    crate::assigned_route::AssignmentInput::Gesture,
+                    opened,
+                )
+                .is_some()
+        {
+            return format!("無効: {label}");
+        }
         let executable = if resolved.source == crate::assigned_route::AssignmentSource::Screen {
             match &resolved.action {
                 RingActionId::Key(key) => actions.is_none_or(|a| a.contains(key)),
@@ -3402,7 +3424,14 @@ impl App {
         let screen = if overview_actions.is_some() {
             crate::keymap::OperationScreenId::PageOverview
         } else {
-            crate::assigned_route::screen_for_right_drag(surface_context)
+            if surface_context == RightDragContext::EditMode {
+                self.assigned_edit_screen()
+                    .unwrap_or(crate::assigned_route::screen_for_right_drag(
+                        surface_context,
+                    ))
+            } else {
+                crate::assigned_route::screen_for_right_drag(surface_context)
+            }
         };
         match self
             .settings
@@ -4144,7 +4173,8 @@ impl App {
         opened: &[crate::keymap::OperationScreenId],
     ) -> RightDragCommand {
         let screen = if context == RightDragContext::EditMode {
-            crate::assigned_route::screen_for_right_drag(context)
+            self.assigned_edit_screen()
+                .unwrap_or(crate::assigned_route::screen_for_right_drag(context))
         } else {
             self.assignment_screen(context.gesture_action_context())
         };
@@ -4318,7 +4348,8 @@ impl App {
                 if !crate::assigned_route::runtime_action_allowed(
                     &action,
                     if context == RightDragContext::EditMode {
-                        crate::assigned_route::screen_for_right_drag(context)
+                        self.assigned_edit_screen()
+                            .unwrap_or(crate::assigned_route::screen_for_right_drag(context))
                     } else {
                         self.assignment_screen(context.gesture_action_context())
                     },
