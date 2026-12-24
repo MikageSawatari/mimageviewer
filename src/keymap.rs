@@ -9229,6 +9229,21 @@ impl Keymap {
         }
         result
     }
+    pub(crate) fn plain_arrow_press_in_pass(&self, ctx: &egui::Context, key: KeyName) -> bool {
+        let chord = Chord::key(key);
+        #[cfg(windows)]
+        if crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
+            chord.matches_key_edge(edge)
+        }) {
+            return true;
+        }
+        ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event,
+            egui::Event::Key {key,modifiers,pressed:true,..} if chord.matches_egui(*key,*modifiers))
+            })
+        })
+    }
     pub(crate) fn plain_arrow_candidates(&self, key: KeyName) -> &[KeyAction] {
         let index = match key {
             KeyName::Left => 0,
@@ -9239,18 +9254,59 @@ impl Keymap {
         };
         &self.plain_arrow_candidates[index]
     }
-    pub(crate) fn arrow_assignment_help(
+    #[cfg(test)]
+    pub(crate) fn arrow_help_rows(
         &self,
         screen: OperationScreenId,
-        key: KeyName,
-    ) -> Option<String> {
-        let labels: Vec<_> = self
-            .plain_arrow_candidates(key)
-            .iter()
-            .filter(|action| crate::assigned_route::action_screens(**action).contains(&screen))
-            .map(|action| action.description())
-            .collect();
-        (!labels.is_empty()).then(|| labels.join(" / "))
+        keys: &str,
+        fallback: &str,
+    ) -> Vec<(String, String)> {
+        self.arrow_help_rows_with(screen, keys, fallback, |_, _| true)
+    }
+    pub(crate) fn arrow_help_rows_with(
+        &self,
+        screen: OperationScreenId,
+        keys: &str,
+        fallback: &str,
+        mut receives: impl FnMut(KeyName, KeyAction) -> bool,
+    ) -> Vec<(String, String)> {
+        let mut assigned = Vec::new();
+        let mut fixed = Vec::new();
+        for token in keys.split(" / ") {
+            let key = match token {
+                "\u{2190}" => Some(KeyName::Left),
+                "\u{2192}" => Some(KeyName::Right),
+                "\u{2191}" => Some(KeyName::Up),
+                "\u{2193}" => Some(KeyName::Down),
+                _ => None,
+            };
+            let labels: Vec<_> = key
+                .into_iter()
+                .flat_map(|key| {
+                    self.plain_arrow_candidates(key)
+                        .iter()
+                        .copied()
+                        .filter(|action| {
+                            crate::assigned_route::action_screens(*action).contains(&screen)
+                                && receives(key, *action)
+                        })
+                        .map(KeyAction::description)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if labels.is_empty() {
+                fixed.push(token);
+            } else {
+                assigned.push((token.to_owned(), labels.join(" / ")));
+            }
+        }
+        if assigned.is_empty() {
+            return vec![(keys.to_owned(), fallback.to_owned())];
+        }
+        if !fixed.is_empty() {
+            assigned.insert(0, (fixed.join(" / "), fallback.to_owned()));
+        }
+        assigned
     }
     pub fn empty() -> Self {
         Self::default()
@@ -21515,5 +21571,69 @@ mod arrow_owner_1212_tests {
             Keymap::plain_arrow_notice(KeyAction::GridSelectAll, Chord::key(KeyName::Right)),
             PlainArrowNotice::Conflict
         );
+    }
+    #[test]
+    fn arrow_owner_1212_help_keeps_opposite_and_modified_directions() {
+        let map = Keymap::from_ini_str("[FsImage]\nFsRotateCw = Right\nFsZoomIn = Up\n");
+        let rows = map.arrow_help_rows(
+            OperationScreenId::Image,
+            "\u{2190} / \u{2192} / Shift+\u{2191} / Shift+\u{2193}",
+            "fixed",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            (
+                "\u{2190} / Shift+\u{2191} / Shift+\u{2193}".to_owned(),
+                "fixed".to_owned()
+            )
+        );
+        assert_eq!(
+            rows[1],
+            (
+                "\u{2192}".to_owned(),
+                KeyAction::FsRotateCw.description().to_owned()
+            )
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn arrow_owner_1212_gate_accepts_only_unconsumed_same_viewport_win32_arrows() {
+        let _serial = crate::key_input::lock_test_input();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::key_input::clear_test_frame();
+            }
+        }
+        let _cleanup = Cleanup;
+        let ctx = egui::Context::default();
+        let map = Keymap::default();
+        let edge = crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: egui::ViewportId::ROOT,
+            virtual_key: 0x27,
+            scan_code: 0x4d,
+            extended: true,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            crate::key_input::set_test_frame_for_viewport(ctx.viewport_id(), vec![edge]);
+            assert!(map.plain_arrow_press_in_pass(ctx, KeyName::Right));
+            assert!(!map.plain_arrow_press_in_pass(ctx, KeyName::Left));
+            assert!(crate::key_input::consume_key_down(
+                ctx.viewport_id(),
+                true,
+                |_| true
+            ));
+            assert!(!map.plain_arrow_press_in_pass(ctx, KeyName::Right));
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
     }
 }

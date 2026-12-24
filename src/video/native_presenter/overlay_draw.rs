@@ -2055,9 +2055,11 @@ pub(super) fn draw_native_shortcut_help_dialog(
                             if !help.fixed_rows.is_empty() {
                                 ui.add_space(10.0);
                                 ui.label(
-                                    egui::RichText::new("固定キー")
-                                        .strong()
-                                        .color(egui::Color32::from_rgb(232, 232, 236)),
+                                    egui::RichText::new(
+                                        "固定キー（矢印は受け取れる割り当てを優先）",
+                                    )
+                                    .strong()
+                                    .color(egui::Color32::from_rgb(232, 232, 236)),
                                 );
                                 ui.add_space(2.0);
                                 egui::Grid::new("native_video_shortcut_help_fixed")

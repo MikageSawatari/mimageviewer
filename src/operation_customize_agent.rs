@@ -1557,3 +1557,41 @@ mod input_assignment_1212_agent {
         );
     }
 }
+
+#[cfg(test)]
+mod arrow_owner_1212_presentation_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_agent_editor_and_log_share_presented_conflicts() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.keymap = KeymapSettings::default();
+        bundle.keymap.set_override_chords(
+            KeyAction::FsRotateCw,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle.keymap.set_override_chords(
+            KeyAction::GridSelectAll,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle
+            .keymap
+            .set_override_chords(KeyAction::VideoMute, vec![Chord::key(keymap::KeyName::Up)]);
+        let map = Keymap::from_settings(&bundle.keymap);
+        let presented = map.presented_binding_conflicts();
+        let query: OperationsQuery = serde_json::from_value(json!({"view":"conflicts"})).unwrap();
+        let page = get_operations(&bundle, &query).unwrap();
+        let expected: Vec<_> = presented
+            .iter()
+            .copied()
+            .map(conflict_row)
+            .map(OperationRow::Conflict)
+            .map(PageRow::Value)
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&page.items).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(map.warnings().len(), presented.len());
+        assert!(map.binding_conflicts().len() > presented.len());
+    }
+}

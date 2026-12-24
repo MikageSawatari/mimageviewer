@@ -565,10 +565,16 @@
   | `FsPageOverviewToggle` | `page_overview_available()` |
   | `FsSeekStripToggle` | `fullscreen_seek_overlay_allowed()` |
   | `FsSpaceCheck` | キー側の `animated_playback_active` が偽（現在は `media.animated`＝`fs_entry_is_animated` から計算） |
-  | `FsClose` | アニメーション画像でない (閉じるは今の受付の条件も) |
+  | `FsClose` | 状態は静止画。実入力は `should_close_fullscreen_on_enter()`（Enterを離すまでの抑止を含む）も共有 |
   | `FsScrubZoomHold` | `scrub_canvas`。左ボタンの状態・位置・パネル・既存ドラッグ等の `can_start` は見ない |
   | `FsToggleMetadata` | `fs_side_panel_key_owner` が受付経路と一致 |
-  | `VideoExternalPlayer` | native の動画の経路だけ |
+  | `VideoExternalPlayer` | egui・native の動画。音楽には受け手なし |
+  | `VideoPlayPause` | AnimationではFsVideoスコープの例外として認める。通常画像では除外 |
+  | `UndoLastAction` | 実キーの `edit_history_key_permit()` と所有者。egui動画でも受け取り、A4のMusicOnlyを持ち込まない |
+  | 音楽の動画操作 | 実キーの受け手表で限定する。VideoCapture・VideoAddToActiveBook・VideoPin・VideoTileMode等は受け手なし。A4の割り当て用述語とは別 |
+  | `FsPageOverviewToggle` の実入力 | 状態条件に加え、seek前の入力所有者条件も確認する。先読みは状態条件だけ |
+  | `VideoAddToCollectionTarget` のnative受付 | `fullscreen_idx == Some(fs_idx)`。resolverも同じ下位判定を使う |
+  | 音声ファイルの `VideoToggleAudioMode` | 初回を消費してno-opで戻る受け手がある。割り当て用VideoFile制限を実キーへ持ち込まない |
 
   実装のとき、画像・動画・音楽のキー処理にある条件つきの受け取りを全部数え直し、この表を関数の中の 1 つの `match` にする。
 - **受け取った後で何もしない操作** (比較する相手が無い、`FsZoomMode` が使えない表示で理由を出す等) は持ち主のまま。固定へは流さない。
@@ -620,6 +626,7 @@ egui の経路では、再生・停止などが今も連打を受ける。これ
 あわせて、矢印を無条件の移動・シークと案内している所を直す: ショートカットのヘルプ (`context_shortcuts.rs:45`・`152`・`442`、
 `native_video.rs:9686`)、生成する既定 INI の説明 (`keymap.rs:11601`・`11632`)。割り当てがある矢印には、割り当てた操作のほうを出す。
 AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作」の説明で、個々の操作の競合とは分ける。
+ヘルプは表示中の経路・状態・タイルの既存優先で候補を絞る。当たる割り当てがなければ既定行のキーと説明をそのまま返し、残った固定方向も1行にまとめる。動画の既定行原文を保ち、優先規則の補足は見出しに置く。nativeは既存キャッシュの固定行だけを状態に合わせて更新する。
 
 ### 15.4 急に働き始める割り当て (更新履歴に書く)
 
@@ -654,10 +661,13 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 - Keymap構築時に全操作を1回走査し、実効chordを4つの矢印候補へ振り分ける。設定確定・取消で新しいKeymapを構築する既存経路を使用。
 - 固定矢印の画像consumer、動画/音楽の固定シーク、固定/設定可能なページ送りのhold判定へ接続。操作の問い合わせ順・本体・Shift/RTL・タイルは維持する。
 - nativeのplain矢印は初回の順序で解決し、連打不可なら専用Blockedで終了。HUD・閉じる所有者を変更しない。
+- レーティングも問い合わせ前に初回相当イベントへ揃える。モーダル/VST/文字入力の既存優先を維持する。
 - `scrub_canvas` と画像の操作別context判定を共有。ページ一覧のseek前拒否条件を読み取り専用の下位関数に分離した。
 - raw `binding_conflicts` は維持し、設定画面・読込ログ・AIは `presented_binding_conflicts` を使う。矢印の置換案内は `plain_arrow_notice`。
-- ヘルプは矢印の実効操作名を表示し、既定INIの固定キー説明を更新した。
-- `arrow_owner_1212_*` の候補/経路行列、再構築、表示、生の競合維持、画像実handler、部品フォーカス、native優先/連打の試験を追加。未実行。
+- ヘルプは経路・状態・タイル優先に合う実効操作名だけを表示する。既定行と残る固定方向のグループを維持し、優先規則は見出しで補足。既定INIも更新した。
+- 実キーの方向が来たpassだけegui/未消費Win32を調べ、候補を複製せず判定する。ヘルプは修飾・方向単位、置換案内は通常色・ツールチップなし。
+- `arrow_owner_1212_*` は候補キャッシュ行列と独立した物理受付表を分離。全disableを廃し候補ごとに構築し、`in_parts!`で候補16分割・受付表5分割（時間は未計測）。
+- 各不一致、スライダー、実Undo/シーク、native評価/再生連打・HUD、Shift、スクロール/連結読み、設定/ログ/AIに加え、agyのページ一覧所有者・コレクション受付・音声toggleを回帰試験化。単発操作の矢印/F16連打消費、既存タイル優先、既定ヘルプ行を維持し、入力試験をRAIIで後片付けする（未実行）。
 - cargoは最後のfmt1回のみ。コンパイル・試験・製品起動・commit・他モデルへの依頼は行わない。
 
 ## 16. 右クリックメニューの操作を足す (単位 D2)

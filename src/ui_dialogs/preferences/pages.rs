@@ -5475,15 +5475,17 @@ fn command_editor_for_action(
                     }
                 }
             });
-            if let Some(label) = command_slot_conflict_label(
+            if let Some((label, conflict)) = command_slot_message(
                 &preview_conflicts,
                 action,
                 state.command_chord_inputs[idx].as_str(),
             ) {
                 ui.horizontal(|ui| {
                     ui.add_space(56.0);
+                    if conflict {
                     ui.colored_label(egui::Color32::from_rgb(220, 150, 80), label)
                         .on_hover_text("このキーを同時に使う可能性がある操作があります。必要に応じて片方を変更するか解除してください。");
+                    } else { ui.label(label); }
                 });
             }
         }
@@ -5595,11 +5597,11 @@ fn preview_command_editor_conflicts(
     Keymap::from_settings(&settings).presented_binding_conflicts()
 }
 
-fn command_slot_conflict_label(
+fn command_slot_message(
     conflicts: &[BindingConflict],
     action: KeyAction,
     input: &str,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let chord = parse_chord_for_action(action, input.trim())
         .ok()
         .flatten()?;
@@ -5626,10 +5628,19 @@ fn command_slot_conflict_label(
     if peers.is_empty() {
         (Keymap::plain_arrow_notice(action, chord)
             == crate::keymap::PlainArrowNotice::ReplacesNavigation)
-            .then(|| "矢印の移動の代わりに働きます".to_owned())
+            .then(|| ("矢印の移動の代わりに働きます".to_owned(), false))
     } else {
-        Some(format!("「{}」と競合", peers.join("、")))
+        Some((format!("「{}」と競合", peers.join("、")), true))
     }
+}
+
+#[cfg(test)]
+fn command_slot_conflict_label(
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+    input: &str,
+) -> Option<String> {
+    command_slot_message(conflicts, action, input).map(|(label, _)| label)
 }
 
 fn modifier_hold_command_editor(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -18606,6 +18617,29 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
             ctx,
             egui::Id::unique("preferences_audio_normalize_clear_confirm_open"),
             false,
+        );
+    }
+}
+
+#[cfg(test)]
+mod arrow_owner_1212_notice_tests {
+    #[test]
+    fn arrow_owner_1212_editor_distinguishes_notice_from_conflict() {
+        use crate::keymap::{KeyAction, Keymap};
+        let map =
+            Keymap::from_ini_str("[FsImage]\nFsRotateCw = Right\n[Grid]\nGridSelectAll = Right\n");
+        let conflicts = map.presented_binding_conflicts();
+        assert_eq!(
+            super::command_slot_message(&conflicts, KeyAction::FsRotateCw, "Right")
+                .unwrap()
+                .1,
+            false
+        );
+        assert_eq!(
+            super::command_slot_message(&conflicts, KeyAction::GridSelectAll, "Right")
+                .unwrap()
+                .1,
+            true
         );
     }
 }

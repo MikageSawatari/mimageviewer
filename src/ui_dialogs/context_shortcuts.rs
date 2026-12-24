@@ -477,6 +477,27 @@ fn fs_image_input_fixed_rows(
 }
 
 impl App {
+    fn fixed_help_row(
+        &self,
+        screen: crate::keymap::OperationScreenId,
+        keys: &str,
+        description: &str,
+    ) -> Vec<(String, String)> {
+        if screen == crate::keymap::OperationScreenId::PageOverview {
+            self.keymap
+                .arrow_help_rows_with(screen, keys, description, |_, action| {
+                    crate::keymap::page_overview_action_allowed(action)
+                })
+        } else {
+            let route = self
+                .fullscreen_idx
+                .map(|idx| self.arrow_route(idx))
+                .unwrap_or(crate::ui_fullscreen::arrow_owner::ArrowRoute::Image);
+            self.arrow_help_for_viewer(screen, keys, description, route)
+        }
+    }
+}
+impl App {
     pub(crate) fn grid_container_shortcut_available(&self, action: KeyAction) -> bool {
         let mode = match action {
             KeyAction::GridOpenSelectedAsPage => crate::app::GridContainerOpenMode::PageFullscreen,
@@ -567,7 +588,7 @@ impl App {
                         );
                         draw_fixed_rows(
                             ui,
-                            &self.keymap,
+                            self,
                             &fixed_rows,
                             match help_context {
                                 ShortcutHelpContext::FsImage => {
@@ -692,12 +713,20 @@ fn draw_command_scope_rows(ui: &mut egui::Ui, scope: CommandScope, rows: &[Comma
 
 fn draw_fixed_rows(
     ui: &mut egui::Ui,
-    keymap: &crate::keymap::Keymap,
+    app: &App,
     rows: &[FixedShortcutRow],
     screen: Option<crate::keymap::OperationScreenId>,
 ) {
+    let keymap = &app.keymap;
     ui.add_space(10.0);
-    ui.label(egui::RichText::new("固定キー").strong());
+    ui.label(
+        egui::RichText::new(if screen.is_some() {
+            "固定キー（矢印は受け取れる割り当てを優先）"
+        } else {
+            "固定キー"
+        })
+        .strong(),
+    );
     ui.add_space(2.0);
     egui::Grid::new("context_shortcuts_fixed")
         .num_columns(2)
@@ -710,31 +739,14 @@ fn draw_fixed_rows(
                 } else {
                     row.keys.to_string()
                 };
-                ui.monospace(keys);
-                let assigned: Vec<_> = screen
-                    .into_iter()
-                    .flat_map(|screen| {
-                        [
-                            (crate::keymap::KeyName::Left, "\u{2190}"),
-                            (crate::keymap::KeyName::Right, "\u{2192}"),
-                            (crate::keymap::KeyName::Up, "\u{2191}"),
-                            (crate::keymap::KeyName::Down, "\u{2193}"),
-                        ]
-                        .into_iter()
-                        .filter(move |(_, symbol)| row.keys.contains(*symbol))
-                        .filter_map(move |(key, symbol)| {
-                            keymap
-                                .arrow_assignment_help(screen, key)
-                                .map(|label| format!("{symbol}: {label}"))
-                        })
-                    })
-                    .collect();
-                ui.label(if assigned.is_empty() {
-                    row.description.to_owned()
-                } else {
-                    assigned.join(" / ")
-                });
-                ui.end_row();
+                let rows = screen
+                    .map(|screen| app.fixed_help_row(screen, &keys, row.description))
+                    .unwrap_or_else(|| vec![(keys, row.description.to_owned())]);
+                for (keys, description) in rows {
+                    ui.monospace(keys);
+                    ui.label(description);
+                    ui.end_row();
+                }
             }
         });
 }
@@ -805,7 +817,9 @@ mod tests {
                 for wheel in [Wheel::PageTurn, Wheel::InPageScroll] {
                     let rows = super::fs_image_input_fixed_rows(surface, keys, wheel);
                     assert_eq!(
-                        rows[3].description.starts_with("ページ内"),
+                        rows[3]
+                            .description
+                            .starts_with("受け取れる割り当てがないとき、ページ内"),
                         surface && keys == Keys::InPageScroll
                     );
                     assert_eq!(
@@ -1008,6 +1022,86 @@ mod tests {
             ShortcutHelpContext::FsVideo
                 .touch_rows(false, false)
                 .is_empty()
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod arrow_owner_1212_default_help_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_default_image_and_egui_video_fixed_rows_stay_grouped() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(
+            &ctx,
+            KeyAction::HelpShowContextShortcuts,
+        );
+        app.keymap = crate::keymap::Keymap::default();
+        for row in fs_image_input_fixed_rows(
+            false,
+            crate::settings::FullscreenUpDownKeyAction::PageTurn,
+            crate::settings::FullscreenWheelAction::PageTurn,
+        ) {
+            assert_eq!(
+                app.fixed_help_row(
+                    crate::keymap::OperationScreenId::Image,
+                    row.keys,
+                    row.description
+                ),
+                vec![(row.keys.to_owned(), row.description.to_owned())]
+            );
+        }
+        let path = app.tmp.path().join("default-help.mp4");
+        app.items[1] = GridItem::Video(path.clone());
+        let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        drop(player.take_native_output());
+        app.fs_cache.insert(
+            1,
+            crate::fs_animation::FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        assert_eq!(
+            app.arrow_route(1),
+            crate::ui_fullscreen::arrow_owner::ArrowRoute::EguiVideo
+        );
+        for row in FS_VIDEO_FIXED_SHORTCUT_ROWS {
+            assert_eq!(
+                app.fixed_help_row(
+                    crate::keymap::OperationScreenId::Video,
+                    row.keys,
+                    row.description
+                ),
+                vec![(row.keys.to_owned(), row.description.to_owned())]
+            );
+        }
+    }
+    #[test]
+    fn arrow_owner_1212_help_uses_actual_image_state() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(
+            &ctx,
+            KeyAction::HelpShowContextShortcuts,
+        );
+        app.keymap = crate::keymap::Keymap::from_ini_str(
+            "[FsVideo]\nVideoPlayPause = Right\n[FsImage]\nFsContinuousScrollForward = Down\n",
+        );
+        assert_eq!(
+            app.fixed_help_row(
+                crate::keymap::OperationScreenId::Image,
+                "\u{2190} / \u{2192}",
+                "fixed"
+            ),
+            vec![("\u{2190} / \u{2192}".to_owned(), "fixed".to_owned())]
+        );
+        assert_eq!(
+            app.fixed_help_row(
+                crate::keymap::OperationScreenId::Image,
+                "\u{2191} / \u{2193}",
+                "fixed"
+            ),
+            vec![("\u{2191} / \u{2193}".to_owned(), "fixed".to_owned())]
         );
     }
 }
