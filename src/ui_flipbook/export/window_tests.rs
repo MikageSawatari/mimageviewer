@@ -54,7 +54,7 @@ fn flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusa
                     h.run_steps(12);
                     let body = body(&h);
                     assert!(
-                        body.inner.height() >= h.ctx.style().spacing.interact_size.y,
+                        body.inner.height() >= h.ctx.global_style().spacing.interact_size.y,
                         "one body row at scale={scale}: {body:?}"
                     );
                     assert!(h.ctx.content_rect().contains_rect(body.inner));
