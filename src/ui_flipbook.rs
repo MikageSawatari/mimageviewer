@@ -604,7 +604,14 @@ impl App {
                 self.show_feedback_toast(message);
             }
         }
-        let (books, refusal) = if session.0.export.is_some() {
+        let (books, refusal) = if session.0.export.as_ref().is_some_and(|op| {
+            matches!(
+                op.phase,
+                export::Phase::Settings { .. }
+                    | export::Phase::ChooseFolder { .. }
+                    | export::Phase::ChooseOutput
+            )
+        }) {
             self.ensure_book_list_loaded();
             (self.book_export_choices(), self.book_export_refusal())
         } else {

@@ -85,18 +85,18 @@ fn flipbook_book_owner_applies_final_number_index_refresh_and_single_notice_with
     assert!(app.loop_anim_index_stale);
     assert!(app.external_rescan_pending.is_none());
     assert_eq!(app.folder_refresh_pending.as_ref().unwrap().folder, folder);
+    // Append adds only its own page; the external page is counted by the later rescan.
     assert_eq!(
         app.book_shelf.snapshot.as_ref().unwrap().rows[0].page_count,
         1
     );
-    let Outcome::BookApplied { summary, notice } = rx.try_recv().unwrap() else {
+    let Outcome::Published(summary) = rx.try_recv().unwrap() else {
         panic!("owner did not deliver its applied terminal");
     };
-    let summary = summary.unwrap();
     assert_eq!(summary.output, output);
     assert_eq!(summary.bytes, Some(7));
     assert!(!summary.skipped);
-    assert_eq!(notice, book_export::BOOK_EXPORT_SUCCESS_NOTICE);
+    let notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE;
     assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, notice);
     app.fs_feedback_toast = None;
     app.loop_anim_index_stale = false;
@@ -145,10 +145,10 @@ fn flipbook_book_owner_delivers_before_normal_append_presence_preparation() {
     let ctx = egui::Context::default();
     app.poll_book_op_pending(&ctx);
     assert!(app.book_export_service_pending());
-    let Outcome::BookApplied { summary, .. } = rx.try_recv().unwrap() else {
+    let Outcome::Published(summary) = rx.try_recv().unwrap() else {
         panic!("applied delivery was delayed until the Append terminal");
     };
-    assert_eq!(summary.unwrap().output, output);
+    assert_eq!(summary.output, output);
     drain(&mut app, &ctx);
     assert!(app.book_append_undo_receipt.is_none());
     app.fs_feedback_toast = None;
@@ -166,9 +166,7 @@ fn flipbook_book_owner_reports_failure_once_and_releases_reservation_without_ui(
         .tx
         .send(Ok(crate::books::BookOpResult::FlipbookExport {
             append: None,
-            outcome: Outcome::Failed(crate::depth_export::ExportFailure::Failed(
-                "fake flipbook encode failure".into(),
-            )),
+            outcome: Outcome::Failed("fake flipbook encode failure".into()),
             applied,
         }))
         .unwrap();
@@ -178,10 +176,11 @@ fn flipbook_book_owner_reports_failure_once_and_releases_reservation_without_ui(
     assert!(app.book_op_pending.is_none());
     assert!(app.book_append_undo_receipt.is_none());
     assert!(app.folder_refresh_pending.is_none());
-    let Outcome::BookApplied { summary, notice } = rx.try_recv().unwrap() else {
+    let Outcome::Failed(reason) = rx.try_recv().unwrap() else {
         panic!("owner did not deliver its failed terminal");
     };
-    assert!(summary.is_none());
+    assert_eq!(reason, "fake flipbook encode failure");
+    let notice = format!("書き出せませんでした: {reason}");
     assert_eq!(notice, "書き出せませんでした: fake flipbook encode failure");
     assert_eq!(app.fs_feedback_toast.as_ref().unwrap().0, notice);
     app.fs_feedback_toast = None;

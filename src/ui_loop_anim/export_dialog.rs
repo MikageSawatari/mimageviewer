@@ -123,6 +123,8 @@ pub(super) struct Dialog {
     doc: LoopAnimDoc,
     options: LoopAnimExportOptions,
     naming: Naming,
+    /// Destination just before Book was chosen, for this dialog's lifetime.
+    book_return: Destination,
     source: SourceNaming,
     books_root: PathBuf,
     book_choices: BookDestinationChoices,
@@ -173,6 +175,7 @@ impl Dialog {
                 template: "<filename>_loop".into(),
                 overwrite: OverwritePolicy::Rename,
             },
+            book_return: Destination::default(),
             source: SourceNaming::from_path(source_path),
             books_root,
             book_choices: BookDestinationChoices::default(),
@@ -364,8 +367,15 @@ impl Dialog {
                         (ui.visuals().window_fill(), ui.visuals().text_color()),
                     )
                 });
+                let settings_top = ui.cursor().top();
+                self.draw_selector(ui);
                 let footer_height = self.measure_footer(ui, "before", enter, book_refusal);
                 let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
+                let minimum = ui.cursor().top() - settings_top
+                    + footer_height
+                    + ui.spacing().interact_size.y
+                    + ui.spacing().item_spacing.y;
+                ui.set_min_height(minimum.min(bounds.bottom() - frame_bottom - settings_top));
                 let body_height = (ui.available_height() - footer_height)
                     .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
                     .max(1.0);
@@ -417,7 +427,7 @@ impl Dialog {
         action
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) -> bool {
+    fn draw_selector(&mut self, ui: &mut egui::Ui) {
         if let Origin::Reopened { replace, .. } = &mut self.origin {
             if ui.checkbox(replace, "元のファイルを置き換える").changed() {
                 self.naming.overwrite = OverwritePolicy::Rename;
@@ -425,14 +435,33 @@ impl Dialog {
                 self.fit_dimensions();
             }
         }
+        if self.replacement_path().is_some() {
+            ui.strong("出力先とファイル名");
+            return;
+        }
+        let previous = self.naming.destination.clone();
+        anim_export_ui::draw_naming_selector(
+            ui,
+            &mut self.naming.destination,
+            Some(&self.book_choices),
+        );
+        if matches!(previous, Destination::Book { .. }) {
+            self.naming
+                .destination
+                .restore_book_return(&self.book_return);
+        } else if matches!(self.naming.destination, Destination::Book { .. }) {
+            self.book_return = previous;
+        }
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let replacing = self.replacement_path().is_some();
         let choose_folder = if let Some(path) = self.replacement_path() {
-            ui.strong("出力先とファイル名");
             ui.add(egui::Label::new(path.display().to_string()).wrap());
             ui.colored_label(ui.visuals().warn_fg_color, "元に戻せません");
             false
         } else {
-            anim_export_ui::draw_naming(
+            anim_export_ui::draw_naming_details(
                 ui,
                 &mut self.naming,
                 &self.source,

@@ -18,6 +18,16 @@ impl Default for Destination {
     }
 }
 impl Destination {
+    /// Returning from Book restores only the immediately preceding ordinary kind.
+    pub(crate) fn restore_book_return(&mut self, previous: &Self) {
+        if matches!(
+            (&*self, previous),
+            (Self::Folder { .. }, Self::Folder { .. })
+                | (Self::SameAsSource { .. }, Self::SameAsSource { .. })
+        ) {
+            *self = previous.clone();
+        }
+    }
     /// Books are published through the append owner, never a normal output path.
     pub(crate) fn directory(&self, source: &SourceNaming) -> Option<PathBuf> {
         Some(match self {
@@ -205,6 +215,7 @@ pub(crate) fn window_default_pos(screen: egui::Rect, bounds: egui::Rect) -> egui
 }
 
 /// Keep the destination choices together, above their conditional details.
+#[cfg(test)]
 pub(crate) fn draw_naming(
     ui: &mut egui::Ui,
     options: &mut Naming,
@@ -213,26 +224,49 @@ pub(crate) fn draw_naming(
     ids: FieldIds<'_>,
     book_choices: Option<&BookDestinationChoices>,
 ) -> bool {
-    let mut choose_folder = false;
+    draw_naming_selector(ui, &mut options.destination, book_choices);
+    draw_naming_details(ui, options, source, format, ids, book_choices)
+}
+
+/// Fixed heading and one row of destination choices, outside scrolling details.
+/// One row leaves the details and a long failure reason room at small sizes.
+pub(crate) fn draw_naming_selector(
+    ui: &mut egui::Ui,
+    destination: &mut Destination,
+    book_choices: Option<&BookDestinationChoices>,
+) {
     ui.strong("出力先とファイル名");
-    let folder = matches!(options.destination, Destination::Folder { .. });
-    if ui.radio(folder, "フォルダ").clicked() && !folder {
-        options.destination = Destination::Folder {
-            path: Default::default(),
-        };
-    }
-    let same = matches!(options.destination, Destination::SameAsSource { .. });
-    if ui.radio(same, "元と同じフォルダ").clicked() && !same {
-        options.destination = Destination::default();
-    }
-    if let Some(choices) = book_choices {
-        let book = matches!(options.destination, Destination::Book { .. });
-        if ui.radio(book, "本").clicked() && !book {
-            options.destination = Destination::Book {
-                name: choices.initial_name(),
+    ui.horizontal_wrapped(|ui| {
+        let folder = matches!(destination, Destination::Folder { .. });
+        if ui.radio(folder, "フォルダ").clicked() && !folder {
+            *destination = Destination::Folder {
+                path: Default::default(),
             };
         }
-    }
+        let same = matches!(destination, Destination::SameAsSource { .. });
+        if ui.radio(same, "元と同じフォルダ").clicked() && !same {
+            *destination = Destination::default();
+        }
+        if let Some(choices) = book_choices {
+            let book = matches!(destination, Destination::Book { .. });
+            if ui.radio(book, "本").clicked() && !book {
+                *destination = Destination::Book {
+                    name: choices.initial_name(),
+                };
+            }
+        }
+    });
+}
+
+pub(crate) fn draw_naming_details(
+    ui: &mut egui::Ui,
+    options: &mut Naming,
+    source: &SourceNaming,
+    format: ExportFormat,
+    ids: FieldIds<'_>,
+    book_choices: Option<&BookDestinationChoices>,
+) -> bool {
+    let mut choose_folder = false;
     if let Destination::Folder { path } = &mut options.destination {
         let label = ui.label("保存先");
         ui.horizontal(|ui| {

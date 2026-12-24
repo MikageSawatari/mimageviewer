@@ -10,6 +10,8 @@ mod destination_ui;
 use crate::anim_export_ui::BookDestinationChoices;
 use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
 #[cfg(test)]
+mod book_job_tests;
+#[cfg(test)]
 mod window_tests;
 
 pub(super) fn template_field_id(format: ExportFormat) -> egui::Id {
@@ -18,7 +20,7 @@ pub(super) fn template_field_id(format: ExportFormat) -> egui::Id {
 
 pub(super) enum Job {
     Folder(DepthExportJob),
-    Book(DepthExportJob<Outcome>),
+    Book(DepthExportJob<std::sync::mpsc::Receiver<Outcome>>),
     Applied(std::sync::mpsc::Receiver<Outcome>),
 }
 impl From<DepthExportJob> for Job {
@@ -32,23 +34,6 @@ impl Job {
             Self::Folder(job) => job.cancel(),
             Self::Book(job) => job.cancel(),
             Self::Applied(_) => {}
-        }
-    }
-    fn try_recv(&self) -> Result<DepthExportEvent<Outcome>, std::sync::mpsc::TryRecvError> {
-        match self {
-            Self::Folder(job) => job.try_recv().map(|event| match event {
-                DepthExportEvent::Progress { completed, total } => {
-                    DepthExportEvent::Progress { completed, total }
-                }
-                DepthExportEvent::Cancelled => DepthExportEvent::Cancelled,
-                DepthExportEvent::Finished(result) => {
-                    DepthExportEvent::Finished(result.map(Outcome::Published))
-                }
-            }),
-            Self::Book(job) => job.try_recv(),
-            Self::Applied(rx) => rx
-                .try_recv()
-                .map(|outcome| DepthExportEvent::Finished(Ok(outcome))),
         }
     }
 }
@@ -133,68 +118,75 @@ impl Operation {
         else {
             return None;
         };
-        loop {
-            match job.try_recv() {
-                Ok(DepthExportEvent::Progress {
-                    completed: done,
-                    total: all,
-                }) => {
-                    *completed = done;
-                    *total = all;
-                }
-                Ok(DepthExportEvent::Cancelled) => {
-                    self.phase = Phase::Settings { error: None };
-                    return Some(("書き出しをキャンセルしました".into(), false));
-                }
-                Ok(DepthExportEvent::Finished(Ok(Outcome::BookOwned { rx }))) => {
-                    *job = Job::Applied(rx);
-                }
-                Ok(DepthExportEvent::Finished(Ok(Outcome::BookApplied { summary, .. }))) => {
-                    // App owns the single notice and the normal Append effects.
-                    self.phase = summary
-                        .map(Phase::Finished)
-                        .unwrap_or(Phase::Settings { error: None });
-                    return None;
-                }
-                Ok(DepthExportEvent::Finished(result)) => {
-                    let result = match result {
-                        Ok(Outcome::Published(summary)) => Ok(summary),
-                        Ok(Outcome::Cancelled)
-                        | Ok(Outcome::Failed(crate::depth_export::ExportFailure::Cancelled)) => {
-                            self.phase = Phase::Settings { error: None };
-                            return Some(("書き出しをキャンセルしました".into(), false));
-                        }
-                        Ok(Outcome::Failed(crate::depth_export::ExportFailure::Failed(reason)))
-                        | Err(reason) => Err(reason),
-                        Ok(Outcome::BookOwned { .. } | Outcome::BookApplied { .. }) => {
-                            unreachable!()
-                        }
-                    };
-                    let notice = match &result {
-                        Ok(summary) => (completion_notice(summary), false),
-                        Err(error) => (format!("書き出せませんでした: {error}"), true),
-                    };
-                    self.phase = match result {
-                        Ok(summary) => Phase::Finished(summary),
-                        Err(error) => Phase::Settings { error: Some(error) },
-                    };
-                    return Some(notice);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    if !matches!(job, Job::Folder(_)) {
-                        self.phase = Phase::Settings { error: None };
-                        return None; // Reserved book owner reports interruptions once.
+        let interrupted = || {
+            Outcome::Failed("書き出し処理が終了しました。詳しくはログを確認してください。".into())
+        };
+        let (outcome, notify) = loop {
+            match job {
+                Job::Folder(folder) => match folder.try_recv() {
+                    Ok(DepthExportEvent::Progress {
+                        completed: done,
+                        total: all,
+                    }) => {
+                        *completed = done;
+                        *total = all;
                     }
-                    let message =
-                        "書き出し処理が終了しました。詳しくはログを確認してください。".to_owned();
-                    self.phase = Phase::Settings {
-                        error: Some(message.clone()),
-                    };
-                    return Some((format!("書き出せませんでした: {message}"), true));
-                }
+                    Ok(DepthExportEvent::Cancelled) => break (Outcome::Cancelled, true),
+                    Ok(DepthExportEvent::Finished(result)) => {
+                        break (
+                            match result {
+                                Ok(summary) => Outcome::Published(summary),
+                                Err(reason) => Outcome::Failed(reason),
+                            },
+                            true,
+                        );
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break (interrupted(), true);
+                    }
+                },
+                Job::Book(book) => match book.try_recv() {
+                    Ok(DepthExportEvent::Progress {
+                        completed: done,
+                        total: all,
+                    }) => {
+                        *completed = done;
+                        *total = all;
+                    }
+                    Ok(DepthExportEvent::Finished(Ok(rx))) => *job = Job::Applied(rx),
+                    Ok(DepthExportEvent::Finished(Err(reason))) => {
+                        break (Outcome::Failed(reason), false);
+                    }
+                    Ok(DepthExportEvent::Cancelled) => break (Outcome::Cancelled, false),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break (interrupted(), false);
+                    }
+                },
+                Job::Applied(rx) => match rx.try_recv() {
+                    Ok(outcome) => break (outcome, false),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break (interrupted(), false);
+                    }
+                },
             }
-        }
+        };
+        // A book terminal has already been reported by the reserved App owner.
+        let notice = notify.then(|| match &outcome {
+            Outcome::Published(summary) => (completion_notice(summary), false),
+            Outcome::Cancelled => ("書き出しをキャンセルしました".into(), false),
+            Outcome::Failed(reason) => (format!("書き出せませんでした: {reason}"), true),
+        });
+        self.phase = match outcome {
+            Outcome::Published(summary) => Phase::Finished(summary),
+            Outcome::Cancelled => Phase::Settings { error: None },
+            Outcome::Failed(reason) => Phase::Settings {
+                error: Some(reason),
+            },
+        };
+        notice
     }
 }
 
@@ -519,6 +511,10 @@ fn draw_view(
             .fade_in(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                let settings_top = ui.cursor().top();
+                if matches!(phase, View::Settings { .. }) {
+                    destination_ui::draw_selector(ui, options, book_name, books);
+                }
                 // Measure the very same footer at the current wrapping width. An
                 // invisible child cannot take input or advance the parent's cursor.
                 let footer_height = measure_footer(
@@ -534,6 +530,11 @@ fn draw_view(
                     refusal,
                 );
                 let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
+                let minimum = ui.cursor().top() - settings_top
+                    + footer_height
+                    + ui.spacing().interact_size.y
+                    + ui.spacing().item_spacing.y;
+                ui.set_min_height(minimum.min(bounds.bottom() - frame_bottom - settings_top));
                 let body_height = (ui.available_height() - footer_height)
                     .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
                     .max(1.0);
@@ -548,7 +549,7 @@ fn draw_view(
                     .auto_shrink([false, true])
                     .show(ui, |ui| match phase {
                         View::Settings { .. } => {
-                            if destination_ui::draw(ui, options, book_name, source, books) {
+                            if destination_ui::draw_details(ui, options, book_name, source, books) {
                                 action = Some(Action::ChooseFolder);
                             }
                             ui.separator();
@@ -927,6 +928,7 @@ impl App {
         .is_some()
         {
             op.phase = Phase::Settings { error: None };
+            ctx.request_repaint();
             return;
         }
         let naming = destination_ui::naming(&options, op.book_name.as_deref());
@@ -942,6 +944,7 @@ impl App {
                                 .then_some(reason)
                                 .filter(|reason| !reason.is_empty()),
                         };
+                        ctx.request_repaint();
                         return;
                     }
                 }

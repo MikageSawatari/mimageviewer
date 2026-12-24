@@ -1,4 +1,139 @@
 //! Renderer/state regressions; no App, worker, filesystem, or live desktop.
+
+#[test]
+fn loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refusal_at_both_scales()
+{
+    for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+        for scale in [1.0, 2.0] {
+            let mut h = harness(egui::vec2(1093.0, 614.0) / scale, format, false);
+            let rect = loop_window(&h);
+            drag_window(
+                &mut h,
+                rect.right_bottom(),
+                rect.right_bottom() + egui::vec2(360.0 - rect.width(), 0.0),
+            );
+            let rect = loop_window(&h);
+            let title = rect.center_top() + egui::vec2(0.0, 12.0);
+            drag_window(&mut h, title, title + egui::vec2(30.0, 0.0));
+            assert!(
+                loop_window(&h).left() > rect.left() + 15.0,
+                "actual title drag required"
+            );
+            let labels = ["出力先とファイル名", "フォルダ", "元と同じフォルダ", "本"];
+            let before: Vec<_> = labels
+                .iter()
+                .map(|label| h.get_by_label(label).rect())
+                .collect();
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            for selected in ["本", "元と同じフォルダ", "フォルダ", "本"] {
+                let initial = loop_body(&h);
+                h.hover_at(initial.inner.center());
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(60);
+                let end = loop_body(&h);
+                if initial.content.y > initial.inner.height() + tolerance {
+                    assert!(end.offset.y > 0.0);
+                    end.assert_scrolled_to_end(initial, h.ctx.pixels_per_point());
+                }
+                h.get_by_label(selected).click();
+                h.run_steps(12);
+                for state in 0..4 {
+                    h.state_mut()
+                        .dialog
+                        .set_book_choices(BookDestinationChoices {
+                            names: if state == 0 {
+                                Err("本の一覧を読み込んでいます")
+                            } else {
+                                Ok(vec!["作品集".into()])
+                            },
+                            selected: Some("作品集".into()),
+                        });
+                    h.state_mut().refusal = (state == 2).then_some("製本処理中です");
+                    h.run_steps(12);
+                    let body = loop_body(&h);
+                    assert!(
+                        body.inner.height() >= h.ctx.style().spacing.interact_size.y,
+                        "one body row at scale={scale}: {body:?}"
+                    );
+                    assert!(h.ctx.content_rect().contains_rect(body.inner));
+                    for (label, before) in labels.iter().zip(&before) {
+                        let node = h.get_by_label(label);
+                        let rect = node.rect();
+                        assert!((rect.min - before.min).abs().max_elem() <= tolerance);
+                        assert!(rect.bottom() <= body.inner.top() + tolerance);
+                        assert!(h.ctx.content_rect().contains_rect(rect));
+                        if *label != labels[0] {
+                            let response = h
+                                .ctx
+                                .read_response(widget_id(node.accesskit_node().id()))
+                                .unwrap();
+                            assert!(response.enabled());
+                            assert!(response.interact_rect.contains_rect(response.rect));
+                        }
+                    }
+                    for label in ["キャンセル", "Close window"] {
+                        assert_control(&h, label);
+                    }
+                    let save = h.get_by_label("書き出す");
+                    assert!(h.ctx.content_rect().contains_rect(save.rect()));
+                    let response = h
+                        .ctx
+                        .read_response(widget_id(save.accesskit_node().id()))
+                        .unwrap();
+                    assert!(response.interact_rect.contains_rect(response.rect));
+                }
+            }
+            let close = assert_control(&h, "Close window");
+            click(&mut h, close);
+            assert!(
+                h.state()
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Cancel))
+            );
+        }
+    }
+}
+
+fn loop_window(h: &Harness<'_, Fixture>) -> egui::Rect {
+    h.ctx
+        .memory(|m| m.area_rect(egui::Id::unique("loop_anim_export_dialog")))
+        .unwrap()
+}
+
+fn loop_body(h: &Harness<'_, Fixture>) -> ScrollLayout {
+    h.ctx
+        .data(|d| d.get_temp(egui::Id::unique("loop_anim_export_scroll_layout")))
+        .unwrap()
+}
+
+fn drag_window(h: &mut Harness<'_, Fixture>, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(3);
+    h.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(8);
+}
+
 use super::*;
 use crate::image_combine::CombineSourceRef;
 use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
@@ -47,6 +182,7 @@ struct Fixture {
     actions: Vec<Action>,
     keymap: crate::keymap::Keymap,
     escape_left: bool,
+    refusal: Option<&'static str>,
 }
 
 #[test]
@@ -119,7 +255,7 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
         })
         .build_ui_state(
             |ui, state: &mut Fixture| {
-                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap, None) {
+                if let Some(action) = state.dialog.draw(ui.ctx(), &state.keymap, state.refusal) {
                     state.actions.push(action);
                 }
                 state.escape_left = super::super::local_pressed(ui.ctx(), egui::Key::Escape, true);
@@ -130,6 +266,7 @@ fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'s
                 // A canvas tool's reassignment cannot take the child dialog's Escape.
                 keymap: crate::keymap::Keymap::from_ini_str("[LocalAdjust]\nLaToolBrush = Esc\n"),
                 escape_left: false,
+                refusal: None,
             },
         );
     harness.run_steps(8);
@@ -540,7 +677,7 @@ fn loop_anim_export_footer_and_close_reachable_small_viewport_and_200_percent() 
 }
 
 #[test]
-fn loop_anim_export_destination_switches_keep_radio_rects_window_and_scroll_stable() {
+fn loop_anim_export_destination_switches_keep_fixed_radio_rects_and_window_stable() {
     const LABELS: [&str; 3] = ["フォルダ", "元と同じフォルダ", "本"];
     // 680 is where a shrunk window used to be pushed up as it grew.
     for height in [900.0, 680.0, 614.0] {
@@ -572,7 +709,6 @@ fn loop_anim_export_destination_switches_keep_radio_rects_window_and_scroll_stab
                 .map(|label| h.get_by_label(label).rect())
                 .collect();
             let top = window(&h).top();
-            let offset = body(&h).offset;
             let tolerance = 1.0 / h.ctx.pixels_per_point();
             for label in LABELS.into_iter().cycle().take(6) {
                 h.get_by_label(label).click();
@@ -591,10 +727,6 @@ fn loop_anim_export_destination_switches_keep_radio_rects_window_and_scroll_stab
                     (window(&h).top() - top).abs() <= tolerance,
                     "{height}/{format:?}/{label}: Window moved"
                 );
-                assert!(
-                    (body(&h).offset - offset).length() <= tolerance,
-                    "{height}/{format:?}/{label}: scroll moved"
-                );
                 for (label, before) in LABELS.iter().zip(&before) {
                     let after = h.get_by_label(label).rect();
                     assert!(
@@ -602,7 +734,7 @@ fn loop_anim_export_destination_switches_keep_radio_rects_window_and_scroll_stab
                             && (after.max - before.max).abs().max_elem() <= tolerance,
                         "{height}/{format:?}/{label}: {before:?} -> {after:?}"
                     );
-                    assert!(body(&h).inner.expand(tolerance).contains_rect(after));
+                    assert!(after.bottom() <= body(&h).inner.top() + tolerance);
                 }
             }
         }
@@ -753,5 +885,50 @@ pub(super) mod gpu_tests {
     fn loop_anim_export_snapshot_replace_small_screen_200_percent() {
         let mut harness = harness(egui::vec2(546.5, 307.0), ExportFormat::Gif, true);
         harness.snapshot("loop_anim_export_replace_small_screen_200_percent");
+    }
+}
+
+#[test]
+fn loop_anim_book_roundtrip_restores_only_immediately_previous_destination_kind() {
+    for destination in [
+        Destination::Folder {
+            path: "previous-output".into(),
+        },
+        Destination::SameAsSource {
+            subfolder: "output".into(),
+        },
+    ] {
+        let mut h = harness(egui::vec2(1093.0, 900.0), ExportFormat::Mp4, false);
+        h.state_mut().dialog.naming.destination = destination.clone();
+        h.state_mut().dialog.naming.overwrite = OverwritePolicy::Replace;
+        h.run_steps(3);
+        let (same, other) = match destination {
+            Destination::Folder { .. } => ("フォルダ", "元と同じフォルダ"),
+            _ => ("元と同じフォルダ", "フォルダ"),
+        };
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        h.get_by_label(same).click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialog.naming.destination, destination);
+        assert_eq!(h.state().dialog.naming.overwrite, OverwritePolicy::Replace);
+        h.get_by_label(other).click();
+        h.run_steps(3);
+        let empty = h.state().dialog.naming.destination.clone();
+        assert!(match &empty {
+            Destination::Folder { path } => path.as_os_str().is_empty(),
+            Destination::SameAsSource { subfolder } => subfolder.is_empty(),
+            _ => false,
+        });
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        h.get_by_label(other).click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialog.naming.destination, empty);
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        h.get_by_label(same).click();
+        h.run_steps(3);
+        assert_ne!(h.state().dialog.naming.destination, destination);
     }
 }

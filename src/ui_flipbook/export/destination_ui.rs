@@ -28,6 +28,7 @@ pub(super) fn validation_error(
     naming(options, book_name).validation_error(&source.source_naming(), books_root, Some(books))
 }
 /// Pure projection: the shared editor does not own flipbook/session types.
+#[cfg(test)]
 pub(super) fn draw(
     ui: &mut egui::Ui,
     options: &mut ExportOptions,
@@ -35,8 +36,35 @@ pub(super) fn draw(
     source: &FrameExportMetadata,
     books: &BookDestinationChoices,
 ) -> bool {
+    draw_selector(ui, options, book_name, books);
+    draw_details(ui, options, book_name, source, books)
+}
+
+pub(super) fn draw_selector(
+    ui: &mut egui::Ui,
+    options: &mut ExportOptions,
+    book_name: &mut Option<String>,
+    books: &BookDestinationChoices,
+) {
     let mut fields = naming(options, book_name.as_deref());
-    let choose_folder = anim_export_ui::draw_naming(
+    anim_export_ui::draw_naming_selector(ui, &mut fields.destination, Some(books));
+    if book_name.is_some() {
+        fields
+            .destination
+            .restore_book_return(&naming(options, None).destination);
+    }
+    apply_fields(options, book_name, fields);
+}
+
+pub(super) fn draw_details(
+    ui: &mut egui::Ui,
+    options: &mut ExportOptions,
+    book_name: &mut Option<String>,
+    source: &FrameExportMetadata,
+    books: &BookDestinationChoices,
+) -> bool {
+    let mut fields = naming(options, book_name.as_deref());
+    let choose_folder = anim_export_ui::draw_naming_details(
         ui,
         &mut fields,
         &source.source_naming(),
@@ -49,6 +77,11 @@ pub(super) fn draw(
         },
         Some(books),
     );
+    apply_fields(options, book_name, fields);
+    choose_folder
+}
+
+fn apply_fields(options: &mut ExportOptions, book_name: &mut Option<String>, fields: Naming) {
     match fields.destination {
         Destination::Book { name } => *book_name = Some(name),
         Destination::Folder { path } => {
@@ -62,7 +95,6 @@ pub(super) fn draw(
     }
     *options.template_mut() = fields.template;
     options.overwrite = fields.overwrite;
-    choose_folder
 }
 
 #[cfg(test)]
@@ -142,6 +174,83 @@ mod tests {
         h.get_by_label("本");
         h.get_by_label("同じ名前があるとき");
         assert_eq!(serde_json::to_value(h.state()).unwrap(), saved);
+    }
+
+    #[test]
+    fn flipbook_book_roundtrip_restores_only_immediately_previous_destination_kind() {
+        for destination in [
+            ExportDestination::Folder {
+                path: "previous-output".into(),
+            },
+            ExportDestination::SameAsSource {
+                subfolder: "output".into(),
+            },
+        ] {
+            let original = destination.clone();
+            let source = FrameExportMetadata {
+                visible_source_path: "images/source.png".into(),
+                filename: "source".into(),
+                dirname: "images".into(),
+                source_ext: "png".into(),
+            };
+            let mut h = crate::test_ui::builder()
+                .with_size(egui::vec2(700.0, 700.0))
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    move |ui, state: &mut (ExportOptions, Option<String>)| {
+                        draw(
+                            ui,
+                            &mut state.0,
+                            &mut state.1,
+                            &source,
+                            &BookDestinationChoices {
+                                names: Ok(vec!["作品".into()]),
+                                selected: None,
+                            },
+                        );
+                    },
+                    (
+                        ExportOptions {
+                            destination,
+                            overwrite: crate::export_batch::OverwritePolicy::Replace,
+                            ..Default::default()
+                        },
+                        None,
+                    ),
+                );
+            h.run_steps(3);
+            h.get_by_label("本").click();
+            h.run_steps(3);
+            let (same, other) = match original {
+                ExportDestination::Folder { .. } => ("フォルダ", "元と同じフォルダ"),
+                _ => ("元と同じフォルダ", "フォルダ"),
+            };
+            h.get_by_label(same).click();
+            h.run_steps(3);
+            assert_eq!(h.state().0.destination, original);
+            assert_eq!(
+                h.state().0.overwrite,
+                crate::export_batch::OverwritePolicy::Replace
+            );
+            // Direct switches still start with an empty destination of the new kind.
+            h.get_by_label(other).click();
+            h.run_steps(3);
+            let empty = h.state().0.destination.clone();
+            assert!(match &empty {
+                ExportDestination::Folder { path } => path.as_os_str().is_empty(),
+                ExportDestination::SameAsSource { subfolder } => subfolder.is_empty(),
+            });
+            h.get_by_label("本").click();
+            h.run_steps(3);
+            h.get_by_label(other).click();
+            h.run_steps(3);
+            assert_eq!(h.state().0.destination, empty);
+            h.get_by_label("本").click();
+            h.run_steps(3);
+            h.get_by_label(same).click();
+            h.run_steps(3);
+            assert_ne!(h.state().0.destination, original);
+        }
     }
 
     #[test]

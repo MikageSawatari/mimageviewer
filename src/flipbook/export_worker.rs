@@ -79,27 +79,14 @@ pub(crate) fn start(
 /// A book export delivers its mutation exactly once to the book owner. The
 /// visible modal/tail observes only that owner's applied terminal afterwards.
 pub(crate) enum FlipbookExportOutcome {
-    BookOwned {
-        rx: std::sync::mpsc::Receiver<Self>,
-    },
-    BookApplied {
-        summary: Option<crate::depth_export::DepthExportSummary>,
-        notice: String,
-    },
     Published(crate::depth_export::DepthExportSummary),
     Cancelled,
-    Failed(ExportFailure),
+    Failed(String),
 }
 
 impl std::fmt::Debug for FlipbookExportOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BookOwned { .. } => f.write_str("BookOwned"),
-            Self::BookApplied { summary, notice } => f
-                .debug_struct("BookApplied")
-                .field("output", &summary.as_ref().map(|summary| &summary.output))
-                .field("notice", notice)
-                .finish(),
             Self::Published(summary) => f
                 .debug_struct("Published")
                 .field("output", &summary.output)
@@ -117,7 +104,7 @@ pub(crate) fn start_book(
     request: ExportRequest,
     data: PathBuf,
     target: crate::book_export::BookExportTarget,
-) -> Result<DepthExportJob<FlipbookExportOutcome>, String> {
+) -> Result<DepthExportJob<std::sync::mpsc::Receiver<FlipbookExportOutcome>>, String> {
     workers.spawn_typed(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         Ok(finish_book_export(&target, || {
             match run_request(request, cancel, progress, Some((&data, &target))) {
@@ -133,7 +120,7 @@ pub(crate) fn start_book(
                     )
                 }
                 Err(ExportFailure::Cancelled) => (None, FlipbookExportOutcome::Cancelled),
-                Err(error) => (None, FlipbookExportOutcome::Failed(error)),
+                Err(ExportFailure::Failed(reason)) => (None, FlipbookExportOutcome::Failed(reason)),
             }
         }))
     })
@@ -145,17 +132,15 @@ fn finish_book_export(
         Option<Box<crate::books::BookAppendSummary>>,
         FlipbookExportOutcome,
     ),
-) -> FlipbookExportOutcome {
+) -> std::sync::mpsc::Receiver<FlipbookExportOutcome> {
     let (append, outcome) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
         .unwrap_or_else(|_| {
             (
                 None,
-                FlipbookExportOutcome::Failed(ExportFailure::Failed(
-                    "書き出し処理が異常終了しました".into(),
-                )),
+                FlipbookExportOutcome::Failed("書き出し処理が異常終了しました".into()),
             )
         });
-    if let FlipbookExportOutcome::Failed(ExportFailure::Failed(reason)) = &outcome {
+    if let FlipbookExportOutcome::Failed(reason) = &outcome {
         crate::logger::log(format!("[FlipbookExport] {reason}"));
     }
     let (applied, rx) = std::sync::mpsc::channel();
@@ -166,7 +151,7 @@ fn finish_book_export(
             outcome,
             applied,
         }));
-    FlipbookExportOutcome::BookOwned { rx }
+    rx
 }
 
 fn run_request(

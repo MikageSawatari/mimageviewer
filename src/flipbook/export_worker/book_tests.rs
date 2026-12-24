@@ -141,7 +141,7 @@ fn flipbook_book_export_late_cancel_keeps_commit_and_delivers_only_through_owner
     let data = temp.path().join("data");
     let (target, book_rx) = target(temp.path().join("books"));
     let cancel = AtomicBool::new(false);
-    let terminal = finish_book_export(&target, || {
+    let rx = finish_book_export(&target, || {
         let append = encode_book(
             &data,
             &target,
@@ -162,9 +162,6 @@ fn flipbook_book_export_late_cancel_keeps_commit_and_delivers_only_through_owner
             }),
         )
     });
-    let FlipbookExportOutcome::BookOwned { rx } = terminal else {
-        panic!("missing owner");
-    };
     assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     let crate::books::BookOpResult::FlipbookExport {
         append,
@@ -180,17 +177,11 @@ fn flipbook_book_export_late_cancel_keeps_commit_and_delivers_only_through_owner
     assert!(append.is_some());
     assert!(summary.output.exists());
     applied
-        .send(FlipbookExportOutcome::BookApplied {
-            summary: Some(summary),
-            notice: "done".into(),
-        })
+        .send(FlipbookExportOutcome::Published(summary))
         .unwrap_or_else(|_| panic!("delivery failed"));
     assert!(matches!(
         rx.recv().unwrap(),
-        FlipbookExportOutcome::BookApplied {
-            summary: Some(_),
-            ..
-        }
+        FlipbookExportOutcome::Published(_)
     ));
     assert!(matches!(book_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     no_staging(&data);
@@ -201,7 +192,7 @@ fn flipbook_book_export_panic_cleans_staging_and_delivers_failure_to_book_owner(
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let (target, book_rx) = target(temp.path().join("books"));
-    let terminal = finish_book_export(&target, || {
+    let rx = finish_book_export(&target, || {
         let _ = encode_book(
             &data,
             &target,
@@ -212,7 +203,7 @@ fn flipbook_book_export_panic_cleans_staging_and_delivers_failure_to_book_owner(
         );
         unreachable!()
     });
-    assert!(matches!(terminal, FlipbookExportOutcome::BookOwned { .. }));
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(
         book_rx.recv().unwrap().unwrap(),
         crate::books::BookOpResult::FlipbookExport {

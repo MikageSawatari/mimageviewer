@@ -1,4 +1,95 @@
 //! Pure renderer regressions: no Session, export worker, or destination I/O.
+
+#[test]
+fn flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusal_at_both_scales() {
+    for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+        for scale in [1.0, 2.0] {
+            let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 614.0) / scale);
+            h.state_mut().options.format = format;
+            h.run_steps(8);
+            let rect = window(&h);
+            drag(
+                &mut h,
+                rect.right_bottom(),
+                rect.right_bottom() + egui::vec2(360.0 - rect.width(), 0.0),
+            );
+            let rect = window(&h);
+            let title = rect.center_top() + egui::vec2(0.0, 12.0);
+            drag(&mut h, title, title + egui::vec2(30.0, 0.0));
+            assert!(
+                window(&h).left() > rect.left() + 15.0,
+                "actual title drag required"
+            );
+            let labels = ["出力先とファイル名", "フォルダ", "元と同じフォルダ", "本"];
+            let before: Vec<_> = labels
+                .iter()
+                .map(|label| h.get_by_label(label).rect())
+                .collect();
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            for selected in ["本", "元と同じフォルダ", "フォルダ", "本"] {
+                let initial = body(&h);
+                h.hover_at(initial.inner.center());
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -5000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                });
+                h.run_steps(60);
+                let end = body(&h);
+                if initial.content.y > initial.inner.height() + tolerance {
+                    assert!(end.offset.y > 0.0);
+                    end.assert_scrolled_to_end(initial, h.ctx.pixels_per_point());
+                }
+                h.get_by_label(selected).click();
+                h.run_steps(12);
+                for state in 0..4 {
+                    h.state_mut().books.names = if state == 0 {
+                        Err("本の一覧を読み込んでいます")
+                    } else {
+                        Ok(vec!["作品集".into()])
+                    };
+                    h.state_mut().refusal = (state == 2).then_some("製本処理中です");
+                    h.run_steps(12);
+                    let body = body(&h);
+                    assert!(
+                        body.inner.height() >= h.ctx.style().spacing.interact_size.y,
+                        "one body row at scale={scale}: {body:?}"
+                    );
+                    assert!(h.ctx.content_rect().contains_rect(body.inner));
+                    for (label, before) in labels.iter().zip(&before) {
+                        let node = h.get_by_label(label);
+                        let rect = node.rect();
+                        assert!((rect.min - before.min).abs().max_elem() <= tolerance);
+                        assert!(rect.bottom() <= body.inner.top() + tolerance);
+                        assert!(h.ctx.content_rect().contains_rect(rect));
+                        if *label != labels[0] {
+                            let response = h
+                                .ctx
+                                .read_response(widget_id(node.accesskit_node().id()))
+                                .unwrap();
+                            assert!(response.enabled());
+                            assert!(response.interact_rect.contains_rect(response.rect));
+                        }
+                    }
+                    for label in ["キャンセル", "Close window"] {
+                        assert_control(&h, label);
+                    }
+                    let save = h.get_by_label("書き出す");
+                    assert!(h.ctx.content_rect().contains_rect(save.rect()));
+                    let response = h
+                        .ctx
+                        .read_response(widget_id(save.accesskit_node().id()))
+                        .unwrap();
+                    assert!(response.interact_rect.contains_rect(response.rect));
+                }
+            }
+            click_control(&mut h, "Close window", Action::Close);
+        }
+    }
+}
+
 use super::*;
 use crate::flipbook::export_model::FrameExportMetadata;
 use crate::test_ui::scroll_layout::{HeightExpectation, ScrollLayout};
@@ -253,7 +344,7 @@ fn flipbook_export_window_title_drag_moves_actual_window() {
 }
 
 #[test]
-fn flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stable() {
+fn flipbook_export_destination_switches_keep_fixed_radio_rects_and_window_stable() {
     const LABELS: [&str; 3] = ["フォルダ", "元と同じフォルダ", "本"];
     // 680 is where a shrunk window used to be pushed up as it grew.
     for height in [900.0, 680.0, 614.0] {
@@ -266,7 +357,6 @@ fn flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stabl
                 .map(|label| h.get_by_label(label).rect())
                 .collect();
             let top = window(&h).top();
-            let offset = body(&h).offset;
             let tolerance = 1.0 / h.ctx.pixels_per_point();
             for label in LABELS.into_iter().cycle().take(6) {
                 h.get_by_label(label).click();
@@ -290,10 +380,6 @@ fn flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stabl
                     (window(&h).top() - top).abs() <= tolerance,
                     "{height}/{format:?}/{label}: Window moved"
                 );
-                assert!(
-                    (body(&h).offset - offset).length() <= tolerance,
-                    "{height}/{format:?}/{label}: scroll moved"
-                );
                 for (label, before) in LABELS.iter().zip(&before) {
                     let after = h.get_by_label(label).rect();
                     assert!(
@@ -301,7 +387,7 @@ fn flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stabl
                             && (after.max - before.max).abs().max_elem() <= tolerance,
                         "{height}/{format:?}/{label}: {before:?} -> {after:?}"
                     );
-                    assert!(body(&h).inner.expand(tolerance).contains_rect(after));
+                    assert!(after.bottom() <= body(&h).inner.top() + tolerance);
                 }
             }
         }
@@ -335,7 +421,7 @@ fn flipbook_export_window_all_destinations_and_formats_fit_at_1093x900() {
             assert_control(&harness, "キャンセル");
             assert_control(&harness, "Close window");
             let inner = body(&harness).inner.expand(1.0);
-            for label in ["本", "ファイル名", "形式", "長辺", "縦横比"] {
+            for label in ["ファイル名", "形式", "長辺", "縦横比"] {
                 let nodes: Vec<_> = harness.get_all_by_label(label).collect();
                 assert!(!nodes.is_empty(), "{label} must be named");
                 for node in nodes {

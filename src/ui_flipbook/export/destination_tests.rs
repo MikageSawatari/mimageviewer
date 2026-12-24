@@ -433,8 +433,6 @@ fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_expo
     let labels = [
         "出力先とファイル名",
         "フォルダ",
-        "元と同じフォルダ",
-        "本",
         "サブフォルダ (空なら元のフォルダの直下)",
         "ファイル名",
         "同じ名前があるとき",
@@ -451,6 +449,13 @@ fn flipbook_export_destination_rows_and_overwrite_descriptions_follow_image_expo
         })
         .collect();
     assert!(centers.windows(2).all(|pair| pair[0] < pair[1]));
+    let row =
+        ["フォルダ", "元と同じフォルダ", "本"].map(|label| harness.get_by_label(label).rect());
+    assert!(
+        row.windows(2).all(|pair| pair[0].right() < pair[1].left()
+            && (pair[0].center().y - pair[1].center().y).abs() <= 1.0),
+        "the destination choices share one row: {row:?}"
+    );
     harness.get_by_label("保存先: originals");
     harness.get_by_label("例: first-image_flipbook.mp4");
     for (label, policy, explanation) in [

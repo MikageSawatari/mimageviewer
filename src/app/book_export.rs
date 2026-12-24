@@ -10,26 +10,17 @@ impl App {
         applied: mpsc::Sender<crate::flipbook::export_worker::FlipbookExportOutcome>,
     ) {
         use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
-        let (summary, notice, failed) = match outcome {
-            Outcome::Published(summary) => {
-                (Some(summary), BOOK_EXPORT_SUCCESS_NOTICE.to_owned(), false)
-            }
-            Outcome::Cancelled | Outcome::Failed(crate::depth_export::ExportFailure::Cancelled) => {
-                (None, "書き出しをキャンセルしました".into(), false)
-            }
-            Outcome::Failed(crate::depth_export::ExportFailure::Failed(reason)) => {
-                (None, format!("書き出せませんでした: {reason}"), true)
-            }
-            Outcome::BookApplied { .. } | Outcome::BookOwned { .. } => {
-                unreachable!("only worker terminals reach the book owner")
-            }
+        let (notice, failed) = match &outcome {
+            Outcome::Published(_) => (BOOK_EXPORT_SUCCESS_NOTICE.to_owned(), false),
+            Outcome::Cancelled => ("書き出しをキャンセルしました".into(), false),
+            Outcome::Failed(reason) => (format!("書き出せませんでした: {reason}"), true),
         };
         if failed {
             self.show_feedback_error(notice.clone());
         } else {
             self.show_feedback_toast(notice.clone());
         }
-        let _ = applied.send(Outcome::BookApplied { summary, notice });
+        let _ = applied.send(outcome);
     }
 
     pub(crate) fn reserve_loop_anim_export_destination(
@@ -109,10 +100,9 @@ impl App {
             .as_ref()
             .and_then(|snapshot| snapshot.rows.iter().find(|row| row.name == name))
             .ok_or("追加先の本がありません。本棚を確認してください")?;
-        if !crate::folder_tree::path_eq(
-            &row.path,
-            &crate::books::book_folder(&self.book_root_path(), &name),
-        ) {
+        let scope = self.shelf_scope();
+        let root = scope.root.clone();
+        if !crate::folder_tree::path_eq(&row.path, &crate::books::book_folder(&root, &name)) {
             return Err("この本には書き出せません。別の本を選んでください".into());
         }
         if !self.admit_book_append_followup_mutation() {
@@ -121,8 +111,6 @@ impl App {
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
-        let scope = self.shelf_scope();
-        let root = scope.root.clone();
         let (tx, rx) = mpsc::channel();
         self.book_op_pending = Some(crate::books::BookOpPending {
             rx,

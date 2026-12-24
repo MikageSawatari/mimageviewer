@@ -685,6 +685,34 @@ resize は画面高を 900、縮小量を 280 に変更し、自然に収まる�
 footer 高が変わる破棄 pass は、古い本文予算と新しい footer を一緒に発行せず、次の pass で揃った高さを描く。
 既存の破棄要求を使い、状態や待機は追加しない。
 
+### 独立レビュー指摘への対応 (基点 `becc99236`)
+
+Astra と agy の判定は REVISE。
+
+1. 本へ入る直前の同じ種類の保存先だけを復元する。パラパラ再生は options.destination、ループアニメーションは画面の間だけ持つ直前の値を使う。通常の2種類を直接切り替えるときは従来どおり空から始める。
+2. 見出しと選択肢 (横 1 行) を両画面の ScrollArea の外へ移した。縦 3 行では小さい画面で長い失敗の理由が出たときに操作行が押し出されるので、「同じ名前があるとき」と同じ横並びにした。測定した固定部と footer と本文1行を最小高さへ含める。本文末尾スクロール・窓の移動とリサイズ・読込前後・拒否前後の位置検査を定義した。
+3. FlipbookExportOutcome を成功・取消・失敗(String)だけへ絞り、handoff job は適用済み結果の受信口だけを運ぶ。App は1回通知し同じ terminal を送る。画面は失敗理由と切断理由を Settings.error に残し、再通知しない。
+4. 並列デコードの load の panic を catch_unwind でそのコマの失敗として親へ送る。既存の中止・join 経路を使い、新しい待ち・見張りは作らない。
+5. 候補と拒否の投影は Settings/ChooseFolder/ChooseOutput の間だけにした。受付は一度取得した shelf_scope.root を検査と予約で使う。
+6. 検査・受付で開始せず設定画面へ戻る枝も request_repaint を呼ぶ。
+7. 枚数テストへ、自分の追加差分だけを足し、外部追加分は後の読み直しで数える仕様の注を付けた。
+8. 公開マニュアルを保存先復元と失敗理由の保持に合わせた。Astra 2・3 は今回変更しない。閉じる理由の記録は設計担当の所有とする。
+
+追加テスト定義:
+
+- `flipbook_book_roundtrip_restores_only_immediately_previous_destination_kind`
+- `loop_anim_book_roundtrip_restores_only_immediately_previous_destination_kind`
+- `flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusal_at_both_scales`
+- `loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refusal_at_both_scales`
+- `flipbook_book_job_applied_terminals_keep_error_and_app_notice_in_both_arrival_orders`
+- `flipbook_book_job_disconnects_keep_error_and_app_notice_in_both_arrival_orders`
+- `anim_export_parallel_decode_returns_failure_when_first_frame_panics`
+
+従来の先頭 offset 固定テストは `*_destination_switches_keep_fixed_radio_rects_and_window_stable` へ変更した。
+本文の offset 自体は内容量に合わせて clamp されてよく、固定された選択肢と窓が動かないことを検査する。
+Job のテストは実際の App owner と Book→Applied→Phase を通り、成功・取消・失敗の両到着順、および両受信段の切断を検査する。
+デコードは2子スレッドで先頭コマだけを panic させ、失敗で戻ることを調べる。
+
 ### 独立レビュー 1 回目 (2026-12-24、`44304d234`)
 
 Astra と agy の第 3 の意見は、どちらも REVISE。直すものは `target/briefs/1200-impl-3b-fix2.md` の番号で進める。
