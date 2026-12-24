@@ -1042,7 +1042,7 @@ mod gpu_tests {
                 app.tmp.path().join("source.png"),
             ),
         };
-        let owner = |app: &App| {
+        let shelf_owner = |app: &App| {
             app.book_op_pending.as_ref().map(|pending| {
                 (
                     std::mem::discriminant(&pending.intent),
@@ -1050,10 +1050,10 @@ mod gpu_tests {
                 )
             })
         };
-        let before_owner = owner(&app);
+        let before_owner = shelf_owner(&app);
         app.start_loop_anim_export(&mut s, &ctx, submission);
         assert_eq!(
-            owner(&app),
+            shelf_owner(&app),
             before_owner,
             "ordinary export cannot replace the shelf list owner"
         );

@@ -354,7 +354,7 @@ pub(crate) fn warnings(
 #[cfg(test)]
 mod book_destination_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn source() -> SourceNaming {
         SourceNaming::from_path(PathBuf::from("C:/images/source.png"))
