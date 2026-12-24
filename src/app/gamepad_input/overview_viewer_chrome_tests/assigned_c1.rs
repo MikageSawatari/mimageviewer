@@ -1075,6 +1075,8 @@ fn assigned_pad_key_uses_target_owner_and_repaints_fullscreen_and_f12(part: usiz
             });
             let mut root_input = viewer_input(app, vec![]);
             root_input.viewport_id = egui::ViewportId::ROOT;
+            // The desktop backend reports the child size here; column changes read it.
+            root_input.viewports.get_mut(&target).unwrap().inner_rect = Some(surface());
             root_input.viewports.insert(
                 egui::ViewportId::ROOT,
                 egui::ViewportInfo {

@@ -201,7 +201,14 @@ mod arrow_owner_1212_notice_tests {
             fn text_colors(shape: &egui::Shape, message: &str, result: &mut Vec<egui::Color32>) {
                 match shape {
                     egui::Shape::Text(text) if text.galley.text() == message => {
-                        result.extend(text.galley.job.sections.iter().map(|s| s.format.color))
+                        result.extend(text.galley.job.sections.iter().map(|s| {
+                            // A plain label stores its painted color as the fallback.
+                            if s.format.color == egui::Color32::PLACEHOLDER {
+                                text.fallback_color
+                            } else {
+                                s.format.color
+                            }
+                        }))
                     }
                     egui::Shape::Vec(shapes) => {
                         for shape in shapes {
