@@ -74,3 +74,21 @@ pub(crate) fn capture_admissions<R>(run: impl FnOnce() -> R) -> (R, Vec<String>)
     let _reset = Reset;
     capture(run)
 }
+
+/// Normalize both ordinary and Debug-escaped fixture paths in captured requests.
+pub(crate) fn normalize_fixture_effects(
+    effects: Vec<String>,
+    root: &std::path::Path,
+) -> Vec<String> {
+    let debug = format!("{root:?}");
+    let debug = debug.trim_matches('"');
+    let plain = root.to_string_lossy();
+    effects
+        .into_iter()
+        .map(|effect| {
+            effect
+                .replace(debug, "<fixture>")
+                .replace(plain.as_ref(), "<fixture>")
+        })
+        .collect()
+}

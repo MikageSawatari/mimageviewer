@@ -1000,13 +1000,13 @@ fn operation_script_owner_duplicates_keep_first_and_notify_second() {
     let first = FsScriptRequest {
         slot: FsScriptInput::Script(1),
         entry: FsScriptEntry::Pointer,
-        identity: app.fs_script_display_identity(),
+        identity: FsInputDisplayIdentity::Script(app.fs_script_display_identity()),
         duplicate_slots: Vec::new(),
     };
     let second = FsScriptRequest {
         slot: FsScriptInput::Script(2),
         entry: FsScriptEntry::Pointer,
-        identity: app.fs_script_display_identity(),
+        identity: FsInputDisplayIdentity::Script(app.fs_script_display_identity()),
         duplicate_slots: Vec::new(),
     };
     let request = app

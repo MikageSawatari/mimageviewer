@@ -21476,6 +21476,12 @@ struct FsScriptDisplayIdentity {
     page: crate::app::operation_script_runtime::ScriptPageIdentity,
 }
 
+#[derive(Debug, PartialEq)]
+enum FsInputDisplayIdentity {
+    Script(FsScriptDisplayIdentity),
+    Assigned(assigned_image_action::AssignedImageIdentity),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FsScriptInput {
     Script(u8),
@@ -21504,7 +21510,7 @@ impl FsScriptRequest {
 pub(crate) struct FsScriptRequest {
     pub(crate) slot: FsScriptInput,
     entry: FsScriptEntry,
-    identity: FsScriptDisplayIdentity,
+    identity: FsInputDisplayIdentity,
     duplicate_slots: Vec<FsScriptRequest>,
 }
 
@@ -37605,7 +37611,7 @@ impl App {
         FsScriptRequest {
             slot: FsScriptInput::Script(slot),
             entry: FsScriptEntry::Pointer,
-            identity: self.fs_script_display_identity(),
+            identity: FsInputDisplayIdentity::Script(self.fs_script_display_identity()),
             duplicate_slots: Vec::new(),
         }
     }
@@ -39214,7 +39220,7 @@ impl App {
                     position: crate::app::BookOpenPosition::Last,
                 });
             }
-            _ => return self.apply_assigned_image_key_body(ctx, fs_idx, key_action, action),
+            _ => return assigned_image_action::ImageActionResult::Unknown,
         }
         assigned_image_action::ImageActionResult::Executed
     }
@@ -47215,11 +47221,15 @@ impl App {
             FsSecondaryInputOutcome::ScriptSlot(request) => {
                 if script_owner_available {
                     script_slot = Some(request);
-                } else {
-                    let slot = request.slot;
+                } else if let FsScriptInput::Script(slot) = request.slot {
                     script_feedback.push(ScriptFeedback::Warning(format!(
                         "スクリプト操作 {slot}: 保留されたホイールの処理内では実行できませんでした"
                     )));
+                } else {
+                    crate::logger::log(format!(
+                        "Assigned image action {}: deferred wheel has no drawing owner",
+                        request.slot
+                    ));
                 }
             }
             FsSecondaryInputOutcome::CompletedClose(results) => {

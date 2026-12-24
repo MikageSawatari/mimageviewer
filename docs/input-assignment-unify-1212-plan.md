@@ -162,7 +162,7 @@
 - 描画の途中で実行できない操作を描画の所有者へ返す形は、スクリプトの割り当てが既に使っている (`apply_right_drag_action_in_phase` の
   `script_slot`、`gamepad_input.rs:9827`)。これを「スクリプトの番号」から「実行する操作」に広げる。**次の pass には持ち越さない**。
 - **対象が決まる時点**: その場で実行するものは、認識したとき。描画の所有者へ返すものは、認識したときの対象 (スクリプトが使っている表示の
-  識別 `fs_script_display_identity`) を戻り値に添え、実行の直前に比べて、変わっていたら実行せずログに書く。別の対象には当てない。
+  識別) を戻り値に添え、実行の直前に比べて、変わっていたら実行せずログに書く。割り当ては表示先・items世代・現在ページのindexと鍵・表示構成の値だけを保持し、全項目の一覧は写さない。スクリプトの `fs_script_display_identity` は従来どおり。別の対象には当てない。
   止まっている窓の命令は、取り出して今の確認を通った時点 (§5.4)。移動・閉じる・モーダルの開始が同じ pass にあるときの優先は、今の描画の所有者の決まりに従う。
   スクリプトにある「同じ pass の 2 つ目を捨てる」制限は、一般の操作には広げない。待ち行列・やり直しは作らない。
 - キー処理の側は、`if キーが押された { 本体 }` を `if キーが押された { 同じ関数 }` に置き換えるだけ。問い合わせの順番・連打・条件は変えない。
@@ -172,9 +172,8 @@
 - ヘルプを開いている間は、ほかのモーダルと同じく、割り当ては働かない (今、モーダル中のマウス入力は App に届かない。`render_core.rs:7094`)。
   閉じるのは今までどおり Esc・ヘルプのキー・画面の「閉じる」。同じ割り当てで閉じるための受け口は、状態を増やすので作らない。
 - **ページ送り**は 1 回の入力で 1 回。入力の識別 (`ViewerOperationId`) は、めくりのアニメーションを付けるかどうかに使われる。
-  今の入口には、識別があるもの (マウスのボタンとして届いた入力など) と、無いもの (パッドの X+方向、Browser キー、止まっている窓の右ドラッグ) がある。
-  **あるものは今の記録と結び付けて渡し、無いものは「識別なし」として渡す**。ほかの入力の識別は流用しない。どちらも、今のリング・ボタンの
-  「次のページ」を同じ入口で使ったときと同じ見え方になる。識別を新しく運ぶ仕組みは作らないので、命令の型は変わらない。
+  **今の「次のページ」と同じ `gamepad_operation_for_navigation(ctx)` を使う**。パッドの配送スコープ内だけその識別を渡し、それ以外（マウスのボタン・リング・ジェスチャ・Browser・parked）はNone。生イベントとの対応付けや新しい記録は作らない。今の「次のページ」と同じ見え方になり、対応付けの組み合わせが要らない。命令の型も変わらない。
+- 同じpassで先に `action.navigation_already_accepted()` が真になっていたら、操作の種類によらず後の `Key(..)` を実行せずログに残す。continuation等の既存の移動限定の条件は維持する。
 - **閉じる操作**は 1 つにまとめない。`FsClose` と「一覧に戻る」(`native_video.rs:14161`) は今の別々の終わり方のまま。
   戻る・進むが Browser キーで届く経路は、今 `navigation` しか返していない (`gamepad_input.rs:8552`)。
   `browse-nav-bundle` の側では既に閉じる結果を受け渡す形になっている。こちらを先に作るので (§9.1)、同じ `ViewerCloseResults` で返し、2 重に処理しない。
@@ -492,13 +491,15 @@
 - NoDiscreteKey の入口判定と、それ以降の状態だけの prefix 判定を分離し、後者をキーと割り当てで共有。モーダル・範囲選択・編集・ページ一覧・シーク Popup・スライドショーの入力所有を維持する。
 - 文字/IME/Popup は画像キーの所有者・述語を使う。Undo は共通禁止の後で既存 permit。3D/360 の制限・編集入場の小判定・単独ページ設定・AI巡回・フィルタ巡回・補正標準・チェック・スクロール量を共有する。
 - BeforeRender は既存 finisher、DrawOwned は既存 `FsScriptRequest` の slot を `FsScriptInput`、返す `script_slot` をその要求へ広げる。同じ field と既存の追加 slot 領域を同じ pass 内で消費し、App の待機状態や次の pass への持ち越しは足さない。
-- 認識時の `fs_script_display_identity` を実行直前に照合。スクリプトだけ1 pass の追加スロットを拒否し、Key は追加分も順に実行。既存の移動・閉じるの結果を上書きしない。
-- ある入力識別だけを使う。ボタンは coalesce 前の既存 pointer 配送と元イベントを対応付け、別ボタンを流用しない。パッドX・Browser・parkedの命令はNone。
+- 認識時の軽い表示識別を実行直前に照合し、全項目は複製しない。スクリプトの識別は維持。先に移動・閉じる・ページ切替があれば後のKey全種を拒否し、追加スロットの1 pass制限はスクリプトだけに適用する。
+- 入力識別は既存の `gamepad_operation_for_navigation` だけを使う。パッド配送スコープ外はNoneで、生イベントの対応付けを削除。連打不可の判定は識別の取得より前。
 - Browser の no-repeat はキーと同じ。スクロールは1回分で、scroll-or-turn の Browser repeat は既存 AutoRepeat の端の規則を使う。ほかの入口は初回押下1回分。
 - FsClose と一覧へ戻る終了は既存の `FsKeyAction` / `ViewerCloseResults` のまま。parked は既存の確認・mount 後に即時実行し、命令型・配送先・前面判定・時限・再試行を変更しない。
 - 今回の追加接続はImageだけ。Video・ページ一覧・編集は未接続、`NEW_ASSIGNMENT_SCREENS` は空のまま。候補・保存・共有・AI連携は開放しない。案内は既存の操作名を使う。
 - フォルダ/本への移動の既存分岐・キーの受付・回数は変更しない。`detached-rework-plan.md` は未変更で、触れた範囲は所有者での入力実行とその試験に限る。
-- 試験名の全件は対象表の末尾。`assigned_image_table_has_no_unknown_execution_body`、`assigned_image_after_delivery_effects_match_physical_key_handler`、`assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context` を追加。
+- 試験名の全件は対象表の末尾。比較は不一致を操作名・入口とともに集めて最後に失敗させる。Popup一律禁止を廃しキーのowner/操作別述語を共有、追加本体は割り当てだけに接続。パス正規化・360度の成立・スクロール着地点・Windows試験の可視性を修正。
+- agy追加分: Eの連続表示案内はtool/animation判定より先。保留wheelの警告はscriptだけ。前面メニュー中の一覧戻りと回転/見開き/fit・連続表示+補正/animationを比較し、PageNext/PrevのBrowser連打をOSの押下状態の試験から分離した。
+- 拒否されたポインター割り当ては編集中のoverflowを閉じず、キーの先行dismissとの差を維持。generic右ドラッグの製品呼び元はGrid/native動画だけで、画像は描画所有者/parkedの既存経路を通る。
 - 実入口・F12・parked の試験は `assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entries`、`assigned_image_parked_command_executes_once_only_in_its_validated_mounted_window` ほか。スクリプト既存試験は型の機械変更だけ。
 - 指示により試験・check/build/nextest・exe起動・commit・独立レビューは未実施。最後の cargo fmt 1回だけを行う。実行成功を示す記録ではない。
 

@@ -11,10 +11,10 @@ The authoritative Rust enumeration and tests have been written, not executed.
 `run_assigned_action` receives Image inputs. BeforeRender uses the existing
 fullscreen finisher; DrawOwned widens the existing script-slot path and its
 pass-local additional-slot storage. Every assigned input keeps its recognition
-identity. Scripts alone retain the one-script-per-pass rule. No input survives
-the owning pass. Earlier close/navigation wins.
+lightweight identity (destination, generation, current index/key and configuration). Scripts alone retain the one-script-per-pass rule. No input survives
+the owning pass. Any earlier accepted navigation, close or rebase rejects every later Key.
 The existing prefix resolver and per-feature predicates are shared with keys;
-script allowlist/eligibility remains at the script entry. Animation playback is
+script allowlist/eligibility remains at the script entry. The old shared body returns Unknown for assignment-only actions; only the assignment entry uses the extended body. Animation playback is
 rejected for stills. Video, overview and inherited edit Key inputs remain closed.
 `NEW_ASSIGNMENT_SCREENS` remains empty; settings/candidates are not opened.
 
@@ -205,6 +205,26 @@ rejected for stills. Video, overview and inherited edit Key inputs remain closed
 | `VideoPlayPause` | `FsCacheEntry::toggle_animation` | existing |
 | `FsExport` | `open_export_dialog_for_current` | existing |
 
+Input attribution uses only `gamepad_operation_for_navigation(ctx)`: the existing
+pad dispatch scope supplies its ID; mouse buttons, rings, gestures, Browser and
+parked commands outside that scope use None. No raw-event matching or new records.
+Repeats rejected by policy are dropped before capturing the assignment identity.
+Popup admission uses the keymap owner helper and each operation's existing predicates.
+Comparison failures are collected with action and entry names before failing.
+`FsBackToList` remains available through front menus, as on the key path.
+Erase reports continuous-reading unavailability before tool/animation admission;
+the other editing actions retain their existing tool-first ordering.
+Rejected pointer assignments keep the focused overflow panel open, preserving
+the widget being edited; physical keys retain their earlier menu-dismissal prelude.
+Slideshow settings focus remains terminal on both paths.
+`FsPageNext` and `FsPagePrev` are Image Key targets. Their initial effects are
+compared with the key handler, and Browser repeats are tested as logical held
+deliveries separately from the keymap's OS-held/released-repeat tests. Production
+repeat handling is unchanged. Scroll-or-turn retains its event-kind comparison.
+Deferred-wheel rejection shows a warning only for scripts; assigned inputs only log.
+The generic right-drag wrapper has only Grid/native-Video production callers;
+Image uses the render-owner request path or the mounted parked before-render path.
+
 ## Written tests (not executed)
 
 `src/ui_fullscreen/assigned_image_action_tests.rs`:
@@ -216,13 +236,22 @@ rejected for stills. Video, overview and inherited edit Key inputs remain closed
 - `assigned_image_same_pass_inputs_do_not_repeat_or_replace_earlier_navigation`
 - `assigned_image_recognition_identity_expires_before_owner_execution`
 - `assigned_image_representatives_have_observable_page_value_and_target_effects`
-- `assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context`
+- `assigned_image_browser_repeats_match_event_based_keys_in_the_same_context`
+- `assigned_image_browser_page_repeats_are_logical_held_deliveries`
 - `assigned_image_depth_admission_and_effects_match_the_key_handler`
 - `assigned_image_animation_play_pause_rejects_stills_and_toggles_only_its_page`
 - `assigned_image_connection_leaves_video_and_inherited_surfaces_closed`
 - `assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge`
-- `assigned_image_pointer_identity_is_its_own_delivery_including_a_fast_click`
 - `assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs`
+- `assigned_image_script_entry_does_not_execute_assignment_only_bodies`
+- `assigned_image_prior_navigation_blocks_every_later_key_body`
+- `assigned_image_popup_owner_admission_matches_key_for_zoom_and_mirror`
+- `assigned_image_split_navigation_keeps_its_composition_through_final_dispatch`
+- `assigned_image_identity_is_bounded_to_the_current_page_and_configuration`
+- `assigned_image_rotation_spread_and_fit_popups_match_key_effects`
+- `assigned_image_continuous_edit_notices_match_key_before_adjustment_and_animation_gates`
+- `assigned_image_rejected_pointer_keeps_focused_overflow_panel`
+- `assigned_image_deferred_wheel_rejection_logs_without_script_notice`
 
 `src/app/assigned_image_window_tests.rs`:
 
@@ -231,26 +260,6 @@ rejected for stills. Video, overview and inherited edit Key inputs remain closed
 - `assigned_image_parked_command_executes_once_only_in_its_validated_mounted_window`
 - `assigned_image_closed_parked_window_discards_its_recognized_command`
 
+`src/app/gamepad_input.rs`:
 
-## Changed files and line counts
-
-- `docs/architecture-overview.md`: +2 / -1
-- `docs/input-assignment-1212-a3-actions.md`: +256 / -0
-- `docs/input-assignment-unify-1212-plan.md`: +18 / -0
-- `src/app/assigned_action.rs`: +15 / -2
-- `src/app/assigned_action_tests.rs`: +1 / -1
-- `src/app/assigned_image_window_tests.rs`: +302 / -0
-- `src/app/gamepad_input.rs`: +64 / -11
-- `src/assigned_route.rs`: +1 / -0
-- `src/assigned_route/input_assignment_1212.rs`: +4 / -3
-- `src/ui_fullscreen.rs`: +253 / -445
-- `src/ui_fullscreen/assigned_image_action.rs`: +1086 / -0
-- `src/ui_fullscreen/assigned_image_action_tests.rs`: +966 / -0
-- `src/ui_fullscreen/boundary_backward_1069_tests.rs`: +4 / -6
-- `src/ui_fullscreen/main_dialog_handoff_1129_tests.rs`: +10 / -3
-- `src/ui_fullscreen/operation_script_merge_tests.rs`: +4 / -1
-- `src/ui_fullscreen/operation_script_owner_tests.rs`: +113 / -27
-- `src/ui_fullscreen/page_turn/barrier.rs`: +54 / -0
-- `src/ui_fullscreen/page_turn/input_regression_tests.rs`: +2 / -1
-- `src/ui_fullscreen/viewer_chrome.rs`: +1 / -1
-- `src/ui_metadata_panel.rs`: +1 / -1
+- `assigned_image_inputs_use_only_the_existing_pad_dispatch_identity`

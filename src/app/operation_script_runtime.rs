@@ -827,7 +827,7 @@ impl App {
         )
     }
 
-    fn operation_script_page_scalars(&self) -> ScriptPageScalars {
+    pub(crate) fn operation_script_page_scalars(&self) -> ScriptPageScalars {
         ScriptPageScalars {
             item: self
                 .fullscreen_idx

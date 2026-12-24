@@ -273,12 +273,7 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
         assert!(effects.iter().any(|e| e.starts_with("shell:Cut:")));
     }
     ctx.end_pass().drop_without_applying_deltas();
-    let fixture_prefix = format!("{:?}", app.tmp.path());
-    let fixture_prefix = fixture_prefix.trim_matches('"');
-    effects
-        .into_iter()
-        .map(|effect| effect.replace(fixture_prefix, "<fixture>"))
-        .collect()
+    crate::ui_fullscreen::root_key_effect_probe::normalize_fixture_effects(effects, app.tmp.path())
 }
 
 #[test]

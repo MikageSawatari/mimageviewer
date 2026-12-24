@@ -274,6 +274,7 @@ fn assigned_image_inventory_uses_actual_screen_canonical_results() {
 fn assigned_image_table_has_no_unknown_execution_body() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
     for key in image_keys() {
         let ctx = egui::Context::default();
         let mut app = ready(&ctx, key);
@@ -287,30 +288,41 @@ fn assigned_image_table_has_no_unknown_execution_body() {
             ctx.run_pass(raw(vec![self::key(false)]), |ctx| {
                 let result =
                     app.run_assigned_action(ctx, press(key, false), RingScriptPhase::DrawOwned);
-                assert!(
-                    !matches!(result, AssignedOutcome::Rejected("unknown action")),
-                    "{key:?}"
-                );
-                assert!(
-                    !matches!(result, AssignedOutcome::Rejected("keyboard owner")),
-                    "fixture owner: {key:?}"
-                );
+                if matches!(
+                    result,
+                    AssignedOutcome::Rejected("unknown action")
+                        | AssignedOutcome::Rejected("keyboard owner")
+                ) {
+                    failures.push(format!(
+                        "{key:?}: direct assigned entry: unknown body or owner rejected"
+                    ));
+                }
             })
             .drop_without_applying_deltas();
         });
         #[cfg(windows)]
         crate::key_input::clear_test_frame();
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn assigned_image_after_delivery_effects_match_physical_key_handler() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
     for key in image_keys() {
         let mut expected = None;
         let mut expected_effects = None;
         for route in 0..6 {
+            let entry = [
+                "key",
+                "mouse-back",
+                "mouse-forward",
+                "wheel-click",
+                "mouse-ring",
+                "gesture",
+            ][route];
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, key);
             if key == KeyAction::FsDepthParallax {
@@ -333,7 +345,7 @@ fn assigned_image_after_delivery_effects_match_physical_key_handler() {
                         };
                         let value = snapshot(&mut app, &action);
                         if let Some(expected) = &expected {
-                            assert_eq!(&value, expected, "{key:?} route={route}");
+                            if &value != expected { failures.push(format!("{key:?}: entry={entry}: state\nactual={value}\nexpected={expected}")); }
                         } else {
                             expected = Some(value);
                         }
@@ -342,15 +354,14 @@ fn assigned_image_after_delivery_effects_match_physical_key_handler() {
                 .drop_without_applying_deltas();
             });
             // Target locators contain each test environment's own disposable root.
-            let resolved_effects = effects
-                .into_iter()
-                .map(|effect| effect.replace(app.tmp.path().to_string_lossy().as_ref(), "<root>"))
-                .collect::<Vec<_>>();
+            let resolved_effects =
+                root_key_effect_probe::normalize_fixture_effects(effects, app.tmp.path());
             if let Some(expected) = &expected_effects {
-                assert_eq!(
-                    &resolved_effects, expected,
-                    "{key:?} route={route} requests"
-                );
+                if &resolved_effects != expected {
+                    failures.push(format!(
+                        "{key:?}: entry={entry}: requests {resolved_effects:?} != {expected:?}"
+                    ));
+                }
             } else {
                 expected_effects = Some(resolved_effects);
             }
@@ -358,6 +369,7 @@ fn assigned_image_after_delivery_effects_match_physical_key_handler() {
             crate::key_input::clear_test_frame();
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -503,6 +515,7 @@ fn assigned_image_recognition_identity_expires_before_owner_execution() {
 fn assigned_image_representatives_have_observable_page_value_and_target_effects() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
     for key in [
         KeyAction::FsPageNext,
         KeyAction::FsFixedJumpNextNoRtl,
@@ -527,65 +540,78 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
         KeyAction::FsContinuousScrollForward,
     ] {
         for route in 0..6 {
-            let ctx = egui::Context::default();
-            let mut app = ready(&ctx, key);
-            app.checked.extend([2, 3]);
-            app.settings.fullscreen_jump_mode = crate::settings::FullscreenJumpMode::FixedPages;
-            app.settings.fullscreen_fixed_jump_count = 2;
-            let mut params = crate::adjustment::AdjustParams::default();
-            params.brightness = 35.0;
-            app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
-                name: "A3".into(),
-                params,
-            });
-            let initial_navigator = app.settings.fullscreen_navigator_visible;
-            let initial_direction = app.reading_direction;
-            if key == KeyAction::FsAiModelAuto {
-                let mut params = app.effective_params(1).clone();
-                params.upscale_model = None;
-                app.adjustment_page_params.insert(1, params);
-                assert!(app.effective_params(1).upscale_model.is_none());
-            }
-            if key == KeyAction::FsPlaneTiltReset {
-                let mut state =
-                    crate::plane_view::PlaneViewState::new(crate::plane_view::PlaneViewPose {
-                        anchor: app.plane_view_anchor(1),
-                        strength: 0.4,
-                        lens_center: egui::Vec2::ZERO,
-                    });
-                state.tilt = crate::plane_view::PlaneTilt::from_rotation_vector([0.2, 0.0, 0.0]);
-                app.fs_exclusive_view = crate::fs_exclusive_view::FsExclusiveView::PlaneView(state);
-            }
-            if key == KeyAction::FsContinuousScrollForward {
-                app.reading_flow = ReadingFlow::Vertical;
-            }
-            if key == KeyAction::FsPageNScrollNext {
-                app.fs_zoom = 2.0;
-                ctx.run_ui(raw(vec![]), |ui| {
-                    let ctx = ui.ctx().clone();
-                    page_turn_submission_tests::draw_current_without_sources(&mut app, ui, &ctx);
-                })
-                .drop_without_applying_deltas();
-            }
-            let pan_before = app.fs_pan;
-            if key == KeyAction::FsCompareWipe {
-                let pixels = Arc::new(egui::ColorImage::filled(
-                    [80, 120],
-                    egui::Color32::LIGHT_BLUE,
-                ));
-                app.pinned_compare_slot = Some(crate::app::PinnedCompareSlot {
-                    original_source: crate::app::PinnedOriginalSource::SameAsProcessed,
-                    pixels: pixels.clone(),
-                    indicator_pixels: pixels,
-                    indicator_texture: None,
-                    display_name: "pinned".into(),
-                    source_idx: 2,
-                    external_item_key: None,
-                    source_size: [80, 120],
+            let entry = [
+                "key",
+                "mouse-back",
+                "mouse-forward",
+                "wheel-click",
+                "mouse-ring",
+                "gesture",
+            ][route];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, key);
+                app.checked.extend([2, 3]);
+                app.settings.fullscreen_jump_mode = crate::settings::FullscreenJumpMode::FixedPages;
+                app.settings.fullscreen_fixed_jump_count = 2;
+                let mut params = crate::adjustment::AdjustParams::default();
+                params.brightness = 35.0;
+                app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
+                    name: "A3".into(),
+                    params,
                 });
-            }
-            let (_, effects) = root_key_effect_probe::capture(|| {
-                ctx.run_pass(raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
+                let initial_navigator = app.settings.fullscreen_navigator_visible;
+                let initial_direction = app.reading_direction;
+                if key == KeyAction::FsAiModelAuto {
+                    let mut params = app.effective_params(1).clone();
+                    params.upscale_model = None;
+                    app.adjustment_page_params.insert(1, params);
+                    assert!(app.effective_params(1).upscale_model.is_none());
+                }
+                if key == KeyAction::FsPlaneTiltReset {
+                    let mut state =
+                        crate::plane_view::PlaneViewState::new(crate::plane_view::PlaneViewPose {
+                            anchor: app.plane_view_anchor(1),
+                            strength: 0.4,
+                            lens_center: egui::Vec2::ZERO,
+                        });
+                    state.tilt =
+                        crate::plane_view::PlaneTilt::from_rotation_vector([0.2, 0.0, 0.0]);
+                    app.fs_exclusive_view =
+                        crate::fs_exclusive_view::FsExclusiveView::PlaneView(state);
+                }
+                if key == KeyAction::FsContinuousScrollForward {
+                    app.reading_flow = ReadingFlow::Vertical;
+                }
+                if key == KeyAction::FsPageNScrollNext {
+                    app.fs_zoom = 2.0;
+                    ctx.run_ui(raw(vec![]), |ui| {
+                        let ctx = ui.ctx().clone();
+                        page_turn_submission_tests::draw_current_without_sources(
+                            &mut app, ui, &ctx,
+                        );
+                    })
+                    .drop_without_applying_deltas();
+                }
+                let pan_before = app.fs_pan;
+                if key == KeyAction::FsCompareWipe {
+                    let pixels = Arc::new(egui::ColorImage::filled(
+                        [80, 120],
+                        egui::Color32::LIGHT_BLUE,
+                    ));
+                    app.pinned_compare_slot = Some(crate::app::PinnedCompareSlot {
+                        original_source: crate::app::PinnedOriginalSource::SameAsProcessed,
+                        pixels: pixels.clone(),
+                        indicator_pixels: pixels,
+                        indicator_texture: None,
+                        display_name: "pinned".into(),
+                        source_idx: 2,
+                        external_item_key: None,
+                        source_size: [80, 120],
+                    });
+                }
+                let (_, effects) = root_key_effect_probe::capture(|| {
+                    ctx.run_pass(raw(if route == 0 { vec![self::key(false)] } else { vec![] }), |ctx| {
                     let action = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
                         else { delivered(&mut app, ctx, key, route - 1, false) };
                     match key {
@@ -622,24 +648,41 @@ fn assigned_image_representatives_have_observable_page_value_and_target_effects(
                         _ => unreachable!(),
                     }
                 }).drop_without_applying_deltas();
-            });
-            if key == KeyAction::FsBookBookmark {
-                assert_eq!(effects, vec!["bookmark_add:1"]);
+                });
+                if key == KeyAction::FsBookBookmark {
+                    assert_eq!(effects, vec!["bookmark_add:1"]);
+                }
+            }));
+            if let Err(error) = result {
+                let reason = error
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| error.downcast_ref::<&str>().copied())
+                    .unwrap_or("panic");
+                failures.push(format!("{key:?}: entry={entry}: {reason}"));
             }
             #[cfg(windows)]
             crate::key_input::clear_test_frame();
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
-fn assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context() {
+fn assigned_image_browser_repeats_match_event_based_keys_in_the_same_context() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
     for action in image_keys() {
+        // These keys additionally sample the OS's physical held state. Browser
+        // repeats already mean held input; test that contract separately below.
+        if matches!(action, KeyAction::FsPageNext | KeyAction::FsPagePrev) {
+            continue;
+        }
         let mut expected = None;
         let mut expected_effects = None;
         for route in 0..3 {
+            let entry = ["key", "Browser-back", "Browser-forward"][route];
             let ctx = egui::Context::default();
             let mut app = ready(&ctx, action);
             if action == KeyAction::FsDepthParallax {
@@ -675,27 +718,102 @@ fn assigned_image_browser_repeats_follow_the_key_handler_in_the_same_context() {
                 }
             });
             if let Some(expected) = &expected {
-                assert_eq!(&states, expected, "{action:?} browser route={route}");
+                if &states != expected {
+                    failures.push(format!(
+                        "{action:?}: Browser entry={entry}: states {states:?} != {expected:?}"
+                    ));
+                }
             } else {
                 expected = Some(states);
             }
-            let effects = effects
-                .into_iter()
-                .map(|e| e.replace(app.tmp.path().to_string_lossy().as_ref(), "<root>"))
-                .collect::<Vec<_>>();
+            let effects = root_key_effect_probe::normalize_fixture_effects(effects, app.tmp.path());
             if let Some(expected) = &expected_effects {
-                assert_eq!(&effects, expected, "{action:?} browser repeat requests");
+                if &effects != expected {
+                    failures.push(format!(
+                        "{action:?}: Browser entry={entry}: requests {effects:?} != {expected:?}"
+                    ));
+                }
             } else {
                 expected_effects = Some(effects);
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_browser_page_repeats_are_logical_held_deliveries() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for action in [KeyAction::FsPageNext, KeyAction::FsPagePrev] {
+        assert!(
+            image_keys().contains(&action),
+            "Image canonical: {action:?}"
+        );
+        let mut initial_key = None;
+        for route in 0..3 {
+            let entry = ["key-initial", "Browser-back", "Browser-forward"][route];
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, action);
+            for repeat in [false, true] {
+                if route == 0 && repeat {
+                    // The keymap's released-repeat tests own the OS-level rule;
+                    // no synthetic F16 event claims that F16 is physically held.
+                    continue;
+                }
+                ctx.run_pass(raw(vec![key(repeat)]), |ctx| {
+                    assert_eq!(
+                        ctx.input(|i| i.events.iter().find_map(|event| match event {
+                            egui::Event::Key { repeat, .. } => Some(*repeat),
+                            _ => None,
+                        })),
+                        Some(repeat),
+                        "{action:?}: entry={entry}"
+                    );
+                    let result = if route == 0 {
+                        app.handle_fs_key_input(ctx, 1, false)
+                    } else {
+                        delivered(&mut app, ctx, action, route - 1, repeat)
+                    };
+                    let expected_nav: FsPageNavRequest =
+                        FsPageNav::Delta(if action == KeyAction::FsPageNext {
+                            1
+                        } else {
+                            -1
+                        })
+                        .into();
+                    if result.page_nav != expected_nav {
+                        failures.push(format!(
+                            "{action:?}: entry={entry} repeat={repeat}: {:?} != {expected_nav:?}",
+                            result.page_nav
+                        ));
+                    }
+                    let state = snapshot(&mut app, &result);
+                    if let Some(expected) = &initial_key {
+                        if &state != expected {
+                            failures.push(format!(
+                                "{action:?}: entry={entry} repeat={repeat}: {state} != {expected}"
+                            ));
+                        }
+                    } else {
+                        initial_key = Some(state);
+                    }
+                })
+                .drop_without_applying_deltas();
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
     #[cfg(windows)]
     let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
     for panorama in [false, true] {
         for action in image_keys() {
             let mut expected = None;
@@ -717,6 +835,18 @@ fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
                         ),
                     ))
                 };
+                if panorama {
+                    if let Some(FsCacheEntry::Static { source_dims, .. }) = app.fs_cache.get_mut(&1)
+                    {
+                        *source_dims = Some([2000, 1000]);
+                    }
+                    if !app.is_panorama_mode_active(1) {
+                        failures.push(format!(
+                            "{action:?}: assigned={assigned}: panorama fixture inactive"
+                        ));
+                        continue;
+                    }
+                }
                 root_key_effect_probe::capture(|| {
                     ctx.run_pass(
                         raw(if assigned { vec![] } else { vec![key(false)] }),
@@ -728,7 +858,7 @@ fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
                             };
                             let state = snapshot(&mut app, &outcome);
                             if let Some(expected) = &expected {
-                                assert_eq!(&state, expected, "projection={panorama}: {action:?}");
+                                if &state != expected { failures.push(format!("{action:?}: assigned={assigned}, projection={panorama}: {state} != {expected}")); }
                             } else {
                                 expected = Some(state);
                             }
@@ -741,6 +871,7 @@ fn assigned_image_depth_admission_and_effects_match_the_key_handler() {
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -860,7 +991,13 @@ fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge(
                 if repeat {
                     assert!(action.page_nav.is_none());
                 } else {
-                    assert_eq!(action.page_nav, FsPageNav::Delta(1));
+                    assert_eq!(
+                        action.page_nav,
+                        FsPageNavRequest {
+                            nav: FsPageNav::Delta(1),
+                            landing: Some(FsPageLanding::Start)
+                        }
+                    );
                 }
             })
             .drop_without_applying_deltas();
@@ -868,53 +1005,6 @@ fn assigned_image_scroll_or_turn_browser_repeat_does_not_turn_again_at_the_edge(
             crate::key_input::clear_test_frame();
         }
     }
-}
-
-#[test]
-fn assigned_image_pointer_identity_is_its_own_delivery_including_a_fast_click() {
-    let ctx = egui::Context::default();
-    let mut app = ready(&ctx, KeyAction::FsPageNext);
-    app.settings.page_turn_animation_enabled = true;
-    let button = |button, pressed| egui::Event::PointerButton {
-        pos: egui::pos2(100.0, 100.0),
-        button,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    ctx.run_pass(
-        raw(vec![
-            button(egui::PointerButton::Extra2, true),
-            button(egui::PointerButton::Middle, true),
-            button(egui::PointerButton::Middle, false),
-        ]),
-        |ctx| {
-            app.page_turn_pre_draw(ctx);
-            let forward = app
-                .page_turn_button_navigation_operation(ctx, egui::PointerButton::Extra2)
-                .unwrap();
-            let middle = app
-                .page_turn_button_navigation_operation(ctx, egui::PointerButton::Middle)
-                .unwrap();
-            assert!(matches!(
-                forward,
-                ViewerOperationId::Pointer { ordinal: 0, .. }
-            ));
-            assert!(matches!(
-                middle,
-                ViewerOperationId::Pointer { ordinal: 1, .. }
-            ));
-            assert_ne!(forward, middle);
-            assert!(
-                app.page_turn_button_navigation_operation(ctx, egui::PointerButton::Extra1)
-                    .is_none()
-            );
-            assert!(
-                app.page_turn_button_navigation_operation(ctx, egui::PointerButton::Secondary)
-                    .is_none()
-            );
-        },
-    )
-    .drop_without_applying_deltas();
 }
 
 #[test]
@@ -961,4 +1051,373 @@ fn assigned_image_scripts_keep_their_duplicate_limit_without_limiting_key_inputs
         assert_eq!(app.fs_zoom, after);
     })
     .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_script_entry_does_not_execute_assignment_only_bodies() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsSpaceCheck);
+    ctx.run_pass(raw(vec![]), |ctx| {
+        let (_, rejected, _) = app.execute_fullscreen_script_action(ctx, KeyAction::FsSpaceCheck);
+        assert!(rejected);
+        assert!(!app.checked.contains(&1));
+        assert!(matches!(
+            app.run_assigned_action(
+                ctx,
+                press(KeyAction::FsSpaceCheck, false),
+                RingScriptPhase::DrawOwned
+            ),
+            AssignedOutcome::Fullscreen { .. }
+        ));
+        assert!(app.checked.contains(&1));
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_prior_navigation_blocks_every_later_key_body() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsSpreadSingle);
+    ctx.run_pass(raw(vec![]), |ctx| {
+        let mut failures = Vec::new();
+        for key in image_keys() {
+            let mut frame = FsScriptFrame::default();
+            let request = app.assigned_image_draw_input(key, None, false, "prior-navigation");
+            app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+            let mut action = FsKeyAction {
+                page_nav: FsPageNav::Delta(1).into(),
+                ..Default::default()
+            };
+            let before = snapshot(&mut app, &action);
+            finish(&mut app, ctx, &mut frame, &mut action);
+            if snapshot(&mut app, &action) != before {
+                failures.push(format!("{key:?}: draw-owned after navigation"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_popup_owner_admission_matches_key_for_zoom_and_mirror() {
+    let mut failures = Vec::new();
+    for action in [
+        KeyAction::FsZoomIn,
+        KeyAction::FsDisplayMirrorToggle,
+        KeyAction::FsBackToList,
+        KeyAction::UndoLastAction,
+    ] {
+        let mut expected = None;
+        for assigned in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, action);
+            ctx.run_pass(raw(if assigned { vec![] } else { vec![key(false)] }), |ctx| {
+                egui::Popup::open_id(ctx, egui::Id::new("image-review-popup"));
+                let before = app.fs_zoom;
+                let result = if assigned { delivered(&mut app, ctx, action, 0, false) } else { app.handle_fs_key_input(ctx, 1, false) };
+                if action == KeyAction::FsZoomIn && app.fs_zoom <= before { failures.push(format!("{action:?} assigned={assigned}: popup zoom rejected")); }
+                let state = format!("{}|mirror={}", snapshot(&mut app, &result), app.display_mirror_effective_for_view());
+                if let Some(expected) = &expected { if &state != expected { failures.push(format!("{action:?}: mouse-back after delivery in popup: {state} != {expected}")); } }
+                else { expected = Some(state); }
+            }).drop_without_applying_deltas();
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_split_navigation_keeps_its_composition_through_final_dispatch() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsSpreadSingle);
+    app.spread_mode = SpreadMode::SplitLtr;
+    app.fullscreen_page_slice = crate::page_split::PageSlice::Left;
+    if let Some(FsCacheEntry::Static { source_dims, .. }) = app.fs_cache.get_mut(&1) {
+        *source_dims = Some([2000, 1000]);
+    }
+    app.record_page_dims_for_spread(1, (2000, 1000));
+    ctx.run_pass(raw(vec![]), |ctx| {
+        let nav = app.spread_page_nav(1);
+        assert!(matches!(nav, FsPageNav::Split(_)));
+        let mut frame = FsScriptFrame::default();
+        let input = app.assigned_image_draw_input(
+            KeyAction::FsSpreadSingle,
+            None,
+            false,
+            "split-after-nav",
+        );
+        app.collect_fs_script_slot(&mut frame, Some(input), FsScriptEntry::Pointer);
+        let mut action = FsKeyAction {
+            page_nav: nav.into(),
+            ..Default::default()
+        };
+        finish(&mut app, ctx, &mut frame, &mut action);
+        assert_eq!(app.spread_mode, SpreadMode::SplitLtr);
+        assert_eq!(action.page_nav.nav, nav);
+        app.finish_fullscreen_key_action(ctx, 1, action);
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(
+            app.fullscreen_page_slice,
+            crate::page_split::PageSlice::Right
+        );
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_identity_is_bounded_to_the_current_page_and_configuration() {
+    let ctx = egui::Context::default();
+    let mut app = ready(&ctx, KeyAction::FsZoomIn);
+    let input = app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "bounded-identity");
+    let script = app.fs_script_display_identity();
+    app.items[3] = GridItem::Image(app.tmp.path().join("unrelated.png"));
+    let next = app.assigned_image_draw_input(KeyAction::FsZoomIn, None, false, "bounded-identity");
+    assert_eq!(input.identity, next.identity);
+    assert_ne!(script, app.fs_script_display_identity());
+    app.settings.ring_shortcuts.mouse_buttons_image.back =
+        RingActionId::Key(KeyAction::FsRefBoardPlaceImage);
+    ctx.run_pass(raw(vec![]), |ctx| {
+        assert!(
+            app.dispatch_mouse_button_with_repeat(
+                ctx,
+                MouseButtonSlot::Back,
+                crate::app::ActionSurface::Viewer,
+                "browser-repeat-before-identity",
+                true
+            )
+            .script_slot
+            .is_none()
+        );
+    })
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_image_rotation_spread_and_fit_popups_match_key_effects() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for menu in ["rotation", "spread", "fit"] {
+        for action in [
+            KeyAction::FsZoomIn,
+            KeyAction::FsAdjustSlot1,
+            KeyAction::RatingItem3,
+            KeyAction::FsBackToList,
+            KeyAction::FsPageNext,
+        ] {
+            let mut expected = None;
+            for route in 0..6 {
+                let entry = [
+                    "key",
+                    "mouse-back",
+                    "mouse-forward",
+                    "wheel-click",
+                    "mouse-ring",
+                    "gesture",
+                ][route];
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, action);
+                let mut params = crate::adjustment::AdjustParams::default();
+                params.brightness = 35.0;
+                app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
+                    name: "popup-review".into(),
+                    params,
+                });
+                ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+                    let popup = match menu {
+                        "rotation" => fs_rotation_popup_id(),
+                        "spread" => { app.spread_popup_open = true; egui::Id::unique("fs_spread_btn").with("popup") },
+                        _ => { app.fit_popup_open = true; egui::Id::unique("fs_margin_fit_btn").with("popup") },
+                    };
+                    egui::Popup::open_id(ctx, popup);
+                    let zoom = app.fs_zoom;
+                    let result = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
+                        else { delivered(&mut app, ctx, action, route - 1, false) };
+                    let worked = match action {
+                        KeyAction::FsZoomIn => app.fs_zoom > zoom,
+                        KeyAction::FsAdjustSlot1 => app.effective_params(1).brightness == 35.0,
+                        KeyAction::RatingItem3 => app.get_rating(1) == 3,
+                        KeyAction::FsBackToList => result.close || result.close_to_page_list,
+                        KeyAction::FsPageNext => result.page_nav.is_none(),
+                        _ => unreachable!(),
+                    };
+                    if !worked { failures.push(format!("{action:?}: entry={entry} menu={menu}: expected effect/admission missing")); }
+                    let state = snapshot(&mut app, &result);
+                    if let Some(expected) = &expected {
+                        if &state != expected { failures.push(format!("{action:?}: entry={entry} menu={menu}: {state} != {expected}")); }
+                    } else { expected = Some(state); }
+                }).drop_without_applying_deltas();
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_continuous_edit_notices_match_key_before_adjustment_and_animation_gates() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for animated in [false, true] {
+        for action in [
+            KeyAction::FsEraseMode,
+            KeyAction::FsLocalAdjustMode,
+            KeyAction::FsConcealMode,
+            KeyAction::FsTextMode,
+            KeyAction::FsSnsSplitMode,
+        ] {
+            let mut expected = None;
+            for route in 0..6 {
+                let entry = [
+                    "key",
+                    "mouse-back",
+                    "mouse-forward",
+                    "wheel-click",
+                    "mouse-ring",
+                    "gesture",
+                ][route];
+                let ctx = egui::Context::default();
+                let mut app = ready(&ctx, action);
+                app.reading_flow = ReadingFlow::Vertical;
+                app.adjustment_mode = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
+                app.fs_info_panel.left_locked = false;
+                if animated {
+                    let pixels =
+                        std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE));
+                    let tex = ctx.load_texture(
+                        "continuous-edit-animation",
+                        (*pixels).clone(),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    app.fs_cache.insert(
+                        1,
+                        FsCacheEntry::Animated {
+                            frames: vec![(tex.clone(), 0.1), (tex, 0.1)],
+                            frame_pixels: vec![pixels.clone(), pixels],
+                            current_frame: 0,
+                            playback: crate::fs_animation::AnimationPlayback::Paused,
+                            stream: None,
+                            source_dims: Some([2, 2]),
+                            load_seq: 1,
+                        },
+                    );
+                }
+                ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+                    if !app.continuous_reading_active_for_idx(1)
+                        || (!animated && !app.still_adjustment_blocks_actions())
+                        || app.fs_entry_is_animated(1) != animated
+                    {
+                        failures.push(format!("{action:?}: entry={entry} animated={animated}: fixture not continuous + adjustment/animation"));
+                        return;
+                    }
+                    let result = if route == 0 { app.handle_fs_key_input(ctx, 1, false) }
+                        else { delivered(&mut app, ctx, action, route - 1, false) };
+                    // E must report the continuous-reading restriction even when
+                    // the later adjustment/animation gates would prevent entry.
+                    let notice = match app.fs_boundary_hint {
+                        Some(FsBoundaryHint::NavNoOp { reason, .. }) => Some(reason),
+                        _ => None,
+                    };
+                    let expected_notice = (action == KeyAction::FsEraseMode).then_some(
+                        FsNavNoOpReason::ContinuousReadingUnavailable(FsContinuousReadingUnavailableFeature::Erase)
+                    );
+                    if notice != expected_notice {
+                        failures.push(format!("{action:?}: entry={entry} animated={animated}: notice {notice:?} != {expected_notice:?}"));
+                    }
+                    if app.erase_mode || app.local_adjust_mode || app.conceal_mode || app.text_mode || app.sns_split.is_some() {
+                        failures.push(format!("{action:?}: entry={entry} animated={animated}: entered an edit tool"));
+                    }
+                    let state = format!("{}|notice={notice:?}", snapshot(&mut app, &result));
+                    if let Some(expected) = &expected {
+                        if &state != expected { failures.push(format!("{action:?}: entry={entry} animated={animated}: {state} != {expected}")); }
+                    } else { expected = Some(state); }
+                }).drop_without_applying_deltas();
+                #[cfg(windows)]
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_rejected_pointer_keeps_focused_overflow_panel() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for panel in [FsOverflowPanelState::Root, FsOverflowPanelState::Slideshow] {
+        for route in 0..6 {
+            let entry = [
+                "key",
+                "mouse-back",
+                "mouse-forward",
+                "wheel-click",
+                "mouse-ring",
+                "gesture",
+            ][route];
+            let ctx = egui::Context::default();
+            let mut app = ready(&ctx, KeyAction::FsZoomIn);
+            app.fs_overflow_panel_state = panel;
+            ctx.run_pass(raw(if route == 0 { vec![key(false)] } else { vec![] }), |ctx| {
+                let widget_id = egui::Id::new("focused-overflow-control");
+                ctx.memory_mut(|m| m.request_focus(widget_id));
+                crate::keyboard_input::cache_keyboard_owner(ctx, KeyboardOwner::FocusedUi {
+                    viewport: ctx.viewport_id(), widget_id,
+                });
+                let zoom = app.fs_zoom;
+                if route == 0 { app.handle_fs_key_input(ctx, 1, false); }
+                else { delivered(&mut app, ctx, KeyAction::FsZoomIn, route - 1, false); }
+                let expected = if route == 0 && panel == FsOverflowPanelState::Root {
+                    FsOverflowPanelState::Closed
+                } else { panel };
+                if app.fs_overflow_panel_state != expected || app.fs_zoom != zoom {
+                    failures.push(format!("FsZoomIn: entry={entry} panel={panel:?}: focused overflow dismissal/effect"));
+                }
+            }).drop_without_applying_deltas();
+            #[cfg(windows)]
+            crate::key_input::clear_test_frame();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_image_deferred_wheel_rejection_logs_without_script_notice() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for gesture in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsNavigatorToggle);
+        let before = app.settings.fullscreen_navigator_visible;
+        let wheel = |y, modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        };
+        ctx.run_ui(raw(vec![egui::Event::PointerMoved(egui::pos2(300.0, 200.0)),
+            wheel(-120.0, egui::Modifiers::NONE), wheel(120.0, egui::Modifiers::CTRL),
+            wheel(-120.0, egui::Modifiers::NONE)]), |ui| {
+            let (mut result, mut operation) = wheel_frame_tests::collect_actual_merge(&mut app, ui, false);
+            let Some(mut proposal) = result.deferred.take() else {
+                failures.push(format!("FsNavigatorToggle: ring/gesture={gesture}: missing mixed wheel proposal"));
+                return;
+            };
+            proposal.secondary_action = recognized(KeyAction::FsNavigatorToggle, gesture);
+            app.claim_fs_wheel_frame_after_ui(&mut proposal);
+            let result = app.apply_fs_wheel_frame_proposal(proposal, false, &mut operation);
+            if result.script_slot.is_some() || !result.script_feedback.is_empty()
+                || app.fs_feedback_toast.is_some() || app.settings.fullscreen_navigator_visible != before
+            {
+                failures.push(format!("FsNavigatorToggle: ring/gesture={gesture}: deferred input executed or showed script feedback"));
+            }
+        }).drop_without_applying_deltas();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

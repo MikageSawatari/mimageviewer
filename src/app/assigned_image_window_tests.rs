@@ -155,7 +155,8 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
                 8 => {
                     use crate::gamepad::{PadButton, PadEvent};
                     app.settings.gamepad_enabled = true;
-                    app.note_input_surface(ActionSurface::Viewer);
+                    app.detached_window_manager
+                        .note_input_surface(ActionSurface::Viewer);
                     for events in [
                         vec![
                             PadEvent::ButtonPressed(PadButton::West),
@@ -168,7 +169,10 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
                         }
                         ctx.run_pass(raw(vec![]), |ctx| {
                             let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
-                            assert!(app.dispatch_gamepad_batch(ctx, batch).dispatch_allowed);
+                            assert!(
+                                app.dispatch_gamepad_batch(ctx, batch)
+                                    .dispatch_allowed_for_test()
+                            );
                         })
                         .drop_without_applying_deltas();
                     }

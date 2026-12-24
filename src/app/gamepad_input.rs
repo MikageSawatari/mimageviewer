@@ -4052,6 +4052,9 @@ impl App {
         ctx: &egui::Context,
         command: RightDragCommand,
     ) -> RingActionOutcome {
+        // Production callers dispatch Grid or native Video commands only. Image
+        // recognition returns its request to the fullscreen render owner; parked
+        // Image commands execute through the before-fullscreen-render entry.
         let mut result = RingActionOutcome::default();
         result.navigation = self.execute_right_drag_command_in_phase(
             ctx,
@@ -8758,16 +8761,14 @@ impl App {
         if context == RingShortcutContext::ImageFullscreen
             && let RingActionId::Key(key) = &action
         {
-            let button = match slot {
-                MouseButtonSlot::Back => egui::PointerButton::Extra1,
-                MouseButtonSlot::Forward => egui::PointerButton::Extra2,
-                MouseButtonSlot::Middle => egui::PointerButton::Middle,
-            };
+            if !self.assigned_image_repeat_allowed(*key, repeat) {
+                return MouseButtonDispatchResult::default();
+            }
             return MouseButtonDispatchResult {
                 dispatched_action: Some(dispatched_action),
                 script_slot: Some(self.assigned_image_draw_input(
                     *key,
-                    self.page_turn_button_navigation_operation(ctx, button),
+                    self.gamepad_operation_for_navigation(ctx),
                     repeat,
                     source,
                 )),
@@ -9306,7 +9307,7 @@ impl App {
                         super::assigned_action::AssignedPress {
                             screen: crate::assigned_route::screen_for_context(context),
                             action,
-                            operation_id: None,
+                            operation_id: self.gamepad_operation_for_navigation(ctx),
                             repeat,
                             source,
                         },
@@ -9968,7 +9969,7 @@ impl App {
         {
             *script_slot = Some(self.assigned_image_draw_input(
                 *key,
-                self.page_turn_button_navigation_operation(ctx, egui::PointerButton::Secondary),
+                self.gamepad_operation_for_navigation(ctx),
                 false,
                 source,
             ));
@@ -18005,5 +18006,92 @@ impl App {
         let batch = self.sample_gamepad_input_with_logic_for_test(ctx);
         // Only desktop foreground ownership is supplied by the headless fixture.
         self.dispatch_gamepad_batch(ctx, batch);
+    }
+}
+
+#[cfg(test)]
+mod assigned_image_identity_review_tests {
+    use super::*;
+    #[test]
+    fn assigned_image_inputs_use_only_the_existing_pad_dispatch_identity() {
+        let ctx = egui::Context::default();
+        let mut app =
+            crate::ui_fullscreen::assigned_image_action_tests::ready(&ctx, KeyAction::FsZoomIn);
+        app.settings.page_turn_animation_enabled = true;
+        ctx.run_pass(
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| {
+                let pad = ViewerOperationId::Pad {
+                    batch: 991,
+                    ordinal: 2,
+                };
+                for scoped in [false, true] {
+                    let scope = scoped
+                        .then(|| {
+                            app.gamepad_navigation_dispatch_scope(ctx, pad, OperationPhase::Press)
+                        })
+                        .flatten();
+                    let expected = scoped.then_some(pad);
+                    for (slot, source) in [
+                        (MouseButtonSlot::Back, "mouse"),
+                        (MouseButtonSlot::Forward, "mouse"),
+                        (MouseButtonSlot::Middle, "middle"),
+                        (MouseButtonSlot::Back, "browser"),
+                    ] {
+                        app.settings.ring_shortcuts.mouse_buttons_image.back =
+                            RingActionId::Key(KeyAction::FsZoomIn);
+                        app.settings.ring_shortcuts.mouse_buttons_image.forward =
+                            RingActionId::Key(KeyAction::FsZoomIn);
+                        app.settings.ring_shortcuts.mouse_buttons_image.middle =
+                            RingActionId::Key(KeyAction::FsZoomIn);
+                        let request = app
+                            .dispatch_mouse_button(
+                                ctx,
+                                slot,
+                                super::super::ActionSurface::Viewer,
+                                source,
+                            )
+                            .script_slot
+                            .unwrap();
+                        let crate::ui_fullscreen::FsScriptInput::Assigned(press) = request.slot
+                        else {
+                            panic!("assigned")
+                        };
+                        assert_eq!(press.operation_id, expected, "{source} {slot:?}");
+                    }
+                    for gesture in [false, true] {
+                        let command = if gesture {
+                            RightDragCommand::MouseGesture {
+                                context: RightDragContext::ImageFullscreen,
+                                action: RingActionId::Key(KeyAction::FsZoomIn),
+                                pattern_label: "R".into(),
+                                show_result_toast: false,
+                            }
+                        } else {
+                            RightDragCommand::RingShortcut {
+                                context: RingShortcutContext::ImageFullscreen,
+                                action: RingActionId::Key(KeyAction::FsZoomIn),
+                                direction: RingDirection::Up,
+                                source: "ring",
+                            }
+                        };
+                        let (_, request) =
+                            app.execute_right_drag_command_for_fullscreen_render(ctx, command);
+                        let crate::ui_fullscreen::FsScriptInput::Assigned(press) =
+                            request.unwrap().slot
+                        else {
+                            panic!("assigned")
+                        };
+                        assert_eq!(press.operation_id, expected, "gesture={gesture}");
+                    }
+                    drop(scope);
+                    assert!(app.gamepad_operation_for_navigation(ctx).is_none());
+                }
+            },
+        )
+        .drop_without_applying_deltas();
     }
 }

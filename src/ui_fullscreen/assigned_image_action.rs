@@ -66,7 +66,6 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
             | FsContinuousScrollBack
             | FsPageScrollOrTurnNext
             | FsPageScrollOrTurnPrev
-            | FsBackToList
             | FsCtrlNavNext
             | FsCtrlNavPrev
             | FsSiblingNext
@@ -78,7 +77,26 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
     )
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) struct AssignedImageIdentity {
+    destination: PresentationDestination,
+    items_generation: u64,
+    index: Option<usize>,
+    page: crate::app::operation_script_runtime::ScriptPageScalars,
+}
+
 impl App {
+    fn assigned_image_identity(&self) -> AssignedImageIdentity {
+        AssignedImageIdentity {
+            destination: self.page_turn_destination(),
+            items_generation: self.items_generation,
+            index: self.fullscreen_idx,
+            page: self.operation_script_page_scalars(),
+        }
+    }
+    pub(crate) fn assigned_image_repeat_allowed(&self, action: KeyAction, repeat: bool) -> bool {
+        !repeat || !image_action_rejects_repeat(action)
+    }
     pub(crate) fn assigned_image_draw_input(
         &self,
         action: KeyAction,
@@ -95,7 +113,7 @@ impl App {
                 source,
             }),
             entry: FsScriptEntry::Pointer,
-            identity: self.fs_script_display_identity(),
+            identity: FsInputDisplayIdentity::Assigned(self.assigned_image_identity()),
             duplicate_slots: Vec::new(),
         }
     }
@@ -113,12 +131,12 @@ impl App {
         request: FsScriptRequest,
     ) {
         if let FsScriptInput::Assigned(press) = request.slot {
-            let identity = &request.identity;
-            if action.close
-                || action.close_to_page_list
-                || action.page_transition == FsKeyPageTransition::Closed
+            let FsInputDisplayIdentity::Assigned(identity) = &request.identity else {
+                unreachable!()
+            };
+            if action.navigation_already_accepted()
                 || identity.destination != pass_destination
-                || *identity != self.fs_script_display_identity()
+                || *identity != self.assigned_image_identity()
                 || (assigned_image_action::image_action_is_navigation(press.action)
                     && self.fs_frame_navigation_accepted(action, frame, continuation_committed))
             {
@@ -159,9 +177,12 @@ impl App {
             }
             return;
         }
-        if request.identity.destination != pass_destination
+        let FsInputDisplayIdentity::Script(identity) = &request.identity else {
+            unreachable!()
+        };
+        if identity.destination != pass_destination
             || pass_destination != self.page_turn_destination()
-            || request.identity != self.fs_script_display_identity()
+            || *identity != self.fs_script_display_identity()
         {
             frame.notices.push(ScriptFeedback::Warning(format!(
                 "スクリプト操作 {}: 表示対象が変わったため実行できませんでした",
@@ -224,6 +245,9 @@ impl App {
         if !self.assigned_image_owner_allowed(ctx, idx, press.action) {
             return AssignedOutcome::Rejected("keyboard owner");
         }
+        // A rejected pointer assignment must leave the focused panel available
+        // for editing. Physical keystrokes dismiss the menu in their own prelude;
+        // slideshow settings focus is terminal for both paths.
         if self.fs_overflow_panel_state.is_open() {
             self.dismiss_fs_overflow_panel();
         }
@@ -261,7 +285,12 @@ impl App {
             );
             ImageActionResult::Executed
         } else {
-            self.apply_fullscreen_shared_key_action(ctx, idx, press.action, &mut action)
+            match self.apply_fullscreen_shared_key_action(ctx, idx, press.action, &mut action) {
+                ImageActionResult::Unknown => {
+                    self.apply_assigned_image_key_body(ctx, idx, press.action, &mut action)
+                }
+                result => result,
+            }
         };
         match accepted {
             ImageActionResult::Unknown => return AssignedOutcome::Rejected("unknown action"),
@@ -303,7 +332,7 @@ impl App {
     }
 
     fn assigned_image_owner_allowed(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         idx: usize,
         key: KeyAction,
@@ -315,17 +344,45 @@ impl App {
             FsKeyDisposition::Continue(_)
         ) || self.ime_input_active(ctx)
             || ctx.text_edit_focused()
-            || crate::keyboard_input::popup_owns_keyboard(ctx)
-            || self.fs_context_menu_idx.is_some()
         {
             return false;
         }
+        self.keyboard_owner_for_pass(ctx);
         if key == KeyAction::UndoLastAction {
             return self.edit_history_key_permit(ctx).is_some();
         }
-        if self
-            .keyboard_owner_for_pass(ctx)
-            .blocks_legacy_keymap_shortcuts()
+        if crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
+            return false;
+        }
+        use KeyAction::*;
+        if matches!(
+            key,
+            HelpShowContextShortcuts
+                | FsRefBoardPlaceImage
+                | FsCopyExif
+                | FsCopyFiles
+                | FsCopyPath
+                | FsCopyFileName
+                | FsCopyImage
+                | FsCopyEditedImage
+                | FsCapture
+                | FsAddToActiveBook
+                | FsAddToCollectionTarget
+                | FsExport
+                | FsSnsSplitMode
+                | FsCompareToggle
+                | FsCompareCycle
+                | FsCompareWipe
+                | FsCompareDiff
+                | FsBookBookmark
+                | FsSeekStripToggle
+                | FsDisplayMirrorToggle
+                | VideoPlayPause
+        ) && self.fs_context_menu_idx.is_some()
+        {
+            return false;
+        }
+        if matches!(key, FsDisplayMirrorToggle | VideoPlayPause) && ctx.egui_wants_keyboard_input()
         {
             return false;
         }
@@ -514,6 +571,22 @@ impl App {
                 }
             }
             FsEraseMode | FsLocalAdjustMode | FsConcealMode | FsTextMode | FsSnsSplitMode => {
+                let image_edit_unavailable = self
+                    .detached_viewer_image_edit_tools_disabled_reason()
+                    .is_some();
+                // E reports continuous-reading unavailability before the tool and
+                // animation gates; the other editing keys report it in their bodies.
+                if key == FsEraseMode
+                    && !image_edit_unavailable
+                    && self.show_continuous_reading_shortcut_noop(
+                        ctx,
+                        fs_idx,
+                        true,
+                        FsContinuousReadingUnavailableFeature::Erase,
+                    )
+                {
+                    return ImageActionResult::Rejected;
+                }
                 let tool = match key {
                     FsEraseMode => PageEditTool::Erase,
                     FsLocalAdjustMode => PageEditTool::LocalAdjustment,
@@ -524,21 +597,8 @@ impl App {
                 if !self.image_edit_key_allowed(tool) || self.fs_entry_is_animated(fs_idx) {
                     return ImageActionResult::Rejected;
                 }
-                let image_edit_unavailable = self
-                    .detached_viewer_image_edit_tools_disabled_reason()
-                    .is_some();
                 match key {
                     FsEraseMode => {
-                        if !image_edit_unavailable
-                            && self.show_continuous_reading_shortcut_noop(
-                                ctx,
-                                fs_idx,
-                                true,
-                                FsContinuousReadingUnavailableFeature::Erase,
-                            )
-                        {
-                            return ImageActionResult::Rejected;
-                        }
                         self.apply_image_erase_key(ctx, fs_idx, image_edit_unavailable);
                     }
                     FsLocalAdjustMode => {
