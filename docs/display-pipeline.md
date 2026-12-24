@@ -2225,6 +2225,11 @@ fs_load ワーカーが `clamp_dynamic_for_gpu` を掛ける直前に記録し�
 通常経路の元画像表示と final pipeline bypass は比較 Off のときだけ有効にする。
 比較中は通常経路を迂回せず、準備済み pair の両側の元画像版を選択する（下の比較規則を参照）。
 
+final composite の表示照会は完全一致を優先する。不一致なら、既存のページ同一性・素材・complete の条件を満たす印のない entry のうち、
+cache 所有の公開・表示番号が最新のものを選ぶ (`newest_matching`)。AI 着色の代役と Reuse も、既存の推論条件・bg・texture 検査を保ったまま同じ番号順を使う。
+過去の完全一致へ戻って表示した場合は mutable な描画選択で番号を更新し、再変更後はその絵を代役にする。読み取り専用の照会は番号を変えない。
+操作終了時の整理は保存と独立に行い、現在値の通常版・bypass 版を状態によらず残し、条件に合う着色済みの代役をページごとに最大 1 枚残す。それ以外の古い素材は完成・未完成・着色待ち・仕上げ中を問わず消す。詳細は [着色計画 §15.8](ai-colorize-1020-plan.md#158-最終段の値の変更中の代役-11194-2026-12-22)。
+
 AI 待ちの `complete=false` final composite も表示専用の候補である。final AI が到着しても
 同一 `FinalCompositeKey` の entry は消さず、AI 後の final-effect worker が完成するまで
 カラー化済みの暫定 texture を表示し続ける。完成結果の `insert` が同じ key を上書きするため、

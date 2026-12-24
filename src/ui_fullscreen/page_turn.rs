@@ -5746,6 +5746,7 @@ mod tests {
         app.final_composite_cache.insert(
             key,
             crate::app::FinalCompositeEntry {
+                sequence: 0,
                 colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,

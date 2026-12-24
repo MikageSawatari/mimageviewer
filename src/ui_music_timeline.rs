@@ -1032,20 +1032,9 @@ fn draw_timeline_metric_hover(
         format_time(time_secs),
         timeline_metric_description(kind)
     );
-    let label_w = (label.chars().count() as f32 * 7.0 + 14.0).min(graph_rect.width() - 8.0);
-    let label_h = 22.0;
-    let label_x = if x + 10.0 + label_w <= graph_rect.right() {
-        x + 10.0
-    } else {
-        (x - 10.0 - label_w).max(graph_rect.left() + 4.0)
-    };
-    let label_y = if lane_rect.top() - label_h - 6.0 >= graph_rect.top() {
-        lane_rect.top() - label_h - 6.0
-    } else {
-        lane_rect.bottom() + 6.0
-    };
-    let label_rect =
-        egui::Rect::from_min_size(egui::pos2(label_x, label_y), egui::vec2(label_w, label_h));
+    let text_color = egui::Color32::from_rgb(234, 244, 252);
+    let galley = painter.layout_no_wrap(label, egui::FontId::monospace(11.0), text_color);
+    let label_rect = timeline_metric_label_rect(galley.size().x, x, graph_rect, lane_rect);
     painter.rect_filled(
         label_rect,
         3.0,
@@ -1060,13 +1049,35 @@ fn draw_timeline_metric_hover(
         ),
         egui::StrokeKind::Inside,
     );
-    painter.text(
-        label_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::monospace(11.0),
-        egui::Color32::from_rgb(234, 244, 252),
+    painter.with_clip_rect(label_rect).galley(
+        egui::pos2(
+            label_rect.left() + 7.0,
+            label_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_color,
     );
+}
+
+fn timeline_metric_label_rect(
+    text_width: f32,
+    x: f32,
+    graph_rect: egui::Rect,
+    lane_rect: egui::Rect,
+) -> egui::Rect {
+    let label_w = (text_width + 14.0).min(graph_rect.width() - 8.0);
+    let label_h = 22.0;
+    let label_x = if x + 10.0 + label_w <= graph_rect.right() {
+        x + 10.0
+    } else {
+        (x - 10.0 - label_w).max(graph_rect.left() + 4.0)
+    };
+    let label_y = if lane_rect.top() - label_h - 6.0 >= graph_rect.top() {
+        lane_rect.top() - label_h - 6.0
+    } else {
+        lane_rect.bottom() + 6.0
+    };
+    egui::Rect::from_min_size(egui::pos2(label_x, label_y), egui::vec2(label_w, label_h))
 }
 
 fn timeline_bin_at_time(bins: &[WaveformBin], time_secs: f64) -> Option<&WaveformBin> {
@@ -2675,6 +2686,93 @@ mod tests {
             timeline_metric_description(TimelineMetricKind::Key),
             "高さ: 判定の確かさ / 色: 調"
         );
+    }
+
+    fn with_japanese_metric_labels(mut check: impl FnMut(&egui::Galley)) {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            for kind in TIMELINE_METRIC_KINDS {
+                for time_secs in [62.0, 3723.0] {
+                    let label = format!(
+                        "{}{} {:.0}%  {}  {}",
+                        timeline_metric_name(kind),
+                        timeline_metric_extra(
+                            kind,
+                            TimelinePitchHint {
+                                pitch_class: 1,
+                                confidence: 0.9,
+                            },
+                            TimelineKeyHint {
+                                pitch_class: 1,
+                                mode: TimelineKeyMode::Minor,
+                                confidence: 0.9,
+                            },
+                        ),
+                        100.0,
+                        format_time(time_secs),
+                        timeline_metric_description(kind),
+                    );
+                    let galley = ui.painter().layout_no_wrap(
+                        label,
+                        egui::FontId::monospace(11.0),
+                        egui::Color32::WHITE,
+                    );
+                    check(&galley);
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn timeline_metric_label_fits_japanese_text_and_flips_at_right_edge() {
+        with_japanese_metric_labels(|galley| {
+            let graph =
+                egui::Rect::from_min_size(egui::pos2(30.0, 20.0), egui::vec2(1000.0, 300.0));
+            // Exercise both the below-lane and above-lane placement.
+            for lane_top in [graph.top() + 4.0, graph.top() + 180.0] {
+                let lane = egui::Rect::from_min_size(
+                    egui::pos2(graph.left(), lane_top),
+                    egui::vec2(graph.width(), 20.0),
+                );
+                for x in [graph.left() + 20.0, graph.right() - 2.0] {
+                    let rect = timeline_metric_label_rect(galley.size().x, x, graph, lane);
+                    // A character-count estimate cannot satisfy this for the bass label.
+                    assert!(rect.width() + 0.001 >= galley.size().x + 14.0);
+                    assert_eq!(rect.height(), 22.0);
+                    assert!(graph.contains_rect(rect));
+                    if x == graph.right() - 2.0 {
+                        assert!((rect.right() - (x - 10.0)).abs() < 0.001);
+                    } else {
+                        assert_eq!(rect.left(), x + 10.0);
+                    }
+                    let expected_y = if lane_top == graph.top() + 4.0 {
+                        lane.bottom() + 6.0
+                    } else {
+                        lane.top() - 22.0 - 6.0
+                    };
+                    assert_eq!(rect.top(), expected_y);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn timeline_metric_label_caps_width_for_long_japanese_text() {
+        with_japanese_metric_labels(|galley| {
+            let graph = egui::Rect::from_min_size(egui::pos2(30.0, 20.0), egui::vec2(180.0, 300.0));
+            let lane = egui::Rect::from_min_size(
+                egui::pos2(graph.left(), graph.top() + 180.0),
+                egui::vec2(graph.width(), 20.0),
+            );
+            assert!(galley.size().x + 14.0 > graph.width() - 8.0);
+            let rect =
+                timeline_metric_label_rect(galley.size().x, graph.right() - 2.0, graph, lane);
+            assert_eq!(rect.width(), graph.width() - 8.0);
+            assert_eq!(rect.left(), graph.left() + 4.0);
+            assert!(graph.contains_rect(rect));
+        });
     }
 
     fn key_segment(track: &TimelineBassTrack, index: usize, root: usize) -> TimelineBassSegment {

@@ -1,6 +1,7 @@
 //! The real hash boundary is counted only on this test thread, never in App state.
 use super::*;
 use crate::ai::sana_colorize::service::test_ticket_for_test;
+use crate::app::prefetch_policy::AiPrefetchPlan;
 use crate::colorize::{ColorizeMethod, ColorizeMode};
 
 fn fixture(
@@ -330,4 +331,91 @@ fn ai_colorize_retention_rejects_unusable_exact_before_selecting_old_input() {
         assert!(app.final_composite_cache[&reusable_key].colorize_input_only);
         assert!(app.passthrough_ai_colorize_result(0).is_some(), "{stale}");
     }
+}
+
+#[test]
+fn composite_1226_exact_ensure_and_size_hash_once_per_page_not_per_resident_entry() {
+    with_ai_colorize_directml_available_for_test(
+        exact_ensure_and_size_hash_once_per_page_not_per_resident_entry,
+    );
+}
+
+fn exact_ensure_and_size_hash_once_per_page_not_per_resident_entry() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, key) = fixture(&ctx, 0, true, true);
+    // The real ensure path derives availability, which is part of the key.
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    let entry = app.final_composite_cache.remove(&key).unwrap();
+    app.reconcile_sana_colorize_service(&ctx);
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        entry.source_size,
+        app.effective_params(0),
+    );
+    app.final_composite_cache.insert(key, entry);
+    app.edit_result_cache.clear();
+    app.final_ai_cache.clear();
+    reset_hash_calls();
+    assert!(app.ensure_final_composite_material(&ctx, 0).is_some());
+    let ensure_hashes = hash_calls();
+    let texture = app.final_composite_cache[&key].texture.clone();
+    let pixels = app.final_composite_cache[&key].pixels.clone();
+    for generation in 1..=512 {
+        let mut unrelated = key;
+        unrelated.edit_key = app.current_edit_result_key(1);
+        unrelated.params_hash = generation;
+        app.final_composite_cache.insert(
+            unrelated,
+            FinalCompositeEntry::raster(
+                None,
+                pixels.resolution(),
+                pixels.clone(),
+                texture.clone(),
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+                true,
+            ),
+        );
+    }
+    reset_hash_calls();
+    assert!(app.ensure_final_composite_material(&ctx, 0).is_some());
+    assert_eq!(
+        hash_calls(),
+        ensure_hashes,
+        "unrelated pages must not multiply parameter hashing"
+    );
+    reset_hash_calls();
+    assert!(app.pre_ai_display_size_for_idx(0).is_some());
+    assert_eq!(hash_calls(), 1);
+    reset_hash_calls();
+    app.observe_displayed_final_composite(0, texture.id());
+    assert_eq!(
+        hash_calls(),
+        0,
+        "the selected unmarked texture needs no parameter hash"
+    );
+    reset_hash_calls();
+    app.observe_displayed_final_composite(0, egui::TextureId::User(999));
+    assert_eq!(hash_calls(), 0, "reject a non-final texture before hashing");
+}
+
+#[test]
+fn composite_1226_filter_reuses_positioned_plan_without_resolving_targets_again() {
+    let ctx = egui::Context::default();
+    let (mut app, _service, _) = fixture(&ctx, 0, true, true);
+    app.reading_flow = crate::settings::ReadingFlow::Vertical;
+    app.fs_vertical_cache_keep_set = HashSet::from([1]);
+    // A supplied positioned plan is authoritative even if current inputs no
+    // longer describe the same list. Filtering must not call ai_prefetch_plan.
+    let plan = AiPrefetchPlan {
+        current_position: 17,
+        targets: vec![(18, 1), (19, 2)],
+    };
+    assert_eq!(
+        app.filter_colorize_prefetch_plan(plan),
+        AiPrefetchPlan {
+            current_position: 17,
+            targets: vec![(18, 1)]
+        }
+    );
 }

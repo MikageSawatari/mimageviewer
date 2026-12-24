@@ -2202,7 +2202,9 @@ blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 R
    pop 時に推論せず `Cancelled` を返す。`evict_final_pipeline_cache` が keep_set 外の
    pending に cancel フラグを立てれば、GPU 推論が始まる前に捨てられる。
 
-先読み窓は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色の producer と 2 つの状態行で共有する。
+先読み窓の基礎は `ai_prefetch_plan` を final AI (拡大 / ノイズ除去)、着色と状態行で共有する。
+着色の producer と状態行は `colorize_prefetch_plan` を使い、連結読みだけ既存の source keep-set (`fs_vertical_cache_keep_set`) に候補を絞る (§1.1226 (2))。
+これにより実際に開始しない 3 ページ先の丸を残さない。連結読みの保持範囲や VRAM admission、ページ表示の前後枚数、拡大・ノイズ除去の窓は変えない。
 段 H では演出 OFF の見開きもリリース済みの演出 ON と同じ単位計算にそろえた。通常の中央見開きでは既定の前 3 / 後 2 が
 相方込み 5 候補から 7 候補になるが、以下の同時 1 ジョブの gate は変えない。演出 OFF の単ページは従来のページ計算のまま。
 live の元画像・final AI・final composite は同じ AI 窓を加えた source keep-set で退去し、retained の件数 / MiB の上限とは別に扱う。

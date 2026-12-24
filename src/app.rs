@@ -12940,6 +12940,7 @@ impl FinalCompositeDropTracker {
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
     dropped: FinalCompositeDropTracker,
+    next_sequence: u64,
     // Travels with this context's existing cache owner, never the shared service.
     ai_colorize_display_unit: std::cell::RefCell<sana_colorize::AiColorizeDisplayUnitPriority>,
 }
@@ -12949,8 +12950,10 @@ impl FinalCompositeCache {
     pub(crate) fn insert(
         &mut self,
         key: FinalCompositeKey,
-        entry: FinalCompositeEntry,
+        mut entry: FinalCompositeEntry,
     ) -> Option<FinalCompositeEntry> {
+        self.next_sequence += 1;
+        entry.sequence = self.next_sequence;
         if entry.complete && sana_colorize::new_material_supersedes_held(&entry.ai_colorize, true) {
             self.retain_with_drop_reason("final_material_superseded", |old, held| {
                 !held.colorize_input_only
@@ -12959,6 +12962,25 @@ impl FinalCompositeCache {
             });
         }
         self.entries.insert(key, entry)
+    }
+
+    /// All parameter substitutes share this cache-owned ordering.
+    fn newest_matching(
+        &self,
+        mut eligible: impl FnMut(&FinalCompositeKey, &FinalCompositeEntry) -> bool,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        self.entries
+            .iter()
+            .filter(|(key, entry)| eligible(key, entry))
+            .max_by_key(|(_, entry)| entry.sequence)
+            .map(|(key, entry)| (*key, entry))
+    }
+
+    fn touch(&mut self, key: FinalCompositeKey) {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            self.next_sequence += 1;
+            entry.sequence = self.next_sequence;
+        }
     }
 
     fn retain_with_drop_reason(
@@ -13107,6 +13129,8 @@ struct RetainedColorizeInput {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    /// Assigned exclusively by this context's FinalCompositeCache.
+    pub(crate) sequence: u64,
     /// Retained inference input whose key differs from the current normal
     /// rendition. Reclassified on every final-stage parameter change/save.
     pub(crate) colorize_input_only: bool,
@@ -13202,6 +13226,7 @@ impl FinalCompositeEntry {
         let display_basis =
             normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
+            sequence: 0,
             colorize_input_only: false,
             canonical_dims,
             ai_colorize_conditions: None,
@@ -94008,6 +94033,20 @@ impl App {
         })
     }
 
+    /// Colorize work and its status share the actual continuous source window.
+    pub(crate) fn colorize_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
+        let plan = self.ai_prefetch_plan(current_idx)?;
+        Some(self.filter_colorize_prefetch_plan(plan))
+    }
+
+    pub(crate) fn filter_colorize_prefetch_plan(&self, mut plan: AiPrefetchPlan) -> AiPrefetchPlan {
+        if !self.reading_flow.is_paged() {
+            plan.targets
+                .retain(|(_, idx)| self.fs_vertical_cache_keep_set.contains(idx));
+        }
+        plan
+    }
+
     /// AI 先読み対象の item_idx を距離順・同距離では前方優先で返す。
     pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
         self.ai_prefetch_plan(current_idx)
@@ -94364,7 +94403,11 @@ impl App {
         } else {
             self.vram_pool_budget().fullscreen_watermarks().low_texels
         };
-        for idx in self.ai_prefetch_targets(current_idx) {
+        for (_, idx) in self
+            .colorize_prefetch_plan(current_idx)
+            .into_iter()
+            .flat_map(|plan| plan.targets)
+        {
             let in_prepare_band = continuous_prepare_set.is_some_and(|set| set.contains(&idx));
             let admission = should_prefetch_final_effect(
                 reading_is_paged,
@@ -97664,6 +97707,7 @@ impl App {
         resource: &crate::gpu_lanczos::FullscreenPaintResource,
     ) {
         let texture = resource.source_texture();
+        self.observe_displayed_final_composite(idx, texture.id());
         let comic_complete = self
             .current_comic_composite_texture(idx)
             .is_some_and(|comic| comic.id() == texture.id());
@@ -98252,10 +98296,20 @@ impl App {
                 entry.source_size[1] as f32,
             ));
         }
-        self.final_composite_cache.iter().find_map(|(key, entry)| {
-            (*key == self.final_composite_key_for_pixels(edit_key, entry.source_size, params))
-                .then(|| egui::vec2(entry.source_size[0] as f32, entry.source_size[1] as f32))
-        })
+        let mut params_hash = None;
+        self.final_composite_cache
+            .newest_matching(|key, entry| {
+                key.edit_key == edit_key
+                    && key.params_hash
+                        == *params_hash.get_or_insert_with(|| {
+                            self.final_composite_params_hash_for_page(idx, params)
+                        })
+                    && key.bg
+                        == self
+                            .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                            .map_or(0, |ai| ai.bg)
+            })
+            .map(|(_, entry)| egui::vec2(entry.source_size[0] as f32, entry.source_size[1] as f32))
     }
 
     pub(crate) fn resident_texture_options(
@@ -101472,6 +101526,7 @@ impl App {
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            sequence: 0,
                             colorize_input_only: false,
                             ai_colorize_conditions,
                             colorize_applicability: Some(timing.colorize_applicability),
@@ -102065,6 +102120,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                sequence: 0,
                 colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
@@ -102420,6 +102476,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                sequence: 0,
                 colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
@@ -102662,13 +102719,117 @@ impl App {
             .flatten()
             .find(|(_, entry)| eligible(entry))
             .or_else(|| {
-                self.final_composite_cache.iter().find_map(|(key, entry)| {
-                    (!entry.colorize_input_only
+                self.final_composite_cache.newest_matching(|key, entry| {
+                    !entry.colorize_input_only
                         && self.edit_key_describes_current_page(&key.edit_key, idx)
-                        && eligible(entry))
-                    .then_some((*key, entry))
+                        && eligible(entry)
                 })
             })
+    }
+
+    /// Mutable display owners report the material they selected; readers stay pure.
+    pub(crate) fn observe_displayed_final_composite(
+        &mut self,
+        idx: usize,
+        texture: egui::TextureId,
+    ) {
+        // Most textures do not belong to a final entry (raw/proxy/edit). Reject
+        // those, and unrelated pages, before hashing any adjustment parameters.
+        let candidate = self.final_composite_cache.newest_matching(|key, entry| {
+            self.edit_key_describes_current_page(&key.edit_key, idx)
+                && entry.texture.id() == texture
+        });
+        let key = candidate.and_then(|(key, entry)| {
+            if !entry.colorize_input_only {
+                Some(key)
+            } else {
+                self.current_final_composite_candidates(idx)
+                    .into_iter()
+                    .flatten()
+                    .find(|(current, _)| *current == key)
+                    .map(|(key, _)| key)
+            }
+        });
+        if let Some(key) = key {
+            self.final_composite_cache.touch(key);
+        }
+    }
+
+    /// Operation completion is independent of persistence. No invalidation or AI restart.
+    pub(crate) fn finish_adjustment_composites(&mut self, pages: impl IntoIterator<Item = usize>) {
+        let pages: HashSet<_> = pages
+            .into_iter()
+            .filter(|idx| {
+                *idx < self.items.len()
+                    && sana_colorize::AiColorizeConditions::from_params(self.effective_params(*idx))
+                        .is_some()
+            })
+            .collect();
+        let retained = self.select_retained_colorize_inputs(pages.iter().map(|&idx| {
+            (
+                idx,
+                sana_colorize::AiColorizeConditions::from_params(self.effective_params(idx)),
+            )
+        }));
+        // Protect both current parameter identities, independent of completion,
+        // ticket state and the temporary post-filter bypass used by edit views.
+        let identities: HashMap<_, _> = pages
+            .iter()
+            .map(|&idx| {
+                let params = self.effective_params(idx);
+                (
+                    idx,
+                    (
+                        self.current_edit_result_key(idx),
+                        self.final_composite_params_hash_for_page_with_bypass(idx, params, false),
+                        self.final_composite_params_hash_for_page_with_bypass(idx, params, true),
+                    ),
+                )
+            })
+            .collect();
+        let current: HashSet<_> = self
+            .final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let &(edit_key, normal, bypass) = identities.get(&key.edit_key.idx)?;
+                (key.edit_key == edit_key
+                    && (key.params_hash == normal || key.params_hash == bypass)
+                    && key.bg
+                        == self
+                            .final_ai_key_for_pixels(
+                                edit_key,
+                                entry.source_size,
+                                self.effective_params(key.edit_key.idx),
+                            )
+                            .map_or(0, |ai| ai.bg))
+                .then_some(*key)
+            })
+            .collect();
+        self.final_composite_cache
+            .retain_with_drop_reason("adjustment_finished", |key, entry| {
+                if !pages.contains(&key.edit_key.idx) {
+                    return true;
+                }
+                if current.contains(key) {
+                    return true;
+                }
+                retained.get(&key.edit_key.idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
+            });
+    }
+
+    pub(crate) fn finish_standard_adjustment_composites(&mut self) {
+        let pages: HashSet<_> = self
+            .final_composite_cache
+            .keys()
+            .map(|key| key.edit_key.idx)
+            .collect();
+        self.finish_adjustment_composites(pages);
     }
 
     pub(crate) fn final_composite_texture_is_complete(
@@ -106249,7 +106410,7 @@ impl App {
     }
 
     /// Select one usable Applied input per page against normal (non-bypass)
-    /// params: exact, first unmarked display fallback, then minimum marked key.
+    /// params: exact, newest unmarked display fallback, then newest marked input.
     fn select_retained_colorize_inputs(
         &self,
         pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
@@ -106257,8 +106418,7 @@ impl App {
         let conditions: HashMap<_, _> = pages.into_iter().collect();
         let mut hashes = HashMap::new();
         let mut selected: HashMap<usize, RetainedColorizeInput> = HashMap::new();
-        // No cache mutation occurs between this scan and retain, preserving the
-        // iteration order used by the display fallback for unmarked candidates.
+        // Publication/display sequence is owned by the context cache.
         for (key, entry) in self.final_composite_cache.iter() {
             let idx = key.edit_key.idx;
             let Some(&conditions) = conditions.get(&idx) else {
@@ -106290,8 +106450,7 @@ impl App {
                 if entry.colorize_input_only != held_entry.colorize_input_only {
                     return !entry.colorize_input_only;
                 }
-                entry.colorize_input_only
-                    && (key.params_hash, key.bg) < (held.key.params_hash, held.key.bg)
+                entry.sequence > held_entry.sequence
             });
             if replace {
                 selected.insert(idx, RetainedColorizeInput { key: *key, current });
@@ -120956,11 +121115,13 @@ impl App {
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
         let _ = self.ensure_final_composite_texture_impl(ctx, idx)?;
-        let edit_key = self.current_edit_result_key(idx);
-        let params = self.effective_params(idx);
-        let (_, entry) = self.final_composite_cache.iter().find(|(key, entry)| {
-            **key == self.final_composite_key_for_pixels(edit_key, entry.source_size, params)
-        })?;
+        let (key, _) = self
+            .current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .max_by_key(|(_, entry)| entry.sequence)?;
+        self.final_composite_cache.touch(key);
+        let entry = &self.final_composite_cache[&key];
         Some(self.fs_resource_for_accepted_texture(
             idx,
             entry.texture.clone(),
