@@ -512,9 +512,8 @@ fn draw_view(
             .open(&mut open)
             .show(ctx, |ui| {
                 let settings_top = ui.cursor().top();
-                if matches!(phase, View::Settings { .. }) {
-                    destination_ui::draw_selector(ui, options, book_name, books);
-                }
+                let destination_changed = matches!(phase, View::Settings { .. })
+                    && destination_ui::draw_selector(ui, options, book_name, books);
                 // Measure the very same footer at the current wrapping width. An
                 // invisible child cannot take input or advance the parent's cursor.
                 let footer_height = measure_footer(
@@ -540,125 +539,120 @@ fn draw_view(
                     .max(1.0);
                 ui.spacing_mut().scroll.floating_allocated_width =
                     ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-                let _body = egui::ScrollArea::vertical()
+                let mut body_area = egui::ScrollArea::vertical()
                     .id_salt("flipbook_export_body")
                     .max_height(body_height)
                     // The fixed footer owns the rest of the Window. Do not let
                     // ScrollArea's default 64pt minimum exceed this budget.
                     .min_scrolled_height(0.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| match phase {
-                        View::Settings { .. } => {
-                            if destination_ui::draw_details(ui, options, book_name, source, books) {
-                                action = Some(Action::ChooseFolder);
+                    .auto_shrink([false, true]);
+                if destination_changed {
+                    body_area = body_area.vertical_scroll_offset(0.0);
+                }
+                let _body = body_area.show(ui, |ui| match phase {
+                    View::Settings { .. } => {
+                        if destination_ui::draw_details(ui, options, book_name, source, books) {
+                            action = Some(Action::ChooseFolder);
+                        }
+                        ui.separator();
+                        ui.label(format!(
+                            "{} 枚/秒・{}・{}",
+                            playback.fps,
+                            playback.mode.label(),
+                            playback.order.label()
+                        ));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("形式");
+                            for format in ExportFormat::ALL {
+                                if ui
+                                    .selectable_value(&mut options.format, format, format.label())
+                                    .changed()
+                                {
+                                    ui.ctx().request_discard("flipbook export format changed");
+                                }
                             }
-                            ui.separator();
-                            ui.label(format!(
-                                "{} 枚/秒・{}・{}",
-                                playback.fps,
-                                playback.mode.label(),
-                                playback.order.label()
-                            ));
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("形式");
-                                for format in ExportFormat::ALL {
-                                    if ui
-                                        .selectable_value(
-                                            &mut options.format,
-                                            format,
-                                            format.label(),
-                                        )
-                                        .changed()
-                                    {
-                                        ui.ctx().request_discard("flipbook export format changed");
-                                    }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("長辺");
+                            let (edge, choices) = match options.format {
+                                ExportFormat::Mp4 => {
+                                    (&mut options.mp4_long_edge, [720, 1080, 1280, 1920])
                                 }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("長辺");
-                                let (edge, choices) = match options.format {
-                                    ExportFormat::Mp4 => {
-                                        (&mut options.mp4_long_edge, [720, 1080, 1280, 1920])
-                                    }
-                                    ExportFormat::Gif => {
-                                        (&mut options.gif_long_edge, [320, 480, 640, 800])
-                                    }
-                                };
-                                for value in choices {
-                                    ui.selectable_value(edge, value, format!("{value} px"));
+                                ExportFormat::Gif => {
+                                    (&mut options.gif_long_edge, [320, 480, 640, 800])
                                 }
-                            });
-                            ui.label("縦横比");
-                            ui.horizontal_wrapped(|ui| {
-                                for aspect in ExportAspect::ALL {
-                                    ui.selectable_value(
-                                        &mut options.aspect,
-                                        aspect,
-                                        aspect.label(),
-                                    );
-                                }
-                            });
-                            let plan = ExportPlan::new(playback, options, first);
-                            if options.format == ExportFormat::Mp4
-                                && playback.mode != FlipbookMode::Once
-                            {
-                                ui.horizontal(|ui| {
-                                    let label = ui.label("繰り返し");
-                                    let mut repeats = plan.repeats;
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut repeats)
-                                                .range(1..=plan.max_repeats),
-                                        )
-                                        .labelled_by(label.id)
-                                        .changed()
-                                    {
-                                        options.repeats = Some(repeats);
-                                    }
-                                    ui.label("回");
-                                });
+                            };
+                            for value in choices {
+                                ui.selectable_value(edge, value, format!("{value} px"));
                             }
-                            let plan = ExportPlan::new(playback, options, first);
-                            ui.separator();
+                        });
+                        ui.label("縦横比");
+                        ui.horizontal_wrapped(|ui| {
+                            for aspect in ExportAspect::ALL {
+                                ui.selectable_value(&mut options.aspect, aspect, aspect.label());
+                            }
+                        });
+                        let plan = ExportPlan::new(playback, options, first);
+                        if options.format == ExportFormat::Mp4
+                            && playback.mode != FlipbookMode::Once
+                        {
+                            ui.horizontal(|ui| {
+                                let label = ui.label("繰り返し");
+                                let mut repeats = plan.repeats;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut repeats)
+                                            .range(1..=plan.max_repeats),
+                                    )
+                                    .labelled_by(label.id)
+                                    .changed()
+                                {
+                                    options.repeats = Some(repeats);
+                                }
+                                ui.label("回");
+                            });
+                        }
+                        let plan = ExportPlan::new(playback, options, first);
+                        ui.separator();
+                        ui.label(result_summary(&plan, variant));
+                        warnings(ui, &plan, None);
+                    }
+                    View::Progress {
+                        completed,
+                        total,
+                        stopping,
+                        elapsed,
+                    } => {
+                        if stopping {
+                            ui.label("キャンセルしています…");
+                        } else {
+                            ui.label(format!("書き出し中 {completed} / {total}"));
+                        }
+                        ui.add(egui::ProgressBar::new(
+                            completed as f32 / total.max(1) as f32,
+                        ));
+                        if let Some(remaining) =
+                            export_remaining_text(variant, elapsed, completed, total)
+                        {
+                            ui.label(remaining);
+                        }
+                    }
+                    View::Finished(summary) => {
+                        let plan = ExportPlan::new(playback, options, first);
+                        if summary.skipped {
+                            ui.label("同じ名前のファイルがあるため、書き出しませんでした");
+                            ui.label(summary.output.display().to_string());
+                        } else {
+                            ui.label("保存しました");
+                            ui.label(summary.output.display().to_string());
+                            if let Some(bytes) = summary.bytes {
+                                ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
+                            }
                             ui.label(result_summary(&plan, variant));
-                            warnings(ui, &plan, None);
+                            warnings(ui, &plan, summary.bytes);
                         }
-                        View::Progress {
-                            completed,
-                            total,
-                            stopping,
-                            elapsed,
-                        } => {
-                            if stopping {
-                                ui.label("キャンセルしています…");
-                            } else {
-                                ui.label(format!("書き出し中 {completed} / {total}"));
-                            }
-                            ui.add(egui::ProgressBar::new(
-                                completed as f32 / total.max(1) as f32,
-                            ));
-                            if let Some(remaining) =
-                                export_remaining_text(variant, elapsed, completed, total)
-                            {
-                                ui.label(remaining);
-                            }
-                        }
-                        View::Finished(summary) => {
-                            let plan = ExportPlan::new(playback, options, first);
-                            if summary.skipped {
-                                ui.label("同じ名前のファイルがあるため、書き出しませんでした");
-                                ui.label(summary.output.display().to_string());
-                            } else {
-                                ui.label("保存しました");
-                                ui.label(summary.output.display().to_string());
-                                if let Some(bytes) = summary.bytes {
-                                    ui.label(format!("{:.1} MB", bytes as f64 / 1_000_000.0));
-                                }
-                                ui.label(result_summary(&plan, variant));
-                                warnings(ui, &plan, summary.bytes);
-                            }
-                        }
-                    });
+                    }
+                });
                 #[cfg(test)]
                 {
                     // ScrollAreaOutput.inner_rect is the budget copied before

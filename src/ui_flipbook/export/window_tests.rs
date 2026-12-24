@@ -4,7 +4,11 @@
 fn flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusal_at_both_scales() {
     for format in [ExportFormat::Mp4, ExportFormat::Gif] {
         for scale in [1.0, 2.0] {
-            let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, 614.0) / scale);
+            let mut h = harness_at_scale(
+                TestView::Settings(None),
+                egui::vec2(1093.0, 614.0) / scale,
+                scale,
+            );
             h.state_mut().options.format = format;
             h.run_steps(8);
             let rect = window(&h);
@@ -49,6 +53,24 @@ fn flipbook_export_fixed_destinations_survive_end_scroll_move_loading_and_refusa
                 }
                 h.get_by_label(selected).click();
                 h.run_steps(12);
+                let state = h.state();
+                assert!(match selected {
+                    "本" => state.book_name.is_some(),
+                    "フォルダ" =>
+                        state.book_name.is_none()
+                            && matches!(
+                                state.options.destination,
+                                crate::flipbook::export_model::ExportDestination::Folder { .. }
+                            ),
+                    _ =>
+                        state.book_name.is_none()
+                            && matches!(
+                                state.options.destination,
+                                crate::flipbook::export_model::ExportDestination::SameAsSource { .. }
+                            ),
+                });
+                // The newly chosen destination is the first row of the details.
+                assert_eq!(body(&h).offset.y, 0.0, "{selected} at scale={scale}");
                 for state in 0..4 {
                     h.state_mut().books.names = if state == 0 {
                         Err("本の一覧を読み込んでいます")
@@ -122,8 +144,14 @@ struct Fixture {
 }
 
 fn harness(view: TestView, size: egui::Vec2) -> Harness<'static, Fixture> {
+    harness_at_scale(view, size, 1.0)
+}
+
+/// `size` is the logical screen; `scale` is its real pixels per point.
+fn harness_at_scale(view: TestView, size: egui::Vec2, scale: f32) -> Harness<'static, Fixture> {
     let mut harness = crate::test_ui::builder()
         .with_size(size)
+        .with_pixels_per_point(scale)
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .build_ui_state(
             |ui, fixture: &mut Fixture| {

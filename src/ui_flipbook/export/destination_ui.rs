@@ -45,15 +45,16 @@ pub(super) fn draw_selector(
     options: &mut ExportOptions,
     book_name: &mut Option<String>,
     books: &BookDestinationChoices,
-) {
+) -> bool {
     let mut fields = naming(options, book_name.as_deref());
-    anim_export_ui::draw_naming_selector(ui, &mut fields.destination, Some(books));
+    let changed = anim_export_ui::draw_naming_selector(ui, &mut fields.destination, Some(books));
     if book_name.is_some() {
         fields
             .destination
             .restore_book_return(&naming(options, None).destination);
     }
     apply_fields(options, book_name, fields);
+    changed
 }
 
 pub(super) fn draw_details(

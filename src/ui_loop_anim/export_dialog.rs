@@ -368,7 +368,7 @@ impl Dialog {
                     )
                 });
                 let settings_top = ui.cursor().top();
-                self.draw_selector(ui);
+                let destination_changed = self.draw_selector(ui);
                 let footer_height = self.measure_footer(ui, "before", enter, book_refusal);
                 let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
                 let minimum = ui.cursor().top() - settings_top
@@ -381,16 +381,20 @@ impl Dialog {
                     .max(1.0);
                 ui.spacing_mut().scroll.floating_allocated_width =
                     ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-                let body = egui::ScrollArea::vertical()
+                let mut body_area = egui::ScrollArea::vertical()
                     .id_salt("loop_anim_export_body")
                     .max_height(body_height)
                     .min_scrolled_height(0.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if self.draw_settings(ui) {
-                            action = Some(Action::ChooseFolder);
-                        }
-                    });
+                    .auto_shrink([false, true]);
+                if destination_changed {
+                    // The file being replaced and its warning are the first rows.
+                    body_area = body_area.vertical_scroll_offset(0.0);
+                }
+                let body = body_area.show(ui, |ui| {
+                    if self.draw_settings(ui) {
+                        action = Some(Action::ChooseFolder);
+                    }
+                });
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(
@@ -427,20 +431,23 @@ impl Dialog {
         action
     }
 
-    fn draw_selector(&mut self, ui: &mut egui::Ui) {
+    /// Returns whether the destination kind or the replacement mode changed.
+    fn draw_selector(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
         if let Origin::Reopened { replace, .. } = &mut self.origin {
             if ui.checkbox(replace, "元のファイルを置き換える").changed() {
                 self.naming.overwrite = OverwritePolicy::Rename;
                 self.enforce_origin();
                 self.fit_dimensions();
+                changed = true;
             }
         }
         if self.replacement_path().is_some() {
             ui.strong("出力先とファイル名");
-            return;
+            return changed;
         }
         let previous = self.naming.destination.clone();
-        anim_export_ui::draw_naming_selector(
+        changed |= anim_export_ui::draw_naming_selector(
             ui,
             &mut self.naming.destination,
             Some(&self.book_choices),
@@ -452,6 +459,7 @@ impl Dialog {
         } else if matches!(self.naming.destination, Destination::Book { .. }) {
             self.book_return = previous;
         }
+        changed
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) -> bool {

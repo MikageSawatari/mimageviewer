@@ -5,7 +5,7 @@ fn loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refus
 {
     for format in [ExportFormat::Mp4, ExportFormat::Gif] {
         for scale in [1.0, 2.0] {
-            let mut h = harness(egui::vec2(1093.0, 614.0) / scale, format, false);
+            let mut h = harness_at_scale(egui::vec2(1093.0, 614.0) / scale, format, false, scale);
             let rect = loop_window(&h);
             drag_window(
                 &mut h,
@@ -48,6 +48,14 @@ fn loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refus
                 }
                 h.get_by_label(selected).click();
                 h.run_steps(12);
+                let destination = &h.state().dialog.naming.destination;
+                assert!(match selected {
+                    "本" => matches!(destination, Destination::Book { .. }),
+                    "フォルダ" => matches!(destination, Destination::Folder { .. }),
+                    _ => matches!(destination, Destination::SameAsSource { .. }),
+                });
+                // The newly chosen destination is the first row of the details.
+                assert_eq!(loop_body(&h).offset.y, 0.0, "{selected} at scale={scale}");
                 for state in 0..4 {
                     h.state_mut()
                         .dialog
@@ -103,6 +111,47 @@ fn loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refus
                     .any(|action| matches!(action, Action::Cancel))
             );
         }
+    }
+}
+
+#[test]
+fn loop_anim_export_enabling_replacement_after_scrolling_shows_the_target_and_warning() {
+    const REPLACE: &str = "元のファイルを置き換える";
+    let mut h = harness_at_scale(
+        egui::vec2(1093.0, 614.0) / 2.0,
+        ExportFormat::Gif,
+        true,
+        2.0,
+    );
+    if h.state().dialog.replacement_path().is_some() {
+        h.get_by_label(REPLACE).click();
+        h.run_steps(12);
+    }
+    assert!(h.state().dialog.replacement_path().is_none());
+    let before = loop_body(&h);
+    h.hover_at(before.inner.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(60);
+    loop_body(&h).assert_scrolled_to_end(before, h.ctx.pixels_per_point());
+    h.get_by_label(REPLACE).click();
+    h.run_steps(12);
+    let target = h
+        .state()
+        .dialog
+        .replacement_path()
+        .unwrap()
+        .display()
+        .to_string();
+    let visible = loop_body(&h).inner.expand(0.5);
+    for label in [target.as_str(), "元に戻せません"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(visible.contains_rect(rect), "{label}: {rect:?} {visible:?}");
     }
 }
 
@@ -251,8 +300,19 @@ fn export_dialog_inherits_light_colors_and_preserves_both_styles_on_close() {
 }
 
 fn harness(size: egui::Vec2, format: ExportFormat, reopened: bool) -> Harness<'static, Fixture> {
+    harness_at_scale(size, format, reopened, 1.0)
+}
+
+/// `size` is the logical screen; `scale` is its real pixels per point.
+fn harness_at_scale(
+    size: egui::Vec2,
+    format: ExportFormat,
+    reopened: bool,
+    scale: f32,
+) -> Harness<'static, Fixture> {
     let mut harness = crate::test_ui::builder()
         .with_size(size)
+        .with_pixels_per_point(scale)
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);

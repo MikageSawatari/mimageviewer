@@ -258,11 +258,14 @@ pub(crate) fn draw_naming(
 
 /// Fixed heading and one row of destination choices, outside scrolling details.
 /// One row leaves the details and a long failure reason room at small sizes.
+/// Returns whether the kind changed: the caller then shows the details from
+/// their top, because the new kind's destination is the first row there.
 pub(crate) fn draw_naming_selector(
     ui: &mut egui::Ui,
     destination: &mut Destination,
     book_choices: Option<&BookDestinationChoices>,
-) {
+) -> bool {
+    let before = std::mem::discriminant(&*destination);
     ui.strong("出力先とファイル名");
     ui.horizontal_wrapped(|ui| {
         let folder = matches!(destination, Destination::Folder { .. });
@@ -284,6 +287,7 @@ pub(crate) fn draw_naming_selector(
             }
         }
     });
+    std::mem::discriminant(&*destination) != before
 }
 
 pub(crate) fn draw_naming_details(
