@@ -50,6 +50,9 @@ pub fn write_candidate(
     if !target.allows(value.as_ref().unwrap_or(&RingActionId::None), input, opened) {
         return;
     }
+    if value == Some(RingActionId::None) && !has_registered_shape(settings, target, input) {
+        return;
+    }
     match target {
         CandidateTarget::Screen(s) => write(settings, s, input, value),
         CandidateTarget::EditCommon => {
@@ -523,7 +526,17 @@ impl Proposal {
                 .cache
                 .mutate_rows(&key, super::cache::RowMutation::Remove(*index));
         }
-        self.apply(&mut state.settings.ring_shortcuts);
+        if self.removals.is_empty() {
+            for c in self.changes {
+                state.write_operation_candidate(
+                    CandidateTarget::Screen(c.screen),
+                    &self.input,
+                    Some(c.after),
+                );
+            }
+        } else {
+            self.apply(&mut state.settings.ring_shortcuts);
+        }
     }
     pub fn apply(self, settings: &mut RingShortcutSettings) {
         for (screen, index, binding) in self.removals.iter().rev() {
@@ -724,5 +737,104 @@ pub fn write_common(
         row.action = action;
     } else if action != RingActionId::None {
         rows.push(MouseGestureBinding::new(pattern.to_vec(), action));
+    }
+}
+
+impl super::PreferencesState {
+    pub(crate) fn write_operation_candidate(
+        &mut self,
+        target: CandidateTarget,
+        input: &Input,
+        value: Option<RingActionId>,
+    ) {
+        if !target.allows(
+            value.as_ref().unwrap_or(&RingActionId::None),
+            input,
+            self.assignment_screens,
+        ) || (value == Some(RingActionId::None)
+            && !has_registered_shape(&self.settings.ring_shortcuts, target, input))
+        {
+            return;
+        }
+        let profile = match (target, input) {
+            (CandidateTarget::EditCommon, Input::EditCommon(p)) => Some((
+                "legacy:EditMode".to_owned(),
+                self.settings
+                    .ring_shortcuts
+                    .mouse_gestures_edit
+                    .bindings
+                    .as_slice(),
+                p,
+            )),
+            (CandidateTarget::Screen(screen), Input::Gesture(p)) => Some((
+                if screen.is_added() {
+                    screen.name().to_owned()
+                } else {
+                    format!(
+                        "legacy:{:?}",
+                        super::controls::right_drag_context_for_ring_context(
+                            route::legacy_context(screen)
+                        )
+                    )
+                },
+                gesture_rows(&self.settings.ring_shortcuts, screen),
+                p,
+            )),
+            _ => None,
+        };
+        let identity = profile
+            .and_then(|(key, rows, p)| rows.iter().position(|b| b.pattern == *p).map(|i| (key, i)));
+        let removing = value.is_none()
+            && matches!((target,input),(CandidateTarget::Screen(s),Input::Gesture(_)) if s.is_added());
+        write_candidate(
+            &mut self.settings.ring_shortcuts,
+            target,
+            input,
+            value,
+            self.assignment_screens,
+        );
+        if let Some((key, index)) = identity {
+            if removing {
+                self.operation_view
+                    .cache
+                    .mutate_rows(&key, super::cache::RowMutation::Remove(index));
+                return;
+            }
+            let rows = if target == CandidateTarget::EditCommon {
+                self.settings
+                    .ring_shortcuts
+                    .mouse_gestures_edit
+                    .bindings
+                    .as_slice()
+            } else {
+                gesture_rows(&self.settings.ring_shortcuts, target.screen())
+            };
+            if let Some(binding) = rows.get(index).cloned() {
+                self.operation_view
+                    .cache
+                    .mutate_rows(&key, super::cache::RowMutation::Replace(index, binding));
+            }
+        }
+    }
+}
+pub fn has_registered_shape(
+    settings: &RingShortcutSettings,
+    target: CandidateTarget,
+    input: &Input,
+) -> bool {
+    match input {
+        Input::EditCommon(p) => settings
+            .mouse_gestures_edit
+            .bindings
+            .iter()
+            .any(|b| b.pattern == *p),
+        Input::Gesture(p) => match target {
+            CandidateTarget::Grouped => PRIMARY
+                .iter()
+                .any(|s| gesture_rows(settings, *s).iter().any(|b| b.pattern == *p)),
+            CandidateTarget::Screen(s) => gesture_rows(settings, s).iter().any(|b| b.pattern == *p),
+            CandidateTarget::EditCommon => false,
+        },
+        _ => true,
     }
 }

@@ -252,7 +252,10 @@ fn access(response: &egui::Response, label: impl Into<String>) {
 pub(crate) enum GestureDestination {
     Legacy(RightDragContext),
     Screen(Screen),
-    Assign(Vec<Screen>),
+    Assign {
+        targets: Vec<Screen>,
+        action: RingActionId,
+    },
 }
 impl OperationMouseGestureRecorder {
     pub(crate) fn context(&self) -> RightDragContext {
@@ -261,16 +264,18 @@ impl OperationMouseGestureRecorder {
             GestureDestination::Screen(s) => {
                 controls::right_drag_context_for_ring_context(route::legacy_context(*s))
             }
-            GestureDestination::Assign(s) => controls::right_drag_context_for_ring_context(
-                route::legacy_context(s.first().copied().unwrap_or(Screen::Image)),
-            ),
+            GestureDestination::Assign { targets: s, .. } => {
+                controls::right_drag_context_for_ring_context(route::legacy_context(
+                    s.first().copied().unwrap_or(Screen::Image),
+                ))
+            }
         }
     }
     pub(crate) fn destination_label(&self) -> &'static str {
         match &self.destination {
             GestureDestination::Legacy(c) => drag_context_label(*c),
             GestureDestination::Screen(s) => s.label(),
-            GestureDestination::Assign(_) => "選んだ画面",
+            GestureDestination::Assign { .. } => "選んだ画面",
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿# 第5段の修正と検証引き継ぎ
+# 第5段の修正と検証引き継ぎ
 
 対象先頭: `f0b5fac26`。コンパイル・試験・製品起動・画像生成・独立再レビューは実施していない。`python scripts/check_ui_glyphs.py` は終了コード0（危険なUI記号なし）。Gitへの書き込み・他モデルへの依頼は行っていない。
 
@@ -38,3 +38,23 @@ D: 旧所有型と分岐、レコーダーの未使用action、描画経路の�
 - その他の旧assignment()検査は、削除した型の投影を経由せずkey_action()を同じ期待値と比較する。
 
 設計書「単位 B 第5段」とui-parity.mdへ、状態を減らした理由、先頭行の扱い、表示の変更、試験の置換を記載した。未修正として残した指摘はない。確認の結果を意味するものではなく、試験の実行結果は依頼者の検証待ち。
+
+
+## 第6段の訂正（先頭9bba167d6、検証待ち）
+
+| 指摘 | 変更した場所 | 試験・確認 |
+| --- | --- | --- |
+| P1-1 | by_input.rsのキー編集呼出しと2要素タプル | 全変更ファイルの引数・タプル・match・借用を静的照合。コンパイル未実施 |
+| P2-1 | mod.rs / controls.rs / by_operation.rs。Assignに操作と対象を保持し、形メニューと同じproposeへ送る | stage6_operation_recording_single_screen_confirms_cancels_and_keeps_other_screens / stage6_operation_recording_multiple_screens_keep_the_decided_action_and_targets |
+| P2-2 | key_status.rs / by_operation.rs。open_peerによる移動結果で旧描画を終了 | stage2_j_screen_script_links_to_the_common_owner（検索・キー編集中・移動先key_actionを追加） |
+| P2-3 | controls.rs。描き直しは重複先でも操作を保持して更新。隠れる警告を追加 | stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed |
+| P3 行ID | model.rsの下書き書き込み境界でReplace/Remove、確認承認も同じ境界 | stage6_candidate_change_keeps_both_duplicate_registration_ids（通常・編集共通） |
+| P3 パターン列挙 | by_input.rs。Arcを参照して列挙、未登録形の補完と判定は選択入力だけ | 既存の無変更フレーム再構築検査と未登録形の離脱試験を維持 |
+| P3 なし | candidates.rs / model.rs。未登録形は無効と理由。継承ボタン・リングは維持 | stage6_unregistered_shape_disables_none_but_inherited_buttons_keep_it |
+| P3 未適用文字 | tests.rs。実際の置換ボタンでF24を欄へ入れてから検索 | stage4_actual_candidate_search_closes_key_buffer_without_writing |
+| P3 一覧選択 | tests.rs。Buttonの役割でポップアップ選択肢を特定しfilter_screenを検査 | real_dialog_conflict_banner_filter_and_peer_navigation |
+
+第5段のstage5_operation_recording_uses_the_normal_grouped_candidatesは誤った対象拡張を固定していたため、上記の単一画面・複数画面の2試験に置換した。入力側からの新規描き取りと操作側の割り当て済み操作からの描き取りは、完了先を区別する。先頭のBOMは削除した。コンパイル・試験・実機・独立再レビューは未実施。
+
+
+静的照合の範囲（第6段）: by_input.rsはcommand_editor_for_actionの5引数、(action, notices)の2要素、候補書込の3引数、Arcの所有と選択値の借用を照合。by_operation.rs / key_status.rsは移動のbool返値と各描画停止、Assignの操作・画面の組を照合。controls.rs / mod.rsはAssignの全生成・全match、既存行の更新先とキャッシュ更新時の借用を照合。candidates.rsは無効Responseの所有と入力への共有借用を照合。model.rsは候補対象3種・入力の各分岐、行ID特定後に参照を残さないこと、設定更新後にbindingを所有してキャッシュへ渡すこと、Proposalの部分moveと残存フィールドの借用を照合。tests.rsは各呼出し・tuple・enum構築、state()から取った参照の最後の使用と次の可変アクセス、実際のeguiのButton / CheckBox役割を照合した。これはコンパイル結果の代用ではない。

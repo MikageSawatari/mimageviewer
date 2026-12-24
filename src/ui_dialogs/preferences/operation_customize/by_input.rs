@@ -92,7 +92,30 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     .truncate()
                     .selected_text(selection_label(state, &input))
                     .show_ui(ui, |ui| {
-                        for value in all_inputs(state) {
+                        let patterns = cached_patterns(state);
+                        let extra = unregistered_selection(state);
+                        let common = match &state.operation_view.input {
+                            Input::EditCommon(p) => Some(Input::EditCommon(p.clone())),
+                            _ => None,
+                        };
+                        for value in [
+                            MouseButtonSlot::Back,
+                            MouseButtonSlot::Forward,
+                            MouseButtonSlot::Middle,
+                        ]
+                        .into_iter()
+                        .map(Input::Button)
+                        .chain(RingDirection::all().iter().copied().map(Input::Ring))
+                        .chain(patterns.iter().cloned().map(Input::Gesture))
+                        .chain(extra)
+                        .chain([
+                            Input::Gestures,
+                            Input::EditCommonProfiles,
+                            Input::Fixed,
+                            Input::Keyboard,
+                        ])
+                        .chain(common)
+                        {
                             let label = selection_label(state, &value);
                             ui.push_id(("input", value.label()), |ui| {
                                 ui.selectable_value(&mut input, value, label);
@@ -161,8 +184,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                             ring_picker(ui, state);
                             ui.weak("ジェスチャ")
                                 .on_hover_text("右ドラッグで使います。用途は動きの設定で選びます");
-                            for p in displayed_patterns(state).iter() {
+                            for p in cached_patterns(state).iter() {
                                 selector(ui, state, Input::Gesture(p.clone()));
+                            }
+                            if let Some(extra) = unregistered_selection(state) {
+                                selector(ui, state, extra);
                             }
                             if ui.button("ジェスチャを追加").clicked() {
                                 record(state, None);
@@ -208,28 +234,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             },
         );
     });
-}
-fn all_inputs(state: &mut PreferencesState) -> Vec<Input> {
-    [
-        MouseButtonSlot::Back,
-        MouseButtonSlot::Forward,
-        MouseButtonSlot::Middle,
-    ]
-    .into_iter()
-    .map(Input::Button)
-    .chain(RingDirection::all().iter().copied().map(Input::Ring))
-    .chain(displayed_patterns(state).into_iter().map(Input::Gesture))
-    .chain([
-        Input::Gestures,
-        Input::EditCommonProfiles,
-        Input::Fixed,
-        Input::Keyboard,
-    ])
-    .chain(match &state.operation_view.input {
-        Input::EditCommon(p) => Some(Input::EditCommon(p.clone())),
-        _ => None,
-    })
-    .collect()
 }
 
 fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -419,13 +423,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .map(|b| b.action.clone())
                 .unwrap_or_default();
             if let Some(value) = candidates::draw(ui, state, target, &input, Some(&action), None) {
-                model::write_candidate(
-                    &mut state.settings.ring_shortcuts,
-                    target,
-                    &input,
-                    value,
-                    state.assignment_screens,
-                );
+                state.write_operation_candidate(target, &input, value);
             }
             return;
         }
@@ -561,12 +559,10 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
         let target = input.candidate_target(state.operation_view.input_screen);
         if let Some(value) = candidates::draw(ui, state, target, &input, selected, inherit) {
             if let Some(screen) = state.operation_view.input_screen {
-                model::write_candidate(
-                    &mut state.settings.ring_shortcuts,
+                state.write_operation_candidate(
                     model::CandidateTarget::Screen(screen),
                     &input,
                     value,
-                    state.assignment_screens,
                 );
                 close_edit(state);
             } else if let Some(action) = value {
@@ -881,7 +877,7 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
         }
     }
     if let Some(action) = state.operation_edit.key_action() {
-        controls::command_editor_for_action(ui, state, &cache.keymap, &cache.conflicts);
+        controls::command_editor_for_action(ui, state, &cache.keymap, &cache.conflicts, action);
     }
 }
 
@@ -897,10 +893,13 @@ pub(super) fn key_assignments(
     let rows: Vec<_> = actions
         .iter()
         .map(|&action| {
-            (key_status::notices(conflicts, action)
-                .into_iter()
-                .filter(|n| n.chord == chord)
-                .collect::<Vec<_>>(),)
+            (
+                action,
+                key_status::notices(conflicts, action)
+                    .into_iter()
+                    .filter(|n| n.chord == chord)
+                    .collect::<Vec<_>>(),
+            )
         })
         .collect();
     let overlapping = rows
@@ -1050,14 +1049,14 @@ fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
         });
 }
 
-fn displayed_patterns(state: &mut PreferencesState) -> Vec<Vec<MouseGestureDirection>> {
-    let mut patterns = cached_patterns(state).as_ref().clone();
-    if let Input::Gesture(pattern) = &state.operation_view.input {
-        if !patterns.contains(pattern) {
-            patterns.push(pattern.clone());
+fn unregistered_selection(state: &mut PreferencesState) -> Option<Input> {
+    if let Input::Gesture(p) = &state.operation_view.input {
+        let p = p.clone();
+        if !cached_patterns(state).contains(&p) {
+            return Some(Input::Gesture(p));
         }
     }
-    patterns
+    None
 }
 fn is_unregistered(state: &PreferencesState, input: &Input) -> bool {
     match input {
@@ -1087,7 +1086,7 @@ fn is_unregistered(state: &PreferencesState, input: &Input) -> bool {
 
 fn selection_label(state: &PreferencesState, input: &Input) -> String {
     let mut label = input.label();
-    if is_unregistered(state, input) {
+    if *input == state.operation_view.input && is_unregistered(state, input) {
         label.push_str(" (未登録)");
     }
     label

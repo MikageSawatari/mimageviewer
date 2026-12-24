@@ -1000,7 +1000,7 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - `OperationEdit::Assignment` と `OperationEdit::Drawn` を廃止。登録行添字と通常の入力選択を二重に持つと、検索で所有者だけが消えて別の行を変更し、描き取り後には元ボタンの復帰が残る。入力・画面だけから候補対象を決めることで、この組合せ自体をなくす。途中の所有者はキー編集・取り込み・確認・描き取りだけ。
 - 管理の「操作を選ぶ」は形と画面を選ぶだけ。右上の通常候補は折り畳みの外に表示する。同じ画面・同じ形の2行目以降は「先の行が使われるため働きません」と表示し、移動・削除だけを許す。先頭へ動かしてから操作を選ぶ。編集共通も同じ規則。
 - 編集共通の選択入力は `Input::EditCommon(pattern)`。見出し・許可・候補の整理・実行条件・読み上げ・既定復帰をこの値から決める。管理入口 `EditCommonProfiles` は候補対象ではない。
-- 新規描き取り完了は形と描き取り先の選択だけ。未登録形は選択中だけ左に「未登録」と表示する。別入力を選べば消え、設定は変わらない。操作選択は通常候補の書き込みを使う。既存形を描いても行を追加しない。複数画面からの描き取りは通常のまとめて設定へ移る。操作「なし」の登録行は描き直しを無効とし理由を表示する。
+- 新規描き取り完了は形と描き取り先の選択だけ。未登録形は選択中だけ左に「未登録」と表示する。別入力を選べば消え、設定は変わらない。操作選択は通常候補の書き込みを使う。既存形を描いても行を追加しない。操作側の描き取りは第6段で訂正し、決まっている操作と選択画面をそのまま既存の形選択と同じ割り当てへ送る。操作「なし」の登録行は描き直しを無効とし理由を表示する。
 - 候補内検索・分類は選択先を変えない。`Filters` の変更比較は描画後の1か所で行い、キー等の既存編集を終了する。相手へ移った描画では元の編集欄を止め、変更前のフィルタによって新しく開いた相手のキー編集を閉じない。
 - 図から追加するときは全3欄と結合候補の検証を先に行う。不正な組み合わせなら欄も設定も変えず理由を残す。無効候補の説明は無効部品用ホバーを使う。図の説明はキー編集中と通常表示とで切り替える。
 - 行IDの再照合は行数一致だけで位置を維持しない。復帰で同じ件数のまま順序が変わっても、残った他の形のIDを引き継ぐ。描画開始で決めた変更番号を各要約で使い、キー設定を含むOperationEdit全体のフレームごとの複製をなくした。
@@ -1020,3 +1020,15 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 追加した実ダイアログ試験は `stage5_shadowed_gesture_has_only_move_and_delete_until_it_is_first`、`stage5_edit_common_management_search_and_candidate_keep_the_same_shape`、`stage5_recording_search_and_candidate_register_only_on_the_ordinary_write_path`、`stage5_recording_reset_uses_the_drawn_shape_and_keeps_the_original_button`、`stage5_recording_an_existing_shape_selects_it_without_adding_a_duplicate`、`stage5_none_gesture_redraw_is_disabled_with_its_reason`、`stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_hold_key`、`stage5_shape_reset_preserves_the_other_three_registration_ids`、`stage5_operation_recording_uses_the_normal_grouped_candidates`、`stage5_disabled_candidate_reason_appears_on_hover`。既存の相手移動試験は画面絞り込みと移動先キー編集も検査する。新規キー検索検査はF24を実入力し、個別編集名に加えて詳細説明だけの検索を行う。native描画の回帰は `native_favorite_name_and_path_keep_the_shipped_character_limits`。
 
 コンパイル・試験・画像生成・実機確認・独立再レビューは未実施。検証は依頼者が並行で担当する。
+
+
+### 単位 B 第6段（4回目レビュー、検証待ち）
+
+- P1-1: 入力側キー編集の5引数と、重なり一覧の(action, notices)を復元。変更した8 Rustファイルについて関数呼び出し、タプル、match全分岐、借用の終了点を静的に照合する。コンパイルは依頼者が担当する。
+- P2-1: 操作側の描き取り先Assignは操作と対象画面を一緒に保持する。完了は形メニューと同じproposeへ送り、入力側に移らない。1画面でも複数でも対象を広げず、利用不可・先頭行・入れ替え確認・取り消しは既存の規則。入力側の新規描き取りだけは引き続き形を選ぶだけ。
+- P2-2: 相手と共有スクリプトの行への移動はopen_peerを共有し、移動した描画では旧編集を終了する。検索中・キー編集中から共通行へ移る実部品試験で移動先のキー所有者まで調べる。
+- P2-3: 登録行の描き直しは重複先でも操作を保持して更新できる。既存の重複警告に加え、先行行に隠れる場合は「更新後は先の行が使われるため働きません」。新規描き取りと区別する。
+- P3: 候補の書き込みと確認承認では先頭行のRowMutation::Replaceも更新し、同内容の後続行からIDを奪わない。継承へ戻して行を消す場合はRemoveを使う。左の形はArc内のキャッシュを参照して列挙し、選択中の未登録形だけ補う。未登録判定も選択行だけに限る。
+- 未登録の形の「なし」は無効とし理由をホバーに出す。追加画面で継承中のボタン・リングは意味のある明示無効を設定できる。文字編集中の検索終了試験には、実際の「このキーに置換」で未適用のF24を入れる手順を戻した。画面フィルタの一覧はButton役割で選び、filter_screenも照合する。
+- 新規試験: stage6_operation_recording_single_screen_confirms_cancels_and_keeps_other_screens、stage6_operation_recording_multiple_screens_keep_the_decided_action_and_targets、stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed、stage6_candidate_change_keeps_both_duplicate_registration_ids、stage6_unregistered_shape_disables_none_but_inherited_buttons_keep_it。
+- stage5_operation_recording_uses_the_normal_grouped_candidatesは上の1画面・複数画面試験に置換。全画面への拡張を成功扱いする旧期待を廃止し、操作・対象・入れ替え確認・取消不変・他画面不変の検査へ変更した。コンパイル・試験・実機は未実施。

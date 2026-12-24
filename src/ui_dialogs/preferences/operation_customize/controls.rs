@@ -417,6 +417,9 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 );
             }
 
+            if recording_will_be_shadowed(&state.settings.ring_shortcuts,&recorder) {
+                ui.colored_label(ui.visuals().warn_fg_color,"更新後は先の行が使われるため働きません");
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let action_label = if recorder.replace_index.is_some() {
@@ -1844,7 +1847,7 @@ fn recording_duplicate_label(
     recorder: &OperationMouseGestureRecorder,
 ) -> Option<String> {
     let destinations: Vec<_> = match &recorder.destination {
-        operation_customize::GestureDestination::Assign(s) => {
+        operation_customize::GestureDestination::Assign { targets: s, .. } => {
             s.iter().map(|s| (*s, s.label())).collect()
         }
         operation_customize::GestureDestination::Screen(s) => {
@@ -1897,6 +1900,16 @@ pub(crate) fn finish_recording(
     recorder: OperationMouseGestureRecorder,
 ) {
     use operation_customize::{GestureDestination, model::Input};
+    if let GestureDestination::Assign { targets, action } = &recorder.destination {
+        operation_customize::propose(
+            state,
+            Input::Gesture(recorder.pattern.clone()),
+            action.clone(),
+            targets,
+            false,
+        );
+        return;
+    }
     let selection = match &recorder.destination {
         GestureDestination::Legacy(RightDragContext::EditMode) => {
             (Input::EditCommon(recorder.pattern.clone()), None)
@@ -1910,7 +1923,7 @@ pub(crate) fn finish_recording(
         GestureDestination::Screen(screen) => {
             (Input::Gesture(recorder.pattern.clone()), Some(*screen))
         }
-        GestureDestination::Assign(_) => (Input::Gesture(recorder.pattern.clone()), None),
+        GestureDestination::Assign { .. } => (Input::Gesture(recorder.pattern.clone()), None),
     };
     if let Some(index) = recorder.replace_index {
         let (rows, key) = match &recorder.destination {
@@ -1930,7 +1943,7 @@ pub(crate) fn finish_recording(
                 };
                 (&mut fields.gestures, screen.name().to_owned())
             }
-            GestureDestination::Assign(_) => {
+            GestureDestination::Assign { .. } => {
                 operation_customize::close_edit(state);
                 return;
             }
@@ -1943,19 +1956,12 @@ pub(crate) fn finish_recording(
             operation_customize::close_edit(state);
             return;
         }
-        // An already registered shape selects that registration. Never create a second copy.
-        if !rows
-            .iter()
-            .enumerate()
-            .any(|(i, b)| i != index && b.pattern == recorder.pattern)
-        {
-            rows[index].pattern = recorder.pattern.clone();
-            let binding = rows[index].clone();
-            state.operation_view.cache.mutate_rows(
-                &key,
-                operation_customize::cache::RowMutation::Replace(index, binding),
-            );
-        }
+        rows[index].pattern = recorder.pattern.clone();
+        let binding = rows[index].clone();
+        state.operation_view.cache.mutate_rows(
+            &key,
+            operation_customize::cache::RowMutation::Replace(index, binding),
+        );
     }
     // New shapes exist only in input selection until an ordinary candidate is chosen.
     operation_customize::change_tab(state, OperationCustomizeTab::Input);
@@ -1974,4 +1980,25 @@ pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     ]
     .iter()
     .any(|s| s.to_lowercase().contains(&query))
+}
+
+fn recording_will_be_shadowed(
+    settings: &RingShortcutSettings,
+    recorder: &OperationMouseGestureRecorder,
+) -> bool {
+    let Some(index) = recorder.replace_index else {
+        return false;
+    };
+    let rows = match &recorder.destination {
+        operation_customize::GestureDestination::Legacy(c) => {
+            settings.mouse_gesture_profile(*c).bindings.as_slice()
+        }
+        operation_customize::GestureDestination::Screen(s) => {
+            operation_customize::model::gesture_rows(settings, *s)
+        }
+        operation_customize::GestureDestination::Assign { .. } => return false,
+    };
+    rows.iter()
+        .take(index)
+        .any(|b| b.pattern == recorder.pattern)
 }

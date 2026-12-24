@@ -43,7 +43,7 @@ pub(super) fn clear_filters(s: &mut PreferencesState) {
     s.operation_view.filters.input_filter = 0;
     s.operation_view.filters.command_assignment_filter = CommandAssignmentFilter::All;
 }
-pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
+pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) -> bool {
     change_tab(s, OperationCustomizeTab::Commands);
     cancel_capture(s);
     clear_filters(s);
@@ -54,13 +54,14 @@ pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
     s.operation_view.selected = Some(target);
     operation_customize::open_key_edit(s, action);
     s.operation_view.reveal_selected = true;
+    true
 }
 pub(super) fn draw_notices(
     ui: &mut egui::Ui,
     s: &mut PreferencesState,
     conflicts: &[BindingConflict],
     action: KeyAction,
-) {
+) -> bool {
     let cache = s.command_keymap();
     for chord in cache.keymap.effective_chords(action) {
         if let Some((message, false)) =
@@ -70,6 +71,7 @@ pub(super) fn draw_notices(
         }
     }
     for n in notices(conflicts, action) {
+        let mut moved = false;
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
@@ -85,11 +87,15 @@ pub(super) fn draw_notices(
                 let r = ui.button("相手を開く");
                 access(&r, format!("相手を開く: {}", n.label));
                 if r.clicked() {
-                    open_peer(s, peer);
+                    moved = open_peer(s, peer);
                 }
             }
         });
+        if moved {
+            return true;
+        }
     }
+    false
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CandidateState {

@@ -180,24 +180,32 @@ fn draw_target(
             Cell::new("今のキー", 0.22),
         ],
     );
-    if target.allows(&RingActionId::None, input, state.assignment_screens)
-        && candidate_row(
-            ui,
-            "none",
-            current == Some(&RingActionId::None),
-            &assignment_name(screen, grouped, "なし"),
-            None,
-            if current == Some(&RingActionId::None) {
-                "今の設定: なし"
-            } else {
-                "なし"
-            },
-            "",
-            "",
-        )
-        .clicked()
-    {
-        selected = Some(Some(RingActionId::None));
+    if target.allows(&RingActionId::None, input, state.assignment_screens) {
+        let registered = model::has_registered_shape(&state.settings.ring_shortcuts, target, input);
+        let response = ui
+            .add_enabled_ui(registered, |ui| {
+                candidate_row(
+                    ui,
+                    "none",
+                    current == Some(&RingActionId::None),
+                    &assignment_name(screen, grouped, "なし"),
+                    None,
+                    if current == Some(&RingActionId::None) {
+                        "今の設定: なし"
+                    } else {
+                        "なし"
+                    },
+                    "",
+                    "",
+                )
+            })
+            .inner;
+        if response.clicked() && registered {
+            selected = Some(Some(RingActionId::None));
+        }
+        response.on_disabled_hover_text(
+            "登録した行がない形には「なし」を設定できません。操作を選んで登録してください",
+        );
     }
     let keymap = state.command_keymap();
     let query = state

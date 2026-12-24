@@ -932,8 +932,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         }
         if let Target::Key(k) = target {
             let cache = state.command_keymap();
-            key_status::draw_notices(ui, state, &cache.conflicts, *k);
-            if state.operation_view.selected.as_ref() != Some(target) {
+            if key_status::draw_notices(ui, state, &cache.conflicts, *k) {
                 return;
             }
         }
@@ -970,22 +969,28 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
             ),
         ] {
             if let Some(owner) = row_owner::shared_script(target) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "{}: 全体共通の『{}』の行で割り当てます",
-                        title,
-                        compact_key_action_label(owner)
-                    ));
-                    if ui
-                        .button(format!(
-                            "全体共通の『{}』を開く",
+                let moved = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "{}: 全体共通の『{}』の行で割り当てます",
+                            title,
                             compact_key_action_label(owner)
-                        ))
-                        .clicked()
-                    {
-                        key_status::open_peer(state, owner);
-                    }
-                });
+                        ));
+                        if ui
+                            .button(format!(
+                                "全体共通の『{}』を開く",
+                                compact_key_action_label(owner)
+                            ))
+                            .clicked()
+                        {
+                            return key_status::open_peer(state, owner);
+                        }
+                        false
+                    })
+                    .inner;
+                if moved {
+                    return;
+                }
                 continue;
             }
             let usable = targets
@@ -1283,7 +1288,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
             if draw_new {
                 by_input::record(state, None);
                 if let Some(recorder) = state.operation_edit.recorder_mut() {
-                    recorder.destination = GestureDestination::Assign(targets.clone());
+                    recorder.destination = GestureDestination::Assign {
+                        targets: targets.clone(),
+                        action: a.clone(),
+                    };
                 }
             }
         }
