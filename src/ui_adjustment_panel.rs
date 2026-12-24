@@ -14755,6 +14755,9 @@ impl App {
         // ドラッグ終了 (release) フレーム: changed が立たないことが多いので別経路で確定。
         let drag_just_ended = !is_dragging && was_dragging;
         if drag_just_ended {
+            if self.adjustment_standard_drag_session.is_some() {
+                self.finish_standard_adjustment_composites();
+            }
             if let Some(session) = self.adjustment_standard_drag_session.take() {
                 let after = session.draft;
                 if session.before != after {

@@ -126,20 +126,16 @@ impl App {
             if !self.ai_colorize_applies_to_page(idx) {
                 return None;
             }
-            self.final_composite_cache
-                .iter()
-                .filter(|(key, entry)| {
-                    key.edit_key == edit_key
-                        && applied(entry)
-                        && self.display_texture_matches_page(&entry.texture, idx)
-                        && self
-                            .final_ai_key_for_pixels(edit_key, entry.source_size, params)
-                            .map_or(0, |ai| ai.bg)
-                            == key.bg
-                        && key.bg <= u8::from(self.fs_transparent_bg_mode == 1)
-                })
-                .min_by_key(|(key, _)| (key.params_hash, key.bg))
-                .map(|(key, entry)| (*key, entry))
+            self.final_composite_cache.newest_matching(|key, entry| {
+                key.edit_key == edit_key
+                    && applied(entry)
+                    && self.display_texture_matches_page(&entry.texture, idx)
+                    && self
+                        .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                        .map_or(0, |ai| ai.bg)
+                        == key.bg
+                    && key.bg <= u8::from(self.fs_transparent_bg_mode == 1)
+            })
         })?;
         Some(entry)
     }

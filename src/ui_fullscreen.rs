@@ -14549,6 +14549,9 @@ impl App {
         let ordinary = self
             .resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active, &mut wait)
             .filter(|resource| self.display_texture_matches_page(resource.source_texture(), idx));
+        if let Some(resource) = &ordinary {
+            self.observe_displayed_final_composite(idx, resource.source_texture().id());
+        }
         let payload =
             self.fullscreen_paint_payload_for_page(idx, ordinary, original_preview_active);
         let material = if original_preview_active {
@@ -63394,7 +63397,12 @@ impl App {
             && display_pages
                 .iter()
                 .any(|&idx| self.ai_colorize_display_pending(idx));
-        let ai_colorize_indicator = ai_prefetch_plan
+        let colorize_prefetch_plan = self
+            .settings
+            .fullscreen_prefetch_status_visible
+            .then(|| self.colorize_prefetch_plan(fs_idx))
+            .flatten();
+        let ai_colorize_indicator = colorize_prefetch_plan
             .as_ref()
             .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
         let any_busy = any_busy || ai_colorize_pending || ai_colorize_indicator.is_some();
