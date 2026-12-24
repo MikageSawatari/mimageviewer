@@ -734,7 +734,6 @@ mod tests {
         let fixture = Fixture::new();
         let receipt = fixture.receipt(1);
         let mut summary = crate::books::BookAppendSummary {
-            export_completion: None,
             ai_notes: Default::default(),
             shelf: None,
             book_name: "book".into(),

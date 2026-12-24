@@ -349,11 +349,8 @@ impl Dialog {
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(true)
-            .default_pos(screen.min + egui::vec2(60.0, 40.0))
-            // The window shrinks to its content. This is the ceiling before it
-            // scrolls, so leave room for every destination plus the conditional
-            // warning, date hint and refusal rows.
-            .default_size(egui::vec2(540.0, 760.0).min(max_size))
+            .default_pos(anim_export_ui::window_default_pos(screen, bounds))
+            .default_size(anim_export_ui::WINDOW_SIZE.min(max_size))
             .min_size(egui::vec2(360.0, 200.0).min(max_size))
             .max_size(max_size)
             .constrain_to(bounds)
@@ -396,6 +393,11 @@ impl Dialog {
                 let updated_footer = self.measure_footer(ui, "after", enter, book_refusal);
                 if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
                     ctx.request_discard("loop animation export footer changed");
+                    // Keep the discarded pass from growing Window/Resize with
+                    // the old body budget and the newly enlarged footer.
+                    if ctx.will_discard() {
+                        return;
+                    }
                 }
                 if let Some(chosen) = self.draw_footer(ui, enter, book_refusal) {
                     action = Some(chosen);

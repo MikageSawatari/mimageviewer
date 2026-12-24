@@ -150,7 +150,7 @@ impl Operation {
                     *job = Job::Applied(rx);
                 }
                 Ok(DepthExportEvent::Finished(Ok(Outcome::BookApplied { summary, .. }))) => {
-                    // App has applied the shelf/effects/refresh and owns the single notice.
+                    // App owns the single notice and the normal Append effects.
                     self.phase = summary
                         .map(Phase::Finished)
                         .unwrap_or(Phase::Settings { error: None });
@@ -511,8 +511,8 @@ fn draw_view(
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(true)
-            .default_pos(screen.min + egui::vec2(60.0, 40.0))
-            .default_size(egui::vec2(540.0, 760.0).min(max_size))
+            .default_pos(crate::anim_export_ui::window_default_pos(screen, bounds))
+            .default_size(crate::anim_export_ui::WINDOW_SIZE.min(max_size))
             .min_size(egui::vec2(360.0, 200.0).min(max_size))
             .max_size(max_size)
             .constrain_to(bounds)
@@ -697,6 +697,12 @@ fn draw_view(
                 );
                 if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
                     ctx.request_discard("flipbook export footer height changed");
+                    // Do not publish the old body budget plus a larger footer
+                    // to Window/Resize: that would permanently grow its desired
+                    // size before the corrected pass can reserve the footer.
+                    if ctx.will_discard() {
+                        return;
+                    }
                 }
                 if let Some(chosen) = draw_footer(
                     ui,
@@ -893,24 +899,23 @@ impl App {
         let Some(op) = state.export.as_mut() else {
             return;
         };
-        let mut options = self
+        let options = self
             .settings
             .flipbook_export_options
-            .clone()
-            .unwrap_or_default();
+            .get_or_insert_with(Default::default);
         if matches!(op.phase, Phase::ChooseFolder { .. }) {
             let directory = options.destination.directory(&state.specs[0].export);
             let selected = rfd::FileDialog::new()
                 .set_directory(directory)
                 .pick_folder();
-            op.apply_folder_selection(&mut options, selected);
-            self.settings.flipbook_export_options = Some(options);
+            op.apply_folder_selection(options, selected);
             ctx.request_repaint();
             return;
         }
         if !matches!(op.phase, Phase::ChooseOutput) {
             return;
         }
+        let options = options.clone();
         let books = self.book_export_choices();
         if destination_ui::validation_error(
             &options,
@@ -1002,6 +1007,76 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flipbook_save_materializes_default_options_before_phase_and_preserves_them_on_start_failure()
+    {
+        let mut app = crate::app::setup_app_for_test();
+        app.depth_export_workers = None;
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut state = ready_session_for_test(&ctx, 2, now);
+        open(&mut state, now);
+        app.settings.flipbook_export_options = None;
+        app.save_flipbook_export(&ctx, &mut state);
+        assert_eq!(
+            app.settings.flipbook_export_options,
+            Some(ExportOptions::default())
+        );
+        assert!(matches!(
+            state.export.as_ref().unwrap().phase,
+            Phase::Settings { error: None }
+        ));
+
+        let output = app.tmp.path().join("output");
+        let options = ExportOptions {
+            destination: crate::flipbook::export_model::ExportDestination::Folder { path: output },
+            mp4_template: "custom_mp4".into(),
+            gif_template: "custom_gif".into(),
+            overwrite: crate::export_batch::OverwritePolicy::Replace,
+            ..Default::default()
+        };
+        app.settings.flipbook_export_options = Some(options.clone());
+        state.export.as_mut().unwrap().phase = Phase::ChooseOutput;
+        app.save_flipbook_export(&ctx, &mut state);
+        assert_eq!(app.settings.flipbook_export_options, Some(options));
+        assert!(matches!(&state.export.as_ref().unwrap().phase,
+            Phase::Settings { error: Some(error) } if error == "書き出し worker を利用できません"));
+        assert!(app.book_op_pending.is_none());
+    }
+
+    #[test]
+    fn flipbook_save_book_worker_start_failure_releases_the_accepted_reservation() {
+        let mut app = crate::app::setup_app_for_test();
+        app.depth_export_workers = None;
+        let root = app.tmp.path().join("books");
+        std::fs::create_dir_all(root.join("作品集")).unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.book_shelf.snapshot = Some(crate::book_order::read_snapshot(&root).unwrap());
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut state = ready_session_for_test(&ctx, 2, now);
+        state.books_root = root;
+        open(&mut state, now);
+        let op = state.export.as_mut().unwrap();
+        op.book_name = Some("作品集".into());
+        op.phase = Phase::ChooseOutput;
+        app.settings.flipbook_export_options = None;
+        let revision = app.book_append_undo_revision;
+        app.save_flipbook_export(&ctx, &mut state);
+        // The revision advances only after admission; failure then releases the
+        // reservation rather than rejecting the destination before spawn.
+        assert_eq!(app.book_append_undo_revision, revision.wrapping_add(1));
+        assert!(app.book_op_pending.is_none());
+        assert!(!app.book_export_service_pending());
+        assert!(app.book_append_undo_receipt.is_none());
+        assert_eq!(
+            app.settings.flipbook_export_options,
+            Some(ExportOptions::default())
+        );
+        assert!(matches!(&state.export.as_ref().unwrap().phase,
+            Phase::Settings { error: Some(error) } if error == "書き出し worker を利用できません"));
+    }
 
     #[test]
     fn flipbook_export_captures_ai_variant_and_uses_ai_source_dimensions() {

@@ -583,6 +583,16 @@ root を引数で取る books の下位関数も App の入口は通らず、テ
 既存の c3 テストで、open 時の読込拒否後に開始できること・読込失敗後の再試行と場所解決がないことも定義する。
 非 Windows 側の同一性確認と削除の既存実装は拡張せず、今回も同じ関数を使う。
 
+### 独立レビューの結果と、直さずに閉じた指摘 (設計担当の判断、2026-12-24)
+
+段階 3a は Astra の独立レビューを 3 回と、agy の第 3 の意見を 1 回受けた。Astra の 3 回目 (`442f0f25a`) の判定は REVISE で、残りは次の 2 件。
+設計担当が既定の割り切り方針に照らして直さずに閉じた (Astra の ACCEPT は受けていない)。
+
+- **一時ファイルと中身が同じ別のファイルを消し得る (P1)**: data dir の下の、書き出しごとにランダムな名前のフォルダへ、書き出しの数秒の間に、
+  エンコード結果と中身が完全に同じファイルを同じ名前で置いたときだけ起きる。中身の違うファイルは残る。成功した書き出しなら同じ中身は本にある。
+  ファイル自体の識別をエンコーダから引き継ぐ作り替えは、得るものに見合わない。
+- **書き出し中にフォーカスが戻ると、一覧の走査が 1 回余分に走る (P3)**: 結果は同じ。観測の解放は利用者の追加と共有しているので触らない。
+
 ## 16. 段階 3b の実装メモ
 
 基点 `00f247605`。この差分のコンパイル・テスト実行・整形・独立レビュー・PNG 生成と目視・検証用ビルド・実機確認は未実施。
@@ -596,7 +606,8 @@ root を引数で取る books の下位関数も App の入口は通らず、テ
 - 本の候補・受付拒否・Append 予約、一時領域・同一性付きの片付け・既存本への追加は 3a と共有する。
   構成保存はループアニメーション側に残す。ログはどちらの書き出しかを識別できる接頭辞を渡す。
 - BookOpResult は 3a の結果と並ぶパラパラ再生の結果を選ぶ。構成保存を含む 3a の配送順を変えず、
-  不要な recipe を共通化する仕組みも避けられるため。既存 summary の終端で結果を一度返し、新しい App pending・Mutex・待機 worker は作らない。
+  不要な recipe を共通化する仕組みも避けられるため。3a と同じく製本側で先に書き出し結果を適用して applied を送り、続けて通常 Append へ流す。
+  共有の追加 summary に専用の送信口は持たせず、新しい App pending・Mutex・待機 worker は作らない。
 - 本への追加は開始時に予約し、エンコードから最終配置まで同じ worker が行う。
   本の最終名への改名前はキャンセル、後は成功。成功したページに Undo は作らず、一覧更新は既存の保留へ渡す。
 - 書き出し画面の既定高を 440 から 760 へ変更する。小画面では既存の本文スクロールを使う。
@@ -604,10 +615,13 @@ root を引数で取る books の下位関数も App の入口は通らず、テ
 ### 終了経路のソース上の照合
 
 `close_flipbook` は session を取り出して drop し、job の Drop は既存の cancel を要求する。
-画面を閉じる・別表示への切替・Remote 取得・終了では、画面が無くても worker の製本への送信口を保持する。
+画面を閉じる・別表示への切替・Remote 取得では、画面が無くても worker の製本への送信口を保持する。
 確定後は画面の受信口が無くても製本側が効果・枚数・一覧の保留を回収する。
 トレイで表示を保持する場合は製本側の回収が先へ進み、表示側は復帰時に結果を回収する。
-通常終了では既存の process owner が取消と worker 終了を扱い、UI で join はしない。強制終了への新しい回復は足さない。
+通常終了には終了保留を追加しない。`append_exported_file` はメタ情報・追加記録を worker 内で書き終える。
+`DepthExportProcessOwner::shutdown_and_join` は run_native の外で取消を要求して worker の終わりを待つ (`src/lib.rs`、`src/depth_export.rs`)。
+App の残りは一覧・メモリ上の索引への反映で、一覧は開くときに読み直し、`loop_anim_index_stale` は起動時 true (`src/app.rs`)。
+したがって終了時は取消要求と worker 終了までとし、確定済みページは次の起動で反映する。UI で join はしない。強制終了への新しい回復は足さない。
 
 元のコマが出力先と同じ本にあっても、追加に渡すのは生成した一時ファイルである。
 元のコマのコピーとして自己追加を判定せず、元ファイルや既存ページは変更しない。
@@ -635,12 +649,28 @@ root を引数で取る books の下位関数も App の入口は通らず、テ
 resize は画面高を 900、縮小量を 280 に変更し、自然に収まる初期状態から実際に overflow する高さへ縮めて検査する。
 小画面の操作と本文スクロールの既存検査は維持する。画像の生成・目視・比較は未実施。
 
-### 独立レビューの結果と、直さずに閉じた指摘 (設計担当の判断、2026-12-24)
+### 続きの修正 (基点 `7b58210a2`)
 
-段階 3a は Astra の独立レビューを 3 回と、agy の第 3 の意見を 1 回受けた。Astra の 3 回目 (`442f0f25a`) の判定は REVISE で、残りは次の 2 件。
-設計担当が既定の割り切り方針に照らして直さずに閉じた (Astra の ACCEPT は受けていない)。
+1. 通常終了は worker 終了までとし、終了保留は足さない。書き込み完了と起動時の索引再取得をソースで照合した。
+2. summary の専用送信口と型を廃止し、3a と同じ結果適用・applied 配送→通常 Append の順へ戻した。
+3. `ensure_book_list_loaded()` の引数を修正。本の候補と拒否理由は書き出し画面の間だけ取得する。引数・借用・move・import・closure 名をソース上で見直した。
+4. `save_flipbook_export` の `get_or_insert_with(Default::default)` を元の位置へ戻した。phase 判定前に既定値を補完し、新しい save 呼び出しは足さない。
+5. 保存先ラジオを先に続けて置き、その下だけで選択内容を描く。窓は中身に合わせて縮む (余白は残さない)。欄が増えたときに窓が画面の下端から押し上げられないよう、最も高い状態 (760) が収まる位置に最初から開く。
+6. App 側の受付・番号付き成功・一覧保留・索引・Undo 無し・通知単回・失敗・画面無し・開始失敗のテストを定義した。
+7. 仕様文書の該当箇所から作業状態を除き、マニュアルを短くした。3a レビュー記録は §15 末尾へ移した。
 
-- **一時ファイルと中身が同じ別のファイルを消し得る (P1)**: data dir の下の、書き出しごとにランダムな名前のフォルダへ、書き出しの数秒の間に、
-  エンコード結果と中身が完全に同じファイルを同じ名前で置いたときだけ起きる。中身の違うファイルは残る。成功した書き出しなら同じ中身は本にある。
-  ファイル自体の識別をエンコーダから引き継ぐ作り替えは、得るものに見合わない。
-- **書き出し中にフォーカスが戻ると、一覧の走査が 1 回余分に走る (P3)**: 結果は同じ。観測の解放は利用者の追加と共有しているので触らない。
+追加テスト定義 (未コンパイル・未実行):
+
+- `flipbook_book_owner_rejects_removed_and_competing_targets_before_encode`
+- `flipbook_book_owner_applies_final_number_index_refresh_and_single_notice_without_ui`
+- `flipbook_book_owner_delivers_before_normal_append_presence_preparation`
+- `flipbook_book_owner_reports_failure_once_and_releases_reservation_without_ui`
+- `flipbook_save_materializes_default_options_before_phase_and_preserves_them_on_start_failure`
+- `flipbook_save_book_worker_start_failure_releases_the_accepted_reservation`
+- `flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stable`
+- `loop_anim_export_destination_switches_keep_radio_rects_window_and_scroll_stable`
+
+位置検査は両画面 × 1093×900 / 1093×614 × MP4 / GIF で、3 つの選択肢を順に 2 周押す。
+選択の変更、ラジオの矩形・窓の上端・scroll offset の差が 1 物理ピクセル以内であることを定義する。実行結果はまだない。
+footer 高が変わる破棄 pass は、古い本文予算と新しい footer を一緒に発行せず、次の pass で揃った高さを描く。
+既存の破棄要求を使い、状態や待機は追加しない。

@@ -187,7 +187,24 @@ pub(crate) struct FieldIds<'a> {
     pub template: egui::Id,
     pub template_open: Option<&'a mut crate::ime_focus::TextInputDialogState>,
 }
-/// No extra scopes: widget order, automatic IDs and layout match the original editor.
+
+/// Ceiling of both export windows before their settings scroll. It leaves room
+/// for every destination plus the conditional warning, date and refusal rows.
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(540.0, 760.0);
+
+/// Open where the tallest settings still fit. The window follows its content,
+/// so a lower start would be pushed up when a destination adds rows, moving the
+/// radio buttons away from the pointer.
+pub(crate) fn window_default_pos(screen: egui::Rect, bounds: egui::Rect) -> egui::Pos2 {
+    egui::pos2(
+        screen.left() + 60.0,
+        (screen.top() + 40.0)
+            .min(bounds.bottom() - WINDOW_SIZE.y)
+            .max(bounds.top()),
+    )
+}
+
+/// Keep the destination choices together, above their conditional details.
 pub(crate) fn draw_naming(
     ui: &mut egui::Ui,
     options: &mut Naming,
@@ -203,6 +220,18 @@ pub(crate) fn draw_naming(
         options.destination = Destination::Folder {
             path: Default::default(),
         };
+    }
+    let same = matches!(options.destination, Destination::SameAsSource { .. });
+    if ui.radio(same, "元と同じフォルダ").clicked() && !same {
+        options.destination = Destination::default();
+    }
+    if let Some(choices) = book_choices {
+        let book = matches!(options.destination, Destination::Book { .. });
+        if ui.radio(book, "本").clicked() && !book {
+            options.destination = Destination::Book {
+                name: choices.initial_name(),
+            };
+        }
     }
     if let Destination::Folder { path } = &mut options.destination {
         let label = ui.label("保存先");
@@ -222,10 +251,6 @@ pub(crate) fn draw_naming(
             choose_folder = ui.button("変更...").clicked();
         });
     }
-    let same = matches!(options.destination, Destination::SameAsSource { .. });
-    if ui.radio(same, "元と同じフォルダ").clicked() && !same {
-        options.destination = Destination::default();
-    }
     if let Destination::SameAsSource { subfolder } = &mut options.destination {
         let label = ui.label("サブフォルダ (空なら元のフォルダの直下)");
         let mut output = crate::ime_focus::show_singleline(ui, subfolder, None, |edit| {
@@ -238,12 +263,6 @@ pub(crate) fn draw_naming(
             .on_hover_text(directory);
     }
     if let Some(choices) = book_choices {
-        let book = matches!(options.destination, Destination::Book { .. });
-        if ui.radio(book, "本").clicked() && !book {
-            options.destination = Destination::Book {
-                name: choices.initial_name(),
-            };
-        }
         if let Destination::Book { name } = &mut options.destination {
             if name.is_empty() {
                 *name = choices.initial_name();

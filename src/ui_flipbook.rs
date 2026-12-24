@@ -604,11 +604,12 @@ impl App {
                 self.show_feedback_toast(message);
             }
         }
-        if session.0.export.is_some() {
-            self.ensure_book_list_loaded(ctx);
-        }
-        let books = self.book_export_choices();
-        let refusal = self.book_export_refusal();
+        let (books, refusal) = if session.0.export.is_some() {
+            self.ensure_book_list_loaded();
+            (self.book_export_choices(), self.book_export_refusal())
+        } else {
+            (Default::default(), None)
+        };
         let now = Instant::now();
         let failed = session.0.poll(ctx, now);
         if let Some(message) = failed.ai_error {

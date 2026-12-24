@@ -253,6 +253,62 @@ fn flipbook_export_window_title_drag_moves_actual_window() {
 }
 
 #[test]
+fn flipbook_export_destination_switches_keep_radio_rects_window_and_scroll_stable() {
+    const LABELS: [&str; 3] = ["フォルダ", "元と同じフォルダ", "本"];
+    // 680 is where a shrunk window used to be pushed up as it grew.
+    for height in [900.0, 680.0, 614.0] {
+        for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+            let mut h = harness(TestView::Settings(None), egui::vec2(1093.0, height));
+            h.state_mut().options.format = format;
+            h.run_steps(8);
+            let before: Vec<_> = LABELS
+                .iter()
+                .map(|label| h.get_by_label(label).rect())
+                .collect();
+            let top = window(&h).top();
+            let offset = body(&h).offset;
+            let tolerance = 1.0 / h.ctx.pixels_per_point();
+            for label in LABELS.into_iter().cycle().take(6) {
+                h.get_by_label(label).click();
+                h.run_steps(12);
+                let selected =
+                    destination_ui::naming(&h.state().options, h.state().book_name.as_deref())
+                        .destination;
+                assert!(
+                    match label {
+                        "フォルダ" =>
+                            matches!(selected, crate::anim_export_ui::Destination::Folder { .. }),
+                        "元と同じフォルダ" => matches!(
+                            selected,
+                            crate::anim_export_ui::Destination::SameAsSource { .. }
+                        ),
+                        _ => matches!(selected, crate::anim_export_ui::Destination::Book { .. }),
+                    },
+                    "{label} must actually select its destination"
+                );
+                assert!(
+                    (window(&h).top() - top).abs() <= tolerance,
+                    "{height}/{format:?}/{label}: Window moved"
+                );
+                assert!(
+                    (body(&h).offset - offset).length() <= tolerance,
+                    "{height}/{format:?}/{label}: scroll moved"
+                );
+                for (label, before) in LABELS.iter().zip(&before) {
+                    let after = h.get_by_label(label).rect();
+                    assert!(
+                        (after.min - before.min).abs().max_elem() <= tolerance
+                            && (after.max - before.max).abs().max_elem() <= tolerance,
+                        "{height}/{format:?}/{label}: {before:?} -> {after:?}"
+                    );
+                    assert!(body(&h).inner.expand(tolerance).contains_rect(after));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn flipbook_export_window_all_destinations_and_formats_fit_at_1093x900() {
     use crate::flipbook::export_model::ExportDestination;
     for format in [ExportFormat::Mp4, ExportFormat::Gif] {

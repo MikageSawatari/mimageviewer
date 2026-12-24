@@ -920,6 +920,8 @@ pub(crate) mod book_append_refresh;
 mod book_append_undo;
 mod book_export;
 #[cfg(test)]
+mod book_export_stage3b_tests;
+#[cfg(test)]
 mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
@@ -62360,23 +62362,15 @@ impl App {
                 outcome,
                 applied,
             }) => {
-                use crate::flipbook::export_worker::FlipbookExportOutcome as Outcome;
                 self.loop_anim_index_stale = true;
-                match (append, outcome) {
-                    (Some(mut append), Outcome::Published(summary)) => {
-                        append.export_completion = Some(crate::books::FlipbookBookCompletion {
-                            output: summary.output,
-                            bytes: summary.bytes,
-                            applied,
-                        });
-                        return self.complete_book_op_result(
-                            ctx,
-                            Ok(crate::books::BookOpResult::Append(*append)),
-                            intent,
-                            scope,
-                        );
-                    }
-                    (_, outcome) => self.complete_flipbook_book_export(outcome, applied),
+                self.complete_flipbook_book_export(outcome, applied);
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
                 }
             }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {
