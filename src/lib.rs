@@ -470,6 +470,7 @@ pub mod post_operation_selection;
 // (`clashing_extern_declarations` 対策)。
 mod agent_ipc;
 mod agent_registration;
+pub mod assigned_route;
 mod browser_integration;
 mod browser_view_policy;
 pub(crate) mod page_edit_write_epoch;
