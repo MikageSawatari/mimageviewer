@@ -335,8 +335,25 @@ fn ai_colorize_retention_rejects_unusable_exact_before_selecting_old_input() {
 
 #[test]
 fn composite_1226_exact_ensure_and_size_hash_once_per_page_not_per_resident_entry() {
+    with_ai_colorize_directml_available_for_test(
+        exact_ensure_and_size_hash_once_per_page_not_per_resident_entry,
+    );
+}
+
+fn exact_ensure_and_size_hash_once_per_page_not_per_resident_entry() {
     let ctx = egui::Context::default();
     let (mut app, _service, key) = fixture(&ctx, 0, true, true);
+    // The real ensure path derives availability, which is part of the key.
+    app.sana_colorize_addon
+        .set_state_for_test(crate::sana_colorize_addon::Snapshot::installed_for_test(1).state);
+    let entry = app.final_composite_cache.remove(&key).unwrap();
+    app.reconcile_sana_colorize_service(&ctx);
+    let key = app.final_composite_key_for_pixels(
+        app.current_edit_result_key(0),
+        entry.source_size,
+        app.effective_params(0),
+    );
+    app.final_composite_cache.insert(key, entry);
     app.edit_result_cache.clear();
     app.final_ai_cache.clear();
     reset_hash_calls();
