@@ -13894,14 +13894,6 @@ impl App {
             initial.repeat = false;
         }
         let key = if plain_arrow { &initial } else { key };
-        if !video_audio_vst_active
-            && !key.repeat
-            && self
-                .keymap
-                .matches_vk_action(KeyAction::FsOpenFolderInExplorer, key)
-        {
-            return Some(KeyAction::FsOpenFolderInExplorer);
-        }
         if video_audio_vst_active {
             if key.virtual_key == 0x1B && !key.repeat && !key.shift && !key.ctrl && !key.alt {
                 return None;
@@ -13913,6 +13905,13 @@ impl App {
             {
                 return Some(KeyAction::VideoToggleAudioMode);
             }
+        }
+        if !key.repeat
+            && self
+                .keymap
+                .matches_vk_action(KeyAction::FsOpenFolderInExplorer, key)
+        {
+            return Some(KeyAction::FsOpenFolderInExplorer);
         }
         if self.viewer_session_is_detached()
             && !key.repeat

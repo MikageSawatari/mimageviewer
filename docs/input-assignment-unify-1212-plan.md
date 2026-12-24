@@ -835,6 +835,9 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
 
 ### 実装の記録 — D2
 
+再レビュー1: 一覧5操作は消費前に既存の owner・ツリー・viewer modal を確認し、移動2操作はツリーの後へ。F12 の一覧は既存の viewer_session_blocks_main_window で受付する。
+VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定貼り付けの Win32 edge・84操作の表・移動調停の走査待ちの試験を補正。詳細は D2 実装記録。追加・変更試験は未実行。
+
 - 新しい五操作を八つの KeyAction (一覧五つ・全画面三つ) として登録。既定キーなし、NEW_ASSIGNMENT_SCREENS は空。
 - `context_menu/d2_action.rs` でメニューの対象計算とキー・割り当てを共有。背景・チェックの current_favorite_target としおり専用の制限を維持。
 - 可否はメニューの小さな述語へ切り出し、表示設定はキーの可否に使わない。空クリップボードの理由も共通。

@@ -1,5 +1,22 @@
 # §1.1212 D2 実装の引き継ぎ
 
+## 再レビュー1への修正（cd661b388 の続き）
+
+| 指摘 | 修正場所・試験 |
+| --- | --- |
+| P2-1 | `app.rs` の移動2操作をツリー処理・ツリーの早期 return の後へ移動。残る3操作も消費前に既存のツリー・一覧 owner・viewer modal の受付を確認。`grid_action_owner_allowed` を共用し、断った入力を先に消費しない。`d2_tree_arrow_reaches_tree_checkpoint_before_all_five_grid_assignments` を追加 |
+| P2-2 | 移動2操作の独自の fullscreen_idx 条件を撤去し、既存の `viewer_session_blocks_main_window`・`viewer_mutation_modal_active` と一覧入力の条件へ統一。`d2_grid_menu_keyboard_and_assignment_match` に一覧5操作×ツリー／F12／modal／文字入力／しおりを追加 |
+| P2-3 | native の Explorer 解決を VST の固定 Escape・音声モード解除の解決後へ移動し、VST 中も許可。既存の実行・モーダル受付は維持。`d2_explorer_fullscreen_surfaces_match_menu::vst` で実 Right・割り当て・メニューの起動引数と D1 の所有者判定を比較 |
+| P2-4 | 固定 Ctrl+V の3ケースに ROOT の実 KeyEdge を `set_test_frame` で用意。Ctrl/Shift/Alt をケースに合わせ、Shell 手前の差し替えは維持 |
+| P2-5 | `assigned_video_inventory_uses_actual_screen_canonical_results` の固定件数を84へ |
+| P3-1 | 負けた移動は `context_folder_jump_pending()` と `folder_pane_open_pending` が共に空であることを検査。同じ要求を勝たせる対照で両方が立つことも検査 |
+| D1 P2 | タイルの egui 音声モード移行行だけ、非表示の native output と試験 HWND を保持。egui 実行面・非ゼロ HWND を事前に検査。6操作×2経路は維持 |
+| コンパイル | RawInput 直下の modifiers を削除し、Event::Key の modifiers は維持。D2 の追加試験の RawInput、KeyEdge、所有者・要求型、可視性・cfg を静的確認。媒体差し替えの fixture はページ識別表も更新 |
+
+一覧の表のメニュー列は対象・コマンドを比較する列。ツリー／modal／文字入力はキーの受付で断り、メニュー対象の能力とは区別する。しおりの対象は既存 `d2_bookmark_explorer_keeps_source_folder_and_checked_rules`・`d2_bookmark_grid_accepts_only_the_explorer_command` の独立した期待と、新しいキー対割り当ての表で確認する。
+指摘を不採用にしたものはない。試験・コンパイル・実機は未実施。開放定数は空で、既定キーなしと従来の固定操作を維持する。
+今回の確認: `cargo fmt` を1回実行して終了0、`git diff --check` も終了0。コンパイル・試験の成功は確認していない。
+
 基準 HEAD: `f2ff7539f`。実装・試験の記述まで。Rust のコンパイル・試験・製品の起動は未実施。
 `cargo fmt` は一回実行し終了コード 0。`git diff --check` は問題なし。commit などの git の変更操作はしていない。
 

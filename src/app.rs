@@ -66035,16 +66035,6 @@ impl App {
             return None;
         }
 
-        if self.grid_item_input_allowed()
-            && !self.detached_viewer_editing_blocks_grid_input()
-            && self.fullscreen_idx.is_none()
-        {
-            for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {
-                if self.keymap.consume_action_no_repeat(ctx, action) {
-                    return self.run_d2_grid_key_action(ctx, action).ok().flatten();
-                }
-            }
-        }
         #[cfg(all(windows, feature = "test-script"))]
         crate::test_script::mark_action_pass_eligible(ctx);
 
@@ -66086,6 +66076,20 @@ impl App {
         }
         if self.folder_pane_blocks_grid_keyboard() {
             return None;
+        }
+
+        if self.grid_item_input_allowed()
+            && !self.detached_viewer_editing_blocks_grid_input()
+            && !self.viewer_session_blocks_main_window()
+            && !self.viewer_mutation_modal_active()
+        {
+            for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {
+                if self.grid_action_owner_allowed(ctx, action)
+                    && self.keymap.consume_action_no_repeat(ctx, action)
+                {
+                    return self.run_d2_grid_key_action(ctx, action).ok().flatten();
+                }
+            }
         }
 
         if let Some(action) = self.keymap.consume_first_action(
@@ -71229,7 +71233,12 @@ impl App {
             KeyAction::GridCopyEditBundle,
             KeyAction::GridPasteEditBundle,
         ] {
-            if self.keymap.consume_action_no_repeat(ctx, action) {
+            if !self.folder_pane_blocks_grid_keyboard()
+                && !self.viewer_session_blocks_main_window()
+                && !self.viewer_mutation_modal_active()
+                && self.grid_action_owner_allowed(ctx, action)
+                && self.keymap.consume_action_no_repeat(ctx, action)
+            {
                 let _ = self.run_d2_grid_key_action(ctx, action);
             }
         }

@@ -1513,6 +1513,25 @@ mod tests {
         for (action, egui, native) in crate::test_parts::rows_of(rows, part, parts) {
             for route in [ArrowRoute::EguiVideo, ArrowRoute::NativeVideo] {
                 let (ctx, mut app) = route_fixture(route);
+                if route == ArrowRoute::EguiVideo && action == KeyAction::VideoToggleAudioMode {
+                    let path = app.items[1].file_operation_path().unwrap().to_path_buf();
+                    let player =
+                        crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+                    player.set_native_presenter_hwnd_for_test(0x1234);
+                    player.set_native_presenter_hidden_for_test(true);
+                    app.fs_cache.insert(
+                        1,
+                        FsCacheEntry::Video {
+                            player: Box::new(player),
+                            load_seq: 0,
+                        },
+                    );
+                    assert_eq!(
+                        app.assigned_surface(&ctx, crate::keymap::OperationScreenId::Video),
+                        crate::app::assigned_action::AssignedSurface::EguiVideo
+                    );
+                    assert_ne!(app.fs_video_player(1).unwrap().native_presenter_hwnd(), 0);
+                }
                 app.keymap = map(action, KeyName::Right);
                 let path = app.fs_video_player(1).unwrap().path().clone();
                 app.fs_video_player(1).unwrap().set_volume(0.5);

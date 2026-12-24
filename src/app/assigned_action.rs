@@ -798,7 +798,7 @@ impl App {
 }
 
 impl App {
-    fn grid_action_owner_allowed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+    pub(super) fn grid_action_owner_allowed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         if self.any_dialog_open()
             || self.shortcuts_blocked_by_text_input(ctx)
             || self.ime_input_active(ctx)
