@@ -2761,3 +2761,26 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
         crate::egui_output::discard_headless_output(output.full_output);
     }
 }
+
+#[test]
+fn assigned_video_help_opens_without_toggling_and_uses_presenter_admission() {
+    for blocker in [0, 1, 2] {
+        let mut overlay = fixture();
+        if blocker == 1 {
+            overlay.tag_picker_open = true;
+        }
+        if blocker == 2 {
+            overlay.normalize_state.ui_state =
+                crate::video::normalize_types::NormalizeUiState::Scanning;
+        }
+        assert_eq!(overlay.can_open_shortcut_help(), blocker == 0);
+        overlay.open_shortcut_help_from_assignment();
+        assert_eq!(overlay.shortcut_help_open, blocker == 0);
+        overlay.open_shortcut_help_from_assignment();
+        assert_eq!(
+            overlay.shortcut_help_open,
+            blocker == 0,
+            "assignment cannot close help"
+        );
+    }
+}

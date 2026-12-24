@@ -208,6 +208,13 @@ Remote の音声 decoder は対象3 demuxerの開始時だけ、`InvalidData` �
 
 ## 採用アーキテクチャ: native presenter (独立 HWND + D3D11 swap chain) 必須
 
+§1.1212 A4（実装中・未検証）: native のキー解決・固定キー・repeat・診断は
+`dispatch_native_video_key_event_owned` に残し、実行だけを `app/assigned_video_action.rs` へ分離する。
+egui 動画・動画の音声モード・音楽は `ui_fullscreen/assigned_video_action.rs` と既存の media executor を使い、
+A3 の `FsScriptRequest`・軽い表示識別・`FsKeyAction`・finisher を共有する。
+割り当てヘルプは `OpenShortcutHelp` 指示だけを追加し、presenter の既存 `can_open_shortcut_help` で開く。
+同じ割り当てで閉じず、キーの開閉は従来どおり。[対象表・検証状況](input-assignment-1212-a4-actions.md)を参照。
+
 §1.1148 の左欄固定は `NativeChromePolicy.left_locked` を viewer context から投影し、
 `ToggleLeftPanelLock` の往復で変更する。左欄の一時表示は presenter が所有し、解除時だけ
 操作元に応じて復元する。幅は `ui_helpers::side_panel_reserve` を共有し、

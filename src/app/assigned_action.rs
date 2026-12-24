@@ -666,7 +666,19 @@ impl App {
         press: AssignedPress,
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
-        if press.screen == Screen::Image {
+        if matches!(press.screen, Screen::Image | Screen::Video) {
+            #[cfg(windows)]
+            if press.screen == Screen::Video
+                && self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.native_video_assigned_surface(idx))
+            {
+                return self.run_assigned_native_video_action(
+                    ctx,
+                    press,
+                    RingScriptPhase::BeforeRender,
+                );
+            }
             return self.run_assigned_image_action(ctx, press, phase);
         }
         let AssignedPress {

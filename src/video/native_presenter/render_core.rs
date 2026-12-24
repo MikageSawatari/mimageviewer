@@ -11128,6 +11128,13 @@ impl NativeRenderCore {
         }
     }
 
+    /// Assignment opens help once; only the existing key/UI paths close it.
+    pub fn open_overlay_shortcut_help(&mut self) {
+        if let Some(overlay) = self.egui_overlay.as_mut() {
+            overlay.open_shortcut_help_from_assignment();
+        }
+    }
+
     pub fn set_overlay_ring_guide(&mut self, guide: Option<NativeOverlayRingGuide>) {
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.set_ring_guide_overlay(guide);
@@ -16170,6 +16177,13 @@ impl NativeEguiOverlayState {
             self.tag_picker_open,
             self.side_panels_suppressed_by_motion_view(),
         )
+    }
+
+    fn open_shortcut_help_from_assignment(&mut self) {
+        if self.can_open_shortcut_help() {
+            self.shortcut_help_open = true;
+            self.dirty = true;
+        }
     }
 
     fn can_open_shortcut_help(&self) -> bool {

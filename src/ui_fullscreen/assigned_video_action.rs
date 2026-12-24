@@ -1,0 +1,416 @@
+//! Resolved egui media assignments; the physical consumer retains query ordering.
+use super::assigned_image_action::ImageActionResult;
+use super::*;
+impl App {
+    pub(super) fn apply_egui_video_extra_key(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        key: KeyAction,
+    ) {
+        match key {
+            #[cfg(windows)]
+            KeyAction::VideoAnime4kRemeasure => {
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                    player.set_native_anime4k_state(
+                        self.settings.video_anime4k_budget,
+                        crate::video::native_presenter::NativeVideoAnime4kStatus::Measuring {
+                            completed: 0,
+                            total: crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
+                        },
+                    );
+                    player.start_native_anime4k_measurement();
+                }
+                self.request_native_video_hud_repaint(ctx);
+            }
+            #[cfg(windows)]
+            KeyAction::VideoScaleFilterNext => {
+                let filter = self.settings.video_scale_filter.next();
+                self.request_native_video_scale_settings(
+                    fs_idx,
+                    filter,
+                    self.settings.video_downscale_smoothing_percent,
+                    crate::video::VideoScaleChangeOrigin::Key,
+                );
+                self.request_native_video_hud_repaint(ctx);
+            }
+            KeyAction::VideoPerfOverlay => {
+                self.video_perf_overlay_visible = !self.video_perf_overlay_visible;
+                // perf overlay は native presenter が描画する。フラグを反転するだけでなく、
+                // presenter 側の AtomicBool にも伝搬しないと表示が切り替わらない。native
+                // HWND 経由の handle_native_video_key_event は伝搬しているが、こちらの
+                // egui 経路 (= main ウィンドウにフォーカスがある in-window モード等) でも
+                // 同じ更新を行う必要がある。
+                #[cfg(windows)]
+                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                    player.set_native_perf_overlay_visible(self.video_perf_overlay_visible);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn egui_media_key_surface(&self, idx: usize) -> VideoKeyActionSurface {
+        if self.fs_music_view_active(idx) {
+            VideoKeyActionSurface::EguiMusic
+        } else {
+            VideoKeyActionSurface::EguiVideo
+        }
+    }
+    pub(crate) fn assigned_egui_video_rejects_repeat(&self, idx: usize, key: KeyAction) -> bool {
+        use KeyAction::*;
+        matches!(
+            key,
+            ToggleAlwaysOnTop
+                | ToggleDetachedViewerMode
+                | ViewCvdSimToggle
+                | ViewCvdSimCycle
+                | ViewCvdSimProtan
+                | ViewCvdSimDeutan
+                | ViewCvdSimTritan
+                | ViewCvdSimAchromat
+                | ClearVideoMediaMemory
+                | ClearBookResumePositions
+                | HelpShowContextShortcuts
+                | FsPanorama
+                | FsPanoramaProjection
+                | FsToggleMetadata
+                | FsDisplayMirrorToggle
+                | VideoAudioEffectsToggle
+                | VideoAbRepeat
+                | VideoAbRepeatSetStart
+                | VideoAbRepeatSetEnd
+                | VideoAbRepeatClear
+                | VideoToggleAudioMode
+                | VideoNextAudioTrack
+                | VideoRotateCw
+                | VideoRotateCcw
+                | VideoSpeedUp
+                | VideoSpeedDown
+                | VideoSpeedReset
+                | VideoSpeedCycle
+        ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
+            || (self.fs_music_view_active(idx) && key == FsToggleWindowMode)
+    }
+    pub(super) fn assigned_egui_video_owner_allowed(
+        &self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+    ) -> bool {
+        use KeyAction::*;
+        let music = self.fs_music_view_active(idx);
+        if key == UndoLastAction && !music {
+            return false;
+        }
+        if key == VideoToggleAudioMode && !matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+            return false;
+        }
+        #[cfg(windows)]
+        if self
+            .video_presentation_transition
+            .has_pending_terminal_close()
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        if music && self.music_fullscreen_editor_or_modal_blocks_input(ctx, idx) {
+            if matches!(
+                key,
+                ToggleAlwaysOnTop
+                    | ToggleDetachedViewerMode
+                    | ClearVideoMediaMemory
+                    | ClearBookResumePositions
+                    | ViewCvdSimToggle
+                    | ViewCvdSimCycle
+                    | ViewCvdSimProtan
+                    | ViewCvdSimDeutan
+                    | ViewCvdSimTritan
+                    | ViewCvdSimAchromat
+            ) {
+                return true;
+            }
+            return self.music_normalize_modal_active(idx)
+                && !ctx.egui_wants_keyboard_input()
+                && !self.ime_input_active(ctx)
+                && !self.music_bookmark_modal_open()
+                && matches!(key, VideoPrevFile | VideoNextFile);
+        }
+        if music
+            && (matches!(
+                key,
+                VideoRotateCw
+                    | VideoRotateCcw
+                    | VideoFrameStepBack
+                    | VideoFrameStepForward
+                    | VideoPerfOverlay
+                    | VideoSeekStripCycle
+                    | VideoSeekStripToggle
+                    | VideoSeekStripNone
+                    | VideoSeekStripThumbnails
+                    | VideoSeekStripWaveform
+                    | VideoScaleFilterNext
+                    | VideoAnime4kRemeasure
+                    | VideoCompareToggle
+                    | VideoCompareCycle
+                    | VideoCompareWipe
+                    | VideoCompareDiff
+                    | FsDisplayMirrorToggle
+                    | FsPanorama
+                    | FsPanoramaProjection
+            ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key))
+        {
+            return false;
+        }
+        if key.context() == crate::keymap::KeyContext::FsVideo
+            && (self.fs_context_menu_idx.is_some() || (music && ctx.egui_wants_keyboard_input()))
+        {
+            return false;
+        }
+        #[cfg(windows)]
+        if matches!(
+            key,
+            VideoRotateCw
+                | VideoRotateCcw
+                | VideoToggleAudioMode
+                | VideoNextAudioTrack
+                | VideoSpeedUp
+                | VideoSpeedDown
+                | VideoSpeedReset
+                | VideoSpeedCycle
+                | FsPanorama
+                | FsPanoramaProjection
+        ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key)
+        {
+            if self.normalize_scan_is_modal_for_current_player(idx)
+                || ctx.egui_wants_keyboard_input()
+            {
+                return false;
+            }
+            if music
+                && (self.music_vst_shell.is_some() || self.video_audio_vst_active_for(idx))
+                && matches!(
+                    key,
+                    VideoSpeedUp | VideoSpeedDown | VideoSpeedReset | VideoSpeedCycle
+                )
+            {
+                return false;
+            }
+            if !music
+                && self.video_audio_mode_hides_native_presenter_for(idx)
+                && (matches!(
+                    key,
+                    VideoRotateCw
+                        | VideoRotateCcw
+                        | VideoSpeedUp
+                        | VideoSpeedDown
+                        | VideoSpeedReset
+                        | VideoSpeedCycle
+                ) || crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS.contains(&key))
+            {
+                return false;
+            }
+        }
+        true
+    }
+    pub(super) fn apply_assigned_egui_video_action(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        key: KeyAction,
+        out: &mut FsKeyAction,
+    ) -> ImageActionResult {
+        use KeyAction::*;
+        if !crate::assigned_route::action_screens(key)
+            .contains(&crate::keymap::OperationScreenId::Video)
+        {
+            return ImageActionResult::Unknown;
+        }
+        let surface = self.egui_media_key_surface(idx);
+        match self.apply_fullscreen_shared_key_action(ctx, idx, key, out) {
+            ImageActionResult::Unknown => {}
+            result => return result,
+        }
+        if crate::app::operation_script_grid::script_rating_key_edit(key).is_some()
+            || matches!(
+                key,
+                ToggleAlwaysOnTop
+                    | ViewCvdSimToggle
+                    | ViewCvdSimCycle
+                    | ViewCvdSimProtan
+                    | ViewCvdSimDeutan
+                    | ViewCvdSimTritan
+                    | ViewCvdSimAchromat
+                    | ClearVideoMediaMemory
+                    | ClearBookResumePositions
+                    | UndoLastAction
+                    | HelpShowContextShortcuts
+                    | FsDisplayMirrorToggle
+            )
+        {
+            return self.apply_assigned_image_key_body(ctx, idx, key, out);
+        }
+        #[cfg(windows)]
+        {
+            if let Some(slot) = crate::keymap::VIDEO_ADJUST_SLOT_ACTIONS
+                .iter()
+                .position(|a| *a == key)
+            {
+                self.dispatch_video_adjust_slot_key(
+                    ctx,
+                    slot,
+                    crate::app::VideoAdjustSlotInputSource::EguiKey,
+                );
+                return ImageActionResult::Executed;
+            }
+            match key {
+                VideoPerfOverlay | VideoAnime4kRemeasure | VideoScaleFilterNext => {
+                    if key == VideoPerfOverlay
+                        && !matches!(self.fs_cache.get(&idx), Some(FsCacheEntry::Video { .. }))
+                    {
+                        return ImageActionResult::Rejected;
+                    }
+                    self.apply_egui_video_extra_key(ctx, idx, key);
+                    return ImageActionResult::Executed;
+                }
+                VideoFrameStepBack | VideoFrameStepForward => {
+                    if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&idx) {
+                        player.step_frame(if key == VideoFrameStepBack { -1 } else { 1 });
+                        return ImageActionResult::Executed;
+                    }
+                    return ImageActionResult::Rejected;
+                }
+                VideoCompareToggle | VideoCompareCycle | VideoCompareWipe | VideoCompareDiff => {
+                    return ImageActionResult::Executed;
+                }
+                VideoSeekStripCycle
+                | VideoSeekStripNone
+                | VideoSeekStripThumbnails
+                | VideoSeekStripWaveform => {
+                    let accepted = self.apply_video_seek_strip_action(idx, key);
+                    self.sync_native_video_seek_strip(ctx, idx);
+                    return accepted.into();
+                }
+                VideoToggleAudioMode => {
+                    if surface != VideoKeyActionSurface::EguiMusic
+                        || self.video_audio_mode == Some(idx)
+                    {
+                        self.toggle_video_audio_mode(
+                            ctx,
+                            idx,
+                            crate::app::VideoAudioEnterSource::EguiKey,
+                        );
+                    }
+                    return ImageActionResult::Executed;
+                }
+                FsPanorama => {
+                    self.toggle_native_video_display_mode_for_input(ctx, idx);
+                    return ImageActionResult::Executed;
+                }
+                FsPanoramaProjection => {
+                    self.apply_egui_video_projection_key(idx);
+                    return ImageActionResult::Executed;
+                }
+                VideoNextAudioTrack => {
+                    self.apply_egui_video_next_audio_track(idx);
+                    return ImageActionResult::Executed;
+                }
+                _ => {}
+            }
+            // The script executor returns Rejected for unknown keys too. Keep
+            // its existing range unchanged and classify our known shared bodies
+            // explicitly, so a newly added Video key cannot hide a missing body.
+            if !matches!(
+                key,
+                VideoCapture
+                    | VideoCloseFullscreen
+                    | VideoPrevFile
+                    | VideoNextFile
+                    | VideoRotateCw
+                    | VideoRotateCcw
+                    | VideoPlayPause
+                    | VideoSeekStart
+                    | VideoSeekBackSmall
+                    | VideoSeekForwardSmall
+                    | VideoSeekBackMedium
+                    | VideoSeekForwardMedium
+                    | VideoSeekBackLarge
+                    | VideoSeekForwardLarge
+                    | VideoVolumeUp
+                    | VideoVolumeDown
+                    | VideoAudioEffectsToggle
+                    | VideoMute
+                    | VideoLoop
+                    | VideoAbRepeat
+                    | VideoAbRepeatSetStart
+                    | VideoAbRepeatSetEnd
+                    | VideoAbRepeatClear
+                    | VideoSpeedUp
+                    | VideoSpeedDown
+                    | VideoSpeedReset
+                    | VideoSpeedCycle
+                    | VideoSeekStripToggle
+            ) {
+                return ImageActionResult::Unknown;
+            }
+            return match self.execute_video_key_action(ctx, idx, key, surface) {
+                VideoKeyActionResult::Accepted(action) => {
+                    *out = action;
+                    ImageActionResult::Executed
+                }
+                VideoKeyActionResult::Rejected => ImageActionResult::Rejected,
+            };
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = surface;
+            ImageActionResult::Rejected
+        }
+    }
+    #[cfg(windows)]
+    pub(super) fn apply_egui_video_next_audio_track(&mut self, idx: usize) {
+        if let Some(label) = self.cycle_video_audio_track(idx) {
+            if self.egui_media_key_surface(idx) == VideoKeyActionSurface::EguiMusic {
+                self.show_music_feedback(Some(idx), label, crate::feedback::FeedbackKind::Info);
+            } else {
+                self.show_native_video_overlay_toast(label, false);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn apply_egui_video_projection_key(&mut self, idx: usize) {
+        if self.native_video_panorama_input_active(idx)
+            && self.cycle_panorama_projection().is_some()
+        {
+            self.sync_native_video_panorama_state(idx);
+        }
+    }
+
+    pub(crate) fn assigned_fullscreen_uses_native_video(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.fullscreen_idx
+                .is_some_and(|idx| self.native_video_assigned_surface(idx))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+    pub(crate) fn assigned_fullscreen_repeat_allowed(&self, key: KeyAction, repeat: bool) -> bool {
+        if !repeat {
+            return true;
+        }
+        #[cfg(windows)]
+        if self.assigned_fullscreen_uses_native_video() {
+            return Self::native_video_assigned_repeat_allowed(key, repeat);
+        }
+        if let Some(idx) = self.fullscreen_idx {
+            if self.fullscreen_uses_video_ring_context(idx) {
+                return !self.assigned_egui_video_rejects_repeat(idx, key);
+            }
+        }
+        self.assigned_image_repeat_allowed(key, repeat)
+    }
+}

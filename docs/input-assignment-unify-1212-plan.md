@@ -503,6 +503,23 @@
 - 実入口・F12・parked の試験は `assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entries`、`assigned_image_parked_command_executes_once_only_in_its_validated_mounted_window` ほか。スクリプト既存試験は型の機械変更だけ。
 - 指示により試験・check/build/nextest・exe起動・commit・独立レビューは未実施。最後の cargo fmt 1回だけを行う。実行成功を示す記録ではない。
 
+### 実装の記録 — A4
+
+- [動画の対象表](input-assignment-1212-a4-actions.md): Video の画面別 canonical 後に残る Press・user-facing を83操作列挙。Rust の実表による全入力の照合試験を追加（未実行）。
+- native の物理キーの順・repeat・固定キー・診断は元の dispatcher に残し、解決済みの実行を `app/assigned_video_action.rs` へ切り出した。★の複合結果とパネル本体も共有する。
+- native の入力所有は presenter の snapshot を使い、正規化中の移動の例外・VST の FX と音声モード離脱を保つ。スクリプト固有の制限は割り当てへ広げない。
+- egui 動画・音楽は既存の media executor と A3 の共有本体を使い、追加本体を `ui_fullscreen/assigned_video_action.rs` に置く。面の選択も同じ関数を使う。
+- A3 の軽い `AssignedImageIdentity`・`FsScriptRequest`・`FsKeyAction`・finisher を共有し、同 pass の先行移動・閉じる・切り替えと対象変更を尊重する。別の待ち行列・持ち越しはない。
+- 入力識別は既存のパッド配送スコープのものだけ。Browser repeat は面ごとのキーの規則、ほかは初回1回分。新しい seek hold は足さない。
+- 音楽で動画専用の操作を拒否し、native にキー本体がない Undo も拒否する。アニメーション画像の再生は A3 のまま。
+- native の `OpenShortcutHelp` だけを指示に追加し、既存の `can_open_shortcut_help` で開く。割り当ては閉じず、キーの開閉は変更しない。
+- フォルダ・本の凍結した移動分岐、前面の判定、時間窓、repaint の条件を追加・変更しない。スクリプトの実行範囲は広げない。
+- native と egui の代表・全表・連打・入力所有の試験名は対象表の末尾。実行・コンパイル・ビルド・独立レビューは未実施。
+- 接続表は保留。A3 の既存試験が Video の未接続を明示要求する一方、A4 指示は接続と既存試験の期待維持の両方を要求するため、その例外の判断が必要。公開配送までの一致は未成立。
+- 前提差: egui 動画はキーから `handle_meta_undo_keys` へ到達するが、表の Undo は MusicOnly。割り当てはその面だけ拒否し、表・キーを勝手に広げない。音声ファイルの音声モード切替も VideoFile 条件で拒否する（キーは消費して no-op）。
+- `NEW_ASSIGNMENT_SCREENS` は空。ページ一覧・編集への接続や候補・保存の開放はしない。`detached-rework-plan.md` は未変更（既存の実行所有者と閉じる結果の受け渡しだけを利用）。
+- 最後の cargo fmt 1回以外の cargo、exe 起動、git mutation は行わない。ここは検証成功の記録ではない。
+
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)
 
 ### 15.1 今の形 (コードの読み、行番号は `eadea8862`)

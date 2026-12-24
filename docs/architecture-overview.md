@@ -851,7 +851,8 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/folder_order_drag.rs` | サムネイル一覧の手動並べ替え。開始時の identity・可視選択・context・世代・revision・表示条件を固定し、変更時は取消す。挿入位置・挿入線・端数を保持する row 単位の外部スクロールを処理し、成功時は既存 sort refresh へ渡す。未確定操作は egui temporary data が所有し、App の inline field を増やさない |
 | `app/canvas_gesture.rs` | 補正・消しゴム・隠蔽 canvas の順序付き pointer transport。所有 viewport の press/move/release と frame 内の一度だけの消費を扱い、文書・Undo・保存は各編集 owner へ渡す（§1.679） |
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
-| `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す |
+| `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す |
+| `app/assigned_video_action.rs` | native 動画の解決済み操作の本体・受付。物理キーの照合順は `native_video.rs` に残し、★・パネルも共有する |
 | `app/prepared_edit.rs` | 紙めくり§28段階BのNext編集準備。局所補正・隠蔽・final・注釈をCPU workerで作り、既存`final_effect_pending`のComputing／CpuReady／Registeringで一括公開まで所有する。新しい待機ownerを持たず、表示引取りと編集入口の取消を同じ境界へ集約する。実装・検証進行中、結果は`target/pageturn-1461/implementation-report-b.md` |
 | `app/close_return.rs` / `app/root_lifecycle.rs` | teardown前に捕捉したClose帰還を存続mainの既存navigation ownerへ移し、root Closeをlogic直後のbackend終了判定へ接続する |
 | `crates/startup-diagnostics` | launcher/core共通の常時起動timeline。UIは固定容量のmemoryへ非blockingで公開し、独立writerがJSONLを保存する。UI heartbeatと独立した限定watchdog、同runの引継ぎ、保存先分類を所有する。詳細は [startup-diagnostics-plan.md](startup-diagnostics-plan.md) §3・§10 |
@@ -947,6 +948,7 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | `ui_fullscreen.rs` | フルスクリーンビューポート (`show_viewport_immediate`)。描画テクスチャの優先順位はここで決定。見開きのcanonical `SpreadDisplayUnit`はpage列と形成理由（paired / 本当に相方がない / 横長境界 / 非ペア境界）を同じcache tokenで所有し、共通compositionだけが端の単ページ配置を解決する。paged、F12、連結読み、holdover、Remoteはtyped placementを消費し、縦横を再判定しない |
 | `ui_fullscreen/in_page_scroll.rs` | 通常のページ単位表示の方向・N/Zスクロール。context 所有 `FullscreenPageLayout` の描画済み単位・幾何入力・実効倍率を照合し、既存pan制約を通した候補だけを書く。新しい持ち越し要求は作らず、遅延ホイールも受付時に照合済みの印を保持する。詳細は [§1.474の設計](fullscreen-in-page-scroll-plan.md) |
 | `ui_fullscreen/assigned_image_action.rs` | 画像の割り当て操作とキーの共有本体・受付。既存の script-slot 経路を操作へ広げ、同じ pass の描画所有者で表示対象を照合して `FsKeyAction` に合流する |
+| `ui_fullscreen/assigned_video_action.rs` | egui 動画・音楽の操作別受付と追加の共有本体。A3 の結果・表示識別・描画所有者への経路を共有する |
 | `page_overview.rs` / `ui_page_overview.rs` | viewer所有のClosed／Open、実ページprojection、stamp、cursor／仮想行／RTLの純粋モデルと共通描画。描画はstamped commandを返し、I/Oやページ移動を実行しない |
 | `app/page_overview.rs` / `app/detached_page_overview.rs` / `ui_fullscreen/page_overview.rs` | 一覧の適格性、root／detached入力所有、passive投影、bounded前面需要、既存LatestSeek着地を接続する。入力stampと実際のactive ownerを別々に検証する |
 | `seek_ruler.rs` | 静止画 / 本のページ数と動画 / 音楽の duration から、トラック幅に収まる 1 / 2 / 5 系の目盛り位置と大小区分を生成する純ロジック。3 面の共通寸法・低コントラスト色も所有する |

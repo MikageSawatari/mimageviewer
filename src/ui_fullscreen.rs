@@ -63,6 +63,9 @@ mod anim_stream_1082_tests;
 mod assigned_image_action;
 #[cfg(test)]
 pub(crate) mod assigned_image_action_tests;
+mod assigned_video_action;
+#[cfg(all(test, windows))]
+mod assigned_video_action_tests;
 pub(crate) mod canonical_demand;
 mod compare_original;
 mod spread_step;
@@ -39291,11 +39294,7 @@ impl App {
                 {
                     return (action, true, false);
                 }
-                let surface = if self.fs_music_view_active(fs_idx) {
-                    VideoKeyActionSurface::EguiMusic
-                } else {
-                    VideoKeyActionSurface::EguiVideo
-                };
+                let surface = self.egui_media_key_surface(fs_idx);
                 let before_key = self
                     .page_path_key(fs_idx)
                     .or_else(|| self.rating_path_key(fs_idx));
@@ -40164,9 +40163,7 @@ impl App {
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
         {
-            if let Some(label) = self.cycle_video_audio_track(fs_idx) {
-                self.show_music_feedback(Some(fs_idx), label, crate::feedback::FeedbackKind::Info);
-            }
+            self.apply_egui_video_next_audio_track(fs_idx);
             return action;
         }
 
@@ -67275,9 +67272,7 @@ impl App {
                 .keymap
                 .consume_action_no_repeat(ctx, KeyAction::VideoNextAudioTrack)
         {
-            if let Some(label) = self.cycle_video_audio_track(fs_idx) {
-                self.show_native_video_overlay_toast(label, false);
-            }
+            self.apply_egui_video_next_audio_track(fs_idx);
             return key_action;
         }
 
@@ -67664,28 +67659,11 @@ impl App {
         }
         #[cfg(windows)]
         if anime4k_remeasure_key {
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_native_anime4k_state(
-                    self.settings.video_anime4k_budget,
-                    crate::video::native_presenter::NativeVideoAnime4kStatus::Measuring {
-                        completed: 0,
-                        total: crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
-                    },
-                );
-                player.start_native_anime4k_measurement();
-            }
-            self.request_native_video_hud_repaint(ctx);
+            self.apply_egui_video_extra_key(ctx, fs_idx, KeyAction::VideoAnime4kRemeasure);
         }
         #[cfg(windows)]
         if scale_filter_key {
-            let filter = self.settings.video_scale_filter.next();
-            self.request_native_video_scale_settings(
-                fs_idx,
-                filter,
-                self.settings.video_downscale_smoothing_percent,
-                crate::video::VideoScaleChangeOrigin::Key,
-            );
-            self.request_native_video_hud_repaint(ctx);
+            self.apply_egui_video_extra_key(ctx, fs_idx, KeyAction::VideoScaleFilterNext);
         }
 
         // 先に現在の音量だけ取り出す (player borrow を短く保つ)
@@ -67959,16 +67937,7 @@ impl App {
             }
         }
         if perf_key {
-            self.video_perf_overlay_visible = !self.video_perf_overlay_visible;
-            // perf overlay は native presenter が描画する。フラグを反転するだけでなく、
-            // presenter 側の AtomicBool にも伝搬しないと表示が切り替わらない。native
-            // HWND 経由の handle_native_video_key_event は伝搬しているが、こちらの
-            // egui 経路 (= main ウィンドウにフォーカスがある in-window モード等) でも
-            // 同じ更新を行う必要がある。
-            #[cfg(windows)]
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                player.set_native_perf_overlay_visible(self.video_perf_overlay_visible);
-            }
+            self.apply_egui_video_extra_key(ctx, fs_idx, KeyAction::VideoPerfOverlay);
         }
         if pin_key {
             // P キー: タイルモード中は選択中タイル、それ以外は現在再生位置を

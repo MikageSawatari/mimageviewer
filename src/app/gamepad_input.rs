@@ -8758,10 +8758,11 @@ impl App {
             action.as_str()
         ));
         let dispatched_action = action.clone();
-        if context == RingShortcutContext::ImageFullscreen
+        if context != RingShortcutContext::Grid
+            && !self.assigned_fullscreen_uses_native_video()
             && let RingActionId::Key(key) = &action
         {
-            if !self.assigned_image_repeat_allowed(*key, repeat) {
+            if !self.assigned_fullscreen_repeat_allowed(*key, repeat) {
                 return MouseButtonDispatchResult::default();
             }
             return MouseButtonDispatchResult {
@@ -9301,6 +9302,7 @@ impl App {
             RingActionId::Key(action) => {
                 if context == RingShortcutContext::Grid
                     || context == RingShortcutContext::ImageFullscreen
+                    || context == RingShortcutContext::VideoFullscreen
                 {
                     let outcome = self.run_assigned_action(
                         ctx,
@@ -9964,7 +9966,8 @@ impl App {
             return None;
         }
         if matches!(phase, RingScriptPhase::DrawOwned)
-            && context == RingShortcutContext::ImageFullscreen
+            && context != RingShortcutContext::Grid
+            && !self.assigned_fullscreen_uses_native_video()
             && let RingActionId::Key(key) = &action
         {
             *script_slot = Some(self.assigned_image_draw_input(
@@ -11160,7 +11163,7 @@ impl App {
     /// (音声ファイル or 動画→音声モード、`fs_music_view_active`) も動画（メディア）リング
     /// = 再生/一時停止・シーク・マーカー・ミュート・ループ を使う。音楽ビューで画像リング
     /// (回転/コピー/ズーム 等) が出ても意味を成さないため (実機 FB 2026-07)。
-    fn fullscreen_uses_video_ring_context(&self, fs_idx: usize) -> bool {
+    pub(crate) fn fullscreen_uses_video_ring_context(&self, fs_idx: usize) -> bool {
         self.current_fullscreen_is_video(fs_idx) || self.fs_music_view_active(fs_idx)
     }
 

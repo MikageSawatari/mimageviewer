@@ -1,0 +1,32 @@
+use super::*;
+use std::collections::BTreeSet;
+
+#[test]
+fn assigned_video_inventory_uses_actual_screen_canonical_results() {
+    let documented: BTreeSet<_> = include_str!("../../docs/input-assignment-1212-a4-actions.md")
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("| `")
+                .and_then(|line| line.split('`').next())
+        })
+        .collect();
+    for input in AssignmentInput::all() {
+        let actual: BTreeSet<_> = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|action| {
+                action.is_user_facing()
+                    && action.trigger() == KeyTrigger::Press
+                    && action_screens(*action).contains(&Screen::Video)
+                    && matches!(
+                        canonical(RingActionId::Key(*action), Screen::Video, input),
+                        RingActionId::Key(_)
+                    )
+            })
+            .map(|action| action.ini_name())
+            .collect();
+        assert_eq!(actual, documented, "Video canonical input={input:?}");
+        assert_eq!(actual.len(), 83);
+    }
+    assert!(NEW_ASSIGNMENT_SCREENS.is_empty());
+}

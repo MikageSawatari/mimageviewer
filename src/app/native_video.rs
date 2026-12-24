@@ -1,4 +1,7 @@
 #[cfg(windows)]
+#[path = "assigned_video_action.rs"]
+mod assigned_video_action;
+#[cfg(windows)]
 use super::*;
 
 #[cfg(all(test, windows))]
@@ -13961,21 +13964,7 @@ impl App {
         if self.normalize_scan_is_modal_for_current_player(fs_idx)
             && !modal_escape_fixed
             && !modal_vst_exit
-            && !matches!(
-                resolved_action,
-                Some(
-                    KeyAction::VideoPrevFile
-                        | KeyAction::VideoNextFile
-                        | KeyAction::FsJumpFirst
-                        | KeyAction::FsJumpLast
-                        | KeyAction::FsCtrlNavPrev
-                        | KeyAction::FsCtrlNavNext
-                        | KeyAction::FsListOrderPrev
-                        | KeyAction::FsListOrderNext
-                        | KeyAction::FsSiblingPrev
-                        | KeyAction::FsSiblingNext
-                )
-            )
+            && !resolved_action.is_some_and(Self::native_video_normalize_allows_action)
         {
             return NativeVideoKeyOutcome::Blocked(NativeVideoKeyBlockReason::NormalizeModal);
         }
@@ -14015,46 +14004,7 @@ impl App {
         }
         let mut hud_activity = true;
         if let Some(rating_key) = rating_key {
-            use crate::keymap::{RatingEdit, RatingTargetFamily};
-            use crate::ui_fullscreen::FullscreenRatingTarget;
-            let rating = self.apply_fullscreen_shared_rating_edit_outcome(
-                Some(fs_idx),
-                rating_key.family,
-                rating_key.edit,
-            );
-            let action = match rating_key.family {
-                RatingTargetFamily::Container => match rating_key.edit {
-                    RatingEdit::Assign(stars) => NativeVideoFixedKeyAction::RatingContainer(stars),
-                    RatingEdit::Step(direction) => {
-                        NativeVideoFixedKeyAction::RatingContainerStep(direction)
-                    }
-                },
-                RatingTargetFamily::Item => match rating_key.edit {
-                    RatingEdit::Assign(stars) => NativeVideoFixedKeyAction::RatingItem(stars),
-                    RatingEdit::Step(direction) => {
-                        NativeVideoFixedKeyAction::RatingItemStep(direction)
-                    }
-                },
-                RatingTargetFamily::BookPreferred => {
-                    NativeVideoFixedKeyAction::RatingBookPreferred {
-                        applied_to: match rating.target {
-                            FullscreenRatingTarget::Book => NativeVideoBookPreferredAppliedTo::Book,
-                            FullscreenRatingTarget::Item => NativeVideoBookPreferredAppliedTo::Item,
-                            FullscreenRatingTarget::Unavailable => {
-                                NativeVideoBookPreferredAppliedTo::Unavailable
-                            }
-                            FullscreenRatingTarget::Container => {
-                                unreachable!("book preferred rating target")
-                            }
-                        },
-                        edit: rating_key.edit,
-                    }
-                }
-            };
-            if rating.changed || rating.target == FullscreenRatingTarget::Unavailable {
-                self.request_native_video_hud_repaint(ctx);
-            }
-            return NativeVideoKeyOutcome::FixedAction(action);
+            return self.execute_native_video_rating_key(ctx, fs_idx, rating_key);
         }
         if !key.repeat && !self.video_audio_mode_hides_native_presenter_for(fs_idx) {
             if let Some(slot_idx) = resolved_action.and_then(|resolved| {
@@ -14079,11 +14029,7 @@ impl App {
             && !key.repeat
             && resolved_action == Some(KeyAction::FsToggleMetadata)
         {
-            self.cycle_fs_side_panel_mode();
-            let label = self.settings.fullscreen_side_panel_mode.label();
-            self.show_native_video_overlay_toast(format!("パネル表示: {label}"), false);
-            self.sync_native_video_metadata(fs_idx);
-            self.request_native_video_hud_repaint(ctx);
+            self.execute_native_video_metadata_key(ctx, fs_idx);
             return NativeVideoKeyOutcome::Action(KeyAction::FsToggleMetadata);
         }
         let outcome = match key.virtual_key {
@@ -14093,54 +14039,61 @@ impl App {
                     Some(KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw)
                 ) =>
             {
-                let action = resolved_action.expect("resolved video rotation");
-                self.execute_video_key_action(ctx, fs_idx, action, VideoKeyActionSurface::Native);
-                NativeVideoKeyOutcome::Action(action)
-            }
-            _ if !key.repeat && resolved_action == Some(KeyAction::VideoCloseFullscreen) => {
-                if let VideoKeyActionResult::Accepted(action) = self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoCloseFullscreen,
-                    VideoKeyActionSurface::Native,
-                ) {
-                    *close_owner = action.detached_close_owner;
-                }
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoCloseFullscreen)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if !key.repeat && resolved_action == Some(KeyAction::VideoCloseFullscreen) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Shift+Enter: open in external player, matching the legacy egui
             // fullscreen video path.
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoExternalPlayer) => {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    crate::ui_helpers::open_external_player(player.path());
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::VideoExternalPlayer)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Enter in tile mode: start playback from the keyboard cursor.
             _ if !key.repeat
                 && self.video_tile_mode_active
                 && resolved_action == Some(KeyAction::VideoPlayPause) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoPlayPause,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPlayPause)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Enter: play / pause.
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoPlayPause) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoPlayPause,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPlayPause)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Escape: close native fullscreen. If the native overlay has a text
             // editor focused this key is not forwarded here, so dialog editing
@@ -14172,22 +14125,25 @@ impl App {
                 }
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsBackToList) => {
-                if self.try_close_fullscreen_to_page_list() {
-                    self.reveal_minimized_main_for_root_dialog(ctx);
-                }
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::FsBackToList)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // W: seek to start and play.
             _ if !key.repeat && resolved_action == Some(KeyAction::VideoSeekStart) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekStart,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStart)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && matches!(
@@ -14195,10 +14151,14 @@ impl App {
                     Some(KeyAction::ClearVideoMediaMemory | KeyAction::ClearBookResumePositions)
                 ) =>
             {
-                let action = resolved_action.expect("resolved clear action");
-                self.execute_saved_position_clear(action, crate::app::ActionSurface::Viewer);
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(action)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && resolved_action
@@ -14210,9 +14170,14 @@ impl App {
                 NativeVideoKeyOutcome::Action(action)
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::ToggleAlwaysOnTop) => {
-                self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer);
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::ToggleAlwaysOnTop)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && resolved_action
@@ -14232,9 +14197,14 @@ impl App {
                 NativeVideoKeyOutcome::Action(action)
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsDisplayMirrorToggle) => {
-                self.toggle_display_mirror(ctx, DisplayMirrorSource::Key);
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::FsDisplayMirrorToggle)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // F12: detached viewer mode toggle. Keep this as a keymap action
             // so a future remap works when the native video HWND has focus.
@@ -14262,21 +14232,34 @@ impl App {
             // toggle_still_window_mode (設定 flip だけ) では代用できない。
             // normalize scan 中は上の `normalize_state` ガードで既に弾かれている。
             _ if !key.repeat && resolved_action == Some(KeyAction::FsToggleWindowMode) => {
-                self.toggle_video_window_mode_for_input(ctx);
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::FsToggleWindowMode)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsPanoramaProjection) => {
-                if self.native_video_panorama_input_active(fs_idx)
-                    && self.cycle_panorama_projection().is_some()
-                {
-                    self.sync_native_video_panorama_state(fs_idx);
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::FsPanoramaProjection)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat && resolved_action == Some(KeyAction::FsPanorama) => {
-                self.toggle_native_video_display_mode_for_input(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::FsPanorama)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Tile mode: left/right move the keyboard cursor instead of seeking
             // behind the opaque tile grid. Ctrl moves by one visible row.
@@ -14291,72 +14274,84 @@ impl App {
             }
             // Ctrl+Shift+Left / Right by default: frame step and pause.
             _ if resolved_action == Some(KeyAction::VideoFrameStepBack) => {
-                self.step_video_frame(ctx, fs_idx, -1);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepBack)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoFrameStepForward) => {
-                self.step_video_frame(ctx, fs_idx, 1);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepForward)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekBackSmall) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekBackSmall,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekBackSmall)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekForwardSmall) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekForwardSmall,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekForwardSmall)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekBackMedium) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekBackMedium,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekBackMedium)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekForwardMedium) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekForwardMedium,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekForwardMedium)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekBackLarge) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekBackLarge,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekBackLarge)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoSeekForwardLarge) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoSeekForwardLarge,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekForwardLarge)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Left / Right: same seek granularity as the egui fullscreen path.
             0x25 if !key.ctrl && !key.shift && !key.alt => {
@@ -14434,64 +14429,48 @@ impl App {
                 NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::MouseForward)
             }
             _ if resolved_action == Some(KeyAction::VideoPrevFile) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoPrevFile,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPrevFile)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if resolved_action == Some(KeyAction::VideoNextFile) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
-                    KeyAction::VideoNextFile,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoNextFile)
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Home / End (keymap: FsJumpFirst/FsJumpLast): jump to the first / last visible navigable item.
             // Home: 先頭アイテムへ。既に先頭なら境界トーストを出す
             // (Phase 1: 画像と挙動を揃える、Codex 第 1 ラウンド P2 反映)。
             _ if !key.repeat && resolved_action == Some(KeyAction::FsJumpFirst) => {
-                let display_order = self.current_reader_order().to_vec();
-                let target =
-                    crate::ui_helpers::boundary_navigable_idx(&self.items, &display_order, false);
-                match target {
-                    Some(idx) if idx != fs_idx => {
-                        self.open_native_video_fullscreen_from_input(
-                            ctx,
-                            idx,
-                            crate::app::HistoryTrigger::UserChosen,
-                        );
-                    }
-                    _ => {
-                        self.show_native_video_boundary_toast(ctx, false);
-                    }
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::FsJumpFirst)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // End: 末尾アイテムへ。既に末尾なら境界トーストを出す。
             _ if !key.repeat && resolved_action == Some(KeyAction::FsJumpLast) => {
-                let display_order = self.current_reader_order().to_vec();
-                let target =
-                    crate::ui_helpers::boundary_navigable_idx(&self.items, &display_order, true);
-                match target {
-                    Some(idx) if idx != fs_idx => {
-                        self.open_native_video_fullscreen_from_input(
-                            ctx,
-                            idx,
-                            crate::app::HistoryTrigger::UserChosen,
-                        );
-                    }
-                    _ => {
-                        self.show_native_video_boundary_toast(ctx, true);
-                    }
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::FsJumpLast)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Shift+Up / Shift+Down: volume. Plain Up/Down remains for the
             // future full overlay phase as well, but the native HWND can already
@@ -14500,171 +14479,171 @@ impl App {
                 .keymap
                 .matches_vk_action(KeyAction::VideoVolumeUp, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoVolumeUp,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeUp)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if self
                 .keymap
                 .matches_vk_action(KeyAction::VideoVolumeDown, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoVolumeDown,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoVolumeDown)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAudioEffectsToggle, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoAudioEffectsToggle,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAudioEffectsToggle)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // M: mute
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoMute, &key) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoMute,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoMute)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoSpeedUp, &key) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedUp,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedUp)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSpeedDown, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedDown,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedDown)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSpeedReset, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedReset,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedReset)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSpeedCycle, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoSpeedCycle,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSpeedCycle)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAbRepeat, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoAbRepeat,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeat)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAbRepeatSetStart, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoAbRepeatSetStart,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatSetStart)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAbRepeatSetEnd, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoAbRepeatSetEnd,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatSetEnd)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAbRepeatClear, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoAbRepeatClear,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAbRepeatClear)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // L: loop (4 段階サイクル: Off → Full → Chapter → Bookmark)
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoLoop, &key) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoLoop,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoLoop)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // J / K: previous / next chapter, bookmark, or pin marker.
             _ if !key.repeat
@@ -14672,16 +14651,28 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoMarkerPrev, &key) =>
             {
-                self.jump_native_video_marker(fs_idx, false);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoMarkerPrev)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoMarkerPrev,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoMarkerNext, &key) =>
             {
-                self.jump_native_video_marker(fs_idx, true);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoMarkerNext)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoMarkerNext,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Space in tile mode: start playback from the keyboard cursor (= Enter と同じ).
             // 動画 HUD 2 段化リデザイン (Phase 1): Space を動画プレイヤー慣習に合わせて
@@ -14693,14 +14684,14 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoPlayPause, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoPlayPause,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPlayPause)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Space: play / pause (= Enter と等価)。
             _ if !key.repeat
@@ -14708,27 +14699,28 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoPlayPause, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoPlayPause,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPlayPause)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // P: pin the selected tile while tile mode is open; otherwise pin the current
             // frame (= HUD 📌 button). グリッドの P と統一した
             // 「P = Pin」の mnemonic。v0.9.x で perf overlay の P から再割り当て、
             // perf overlay は F に移動した。
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoPin, &key) => {
-                if !self.pin_current_native_video_frame_for_input(ctx, fs_idx) {
-                    // If tile metadata is not ready or contains no timestamps, tile-mode P is
-                    // an intentional no-op; falling back to playback position would pin a
-                    // different frame than the highlighted tile UI suggests.
-                    hud_activity = false;
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPin)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoPin,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // F: perf / framerate overlay toggle (旧 P)。Frames / FPS mnemonic。
             _ if !key.repeat
@@ -14736,22 +14728,25 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoPerfOverlay, &key) =>
             {
-                self.video_perf_overlay_visible = !self.video_perf_overlay_visible;
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_native_perf_overlay_visible(self.video_perf_overlay_visible);
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::VideoPerfOverlay)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoPerfOverlay,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Ctrl+S: save current video frame to the capture folder.
             _ if !key.repeat && self.keymap.matches_vk_action(KeyAction::VideoCapture, &key) => {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoCapture,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoCapture)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Ctrl+B: add current video frame to the active compiled book.
             _ if !key.repeat
@@ -14759,8 +14754,14 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoAddToActiveBook, &key) =>
             {
-                self.add_current_video_frame_to_active_book(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAddToActiveBook)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAddToActiveBook,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if self.fullscreen_idx == Some(fs_idx)
                 && !key.repeat
@@ -14768,8 +14769,14 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoAddToCollectionTarget, &key) =>
             {
-                self.add_media_shortcut_to_collection_target(fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAddToCollectionTarget)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAddToCollectionTarget,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // X / C: comparison view is static-image only. Consume as silent no-op.
             _ if !key.repeat
@@ -14786,25 +14793,28 @@ impl App {
                         .keymap
                         .matches_vk_action(KeyAction::VideoCompareDiff, &key)) =>
             {
-                hud_activity = false;
-                NativeVideoKeyOutcome::FixedAction(NativeVideoFixedKeyAction::ComparisonUnsupported)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoCompareToggle,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoAnime4kRemeasure, &key) =>
             {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_native_anime4k_state(
-                        self.settings.video_anime4k_budget,
-                        crate::video::native_presenter::NativeVideoAnime4kStatus::Measuring {
-                            completed: 0,
-                            total: crate::video::anime4k_policy::VIDEO_ANIME4K_MEASUREMENT_TOTAL,
-                        },
-                    );
-                    player.start_native_anime4k_measurement();
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::VideoAnime4kRemeasure)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoAnime4kRemeasure,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // T: cycle the native video's scaling method. The App persists only after
             // the renderer reports a successful present with the new selection.
@@ -14813,14 +14823,14 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoScaleFilterNext, &key) =>
             {
-                let filter = self.settings.video_scale_filter.next();
-                self.request_native_video_scale_settings(
+                self.execute_native_video_resolved_action(
+                    ctx,
                     fs_idx,
-                    filter,
-                    self.settings.video_downscale_smoothing_percent,
-                    crate::video::VideoScaleChangeOrigin::Key,
-                );
-                NativeVideoKeyOutcome::Action(KeyAction::VideoScaleFilterNext)
+                    KeyAction::VideoScaleFilterNext,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // S: tile mode toggle.
             _ if !key.repeat
@@ -14828,60 +14838,84 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoTileMode, &key) =>
             {
-                let screen = self.video_tile_layout_size(fs_idx, ctx);
-                self.toggle_video_tile_mode(fs_idx, screen);
-                self.sync_native_video_tile_overlay(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoTileMode)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoTileMode,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSeekStripCycle, &key) =>
             {
-                self.apply_video_seek_strip_action(fs_idx, KeyAction::VideoSeekStripCycle);
-                self.sync_native_video_seek_strip(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripCycle)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSeekStripCycle,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSeekStripToggle, &key) =>
             {
-                self.execute_video_key_action(
+                self.execute_native_video_resolved_action(
                     ctx,
                     fs_idx,
                     KeyAction::VideoSeekStripToggle,
-                    VideoKeyActionSurface::Native,
-                );
-                hud_activity = false;
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripToggle)
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSeekStripNone, &key) =>
             {
-                self.apply_video_seek_strip_action(fs_idx, KeyAction::VideoSeekStripNone);
-                self.sync_native_video_seek_strip(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripNone)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSeekStripNone,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSeekStripThumbnails, &key) =>
             {
-                self.apply_video_seek_strip_action(fs_idx, KeyAction::VideoSeekStripThumbnails);
-                self.sync_native_video_seek_strip(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripThumbnails)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSeekStripThumbnails,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoSeekStripWaveform, &key) =>
             {
-                self.apply_video_seek_strip_action(fs_idx, KeyAction::VideoSeekStripWaveform);
-                self.sync_native_video_seek_strip(ctx, fs_idx);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoSeekStripWaveform)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoSeekStripWaveform,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // B: add video bookmark.
             _ if !key.repeat
@@ -14889,8 +14923,14 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoBookmark, &key) =>
             {
-                self.add_native_video_bookmark(fs_idx, None);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoBookmark)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoBookmark,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             // Z (default): 動画→音声モードへ切り替え (映像を消して音楽ビューで聴く、Inc 7)。
             // enter_video_audio_mode 内で音声トラック無し / detached / switch 中などは弾かれる。
@@ -14899,19 +14939,28 @@ impl App {
                     .keymap
                     .matches_vk_action(KeyAction::VideoToggleAudioMode, &key) =>
             {
-                self.toggle_video_audio_mode(ctx, fs_idx, VideoAudioEnterSource::NativeKey);
-                NativeVideoKeyOutcome::Action(KeyAction::VideoToggleAudioMode)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoToggleAudioMode,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ if !key.repeat
                 && self
                     .keymap
                     .matches_vk_action(KeyAction::VideoNextAudioTrack, &key) =>
             {
-                if let Some(label) = self.cycle_video_audio_track(fs_idx) {
-                    self.show_native_video_overlay_toast(label, false);
-                    self.sync_native_video_metadata(fs_idx);
-                }
-                NativeVideoKeyOutcome::Action(KeyAction::VideoNextAudioTrack)
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    KeyAction::VideoNextAudioTrack,
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
             }
             _ => {
                 hud_activity = false;
@@ -24876,7 +24925,10 @@ mod section1463_close_route_tests {
         fixture_for(DetachedWindowPurpose::BrowserView, MainReturn::Minimize)
     }
 
-    fn fixture_for(purpose: DetachedWindowPurpose, main_return: MainReturn) -> AppTestEnv {
+    pub(super) fn fixture_for(
+        purpose: DetachedWindowPurpose,
+        main_return: MainReturn,
+    ) -> AppTestEnv {
         let mut app = setup_app();
         app.items = vec![
             GridItem::Video(app.tmp.path().join("source.mp4")),

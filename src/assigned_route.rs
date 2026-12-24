@@ -1797,3 +1797,6 @@ pub fn sanitize_open_assignments(
 }
 #[cfg(test)]
 mod input_assignment_1212;
+
+#[cfg(test)]
+mod input_assignment_a4;

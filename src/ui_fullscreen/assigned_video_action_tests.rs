@@ -1,0 +1,391 @@
+//! A4 resolved egui owner delivery, independent of the release/candidate gate.
+use super::*;
+use crate::app::assigned_action::{AssignedOutcome, AssignedPress, RingScriptPhase};
+use crate::assigned_route::{AssignmentInput, action_screens, canonical};
+use crate::keymap::{KeyTrigger, OperationScreenId as Screen};
+use crate::ring_shortcut::RingActionId;
+fn keys() -> Vec<KeyAction> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|k| {
+            k.is_user_facing()
+                && k.trigger() == KeyTrigger::Press
+                && action_screens(*k).contains(&Screen::Video)
+                && matches!(
+                    canonical(RingActionId::Key(*k), Screen::Video, AssignmentInput::Ring),
+                    RingActionId::Key(_)
+                )
+        })
+        .collect()
+}
+fn press(action: KeyAction) -> AssignedPress {
+    AssignedPress {
+        screen: Screen::Video,
+        action,
+        operation_id: None,
+        repeat: false,
+        source: "A4-egui-owner",
+    }
+}
+fn fixture(ctx: &egui::Context, action: KeyAction, music: bool) -> crate::app::AppTestEnvForTest {
+    let mut app = assigned_image_action_tests::ready(ctx, action);
+    let path = app
+        .tmp
+        .path()
+        .join(if music { "media.flac" } else { "media.mp4" });
+    app.items[1] = if music {
+        GridItem::Audio(path)
+    } else {
+        GridItem::Video(path)
+    };
+    app.visible_indices = (0..app.items.len()).collect();
+    app.details_order = app.visible_indices.clone();
+    app
+}
+#[test]
+fn assigned_video_egui_table_never_returns_unknown_for_any_surface() {
+    let mut failures = Vec::new();
+    for music in [false, true] {
+        for action in keys() {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx, action, music);
+            let (_, _) = root_key_effect_probe::capture(|| {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let result =
+                            app.run_assigned_action(ctx, press(action), RingScriptPhase::DrawOwned);
+                        if matches!(result, AssignedOutcome::Rejected("unknown action")) {
+                            failures.push(format!(
+                                "{action:?}: surface=egui music={music} entry=owner: unknown"
+                            ));
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+            });
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_video_egui_common_effects_match_first_key_and_have_observable_effect() {
+    #[cfg(windows)]
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for music in [false, true] {
+        for action in [
+            KeyAction::HelpShowContextShortcuts,
+            KeyAction::RatingItem3,
+            KeyAction::FsBackToList,
+        ] {
+            let mut expected = None;
+            for assigned in [false, true] {
+                let ctx = egui::Context::default();
+                let mut app = fixture(&ctx, action, music);
+                let events = if assigned {
+                    vec![]
+                } else {
+                    vec![egui::Event::Key {
+                        key: egui::Key::F16,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                };
+                ctx.run_pass(egui::RawInput{focused:true,events,..Default::default()},|ctx|{
+let result=if assigned{
+let request=app.assigned_image_draw_input(action,None,false,"A4-egui-owner");
+let mut frame=FsScriptFrame::default();app.collect_fs_script_slot(&mut frame,Some(request),FsScriptEntry::Pointer);
+let mut result=FsKeyAction::default();app.finish_fs_script_frame(ctx,app.page_turn_destination(),&mut frame,&mut result,&mut None,false,false);result
+}else{app.handle_fs_key_input(ctx,1,false)};
+let worked=match action{KeyAction::HelpShowContextShortcuts=>app.show_context_shortcuts_help,KeyAction::RatingItem3=>app.get_rating(1)==3,_=>result.close || result.close_to_page_list};
+if !worked{failures.push(format!("{action:?}: surface=egui music={music} assigned={assigned}: no effect"));}
+let state=(app.show_context_shortcuts_help,app.get_rating(1),result.close,result.close_to_page_list);
+if let Some(expected)=expected{if state!=expected{failures.push(format!("{action:?}: surface=egui music={music} entry=owner: mismatch {state:?} != {expected:?}"));}}else{expected=Some(state);}
+}).drop_without_applying_deltas();
+                crate::key_input::clear_test_frame();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_video_music_rejects_video_only_tools_and_preserves_no_repeat_policy() {
+    let ctx = egui::Context::default();
+    let app = fixture(&ctx, KeyAction::VideoPlayPause, true);
+    assert!(!app.assigned_egui_video_rejects_repeat(1, KeyAction::VideoPlayPause));
+    for action in [
+        KeyAction::VideoRotateCw,
+        KeyAction::VideoFrameStepForward,
+        KeyAction::VideoPerfOverlay,
+        KeyAction::VideoSeekStripToggle,
+        KeyAction::VideoAnime4kRemeasure,
+    ] {
+        assert!(
+            !app.assigned_egui_video_owner_allowed(&ctx, 1, action),
+            "{action:?}: surface=music entry=owner"
+        );
+    }
+    assert!(app.assigned_egui_video_rejects_repeat(1, KeyAction::VideoAudioEffectsToggle));
+}
+
+fn add_player(app: &mut App, path: std::path::PathBuf) {
+    let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+    app.fs_cache.insert(
+        1,
+        FsCacheEntry::Video {
+            player: Box::new(player),
+            load_seq: 0,
+        },
+    );
+}
+fn key_event(repeat: bool) -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::F16,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+#[test]
+fn assigned_video_egui_text_ime_modal_and_normalize_matrix_matches_key_handler() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for mode in ["text", "ime", "modal", "normalize"] {
+        for music in [false, true] {
+            if mode == "normalize" && !music {
+                continue;
+            }
+            for action in keys() {
+                let mut expected = None;
+                for assigned in [false, true] {
+                    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let ctx = egui::Context::default();
+                        let mut app = fixture(&ctx, action, music);
+                        if mode == "normalize" {
+                            let path = app.items[1].file_operation_path().unwrap().to_path_buf();
+                            add_player(&mut app, path.clone());
+                            app.normalize_state = Some(crate::app::normalize::NormalizeScanState {
+                                owner_context_id: app.projected_viewer_context_id(),
+                                fs_idx: 1,
+                                stream_index: 1,
+                                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                                    false,
+                                )),
+                                progress: std::sync::Arc::new(
+                                    crate::video::normalize_scanner::NormalizeScanProgress::default(
+                                    ),
+                                ),
+                                rx: std::sync::mpsc::channel().1,
+                                was_playing: false,
+                                file_path: path,
+                                target_lufs_milli: -14000,
+                                provisional_applied: false,
+                                provisional_result: None,
+                                _join: std::thread::spawn(|| {}),
+                            });
+                            assert!(app.music_normalize_modal_active(1));
+                        }
+                        let (state, effects) = root_key_effect_probe::capture(|| {
+                            let mut state = String::new();
+                            ctx.run_pass(egui::RawInput{focused:true,events:if assigned {vec![]}else{vec![key_event(false)]},..Default::default()},|ctx|{
+if mode=="text" || mode=="ime" {crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::TextInput{viewport:ctx.viewport_id(),widget_id:egui::Id::new("A4-text"),phase:if mode=="ime" {crate::keyboard_input::TextInputPhase::ImeComposing}else{crate::keyboard_input::TextInputPhase::Focused}});}
+if mode=="modal" {app.show_preferences=true;crate::keyboard_input::cache_keyboard_owner(ctx,crate::keyboard_input::KeyboardOwner::Modal);}
+let result=if assigned {match app.run_assigned_action(ctx,press(action),RingScriptPhase::DrawOwned){AssignedOutcome::Fullscreen{action,..}=>action,_=>FsKeyAction::default()}}else{app.handle_fs_key_input(ctx,1,false)};
+let rating=app.get_rating(1);state=format!("{:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}",app.fullscreen_idx,result.page_nav,result.close,result.close_to_page_list,app.show_context_shortcuts_help,app.settings.always_on_top,rating,app.settings.fullscreen_side_panel_mode,app.fs_feedback_toast.as_ref().map(|t|&t.0));
+}).drop_without_applying_deltas();
+                            state
+                        });
+                        crate::key_input::clear_test_frame();
+                        (
+                            state,
+                            root_key_effect_probe::normalize_fixture_effects(
+                                effects,
+                                app.tmp.path(),
+                            ),
+                        )
+                    }));
+                    match attempt {Ok(actual)=>{if let Some(expected)=&expected {if &actual!=expected {failures.push(format!("{action:?}: surface=egui music={music} mode={mode} entry=owner: {actual:?} != {expected:?}"));}}else{expected=Some(actual);}},Err(_)=>failures.push(format!("{action:?}: surface=egui music={music} mode={mode} assigned={assigned}: panic"))}
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+#[test]
+fn assigned_video_music_browser_repeats_share_context_with_first_press() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for action in [
+        KeyAction::VideoPlayPause,
+        KeyAction::VideoAudioEffectsToggle,
+    ] {
+        let mut expected = None;
+        for assigned in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = fixture(&ctx, action, true);
+            let path = app.items[1].file_operation_path().unwrap().to_path_buf();
+            add_player(&mut app, path);
+            let initial = (
+                app.fs_video_player(1).unwrap().intent_playing(),
+                app.audio_effects_bypassed(),
+            );
+            let mut states = Vec::new();
+            for repeat in [false, true] {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![key_event(repeat)],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        assert_eq!(
+                            ctx.input(|i| i.events.iter().find_map(|e| {
+                                if let egui::Event::Key { repeat, .. } = e {
+                                    Some(*repeat)
+                                } else {
+                                    None
+                                }
+                            })),
+                            Some(repeat)
+                        );
+                        if assigned {
+                            let mut input = press(action);
+                            input.repeat = repeat;
+                            app.run_assigned_action(ctx, input, RingScriptPhase::DrawOwned);
+                        } else {
+                            app.handle_fs_key_input(ctx, 1, false);
+                        }
+                        states.push((
+                            app.fs_video_player(1).unwrap().intent_playing(),
+                            app.audio_effects_bypassed(),
+                        ));
+                    },
+                )
+                .drop_without_applying_deltas();
+                crate::key_input::clear_test_frame();
+            }
+            if states[0] == initial {
+                failures.push(format!("{action:?}: surface=music entry=Browser assigned={assigned}: first press no effect"));
+            }
+            if action == KeyAction::VideoPlayPause && states[1] != initial {
+                failures.push(format!("{action:?}: surface=music entry=Browser assigned={assigned}: repeat not accepted"));
+            }
+            if action == KeyAction::VideoAudioEffectsToggle && states[1] != states[0] {
+                failures.push(format!("{action:?}: surface=music entry=Browser assigned={assigned}: no-repeat action repeated"));
+            }
+            if let Some(expected) = &expected {
+                if &states != expected {
+                    failures.push(format!("{action:?}: surface=music entry=Browser: mismatch {states:?} != {expected:?}"));
+                }
+            } else {
+                expected = Some(states);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn assigned_video_mode_identity_expires_without_index_or_path_change() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx, KeyAction::HelpShowContextShortcuts, false);
+    ctx.run_pass(
+        egui::RawInput {
+            focused: true,
+            ..Default::default()
+        },
+        |ctx| {
+            let mut frame = FsScriptFrame::default();
+            let request = app.assigned_image_draw_input(
+                KeyAction::HelpShowContextShortcuts,
+                None,
+                false,
+                "A4-before-mode-switch",
+            );
+            app.collect_fs_script_slot(&mut frame, Some(request), FsScriptEntry::Pointer);
+            app.video_audio_mode = Some(1);
+            let mut action = FsKeyAction::default();
+            app.finish_fs_script_frame(
+                ctx,
+                app.page_turn_destination(),
+                &mut frame,
+                &mut action,
+                &mut None,
+                false,
+                false,
+            );
+            assert!(
+                !app.show_context_shortcuts_help,
+                "HelpShowContextShortcuts: surface=video-audio entry=owner: stale mode request ran"
+            );
+        },
+    )
+    .drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_video_body_inventory_is_checked_before_runtime_owner_rejection() {
+    let _serial = crate::key_input::lock_test_input();
+    let mut failures = Vec::new();
+    for action in keys() {
+        for music in [false, true] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let ctx = egui::Context::default();
+                let mut app = fixture(&ctx, action, music);
+                let (body, _) = root_key_effect_probe::capture(|| {
+                    let mut body = super::assigned_image_action::ImageActionResult::Unknown;
+                    ctx.run_pass(
+                        egui::RawInput {
+                            focused: true,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            app.keyboard_owner_for_pass(ctx);
+                            body = app.apply_assigned_egui_video_action(
+                                ctx,
+                                1,
+                                action,
+                                &mut FsKeyAction::default(),
+                            );
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                    body
+                });
+                body
+            }));
+            match result {
+                Ok(super::assigned_image_action::ImageActionResult::Unknown) => {
+                    failures.push(format!(
+                        "{action:?}: surface=egui music={music} entry=resolved-body: missing body"
+                    ))
+                }
+                Err(_) => failures.push(format!(
+                    "{action:?}: surface=egui music={music} entry=resolved-body: panic"
+                )),
+                _ => {}
+            }
+            crate::key_input::clear_test_frame();
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx, KeyAction::FsZoomIn, false);
+    assert_eq!(
+        app.apply_assigned_egui_video_action(
+            &ctx,
+            1,
+            KeyAction::FsZoomIn,
+            &mut FsKeyAction::default()
+        ),
+        super::assigned_image_action::ImageActionResult::Unknown
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

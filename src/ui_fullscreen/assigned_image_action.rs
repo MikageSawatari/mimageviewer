@@ -79,6 +79,8 @@ pub(super) fn image_action_is_navigation(key: KeyAction) -> bool {
 
 #[derive(Debug, PartialEq)]
 pub(super) struct AssignedImageIdentity {
+    #[cfg(windows)]
+    video_audio_mode: Option<usize>,
     destination: PresentationDestination,
     items_generation: u64,
     index: Option<usize>,
@@ -88,6 +90,8 @@ pub(super) struct AssignedImageIdentity {
 impl App {
     fn assigned_image_identity(&self) -> AssignedImageIdentity {
         AssignedImageIdentity {
+            #[cfg(windows)]
+            video_audio_mode: self.video_audio_mode,
             destination: self.page_turn_destination(),
             items_generation: self.items_generation,
             index: self.fullscreen_idx,
@@ -106,7 +110,14 @@ impl App {
     ) -> FsScriptRequest {
         FsScriptRequest {
             slot: FsScriptInput::Assigned(crate::app::assigned_action::AssignedPress {
-                screen: crate::keymap::OperationScreenId::Image,
+                screen: if self
+                    .fullscreen_idx
+                    .is_some_and(|idx| self.fullscreen_uses_video_ring_context(idx))
+                {
+                    crate::keymap::OperationScreenId::Video
+                } else {
+                    crate::keymap::OperationScreenId::Image
+                },
                 action,
                 operation_id,
                 repeat,
@@ -232,17 +243,16 @@ impl App {
             ));
             return AssignedOutcome::Rejected("noncanonical script");
         }
-        if !crate::assigned_route::action_screens(press.action)
-            .contains(&crate::keymap::OperationScreenId::Image)
-            || matches!(
-                self.items.get(idx),
-                None | Some(GridItem::Video(_) | GridItem::Audio(_))
-            )
-            || self.fs_music_view_active(idx)
+        let video = press.screen == crate::keymap::OperationScreenId::Video;
+        if !crate::assigned_route::action_screens(press.action).contains(&press.screen)
+            || self.items.get(idx).is_none()
+            || video != self.fullscreen_uses_video_ring_context(idx)
         {
-            return AssignedOutcome::Rejected("image screen");
+            return AssignedOutcome::Rejected("viewer screen");
         }
-        if !self.assigned_image_owner_allowed(ctx, idx, press.action) {
+        if !self.assigned_image_owner_allowed(ctx, idx, press.action)
+            || (video && !self.assigned_egui_video_owner_allowed(ctx, idx, press.action))
+        {
             return AssignedOutcome::Rejected("keyboard owner");
         }
         // A rejected pointer assignment must leave the focused panel available
@@ -251,14 +261,24 @@ impl App {
         if self.fs_overflow_panel_state.is_open() {
             self.dismiss_fs_overflow_panel();
         }
-        if press.repeat && image_action_rejects_repeat(press.action) {
+        if press.repeat
+            && if video {
+                self.assigned_egui_video_rejects_repeat(idx, press.action)
+            } else {
+                image_action_rejects_repeat(press.action)
+            }
+        {
             return AssignedOutcome::Rejected("repeat");
         }
         let before_key = self
             .page_path_key(idx)
             .or_else(|| self.rating_path_key(idx));
+        #[cfg(windows)]
+        let before_video_audio_mode = self.video_audio_mode;
         let mut action = FsKeyAction::default();
-        let accepted = if matches!(
+        let accepted = if video {
+            self.apply_assigned_egui_video_action(ctx, idx, press.action, &mut action)
+        } else if matches!(
             press.action,
             KeyAction::FsPageScrollOrTurnNext | KeyAction::FsPageScrollOrTurnPrev
         ) {
@@ -310,6 +330,12 @@ impl App {
             }
             _ => {}
         }
+        #[cfg(windows)]
+        if self.video_audio_mode != before_video_audio_mode && self.fullscreen_idx.is_some() {
+            action.page_transition = FsKeyPageTransition::Rebased {
+                idx: self.fullscreen_idx.unwrap(),
+            };
+        }
         match phase {
             crate::app::assigned_action::RingScriptPhase::DrawOwned => {
                 AssignedOutcome::Fullscreen {
@@ -331,7 +357,7 @@ impl App {
         }
     }
 
-    fn assigned_image_owner_allowed(
+    pub(super) fn assigned_image_owner_allowed(
         &mut self,
         ctx: &egui::Context,
         idx: usize,
