@@ -158,6 +158,16 @@ impl OperationCustomizeSnapshot {
                     })
                     .collect();
             }
+            "input_gestures_repeated_dark" => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                state.operation_view.input = Input::Gestures;
+                state.operation_view.input_screen = Some(Screen::Image);
+                state.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![
+                    MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles),
+                    MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow),
+                    MouseGestureBinding::new(vec![D::Right], RingActionId::None),
+                ];
+            }
             "behavior" => {
                 state.operation_tab = OperationCustomizeTab::Settings;
             }

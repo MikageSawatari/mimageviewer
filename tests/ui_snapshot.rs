@@ -7521,3 +7521,4 @@ fn help_ask_chat_small_screen() {
 operation_customize_shot!(operation_video_dark,"operation_video_dark",1400.0,900.0,1.0,false);
 operation_customize_shot!(input_back_screens_dark,"input_back_screens_dark",1400.0,900.0,1.0,false);
 operation_customize_shot!(input_gestures_long_dark,"input_gestures_long_dark",1093.0,614.0,1.0,false);
+operation_customize_shot!(input_gestures_repeated_dark,"input_gestures_repeated_dark",1093.0,614.0,1.0,false);
