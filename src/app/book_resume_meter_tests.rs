@@ -1029,6 +1029,223 @@ fn saved_position_clear_egui_image_and_audio_handlers_respect_keyboard_ownership
 }
 
 #[test]
+fn compiled_book_mixed_video_pages_share_meter_history_and_bookmark_numbers() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    let mut app = setup_app();
+    settle(&mut app);
+    let shelf = app.tmp.path().join("shelf");
+    let book = shelf.join("mixed");
+    app.settings.book_root = Some(shelf);
+    app.current_folder = Some(book.clone());
+    app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+    set_pages(
+        &mut app,
+        vec![
+            GridItem::Image(book.join("0001.png")),
+            GridItem::Video(book.join("0002.mp4")),
+            GridItem::Image(book.join("0003.png")),
+            GridItem::Video(book.join("0004.mp4")),
+            GridItem::Video(book.join("0005.mp4")),
+        ],
+    );
+    assert!(app.current_context_is_compiled_book());
+    assert_eq!(app.fullscreen_page_number_label(2), Some("3 / 5".into()));
+    app.record_book_resume(2);
+    assert_eq!(app.book_resume_meters.get(&book), meter(3, 5));
+    assert_eq!(app.current_reading_history_page_position(2), Some((3, 5)));
+    assert_eq!(
+        app.current_book_bookmark_draft(2).unwrap().page_index_hint,
+        2
+    );
+
+    app.settings.reading_history_enabled = true;
+    app.reading_history_writer = crate::reading_history_db::ReadingHistoryWriter::spawn_at_for_test(
+        app.tmp.path().join("mixed-history.db"),
+    );
+    app.record_reading_history(2, super::HistoryTrigger::UserChosen);
+    app.record_reading_history(4, super::HistoryTrigger::UserChosen);
+    app.record_book_resume(4);
+    let rows = app
+        .reading_history_writer
+        .as_ref()
+        .unwrap()
+        .read_recent_for_test()
+        .recv_timeout(WORKER_TIMEOUT)
+        .unwrap()
+        .unwrap();
+    let row = rows.iter().find(|row| row.path == book).unwrap();
+    assert_eq!((row.last_page, row.page_count), (Some(3), Some(5)));
+    let video = rows
+        .iter()
+        .find(|row| row.path == book.join("0005.mp4"))
+        .unwrap();
+    assert_eq!(
+        video.kind,
+        crate::reading_history_db::ReadingHistoryKind::Video
+    );
+    assert_eq!((video.last_page, video.page_count), (None, None));
+    assert_eq!(app.book_resume_meters.get(&book), meter(3, 5));
+    assert!(app.current_book_bookmark_draft(4).is_none());
+    settle(&mut app);
+    assert_eq!(
+        stored_row(app.tmp.path(), &book),
+        Some((2, Some(3), Some(5)))
+    );
+}
+
+#[test]
+fn compiled_book_overview_closes_when_only_video_filter_membership_changes() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    for compiled in [true, false] {
+        let mut app = setup_app();
+        settle(&mut app);
+        let folder = app.tmp.path().join(if compiled {
+            "books/filtered"
+        } else {
+            "ordinary/filtered"
+        });
+        app.current_folder = Some(folder.clone());
+        app.projection_recipe = if compiled {
+            ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()))
+        } else {
+            ProjectionRecipe::OrdinaryList
+        };
+        set_pages(
+            &mut app,
+            vec![
+                GridItem::Image(folder.join("1.png")),
+                GridItem::Video(folder.join("2.mp4")),
+                GridItem::Image(folder.join("3.png")),
+            ],
+        );
+        let index = super::file_type_resume::PreparedPageIdentityIndex::prepare_for_source(
+            &app.items,
+            None,
+            Default::default(),
+            super::file_type_resume::LegacyResumeSource::from_recipe(&app.projection_recipe),
+        );
+        app.page_identity_index = std::sync::Arc::new(index);
+        app.rating_cache
+            .extend([(0, 5), (1, if compiled { 5 } else { 0 }), (2, 5)]);
+        app.settings.rating_filter = [false, false, false, false, false, true];
+        app.rebuild_visible_indices();
+        app.fullscreen_idx = Some(2);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        assert!(app.open_page_overview(rect, Default::default()));
+        let old = app.page_overview_view().unwrap();
+        assert_eq!(old.projection.page_total(), if compiled { 3 } else { 2 });
+        app.rating_cache.insert(1, if compiled { 0 } else { 5 });
+        app.rebuild_visible_indices();
+        if compiled {
+            assert!(app.page_overview_view().is_none());
+            assert!(app.open_page_overview(rect, Default::default()));
+            let reopened = app.page_overview_view().unwrap();
+            assert_eq!(reopened.projection.page_total(), 2);
+            assert_eq!(reopened.projection.page_number_for_item(2), Some(2));
+        } else {
+            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+            app.rating_cache.insert(1, 0);
+            app.rebuild_visible_indices();
+            assert_eq!(app.page_overview_view().unwrap().stamp, old.stamp);
+        }
+    }
+}
+
+#[test]
+fn compiled_book_counting_keeps_ordinary_mixed_folder_and_other_content_rules() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    let mut app = setup_app();
+    settle(&mut app);
+    let folder = app.tmp.path().join("ordinary");
+    app.current_folder = Some(folder.clone());
+    app.projection_recipe = ProjectionRecipe::OrdinaryList;
+    set_pages(
+        &mut app,
+        vec![
+            GridItem::Image(folder.join("0001.png")),
+            GridItem::Video(folder.join("0002.mp4")),
+            GridItem::Image(folder.join("0003.png")),
+        ],
+    );
+    assert!(!app.current_context_is_compiled_book());
+    assert_eq!(app.fullscreen_page_number_label(2), Some("2 / 2".into()));
+    assert_eq!(app.current_reading_history_page_position(2), None);
+    app.record_book_resume(2);
+    assert_eq!(app.book_resume_meters.get(&folder), meter(2, 2));
+    app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(folder.clone()));
+    for item in [
+        GridItem::Audio(folder.join("sound.mp3")),
+        GridItem::Folder(folder.join("child")),
+    ] {
+        set_pages(
+            &mut app,
+            vec![GridItem::Image(folder.join("0001.png")), item],
+        );
+        assert_eq!(app.current_reading_history_page_position(0), None);
+    }
+}
+
+#[test]
+fn compiled_book_filtered_and_image_only_numbers_use_visible_order() {
+    use super::book_materialization::{BookScope, ProjectionRecipe};
+    let mut app = setup_app();
+    settle(&mut app);
+    let shelf = app.tmp.path().join("shelf");
+    let book = shelf.join("images");
+    app.settings.book_root = Some(shelf);
+    app.current_folder = Some(book.clone());
+    app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+    set_pages(
+        &mut app,
+        vec![
+            GridItem::Image(book.join("0001.png")),
+            GridItem::Image(book.join("0003.png")),
+        ],
+    );
+    assert_eq!(app.current_reading_history_page_position(1), Some((2, 2)));
+    assert_eq!(
+        app.current_book_bookmark_draft(1).unwrap().page_index_hint,
+        1
+    );
+    app.record_book_resume(1);
+    assert_eq!(app.book_resume_meters.get(&book), meter(2, 2));
+    app.visible_indices = vec![1];
+    app.viewer_navigation_caches.invalidate();
+    assert_eq!(app.current_reading_history_page_position(1), Some((1, 1)));
+    assert_eq!(
+        app.current_book_bookmark_draft(1).unwrap().page_index_hint,
+        0
+    );
+    app.record_book_resume(1);
+    assert_eq!(app.book_resume_meters.get(&book), meter(1, 1));
+
+    set_pages(
+        &mut app,
+        vec![
+            GridItem::Image(book.join("0001.png")),
+            GridItem::Video(book.join("0002.mp4")),
+            GridItem::Image(book.join("0003.png")),
+            GridItem::Video(book.join("0004.mp4")),
+            GridItem::Video(book.join("0005.mp4")),
+        ],
+    );
+    assert_eq!(app.fullscreen_page_number_label(2), Some("3 / 5".into()));
+    app.rating_cache
+        .extend([(0, 0), (1, 0), (2, 5), (3, 5), (4, 5)]);
+    app.settings.rating_filter = [false, false, false, false, false, true];
+    app.rebuild_visible_indices();
+    assert_eq!(app.visible_indices, vec![2, 3, 4]);
+    assert_eq!(app.fullscreen_page_number_label(2), Some("1 / 3".into()));
+    assert_eq!(app.current_reading_history_page_position(2), Some((1, 3)));
+    assert_eq!(
+        app.current_book_bookmark_draft(2).unwrap().page_index_hint,
+        0
+    );
+    app.record_book_resume(2);
+    assert_eq!(app.book_resume_meters.get(&book), meter(1, 3));
+}
+
+#[test]
 fn book_resume_meter_records_hud_ordinal_in_mixed_items() {
     let mut app = setup_app();
     settle(&mut app);

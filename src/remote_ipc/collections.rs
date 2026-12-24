@@ -852,7 +852,7 @@ impl CollectionEngine {
                 let page_count = listing
                     .items
                     .iter()
-                    .filter(|item| matches!(item, GridItem::Image(_)))
+                    .filter(|item| matches!(item, GridItem::Image(_) | GridItem::Video(_)))
                     .count();
                 Ok(CandidateEntry {
                     name: book.name,
@@ -2128,6 +2128,37 @@ mod tests {
             std::fs::read(root.join(crate::book_order::ORDER_FILE_NAME)).unwrap(),
             b"broken"
         );
+    }
+
+    #[test]
+    fn bookshelf_counts_mixed_and_unnumbered_video_pages() {
+        let data = crate::data_dir::TestDataDirGuard::new();
+        let root = data.path().join("shelf");
+        let book = root.join("Book");
+        std::fs::create_dir_all(book.join("child")).unwrap();
+        for name in [
+            "0001.png",
+            "0002.mp4",
+            "bonus.mkv",
+            "audio.mp3",
+            "other.zip",
+        ] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let settings = Settings {
+            book_root: Some(root),
+            ..Default::default()
+        };
+        let payload = CollectionEngine::new(settings.clone())
+            .bookshelf(
+                &settings,
+                crate::settings::SortOrder::Numeric,
+                CollectionSpreadRequest::default(),
+            )
+            .unwrap();
+        assert_eq!(payload.entries.len(), 1);
+        assert_eq!(payload.entries[0].detail.as_deref(), Some("3 ページ"));
+        assert_eq!(payload.entries[0].progress_total, Some(3));
     }
 
     #[test]

@@ -37,11 +37,12 @@ pub(crate) enum PositionResolution {
 }
 
 /// Provenance of the enumeration, captured before visibility projection. A
-/// projected aggregate never becomes a document book just because its other rows vanish.
+/// projected aggregate never becomes a book just because its other rows vanish.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LegacyResumeSource {
     #[default]
     General,
+    CompiledBook,
     Document(Arc<Path>),
 }
 
@@ -49,11 +50,27 @@ impl LegacyResumeSource {
     pub(crate) fn from_recipe(recipe: &super::book_materialization::ProjectionRecipe) -> Self {
         use super::book_materialization::{BookScope, ProjectionRecipe};
         match recipe {
+            ProjectionRecipe::Book(BookScope::CompiledFolder(_)) => Self::CompiledBook,
             ProjectionRecipe::Book(BookScope::Document(path)) => {
                 Self::Document(Arc::from(path.as_path()))
             }
             _ => Self::General,
         }
+    }
+}
+
+/// Old unnamed compiled-book positions counted images before videos were admitted.
+/// All consumers pass readable indices in current row order and use this rule
+/// after checking visibility-policy eligibility.
+pub(crate) fn legacy_raw_resume_index(
+    source: &LegacyResumeSource,
+    page: usize,
+    readable_indices: impl IntoIterator<Item = usize>,
+) -> Option<usize> {
+    if matches!(source, LegacyResumeSource::CompiledBook) {
+        readable_indices.into_iter().nth(page)
+    } else {
+        readable_indices.into_iter().find(|&index| index == page)
     }
 }
 
@@ -294,11 +311,18 @@ impl PreparedPageIdentityIndex {
         ) {
             return PositionResolution::LegacyWithExclusions;
         }
-        if self.readable_indices.contains(&position.page) {
-            PositionResolution::Restored(position.page)
+        let restored = if matches!(self.legacy_resume_source, LegacyResumeSource::CompiledBook) {
+            legacy_raw_resume_index(
+                &self.legacy_resume_source,
+                position.page,
+                (0..self.current_slots.len()).filter(|index| self.readable_indices.contains(index)),
+            )
         } else {
-            PositionResolution::InvalidRaw
-        }
+            self.readable_indices.get(&position.page).copied()
+        };
+        restored
+            .map(PositionResolution::Restored)
+            .unwrap_or(PositionResolution::InvalidRaw)
     }
 
     /// Shared canonical payload prepared with the items. Opening needs no name/path work.
@@ -354,6 +378,129 @@ fn shift_identity_key(identity: &PageIdentity) -> PageIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_book_unnamed_resume_counts_images_and_named_resume_stays_stable() {
+        use super::super::book_materialization::{BookScope, ProjectionRecipe};
+        let rows = vec![
+            GridItem::Image("book/0001.png".into()),
+            GridItem::Video("book/0002.mp4".into()),
+            GridItem::Image("book/0003.png".into()),
+            GridItem::Video("book/0004.mp4".into()),
+            GridItem::Video("book/0005.mp4".into()),
+        ];
+        let source = LegacyResumeSource::from_recipe(&ProjectionRecipe::Book(
+            BookScope::CompiledFolder("book".into()),
+        ));
+        assert_eq!(source, LegacyResumeSource::CompiledBook);
+        let index = PreparedPageIdentityIndex::prepare_for_source(
+            &rows,
+            None,
+            Default::default(),
+            source.clone(),
+        );
+        let unnamed = ReadingPosition {
+            page: 1,
+            identity: None,
+        };
+        assert_eq!(index.resolve(&unnamed), PositionResolution::Restored(2));
+        assert_eq!(
+            index.resolve(&ReadingPosition {
+                page: 2,
+                identity: None,
+            }),
+            PositionResolution::InvalidRaw,
+        );
+        let named = ReadingPosition {
+            page: 99,
+            identity: PageIdentity::for_item(&rows[2], None),
+        };
+        assert_eq!(index.resolve(&named), PositionResolution::Restored(2));
+        assert_eq!(
+            index.without_removed_indices(&[2]).resolve(&named),
+            PositionResolution::HiddenIdentity,
+        );
+        let removed = index.without_removed_indices(&[0, 1]);
+        assert_eq!(removed.resolve(&named), PositionResolution::Restored(0));
+        assert_eq!(removed.resolve(&unnamed), PositionResolution::InvalidRaw);
+        assert_eq!(
+            removed.resolve(&ReadingPosition {
+                page: 0,
+                identity: None,
+            }),
+            PositionResolution::Restored(0),
+        );
+        let mut policy = FileTypeVisibility::default();
+        policy.excluded_extensions.insert("png".into());
+        let filtered = PreparedPageIdentityIndex::prepare_for_source(&rows, None, policy, source);
+        assert_eq!(
+            filtered.resolve(&unnamed),
+            PositionResolution::LegacyWithExclusions,
+        );
+        assert_eq!(filtered.resolve(&named), PositionResolution::Restored(2));
+        assert_eq!(
+            PreparedPageIdentityIndex::prepare(&rows, None, Default::default()).resolve(&unnamed),
+            PositionResolution::InvalidRaw,
+            "ordinary folders retain raw mixed-row positions",
+        );
+        let images = vec![rows[0].clone(), rows[2].clone()];
+        let image_only = PreparedPageIdentityIndex::prepare_for_source(
+            &images,
+            None,
+            Default::default(),
+            LegacyResumeSource::CompiledBook,
+        );
+        assert_eq!(
+            image_only.resolve(&unnamed),
+            PositionResolution::Restored(1)
+        );
+    }
+
+    #[test]
+    fn compiled_book_unnamed_resume_uses_accepted_mapped_and_remaining_images() {
+        let rows = vec![
+            GridItem::Image("book/0001.png".into()),
+            GridItem::Video("book/0002.mp4".into()),
+            GridItem::Image("book/0003.png".into()),
+            GridItem::Video("book/0004.mp4".into()),
+            GridItem::Image("book/0005.png".into()),
+        ];
+        let prepare = |items: &[GridItem]| {
+            PreparedPageIdentityIndex::prepare_for_source(
+                items,
+                None,
+                Default::default(),
+                LegacyResumeSource::CompiledBook,
+            )
+        };
+        let base = prepare(&rows[..2]);
+        let additions = prepare(&rows[2..]);
+        let merged = base.with_mapped_additions(&additions, &[Some(3), Some(2), None]);
+        let unnamed = ReadingPosition {
+            page: 1,
+            identity: None,
+        };
+        assert_eq!(merged.resolve(&unnamed), PositionResolution::Restored(3));
+        let remaining = merged.without_removed_indices(&[1, 2]);
+        assert_eq!(remaining.resolve(&unnamed), PositionResolution::Restored(1));
+        assert_eq!(
+            remaining.resolve(&ReadingPosition {
+                page: 2,
+                identity: None,
+            }),
+            PositionResolution::InvalidRaw,
+        );
+        let general = PreparedPageIdentityIndex::prepare(&rows[2..3], None, Default::default());
+        let mixed_source = base.with_mapped_additions(&general, &[Some(2)]);
+        assert_eq!(
+            mixed_source.legacy_resume_source,
+            LegacyResumeSource::General
+        );
+        assert_eq!(
+            mixed_source.resolve(&unnamed),
+            PositionResolution::InvalidRaw
+        );
+    }
 
     #[test]
     fn projected_aggregate_with_only_one_pdf_keeps_legacy_resume_unverified() {

@@ -25466,6 +25466,7 @@ impl Settings {
     /// A lightweight immutable scan snapshot, without copying histories, preset rows or VST state.
     pub(crate) fn thumbnail_source_discovery_snapshot(&self) -> Self {
         Self {
+            book_root: self.book_root.clone(),
             tag_view_sort: self.tag_view_sort,
             // Rating preparation also builds representative survival keys.
             thumb_cover_auto_crop: self.thumb_cover_auto_crop,
@@ -25483,6 +25484,57 @@ impl Settings {
             indexer_speed_profile: self.indexer_speed_profile,
             ..Self::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_discovery_book_policy_tests {
+    use super::Settings;
+
+    #[test]
+    fn thumbnail_discovery_snapshot_keeps_custom_bookshelf_sidecar_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path().join("custom-shelf");
+        let book = shelf.join("Book");
+        let ordinary = temp.path().join("ordinary");
+        for folder in [&book, &ordinary] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("page.mp4"), b"video").unwrap();
+            std::fs::write(folder.join("page.png"), b"image").unwrap();
+        }
+        let mut live = Settings {
+            book_root: Some(shelf.clone()),
+            skip_image_if_video_exists: true,
+            video_thumb_use_sidecar_image: true,
+            ..Settings::default()
+        };
+        let snapshot = live.thumbnail_source_discovery_snapshot();
+        assert_eq!(snapshot.book_root, Some(shelf.clone()));
+        live.book_root = Some(temp.path().join("changed"));
+        assert_eq!(snapshot.book_root, Some(shelf));
+        let sources = crate::app::folder_scan::discover_aggregate_video_sidecars_while(
+            &snapshot,
+            &[book.join("page.mp4"), ordinary.join("page.mp4")],
+            64,
+            || true,
+        )
+        .unwrap();
+        assert_eq!(sources.by_video_path.len(), 1);
+        assert_eq!(
+            sources
+                .by_video_path
+                .get(&crate::path_key::normalize_keep_drive(
+                    &ordinary.join("page.mp4")
+                )),
+            Some(&ordinary.join("page.png"))
+        );
+        assert!(
+            !sources
+                .by_video_path
+                .contains_key(&crate::path_key::normalize_keep_drive(
+                    &book.join("page.mp4")
+                ))
+        );
     }
 }
 

@@ -4,6 +4,9 @@
 use super::*;
 use crate::settings::{ListCursorHint, StartupListRestore, StartupListTarget};
 
+#[cfg(all(test, windows))]
+mod compiled_book_route_tests;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StartupListIntent {
     /// Hydration has not yet received the caller's semantic adoption tail.

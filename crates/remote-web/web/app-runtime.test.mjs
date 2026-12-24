@@ -5202,7 +5202,7 @@ test("reading progress retains requested raw scope when the visible ZIP level co
     if (url.pathname === "/api/write") {
       const body = JSON.parse(init.body);
       if (body.kind === "record_reading_progress") {
-        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "76",
+        assert.equal(new Headers(init.headers).get("X-mIV-Remote-Protocol"), "77",
           "a collapsed-root progress POST attests the raw-context contract");
         const paths = url.searchParams.getAll("path");
         const expandAddress = ({ path_query_index, ...address }) => {
@@ -6685,3 +6685,224 @@ for (const [selectedMode, expectedMode] of [["ltr", "rtl"], ["split_ltr", "split
     }
   });
 }
+
+
+test("compiled_book_display_and_seek_share_number_eligibility", async () => {
+  const runtime = await import("./app.js?compiled-book-number-eligibility");
+  const previousFetch = globalThis.fetch;
+  const previousHistory = globalThis.history;
+  const previousDocumentElement = document.documentElement;
+  const previousFocus = FakeElement.prototype.focus;
+  const originalLoadGroup = runtime.ImageViewer.prototype.loadGroup;
+  const address = { path: testPath("compiled-number-eligibility"), subresource: { kind: "file" } };
+  const entries = [2, 3].map((n) => ({ kind: "image", name: `${n}.png`,
+    address: { path: `${address.path}/${n}.png`, subresource: { kind: "file" } } }));
+  let otherCount = 0;
+  let viewer = null;
+  let loaded = null;
+  document.documentElement = {};
+  FakeElement.prototype.focus = () => {};
+  globalThis.history = { state: {}, replaceState(value) { this.state = value; }, pushState(value) { this.state = value; } };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input, testLocation.origin);
+    if (url.pathname === "/api/container") return Response.json({
+      kind: "folder", entries, image_count: 2, video_count: 1, other_count: otherCount,
+      open_mode: "first_page", book_page_numbers: { total: 3, entries: [2, 3] },
+      page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    });
+    if (url.pathname === "/api/page") return new Promise((_resolve, reject) => {
+      const cancel = () => reject(new DOMException("test page cancelled", "AbortError"));
+      if (init.signal?.aborted) cancel();
+      else init.signal?.addEventListener("abort", cancel, { once: true });
+    });
+    return Response.json({ applied: true });
+  };
+  runtime.ImageViewer.prototype.loadGroup = async function(group) {
+    viewer = this;
+    loaded = group;
+    return { outcome: ViewerGroupLoadOutcome.APPLIED };
+  };
+  try {
+    runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+    for (const count of [0, 1]) {
+      otherCount = count;
+      loaded = null;
+      await runtime.showContainer(address);
+      for (let turn = 0; turn < 100 && !loaded; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(loaded);
+      // Use a mapped first number as well, so rejecting the map changes the display payload.
+      assert.deepEqual(loaded.pageNumbers, [count === 0 ? 2 : 1]);
+      assert.equal(loaded.seekState.visible, count === 0);
+      assert.equal(loaded.seekState.label.endsWith(" / 3"), count === 0);
+      runtime.cleanupVideoViewerForTest(viewer);
+      viewer = null;
+    }
+  } finally {
+    if (viewer) runtime.cleanupVideoViewerForTest(viewer);
+    runtime.applyRemoteSessionId("", () => {});
+    for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    runtime.ImageViewer.prototype.loadGroup = originalLoadGroup;
+    if (previousFocus) FakeElement.prototype.focus = previousFocus;
+    else delete FakeElement.prototype.focus;
+    globalThis.fetch = previousFetch;
+    globalThis.history = previousHistory;
+    document.documentElement = previousDocumentElement;
+  }
+});
+
+test("compiled_book_page_numbers_are_adopted_per_container_and_mixed_ordinary_folders_keep_their_summary", () => {
+  const originalHistory = globalThis.history;
+  globalThis.history = { state: {}, replaceState() {} };
+  const address = { path: testPath("book1200"), subresource: { kind: "file" } };
+  const entries = [1, 3, 5].map((number) => ({ kind: "image", name: `${number}.png`,
+    address: { path: testPath(`book1200/${number}.png`), subresource: { kind: "file" } } }));
+  const data = { kind: "folder", entries, image_count: 3, video_count: 2, other_count: 0,
+    page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    book_page_numbers: { total: 5, entries: [1, 3, 5] } };
+  const viewer = { destroy() {} };
+  try {
+    applyContainerData(address, data, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 1), true);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, true);
+    assert.equal(viewerPagePresentationForTest().seekState.max, 4);
+    applyContainerData(address, { ...data, other_count: 1 }, false);
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "\u753b\u50cf 3 \u30d5\u30a1\u30a4\u30eb\u3001\u52d5\u753b 2 \u30d5\u30a1\u30a4\u30eb\u3001\u305d\u306e\u4ed6 1 \u4ef6");
+    applyContainerData(address, { ...data, entries: entries.slice(1, 2), image_count: 1,
+      page_groups: data.page_groups.slice(1, 2), book_page_numbers: { total: 5, entries: [3] } }, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 0), true);
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "3 / 5");
+    const { book_page_numbers, ...ordinary } = data;
+    applyContainerData(address, ordinary, false);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "\u753b\u50cf 3 \u30d5\u30a1\u30a4\u30eb\u3001\u52d5\u753b 2 \u30d5\u30a1\u30a4\u30eb");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, false);
+    applyContainerData(address, { ...ordinary, video_count: 0 }, false);
+    assert.equal(openViewerPagePositionForTest(viewer, 1), true);
+    assert.equal(viewerPagePresentationForTest().seekState.label, "2 / 3");
+    assert.equal(viewerPagePresentationForTest().seekState.visible, true);
+  } finally {
+    cleanupVideoViewerForTest(viewer);
+    globalThis.history = originalHistory;
+  }
+});
+
+
+test("compiled book seek handlers map taps, relative drags and repeated native arrow steps", async (t) => {
+  installPinBootDom(t);
+  const runtime = await import("./app.js?compiled-book-seek-handlers");
+  const previousFetch = globalThis.fetch;
+  const previousHistory = globalThis.history;
+  const previousDocumentElement = document.documentElement;
+  const previousFocus = FakeElement.prototype.focus;
+  const originalLoadGroup = runtime.ImageViewer.prototype.loadGroup;
+  const address = { path: testPath("compiled-seek"), subresource: { kind: "file" } };
+  const entries = [1, 3, 5].map((n) => ({ kind: "image", name: `${n}.png`,
+    address: { path: `${address.path}/${n}.png`, subresource: { kind: "file" } } }));
+  let direction = "ltr";
+  let viewer = null;
+  const settle = async () => {
+    for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  document.documentElement = {};
+  FakeElement.prototype.focus = () => {};
+  globalThis.history = { state: {}, replaceState(value) { this.state = value; }, pushState(value) { this.state = value; } };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input, testLocation.origin);
+    if (url.pathname === "/api/session/acquire") return Response.json({ status: "active", session_id: TEST_SESSION_ID });
+    if (url.pathname === "/api/container") return Response.json({
+      kind: "folder", entries, image_count: 3, video_count: 4, other_count: 0,
+      open_mode: "first_page", reading_direction: direction,
+      book_page_numbers: { total: 7, entries: [1, 3, 5] },
+      page_groups: entries.map((entry) => ({ anchor: entry.address, pages: [entry.address], slice: "full" })),
+    });
+    if (url.pathname === "/api/page") return new Promise((_resolve, reject) => {
+      const cancel = () => reject(new DOMException("test page cancelled", "AbortError"));
+      if (init.signal?.aborted) cancel();
+      else init.signal?.addEventListener("abort", cancel, { once: true });
+    });
+    return Response.json({ applied: true });
+  };
+  runtime.ImageViewer.prototype.loadGroup = async function(group) {
+    viewer = this;
+    this.commitPagePresentation(group);
+    this.setSeekState(group.seekState);
+    return { outcome: ViewerGroupLoadOutcome.APPLIED };
+  };
+  try {
+    runtime.applyRemoteSessionId(TEST_SESSION_ID, () => {});
+    for (const rtl of [false, true]) {
+      direction = rtl ? "rtl" : "ltr";
+      await runtime.showContainer(address);
+      await settle();
+      assert.ok(viewer);
+      const input = viewer.seekInput;
+      input.getBoundingClientRect = () => ({ left: 0, width: 600 });
+      input.setPointerCapture = () => {};
+      input.hasPointerCapture = () => false;
+      const native = (type, value) => {
+        if (type === "input") {
+          const forward = Number(value) > Number(input.value);
+          input.dispatchEvent({ type: "keydown", key: forward !== rtl ? "ArrowRight" : "ArrowLeft" });
+        }
+        input.value = String(value);
+        input.dispatchEvent({ type, stopPropagation() {} });
+      };
+      // Emulate the browser range default for each ArrowRight/ArrowLeft: one
+      // logical tick (RTL uses the opposite physical arrow). No key handler
+      // synthesizes input in the fake DOM, so dispatch its resulting events.
+      native("input", 1);
+      assert.equal(input.value, "2");
+      native("input", 3); // another arrow before change must advance again
+      assert.equal(input.value, "4");
+      native("change", input.value);
+      await settle();
+      assert.equal(runtime.viewerPagePresentationForTest().seekState.groupIndex, 2);
+      assert.equal(input.value, "4"); // change did not advance twice
+      native("input", 5); // trailing video ticks cannot move beyond the last image
+      assert.equal(input.value, "4");
+      native("change", input.value);
+      await settle();
+      native("input", 3);
+      assert.equal(input.value, "2");
+      native("change", input.value);
+      await settle();
+      native("input", 1);
+      assert.equal(input.value, "0");
+      native("change", input.value);
+      await settle();
+      native("input", 0);
+      assert.equal(input.value, "0");
+      native("change", input.value);
+      await settle();
+      let pointerId = 1;
+      const pointer = (type, x) => input.dispatchEvent({ type, pointerId, clientX: x,
+        clientY: 20, isPrimary: true, button: 0, cancelable: true,
+        preventDefault() {}, stopPropagation() {} });
+      pointer("pointerdown", 300);
+      pointer("pointerup", 300); // position 3 ties: select earlier group at 2
+      await settle();
+      assert.equal(runtime.viewerPagePresentationForTest().seekState.groupIndex, 1);
+      assert.equal(input.value, "2");
+      pointerId += 1;
+      pointer("pointerdown", 300);
+      pointer("pointermove", rtl ? 100 : 500); // relative +2 from group position 2
+      assert.equal(input.value, "4");
+      pointer("pointerup", rtl ? 100 : 500);
+      await settle();
+      assert.equal(runtime.viewerPagePresentationForTest().seekState.groupIndex, 2);
+      assert.equal(input.value, "4");
+    }
+  } finally {
+    if (viewer) runtime.cleanupVideoViewerForTest(viewer);
+    runtime.applyRemoteSessionId("", () => {});
+    await settle();
+    runtime.ImageViewer.prototype.loadGroup = originalLoadGroup;
+    if (previousFocus) FakeElement.prototype.focus = previousFocus;
+    else delete FakeElement.prototype.focus;
+    globalThis.fetch = previousFetch;
+    globalThis.history = previousHistory;
+    document.documentElement = previousDocumentElement;
+  }
+});

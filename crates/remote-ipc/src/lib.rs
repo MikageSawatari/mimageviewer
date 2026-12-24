@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 // client / server の両版を観測可能な形で拒否する。
 pub const PIPE_NAME: &str = r"\\.\pipe\mimageviewer-remote-thumbnail";
 /// 片側だけ変更されたバイナリを接続しないためのプロトコル版数。
-pub const PROTOCOL_VERSION: u32 = 76;
+pub const PROTOCOL_VERSION: u32 = 77;
 pub const MAX_CONTROL_FRAME_BYTES: usize = 128 * 1024;
 pub const MAX_RESPONSE_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// One wall-clock budget for the complete remote video start path, from core IPC queueing
@@ -1153,6 +1153,13 @@ pub enum RemotePageAloneEndpoint {
     Last,
 }
 
+/// One-based book page numbers parallel to the response entries. Total is before response caps.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct BookPageNumbers {
+    pub total: usize,
+    pub entries: Vec<u32>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ContainerPayload {
     #[serde(default)]
@@ -1164,6 +1171,9 @@ pub struct ContainerPayload {
     /// ZIP の単一ラッパー自動降下後など、実際に表示している位置。
     pub effective_address: RemoteAddress,
     pub entries: Vec<ContainerEntry>,
+    /// Present only for compiled books containing video; navigation remains image-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_page_numbers: Option<BookPageNumbers>,
     /// ローカル一覧のサムネイルセルに使う高さ / 幅比。
     pub thumb_aspect_height_ratio: f64,
     pub sort_state: RemoteGridSortState,
@@ -3309,7 +3319,7 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(
 mod tests {
     #[test]
     fn mangajanai_result_display_fields_roundtrip_without_becoming_edit_fields() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let outcome = RemoteAiPageOutcome {
             page_index: 0,
             state: RemoteAiPageOutcomeState::Ready,
@@ -3373,7 +3383,7 @@ mod tests {
 
     #[test]
     fn protocol_v67_registered_collection_total_round_trips_and_defaults() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let payload = PersistentCollectionSnapshotPayload {
             registered_total: 12,
             thumbnail_presentation: ThumbnailPresentation::default(),
@@ -3447,7 +3457,23 @@ mod tests {
             serde_json::from_str::<ThumbnailPresentation>("{}").unwrap(),
             ThumbnailPresentation::default()
         );
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
+    }
+
+    #[test]
+    fn protocol_v77_rejects_clients_without_compiled_book_page_numbers() {
+        assert_eq!(PROTOCOL_VERSION, 77);
+        assert!(!negotiate(76).accepted);
+        let numbers = BookPageNumbers {
+            total: 5,
+            entries: vec![1, 3, 5],
+        };
+        let json = serde_json::to_value(&numbers).unwrap();
+        assert_eq!(json, serde_json::json!({"total": 5, "entries": [1, 3, 5]}));
+        assert_eq!(
+            serde_json::from_value::<BookPageNumbers>(json).unwrap(),
+            numbers
+        );
     }
 
     #[test]
@@ -3457,10 +3483,10 @@ mod tests {
 
     #[test]
     fn protocol_v75_rejects_clients_without_mangajanai_result_fields() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let legacy = negotiate(74);
         assert!(!legacy.accepted);
-        assert_eq!(legacy.protocol_version, 76);
+        assert_eq!(legacy.protocol_version, 77);
         assert!(negotiate(ClientHello::current().protocol_version).accepted);
     }
 
@@ -3512,7 +3538,7 @@ mod tests {
 
     #[test]
     fn protocol_v63_audio_track_control_round_trips() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let action = VideoStreamControlAction::AudioTrack {
             stream_index: 3,
             position_secs: 42.5,
@@ -3662,7 +3688,7 @@ mod tests {
 
     #[test]
     fn protocol_v55_connection_info_round_trips_with_tailnet_prerequisites_without_credentials() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let expected = ClientMessage::RemoteWebConnectionInfo {
             id: 10,
             info: RemoteWebConnectionInfo {
@@ -3705,7 +3731,7 @@ mod tests {
 
     #[test]
     fn protocol_v62_raw_error_codes_round_trip() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         for (code, wire) in [
             (MediaErrorCode::RawPrefetchSkipped, "raw_prefetch_skipped"),
             (MediaErrorCode::RawCapacity, "raw_capacity"),
@@ -3727,7 +3753,7 @@ mod tests {
 
     #[test]
     fn protocol_v65_raw_window_request_and_all_ack_outcomes_round_trip() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let expected = ClientMessage::RawPrefetchWindow {
             id: 65,
             owner: test_owner("window-client"),
@@ -3928,7 +3954,7 @@ mod tests {
 
     #[test]
     fn protocol_v55_remote_video_thumbnail_shape_round_trips() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let requests = [
             ClientMessage::VideoStreamStart {
                 id: 50,
@@ -4090,6 +4116,7 @@ mod tests {
                 kind: ContainerKind::Pdf,
                 effective_address: container,
                 entries: Vec::new(),
+                book_page_numbers: None,
                 thumb_aspect_height_ratio: 1.5,
                 sort_state: test_sort_state(Some("本として表示中は名前順固定です")),
                 resume_page: Some(page(1)),
@@ -4153,6 +4180,24 @@ mod tests {
         else {
             unreachable!();
         };
+        let absent = serde_json::to_value(payload).unwrap();
+        assert!(absent.get("book_page_numbers").is_none());
+        assert!(
+            serde_json::from_value::<ContainerPayload>(absent)
+                .unwrap()
+                .book_page_numbers
+                .is_none()
+        );
+        let mut mapped = payload.clone();
+        mapped.book_page_numbers = Some(BookPageNumbers {
+            total: 5,
+            entries: vec![3],
+        });
+        let encoded = serde_json::to_value(&mapped).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ContainerPayload>(encoded).unwrap(),
+            mapped
+        );
         for reason in [
             ContainerResumeRefusal::SavedPageUnavailable,
             ContainerResumeRefusal::LegacyPositionUnverified,
@@ -4936,7 +4981,7 @@ mod tests {
         assert_eq!(json["places"][0]["entries"][0]["name"], "保管");
         assert_eq!(json["places"][0]["entries"][1]["path"], "Z:/absent");
         assert_eq!(json["places"][0]["entries"][1]["kind"], "folder");
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
     }
 
     #[test]
@@ -5136,7 +5181,7 @@ mod tests {
 
     #[test]
     fn persistent_collection_shuffle_order_round_trips_on_protocol_59() {
-        assert_eq!(PROTOCOL_VERSION, 76);
+        assert_eq!(PROTOCOL_VERSION, 77);
         let encoded = serde_json::to_value(PersistentCollectionOrderSummary::Shuffle).unwrap();
         assert_eq!(encoded, serde_json::json!({ "kind": "shuffle" }));
         let decoded: PersistentCollectionOrderSummary = serde_json::from_value(encoded).unwrap();

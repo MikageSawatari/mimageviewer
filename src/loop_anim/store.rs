@@ -143,6 +143,67 @@ pub(crate) fn read_recipe(data: &Path, output: &Path) -> Result<Option<LoopAnimR
         .transpose()
 }
 
+/// Append owns one existing-store connection for all raw-file destinations.
+/// Recipes follow copied output bytes; drafts remain attached to their source editor.
+pub(crate) struct RecipeCopyWriter(Option<Connection>);
+
+impl RecipeCopyWriter {
+    pub(crate) fn open_existing(data: &Path) -> Result<Self, String> {
+        let path = data.join("loop_animation.db");
+        match std::fs::metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self(None)),
+            Err(error) => return Err(error.to_string()),
+            Ok(_) => {}
+        }
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|error| error.to_string())?;
+        connection
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(|error| error.to_string())?;
+        Ok(Self(Some(connection)))
+    }
+
+    /// Replace even a stale destination with no source recipe. Read before clear
+    /// so one transaction also has well-defined behavior for an identical key.
+    pub(crate) fn prepare_destination(
+        &mut self,
+        destination: &Path,
+        source: Option<&Path>,
+    ) -> Result<usize, String> {
+        let Some(connection) = self.0.as_mut() else {
+            return Ok(0);
+        };
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        let recipe: Option<(String, i64)> = match source {
+            Some(source) => transaction
+                .query_row(
+                    "SELECT recipe, updated_at FROM loop_anim_recipes WHERE output_key=?1",
+                    [crate::adjustment_db::normalize_path(source)],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
+        let key = crate::adjustment_db::normalize_path(destination);
+        let mut changed = transaction
+            .execute("DELETE FROM loop_anim_recipes WHERE output_key=?1", [&key])
+            .map_err(|error| error.to_string())?;
+        if let Some((recipe, updated_at)) = recipe {
+            changed += transaction
+                .execute(
+                    "INSERT INTO loop_anim_recipes(output_key,recipe,updated_at) VALUES (?1,?2,?3)",
+                    rusqlite::params![key, recipe, updated_at],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())?;
+        Ok(changed)
+    }
+}
+
 fn load_keys(data_dir: &Path) -> Result<HashSet<String>, String> {
     let Some(connection) = connection(data_dir, false)? else {
         return Ok(HashSet::new());

@@ -111,6 +111,8 @@ import {
   viewerSeekMediaPresentation,
   viewerSeekRelativeDragValue,
   viewerSeekState,
+  viewerSeekPositions,
+  viewerSeekNearestGroup,
   viewerSlicedSpreadLayout,
   viewerTransformTelemetry,
   viewerWheelCommand,
@@ -148,7 +150,7 @@ export { ADJUSTMENT_PANEL_TABS };
 
 // Keep this in sync with remote-ipc. A progress POST must attest that its
 // context_address is the requested raw book scope, even from an already-open tab.
-const REMOTE_PROTOCOL_VERSION = 76;
+const REMOTE_PROTOCOL_VERSION = 77;
 
 const app = document.querySelector("#app");
 const hudElement = document.querySelector("#telemetry-hud");
@@ -4768,6 +4770,7 @@ export function applyContainerData(address, data, forceSinglePage, options = {})
     lastPageAlonePreference: normalizePageAlonePreference(data.last_page_alone_preference),
     pageAfterCoverAloneEnabled: data.page_after_cover_alone_enabled === true,
     lastPageAloneEnabled: data.last_page_alone_enabled === true,
+    bookPageNumbers: data.book_page_numbers ?? null,
     imageCount: Math.max(0, Math.floor(Number(data.image_count) || 0)),
     videoCount: Math.max(0, Math.floor(Number(data.video_count) || 0)),
     otherCount: Math.max(0, Math.floor(Number(data.other_count) || 0)),
@@ -5654,6 +5657,10 @@ export function persistentCollectionImagePosition(context, anchorIdentity) {
     : null;
 }
 
+function eligibleBookPageNumbers() {
+  return state.container?.otherCount === 0 ? state.container.bookPageNumbers : null;
+}
+
 function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal = null) {
   const currentPersistentPosition = currentPersistentImagePosition();
   const persistentPosition = currentPersistentPosition && persistentOrdinal !== null
@@ -5670,10 +5677,12 @@ function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal
       label: persistentPosition.label,
     };
   }
+  const bookPageNumbers = eligibleBookPageNumbers();
   const seekState = viewerSeekState({
     groupPageIndexes: state.seekPageGroups,
     currentGroupIndex: groupIndex,
     pageCount: state.images.length,
+    bookPageNumbers,
     rtl: isRtlReadingDirection(state.readingDirection),
   });
   const media = viewerSeekMediaPresentation(state.container
@@ -5685,8 +5694,8 @@ function viewerSeekSnapshot(groupIndex = state.pageGroupIndex, persistentOrdinal
     : { imageCount: state.images.length });
   return {
     ...seekState,
-    visible: seekState.visible && media.allNavItemsAreImages,
-    label: media.allNavItemsAreImages ? seekState.label : media.summary,
+    visible: seekState.visible && (media.allNavItemsAreImages || Boolean(bookPageNumbers)),
+    label: media.allNavItemsAreImages || bookPageNumbers ? seekState.label : media.summary,
   };
 }
 
@@ -8197,6 +8206,21 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
   });
   let seekPointerDrag = null;
   let seekCommitSequence = 0;
+  let nativeSeekPreview = null;
+  const seekTrack = () => viewerSeekPositions(state.seekPageGroups, eligibleBookPageNumbers());
+  const groupAtPosition = (value) => eligibleBookPageNumbers()
+    ? viewerSeekNearestGroup(Number(value) || 0, seekTrack())
+    : viewerSeekGroupIndex(value, state.pageGroups.length);
+  const nativeSeekGroup = () => {
+    const current = nativeSeekPreview ?? state.pageGroupIndex;
+    let group = groupAtPosition(seekInput.value);
+    if (eligibleBookPageNumbers() && group === current) {
+      const delta = Number(seekInput.value) - viewerSeekSnapshot(current).value;
+      if (delta) group = viewerSeekGroupIndex(current + Math.sign(delta), state.pageGroups.length);
+    }
+    return group;
+  };
+  const pointerSeekGroup = (value) => currentPersistentImagePosition() ? value : groupAtPosition(value);
   const previewSeekGroup = (rawGroupIndex) => {
     const persistentPosition = currentPersistentImagePosition();
     if (persistentPosition) {
@@ -8251,7 +8275,9 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
       state.viewer?.setSeekState(viewerSeekSnapshot(seekPointerDrag.groupIndex));
       return;
     }
-    previewSeekGroup(seekInput.value);
+    const group = previewSeekGroup(currentPersistentImagePosition()
+      ? seekInput.value : nativeSeekGroup());
+    nativeSeekPreview = eligibleBookPageNumbers() ? group : null;
   });
   seekInput.addEventListener("change", (event) => {
     event.stopPropagation();
@@ -8259,24 +8285,26 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     commitSeekGroup(
       currentPersistentImagePosition()
         ? clamp(Number(seekInput.value) || 0, 0, currentPersistentImagePosition().count - 1)
-        : viewerSeekGroupIndex(seekInput.value, state.pageGroups.length),
+        : nativeSeekPreview ?? nativeSeekGroup(),
       "viewer_seek_native"
     );
+    nativeSeekPreview = null;
   });
   seekInput.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
     if (seekInput.disabled || event.isPrimary === false) return;
     if (typeof event.button === "number" && event.button !== 0) return;
     if (event.cancelable) event.preventDefault();
+    nativeSeekPreview = null;
     const seekState = viewerSeekSnapshot();
     const trackRect = seekInput.getBoundingClientRect();
     seekPointerDrag = {
       pointerId: event.pointerId,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      startGroupIndex: seekState.groupIndex,
+      startPosition: seekState.value,
       groupIndex: seekState.groupIndex,
-      groupCount: currentPersistentImagePosition()?.count ?? state.pageGroups.length,
+      tickCount: seekState.max + 1,
       trackLeft: trackRect.left,
       trackWidth: trackRect.width,
       direction: seekState.direction,
@@ -8313,14 +8341,14 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     });
     seekPointerDrag.maxDistancePx = gesture.maxDistancePx;
     if (gesture.kind !== "drag") return;
-    seekPointerDrag.groupIndex = previewSeekGroup(viewerSeekRelativeDragValue({
-      startGroupIndex: seekPointerDrag.startGroupIndex,
+    seekPointerDrag.groupIndex = previewSeekGroup(pointerSeekGroup(viewerSeekRelativeDragValue({
+      startGroupIndex: seekPointerDrag.startPosition,
       startClientX: seekPointerDrag.startClientX,
       currentClientX: event.clientX,
       trackWidth: seekPointerDrag.trackWidth,
-      groupCount: seekPointerDrag.groupCount,
+      groupCount: seekPointerDrag.tickCount,
       direction: seekPointerDrag.direction,
-    }));
+    })));
   });
   const finishSeekPointer = (event, cancelled) => {
     if (!seekPointerDrag || seekPointerDrag.pointerId !== event.pointerId) return;
@@ -8346,25 +8374,25 @@ function renderImageViewer(index, interactionStartedAt = performance.now()) {
     if (gesture.kind === "cancel") {
       state.viewer?.restoreRequestedPagePresentation();
     } else if (gesture.kind === "tap") {
-      const groupIndex = previewSeekGroup(seekRangeAbsoluteValue({
+      const groupIndex = previewSeekGroup(pointerSeekGroup(seekRangeAbsoluteValue({
         clientX: drag.startClientX,
         trackLeft: drag.trackLeft,
         trackWidth: drag.trackWidth,
         min: 0,
-        max: drag.groupCount - 1,
+        max: drag.tickCount - 1,
         step: 1,
         direction: drag.direction,
-      }));
+      })));
       commitSeekGroup(groupIndex, "viewer_seek_tap");
     } else {
-      const groupIndex = previewSeekGroup(viewerSeekRelativeDragValue({
-        startGroupIndex: drag.startGroupIndex,
+      const groupIndex = previewSeekGroup(pointerSeekGroup(viewerSeekRelativeDragValue({
+        startGroupIndex: drag.startPosition,
         startClientX: drag.startClientX,
         currentClientX: event.clientX,
         trackWidth: drag.trackWidth,
-        groupCount: drag.groupCount,
+        groupCount: drag.tickCount,
         direction: drag.direction,
-      }));
+      })));
       commitSeekGroup(groupIndex, "viewer_seek_drag");
     }
   };
@@ -8575,7 +8603,7 @@ async function updateViewerImage(
       count: state.pageGroups.length,
       seekState: viewerSeekSnapshot(),
       pageNumbers: (state.seekPageGroups[state.pageGroupIndex] ?? [])
-        .map((pageIndex) => pageIndex + 1),
+        .map((pageIndex) => eligibleBookPageNumbers()?.entries?.[pageIndex] ?? pageIndex + 1),
       interactionStartedAt,
       renderTrigger,
       displayRequestId,
@@ -14895,7 +14923,7 @@ export class ImageViewer {
       reason,
       requestedGroupIndex: presentation.seekState.groupIndex,
       requestedPageNumbers: presentation.pageNumbers,
-      seekGroupIndex: presentation.seekState.value,
+      seekGroupIndex: presentation.seekState.groupIndex,
       seekPageLabel: presentation.seekState.label,
       candidateImageIds,
       appliedImageIds,

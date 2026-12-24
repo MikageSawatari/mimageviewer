@@ -53,6 +53,71 @@ struct PathMigrationJournalEntry {
     next_step: usize,
 }
 
+fn format_abandoned_recovery_notice(folders: &[PathBuf], remaining_paths: &[PathBuf]) -> String {
+    let mut folders = folders.to_vec();
+    folders.sort();
+    folders.dedup();
+    let mut message = if folders.is_empty() {
+        "本のフォルダを確認できませんでした。詳しくはログを確認してください。".to_string()
+    } else {
+        let mut text = format!(
+            "本のフォルダ:\n{}",
+            folders
+                .iter()
+                .take(2)
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        if folders.len() > 2 {
+            text.push_str(&format!("\nほか {} 件", folders.len() - 2));
+        }
+        text
+    };
+    let mut temporary = remaining_paths
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".miv-book-op-") && name.ends_with(".tmp"))
+        })
+        .collect::<Vec<_>>();
+    temporary.sort();
+    temporary.dedup();
+    if !temporary.is_empty() {
+        message.push_str("\n途中の名前で残っているファイル:");
+        for path in temporary.iter().take(3) {
+            message.push_str(&format!("\n{}", path.display()));
+        }
+        if temporary.len() > 3 {
+            message.push_str(&format!("\nほか {} 件", temporary.len() - 3));
+        }
+        message.push_str(
+            "\n途中の名前のファイルは、元のページの場合があります。消さずに確認してください。",
+        );
+    }
+    message
+}
+
+pub(crate) fn format_abandoned_recovery_notices(notices: &[String]) -> String {
+    if notices.is_empty() {
+        return String::new();
+    }
+    let mut message = format!(
+        "本の変更を復元できませんでした。以下のフォルダを確認してください。\n{}",
+        notices
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    if notices.len() > 2 {
+        message.push_str(&format!("\nほか {} 件", notices.len() - 2));
+    }
+    message
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BookContainerKind {
     CompiledBook,
@@ -161,6 +226,7 @@ pub struct BookBookmark {
 pub enum BookBookmarkEvent {
     MigrationJournalRecovered {
         affected_operations: usize,
+        retained_errors: Vec<String>,
     },
     Added {
         request_id: u64,
@@ -330,10 +396,12 @@ impl BookBookmarkService {
                         return;
                     }
                 };
-                let affected_operations = db.recover_path_migration_journal();
-                if affected_operations > 0 {
+                let (affected_operations, retained_errors) =
+                    db.recover_path_migration_journal_report();
+                if affected_operations > 0 || !retained_errors.is_empty() {
                     let _ = event_tx.send(BookBookmarkEvent::MigrationJournalRecovered {
                         affected_operations,
+                        retained_errors,
                     });
                 }
                 while let Ok(request) = request_rx.recv() {
@@ -954,7 +1022,12 @@ impl BookBookmarkDb {
         Ok((targets.len(), changed_pairs.into_iter().collect()))
     }
 
+    #[cfg(test)]
     fn recover_path_migration_journal(&mut self) -> usize {
+        self.recover_path_migration_journal_report().0
+    }
+
+    fn recover_path_migration_journal_report(&mut self) -> (usize, Vec<String>) {
         let pending = (|| -> Result<Vec<PathMigrationJournalEntry>, rusqlite::Error> {
             let mut stmt = self.conn.prepare(
                 "SELECT job_id, mappings_json, operation_json, phase, next_step
@@ -979,10 +1052,11 @@ impl BookBookmarkDb {
                 crate::logger::log(format!(
                     "book bookmark migration journal read failed: {error}"
                 ));
-                return 0;
+                return (0, Vec::new());
             }
         };
         let mut affected_operations = 0;
+        let mut abandoned_errors = Vec::new();
         for entry in pending {
             let job_id = entry.job_id.as_str();
             if path_migration_is_active(job_id) {
@@ -1012,9 +1086,13 @@ impl BookBookmarkDb {
                     }
                 }
                 MIGRATION_PHASE_APPLYING => {
-                    affected_operations += 1;
-                    let Some(plan) = self.parse_filesystem_plan(&entry) else {
-                        continue;
+                    let plan = match Self::parse_filesystem_plan(&entry) {
+                        Ok(plan) => plan,
+                        Err(error) => {
+                            abandoned_errors
+                                .push(self.abandon_failed_recovery(&entry, None, &error));
+                            continue;
+                        }
                     };
                     let result = crate::book_fs_journal::execute_forward(
                         &plan,
@@ -1028,8 +1106,23 @@ impl BookBookmarkDb {
                         },
                     );
                     if let Err(error) = result {
-                        self.keep_journal_diagnostic(job_id, &error.message);
+                        abandoned_errors.push(self.abandon_failed_recovery(
+                            &entry,
+                            Some(&plan),
+                            &error.message,
+                        ));
                         continue;
+                    }
+                    if let Some(data_dir) =
+                        self.conn.path().and_then(|path| Path::new(path).parent())
+                    {
+                        for error in
+                            crate::books::invalidate_recovered_book_video_plan(data_dir, &plan)
+                        {
+                            crate::logger::log(format!(
+                                "book recovered video cache invalidation: {error}"
+                            ));
+                        }
                     }
                     if let Err(error) = self.transition_journal_phase(
                         job_id,
@@ -1038,14 +1131,25 @@ impl BookBookmarkDb {
                         plan.len(),
                         None,
                     ) {
-                        self.keep_journal_diagnostic(job_id, &error);
+                        abandoned_errors.push(self.abandon_failed_recovery(
+                            &entry,
+                            Some(&plan),
+                            &error,
+                        ));
                         continue;
                     }
-                    self.finish_recovered_journal(job_id, &entry.mappings_json);
+                    if self.finish_recovered_journal(job_id, &entry.mappings_json) {
+                        affected_operations += 1;
+                    }
                 }
                 MIGRATION_PHASE_ROLLING_BACK => {
-                    let Some(plan) = self.parse_filesystem_plan(&entry) else {
-                        continue;
+                    let plan = match Self::parse_filesystem_plan(&entry) {
+                        Ok(plan) => plan,
+                        Err(error) => {
+                            abandoned_errors
+                                .push(self.abandon_failed_recovery(&entry, None, &error));
+                            continue;
+                        }
                     };
                     let result = crate::book_fs_journal::execute_rollback(
                         &plan,
@@ -1070,17 +1174,21 @@ impl BookBookmarkDb {
                             Ok(_) => crate::logger::log(format!(
                                 "book bookmark migration rollback completion changed job={job_id}"
                             )),
-                            Err(error) => self.keep_journal_diagnostic(
-                                job_id,
-                                &format!("rollback journal discard failed: {error}"),
-                            ),
+                            Err(error) => crate::logger::log(format!(
+                                "book bookmark migration rollback journal discard failed job={job_id}: {error}"
+                            )),
                         },
-                        Err(error) => self.keep_journal_diagnostic(job_id, &error.message),
+                        Err(error) => abandoned_errors.push(self.abandon_failed_recovery(
+                            &entry,
+                            Some(&plan),
+                            &error.message,
+                        )),
                     }
                 }
                 MIGRATION_PHASE_FILESYSTEM_COMMITTED => {
-                    affected_operations += 1;
-                    self.finish_recovered_journal(job_id, &entry.mappings_json);
+                    if self.finish_recovered_journal(job_id, &entry.mappings_json) {
+                        affected_operations += 1;
+                    }
                 }
                 phase => {
                     // Pre-phase development rows are intrinsically ambiguous
@@ -1097,27 +1205,127 @@ impl BookBookmarkDb {
                 "book bookmark migration startup recovery affected_operations={affected_operations}"
             ));
         }
-        affected_operations
+        (affected_operations, abandoned_errors)
     }
 
     fn parse_filesystem_plan(
+        entry: &PathMigrationJournalEntry,
+    ) -> Result<crate::book_fs_journal::BookFsOperationPlan, String> {
+        let operation_json = entry
+            .operation_json
+            .as_deref()
+            .ok_or_else(|| "filesystem operation plan is missing".to_string())?;
+        serde_json::from_str(operation_json)
+            .map_err(|error| format!("filesystem operation plan parse failed: {error}"))
+    }
+
+    /// Startup gets one attempt. After failure only inspect the leftover paths
+    /// and retire the journal; do not clean up or run any further file steps.
+    fn abandon_failed_recovery(
         &self,
         entry: &PathMigrationJournalEntry,
-    ) -> Option<crate::book_fs_journal::BookFsOperationPlan> {
-        let Some(operation_json) = entry.operation_json.as_deref() else {
-            self.keep_journal_diagnostic(&entry.job_id, "filesystem operation plan is missing");
-            return None;
-        };
-        match serde_json::from_str(operation_json) {
-            Ok(plan) => Some(plan),
-            Err(error) => {
-                self.keep_journal_diagnostic(
-                    &entry.job_id,
-                    &format!("filesystem operation plan parse failed: {error}"),
-                );
-                None
+        plan: Option<&crate::book_fs_journal::BookFsOperationPlan>,
+        diagnostic: &str,
+    ) -> String {
+        use crate::book_fs_journal::BookFsStep;
+
+        let mut paths = Vec::new();
+        if let Some(plan) = plan {
+            for step in &plan.steps {
+                match step {
+                    BookFsStep::CreateDir { path } => paths.push(path),
+                    BookFsStep::Rename { from, to } | BookFsStep::RenameFile { from, to, .. } => {
+                        paths.extend([from, to]);
+                    }
+                    BookFsStep::CopyFile {
+                        from, to, staging, ..
+                    } => {
+                        paths.extend([from, to]);
+                        paths.extend(staging.as_ref());
+                    }
+                    BookFsStep::MoveFile {
+                        from,
+                        to,
+                        staging,
+                        rollback_staging,
+                        ..
+                    } => {
+                        paths.extend([from, to]);
+                        paths.extend(staging.as_ref());
+                        paths.extend(rollback_staging.as_ref());
+                    }
+                }
             }
         }
+        paths.sort();
+        paths.dedup();
+        let remaining_paths = paths
+            .into_iter()
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+            .cloned()
+            .collect::<Vec<_>>();
+        let log_message = format!(
+            "{}: {diagnostic}\n残っている場所:\n{}",
+            entry.job_id,
+            if remaining_paths.is_empty() {
+                "確認できた場所はありません".to_string()
+            } else {
+                remaining_paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+        );
+        crate::logger::log(format!(
+            "book bookmark migration startup recovery abandoned: {log_message}; operation={:?}; mappings={}",
+            entry.operation_json, entry.mappings_json
+        ));
+        if let Err(error) = self.conn.execute(
+            "DELETE FROM book_bookmark_path_migrations WHERE job_id = ?1",
+            [&entry.job_id],
+        ) {
+            crate::logger::log(format!(
+                "book bookmark migration abandoned journal discard failed job={}: {error}",
+                entry.job_id
+            ));
+        }
+        let mappings = serde_json::from_str::<Vec<(PathBuf, PathBuf)>>(&entry.mappings_json)
+            .unwrap_or_default();
+        // Root renames contain directory paths rather than page paths. A page
+        // operation can also have a destination directory blocking its rename,
+        // so retain the file evidence before treating mappings as roots.
+        let root_rename = plan.is_some_and(|plan| {
+            plan.steps
+                .iter()
+                .all(|step| matches!(step, BookFsStep::Rename { .. }))
+        }) && !remaining_paths.iter().any(|path| path.is_file())
+            && remaining_paths.iter().any(|path| path.is_dir());
+        let folders = if root_rename {
+            remaining_paths
+                .iter()
+                .filter(|path| path.is_dir())
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if mappings.is_empty() {
+            remaining_paths
+                .iter()
+                .filter_map(|path| {
+                    if path.is_dir() {
+                        Some(path.clone())
+                    } else {
+                        path.parent().map(Path::to_path_buf)
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            mappings
+                .iter()
+                .flat_map(|(from, to)| [from, to])
+                .filter_map(|path| path.parent().map(Path::to_path_buf))
+                .collect::<Vec<_>>()
+        };
+        format_abandoned_recovery_notice(&folders, &remaining_paths)
     }
 
     fn update_journal_progress(
@@ -1184,7 +1392,7 @@ impl BookBookmarkDb {
         ));
     }
 
-    fn finish_recovered_journal(&mut self, job_id: &str, mappings_json: &str) {
+    fn finish_recovered_journal(&mut self, job_id: &str, mappings_json: &str) -> bool {
         let mappings: Vec<(PathBuf, PathBuf)> = match serde_json::from_str(mappings_json) {
             Ok(mappings) => mappings,
             Err(error) => {
@@ -1192,17 +1400,23 @@ impl BookBookmarkDb {
                     job_id,
                     &format!("bookmark mapping parse failed: {error}"),
                 );
-                return;
+                return false;
             }
         };
         match self.migrate_paths_with_journal(&mappings, Some(job_id)) {
-            Ok(rows) => crate::logger::log(format!(
-                "book bookmark migration journal recovered job={job_id} rows={rows}"
-            )),
-            Err(error) => self.keep_journal_diagnostic(
-                job_id,
-                &format!("bookmark migration retry failed: {error}"),
-            ),
+            Ok(rows) => {
+                crate::logger::log(format!(
+                    "book bookmark migration journal recovered job={job_id} rows={rows}"
+                ));
+                true
+            }
+            Err(error) => {
+                self.keep_journal_diagnostic(
+                    job_id,
+                    &format!("bookmark migration retry failed: {error}"),
+                );
+                false
+            }
         }
     }
 }
@@ -2865,8 +3079,9 @@ mod tests {
         register_active_path_migration(job_id);
 
         let mut db = BookBookmarkDb::open_at(&db_path).unwrap();
-        db.recover_path_migration_journal();
+        let (_, errors) = db.recover_path_migration_journal_report();
         assert_eq!(journal_count(&db.conn), 1);
+        assert!(errors.is_empty());
         assert!(from.exists());
         assert!(!to.exists());
 
@@ -3025,7 +3240,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_rollback_is_retained_and_later_recovery_converges() {
+    fn failed_startup_rollback_is_abandoned_once_and_book_can_be_changed() {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("book_bookmarks.db");
         let book = temp.path().join("story");
@@ -3060,24 +3275,303 @@ mod tests {
                 Some("injected rename rollback failure"),
             )
             .unwrap();
-        retrying.recover_path_migration_journal();
-        assert_eq!(journal_count(&retrying.conn), 1);
+        let (affected, diagnostics) = retrying.recover_path_migration_journal_report();
+        assert_eq!(affected, 0);
+        assert_eq!(journal_count(&retrying.conn), 0);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(!diagnostics[0].contains(job_id));
+        assert!(diagnostics[0].contains(&book.display().to_string()));
+        assert!(!diagnostics[0].contains(&old_page.display().to_string()));
+        assert!(!diagnostics[0].contains(&new_page.display().to_string()));
+        assert_eq!(std::fs::read(&old_page).unwrap(), b"rollback-conflict");
+        assert_eq!(std::fs::read(&new_page).unwrap(), b"operation-page");
         assert_eq!(
             retrying.list_all().unwrap()[0].page_identity,
             PageIdentity::RelativePath("0001_old.jpg".to_string())
         );
 
-        // Resolve the injected conflict; the same durable rollback plan now
-        // restores the original path and is safe to delete.
+        drop(retrying);
+        // Removing the conflict cannot resume an abandoned operation, even
+        // after another restart. All further changes are explicit new work.
         std::fs::remove_file(&old_page).unwrap();
-        retrying.recover_path_migration_journal();
-        assert_eq!(journal_count(&retrying.conn), 0);
-        assert!(old_page.exists());
-        assert!(!new_page.exists());
+        let mut restarted = BookBookmarkDb::open_at(&db_path).unwrap();
         assert_eq!(
-            retrying.list_all().unwrap()[0].page_identity,
+            restarted.recover_path_migration_journal_report(),
+            (0, vec![])
+        );
+        assert!(!old_page.exists());
+        assert!(new_page.exists());
+        assert_eq!(
+            restarted.list_all().unwrap()[0].page_identity,
             PageIdentity::RelativePath("0001_old.jpg".to_string())
         );
+        crate::books::flush_reorder_at(temp.path(), book.clone(), vec![new_page]).unwrap();
+        crate::books::delete_book_at(temp.path(), temp.path(), "story").unwrap();
+        assert!(!book.exists());
+    }
+
+    #[test]
+    fn failed_startup_apply_reports_existing_temporary_paths_and_stops() {
+        use crate::book_fs_journal::{BookFsOperationPlan, BookFsStep};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("book_bookmarks.db");
+        let from = temp.path().join("old.jpg");
+        let staging = temp.path().join(".miv-book-op-test.tmp");
+        let destination = temp.path().join("new.jpg");
+        let untouched = temp.path().join("untouched.jpg");
+        let later = temp.path().join("later.jpg");
+        std::fs::write(&staging, b"operation-page").unwrap();
+        std::fs::write(&destination, b"conflict").unwrap();
+        std::fs::write(&untouched, b"untouched").unwrap();
+        let plan = BookFsOperationPlan::new(vec![
+            BookFsStep::Rename {
+                from: from.clone(),
+                to: staging.clone(),
+            },
+            BookFsStep::Rename {
+                from: staging.clone(),
+                to: destination.clone(),
+            },
+            BookFsStep::Rename {
+                from: untouched.clone(),
+                to: later.clone(),
+            },
+        ]);
+        prepare_path_migration_at(&db_path, "apply-once", &[], &plan).unwrap();
+        let mut db = BookBookmarkDb::open_at(&db_path).unwrap();
+        db.transition_journal_phase(
+            "apply-once",
+            MIGRATION_PHASE_PREPARED,
+            MIGRATION_PHASE_APPLYING,
+            1,
+            None,
+        )
+        .unwrap();
+        let (affected, errors) = db.recover_path_migration_journal_report();
+        assert_eq!(affected, 0);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains(&temp.path().display().to_string()));
+        assert!(errors[0].contains(&staging.display().to_string()));
+        assert!(!errors[0].contains("apply-once"));
+        assert!(!errors[0].contains("filesystem"));
+        for path in [&destination, &untouched, &from, &later] {
+            assert!(!errors[0].contains(&path.display().to_string()));
+        }
+        assert_eq!(std::fs::read(&staging).unwrap(), b"operation-page");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"conflict");
+        assert_eq!(std::fs::read(&untouched).unwrap(), b"untouched");
+        assert!(!from.exists());
+        assert!(!later.exists());
+        assert_eq!(journal_count(&db.conn), 0);
+        drop(db);
+        std::fs::remove_file(&destination).unwrap();
+        let mut restarted = BookBookmarkDb::open_at(&db_path).unwrap();
+        assert_eq!(
+            restarted.recover_path_migration_journal_report(),
+            (0, vec![])
+        );
+        assert!(staging.exists());
+        assert!(!destination.exists());
+        assert!(!later.exists());
+    }
+
+    #[test]
+    fn malformed_startup_plans_are_abandoned_but_other_retained_phases_are_silent() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = BookBookmarkDb::open_at(&temp.path().join("book_bookmarks.db")).unwrap();
+        for (job, phase, operation, mappings) in [
+            ("missing", MIGRATION_PHASE_APPLYING, None, "[]"),
+            (
+                "malformed",
+                MIGRATION_PHASE_ROLLING_BACK,
+                Some("invalid"),
+                "[]",
+            ),
+            (
+                "committed",
+                MIGRATION_PHASE_FILESYSTEM_COMMITTED,
+                None,
+                "invalid",
+            ),
+            ("legacy", "legacy_ambiguous", None, "[]"),
+        ] {
+            db.conn
+                .execute(
+                    "INSERT INTO book_bookmark_path_migrations
+                    (job_id, phase, operation_json, mappings_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+                    rusqlite::params![job, phase, operation, mappings],
+                )
+                .unwrap();
+        }
+        let (affected, errors) = db.recover_path_migration_journal_report();
+        assert_eq!(affected, 0);
+        assert_eq!(errors.len(), 2);
+        for error in &errors {
+            assert_eq!(
+                error,
+                "本のフォルダを確認できませんでした。詳しくはログを確認してください。"
+            );
+            for internal in [
+                "plan is missing",
+                "plan parse failed",
+                "filesystem",
+                "missing",
+                "malformed",
+            ] {
+                assert!(!error.contains(internal));
+            }
+        }
+        assert_eq!(journal_count(&db.conn), 2);
+        assert_eq!(db.recover_path_migration_journal_report(), (0, vec![]));
+        assert_eq!(journal_count(&db.conn), 2);
+    }
+
+    #[test]
+    fn abandoned_recovery_lists_copy_move_staging_paths_once() {
+        use crate::book_fs_journal::{BookFileIdentity, BookFsOperationPlan, BookFsStep};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("book_bookmarks.db");
+        let from = temp.path().join("source.jpg");
+        let to = temp.path().join("missing.jpg");
+        let staging = temp.path().join(".miv-book-op-copy.tmp");
+        let rollback_staging = temp.path().join(".miv-book-op-rollback.tmp");
+        for path in [&from, &staging, &rollback_staging] {
+            std::fs::write(path, b"page").unwrap();
+        }
+        let identity = BookFileIdentity::read(&from).unwrap();
+        let plan = BookFsOperationPlan::new(vec![
+            BookFsStep::CreateDir {
+                path: temp.path().to_path_buf(),
+            },
+            BookFsStep::CopyFile {
+                from: from.clone(),
+                to: to.clone(),
+                staging: Some(staging.clone()),
+                identity: identity.clone(),
+            },
+            BookFsStep::MoveFile {
+                from: from.clone(),
+                to: to.clone(),
+                staging: Some(staging.clone()),
+                rollback_staging: Some(rollback_staging.clone()),
+                identity,
+            },
+        ]);
+        prepare_path_migration_at(&db_path, "staging-paths", &[], &plan).unwrap();
+        let db = BookBookmarkDb::open_at(&db_path).unwrap();
+        let entry = PathMigrationJournalEntry {
+            job_id: "staging-paths".to_string(),
+            mappings_json: "[]".to_string(),
+            operation_json: Some(serde_json::to_string(&plan).unwrap()),
+            phase: MIGRATION_PHASE_ROLLING_BACK.to_string(),
+            next_step: 1,
+        };
+        let message = db.abandon_failed_recovery(&entry, Some(&plan), "injected failure");
+        assert!(message.contains(&temp.path().display().to_string()));
+        for path in [&staging, &rollback_staging] {
+            assert!(message.contains(&path.display().to_string()));
+        }
+        for path in [&from, &to] {
+            assert!(!message.contains(&path.display().to_string()));
+        }
+        assert!(!message.contains("staging-paths"));
+        assert!(!message.contains("injected failure"));
+        assert_eq!(journal_count(&db.conn), 0);
+        for path in [&from, &staging, &rollback_staging] {
+            assert_eq!(std::fs::read(path).unwrap(), b"page");
+        }
+    }
+
+    #[test]
+    fn abandoned_root_rename_notice_reports_current_book_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("old-book");
+        let to = temp.path().join("new-book");
+        std::fs::create_dir(&to).unwrap();
+        let db_path = temp.path().join("book_bookmarks.db");
+        let plan = single_rename_plan(&from, &to);
+        let mappings = vec![(from.clone(), to.clone())];
+        prepare_path_migration_at(&db_path, "internal-job", &mappings, &plan).unwrap();
+        let db = BookBookmarkDb::open_at(&db_path).unwrap();
+        let entry = PathMigrationJournalEntry {
+            job_id: "internal-job".into(),
+            mappings_json: serde_json::to_string(&mappings).unwrap(),
+            operation_json: Some(serde_json::to_string(&plan).unwrap()),
+            phase: MIGRATION_PHASE_APPLYING.into(),
+            next_step: 1,
+        };
+        let notice = db.abandon_failed_recovery(&entry, Some(&plan), "internal failure");
+        assert_eq!(notice, format!("本のフォルダ:\n{}", to.display()));
+        assert!(to.is_dir());
+    }
+
+    #[test]
+    fn abandoned_notice_without_temporary_files_lists_only_book_folder() {
+        let folders = vec![PathBuf::from("books/story")];
+        let message = format_abandoned_recovery_notice(
+            &folders,
+            &[PathBuf::from("books/story/0001_page.mp4")],
+        );
+        assert_eq!(message, "本のフォルダ:\nbooks/story");
+    }
+
+    #[test]
+    fn abandoned_notice_lists_three_temporary_files_without_overflow() {
+        let temporary = (0..3)
+            .map(|i| PathBuf::from(format!("books/story/.miv-book-op-{i:02}.tmp")))
+            .collect::<Vec<_>>();
+        let message = format_abandoned_recovery_notice(&[PathBuf::from("books/story")], &temporary);
+        assert_eq!(message.matches(".miv-book-op-").count(), 3);
+        assert!(!message.contains("ほか"));
+        assert!(message.ends_with(
+            "途中の名前のファイルは、元のページの場合があります。消さずに確認してください。"
+        ));
+        for path in temporary {
+            assert!(message.contains(&path.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn abandoned_notice_limits_and_deduplicates_many_temporary_files() {
+        let mut temporary = (0..8)
+            .map(|i| PathBuf::from(format!("books/story/.miv-book-op-{i:02}.tmp")))
+            .collect::<Vec<_>>();
+        temporary.push(temporary[0].clone());
+        temporary.push(PathBuf::from("books/story/.miv-book-op-wrong.mp4"));
+        let message = format_abandoned_recovery_notice(
+            &[PathBuf::from("books/story"), PathBuf::from("books/story")],
+            &temporary,
+        );
+        assert_eq!(message.matches(".miv-book-op-").count(), 3);
+        assert!(message.contains("ほか 5 件"));
+        assert!(!message.contains(".miv-book-op-03.tmp"));
+        assert!(!message.contains("wrong.mp4"));
+    }
+
+    #[test]
+    fn abandoned_notices_limit_multiple_operations_to_two() {
+        assert!(format_abandoned_recovery_notices(&[]).is_empty());
+        let notices = (0..5)
+            .map(|i| {
+                format_abandoned_recovery_notice(
+                    &[
+                        PathBuf::from(format!("books/source{i}")),
+                        PathBuf::from(format!("books/target{i}")),
+                    ],
+                    &[],
+                )
+            })
+            .collect::<Vec<_>>();
+        let two = format_abandoned_recovery_notices(&notices[..2]);
+        assert!(two.contains("books/source0") && two.contains("books/target1"));
+        assert!(!two.contains("ほか"));
+        let message = format_abandoned_recovery_notices(&notices);
+        assert!(message.contains("books/source0") && message.contains("books/target1"));
+        assert!(!message.contains("books/source2"));
+        assert!(message.ends_with("ほか 3 件"));
     }
 
     #[test]

@@ -1292,12 +1292,14 @@ fn preflight_candidates(
     still_only: bool,
     tree_options: crate::folder_tree::FolderTreeOptions,
     show_hidden_files: bool,
+    books_root: Option<PathBuf>,
     cancel: &Arc<crate::pdf_loader::NavigationPreflightCancel>,
     collection_id: CollectionId,
     request_sequence: u64,
     round_boundary: Option<(crate::slideshow_shuffle::Key, CollectionEntryId)>,
 ) -> Result<Option<CollectionNavigationPreflightReady>, CollectionPrepareError> {
     let perf_start = crate::perf::is_enabled().then(std::time::Instant::now);
+    let books_root = books_root.unwrap_or_else(crate::books::default_books_root);
     let candidates_count = candidates.len();
     let mut inspected = 0usize;
     let result = (|| {
@@ -1342,7 +1344,7 @@ fn preflight_candidates(
                         )
                     };
                     if qualifies && !cancel.load(Ordering::Acquire) {
-                        super::folder_scan::scan_directory_with_visibility_cancel(
+                        super::folder_scan::scan_directory_with_filename_policy_cancel(
                             path,
                             tree_options
                                 .archive_policy
@@ -1350,6 +1352,7 @@ fn preflight_candidates(
                             tree_options.include_epub,
                             show_hidden_files,
                             &tree_options.file_type_visibility,
+                            super::folder_scan::FolderFilenamePolicy::with_root(path, &books_root),
                             Some(cancel.flag()),
                         )
                         .ok()
@@ -1751,6 +1754,7 @@ impl App {
         let duration_cache_dir = crate::catalog::default_cache_dir();
         let tree_options = crate::folder_tree::FolderTreeOptions::from_settings(&self.settings);
         let show_hidden_files = self.settings.show_hidden_files;
+        let books_root = self.settings.book_root.clone();
         let archive_cache_db = self.archive_cache_db.clone();
         let use_archive_cache = !self.settings.archive_file_handling_ignores_convertible();
         let pdf_password = password.clone().or_else(|| self.pdf_open_password(&path));
@@ -1775,6 +1779,7 @@ impl App {
                     if worker_cancel.load(Ordering::Acquire) {
                         return Err("移動先の準備を取り消しました".to_string());
                     }
+                    let books_root = books_root.unwrap_or_else(crate::books::default_books_root);
                     // A prepared item kind is a hint about a file, never authority over the
                     // filesystem's file-versus-directory result. In particular book.epub may
                     // be a real directory and must remain a Folder destination.
@@ -1800,7 +1805,7 @@ impl App {
                     };
                     match resolved_kind {
                         CollectionResolvedKind::Folder => {
-                            super::folder_scan::scan_directory_with_visibility_cancel(
+                            super::folder_scan::scan_directory_with_filename_policy_cancel(
                                 &path,
                                 tree_options
                                     .archive_policy
@@ -1808,6 +1813,7 @@ impl App {
                                 tree_options.include_epub,
                                 show_hidden_files,
                                 &tree_options.file_type_visibility,
+                                super::folder_scan::FolderFilenamePolicy::with_root(&path, &books_root),
                                 Some(worker_cancel.flag()),
                             )
                             .map(|mut scan| {
@@ -3576,6 +3582,7 @@ impl App {
         };
         let tree_options = crate::folder_tree::FolderTreeOptions::from_settings(&self.settings);
         let show_hidden_files = self.settings.show_hidden_files;
+        let books_root = self.settings.book_root.clone();
         let cancel = Arc::new(crate::pdf_loader::NavigationPreflightCancel::new());
         let worker_cancel = Arc::clone(&cancel);
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -3644,6 +3651,7 @@ impl App {
                     still_only,
                     tree_options.clone(),
                     show_hidden_files,
+                    books_root,
                     &worker_cancel,
                     collection_id,
                     request_sequence,
@@ -6330,6 +6338,7 @@ mod tests {
                     true,
                     crate::folder_tree::FolderTreeOptions::default(),
                     false,
+                    None,
                     &cancel,
                     CollectionId::new(),
                     1,
@@ -11713,6 +11722,7 @@ mod tests {
                 false,
                 crate::folder_tree::FolderTreeOptions::default(),
                 false,
+                None,
                 &worker_cancel,
                 CollectionId::new(),
                 1,
@@ -11785,6 +11795,7 @@ mod tests {
                     false,
                     crate::folder_tree::FolderTreeOptions::default(),
                     false,
+                    None,
                     &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
                     CollectionId::new(),
                     1,
@@ -11933,6 +11944,7 @@ mod tests {
             false,
             crate::folder_tree::FolderTreeOptions::default(),
             false,
+            None,
             &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
             CollectionId::new(),
             1,
@@ -11988,6 +12000,7 @@ mod tests {
             false,
             crate::folder_tree::FolderTreeOptions::default(),
             false,
+            None,
             &Arc::new(crate::pdf_loader::NavigationPreflightCancel::new()),
             CollectionId::new(),
             1,
@@ -12016,6 +12029,7 @@ mod tests {
             false,
             crate::folder_tree::FolderTreeOptions::default(),
             false,
+            None,
             &cancel,
             CollectionId::new(),
             1,

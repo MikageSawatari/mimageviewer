@@ -15,6 +15,16 @@ pub const PORTABLE_METADATA_BUNDLE_DIRNAME: &str = "mimageviewer.meta.miv";
 /// mIV自身が作る持ち運び用bundleは、Hidden属性や「隠しファイルを表示」の設定に
 /// 依存せず、通常一覧・再帰ビュー・フォルダナビから常に除外する。
 pub fn is_internal_app_entry_name(name: &OsStr) -> bool {
+    // Reserved deletion staging names are internal at every location.
+    if name
+        .to_str()
+        .and_then(|name| name.strip_prefix(".miv-book-delete-"))
+        .is_some_and(|token| {
+            uuid::Uuid::parse_str(token).is_ok_and(|id| id.hyphenated().to_string() == token)
+        })
+    {
+        return true;
+    }
     let name = name.to_string_lossy();
     if name.eq_ignore_ascii_case(PORTABLE_METADATA_BUNDLE_DIRNAME) {
         return true;
@@ -163,6 +173,22 @@ pub fn mark_directory_visited(path: &Path, visited: &mut HashSet<String>) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_delete_staging_requires_exact_canonical_name() {
+        let name = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        assert!(is_internal_app_entry_name(OsStr::new(name)));
+        for similar in [
+            ".miv-book-delete-holiday",
+            ".miv-book-delete-83eba13c89304db5963f00853373ead9",
+            ".miv-book-delete-{83eba13c-8930-4db5-963f-00853373ead9}",
+            ".miv-book-delete-83EBA13C-8930-4DB5-963F-00853373EAD9",
+            ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9-more",
+            ".MIV-book-delete-83eba13c-8930-4db5-963f-00853373ead9",
+        ] {
+            assert!(!is_internal_app_entry_name(OsStr::new(similar)));
+        }
+    }
 
     fn classify_child(root: &Path, name: &str) -> Option<DirEntryKind> {
         for entry in std::fs::read_dir(root).ok()?.flatten() {

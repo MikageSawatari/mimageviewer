@@ -918,10 +918,18 @@ pub(crate) use subfolder_expansion::{
 pub(crate) mod book_append_producer_tests;
 pub(crate) mod book_append_refresh;
 mod book_append_undo;
+mod book_export;
+pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
+#[cfg(test)]
+mod book_export_stage3b_tests;
+#[cfg(test)]
+mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
 mod book_shelf_tests;
 mod book_structural_op;
+#[cfg(test)]
+mod book_video_completion_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -1049,7 +1057,8 @@ pub(crate) use grid_paint::{
     ThumbnailHitAreas, draw_cell, draw_cell_with_display_image_and_video_preview,
     draw_cell_with_hit_areas, draw_cell_with_hit_areas_and_display_image_and_video_preview,
     draw_cut_badge, draw_drop_hover_snapshot_cells, draw_grid_drop_target, draw_spread_pair_cursor,
-    grid_tag_badge_hit_rect, layout_cell_overlays, primary_grid_tag_for_badge, tq_draw_preview,
+    grid_tag_badge_hit_rect, layout_cell_overlays, layout_cell_overlays_with_settings,
+    primary_grid_tag_for_badge, tq_draw_preview,
 };
 pub(crate) use grid_paint::{audio_thumbnail_indicator_parts, paint_audio_thumbnail_indicator};
 use metadata_ops::{
@@ -17070,6 +17079,37 @@ fn migrate_media_memory_for_rename<T>(
     }
 }
 
+/// Filesystem page swaps must read every source before replacing any destination.
+/// Empty sources also replace stale destination records: memory describes the new file.
+fn remap_book_video_memory<V>(values: &mut HashMap<String, V>, mappings: &[(String, String)]) {
+    let captured: Vec<_> = mappings
+        .iter()
+        .map(|(from, to)| (to.clone(), values.remove(from)))
+        .collect();
+    for (to, _) in &captured {
+        values.remove(to);
+    }
+    for (to, value) in captured {
+        if let Some(value) = value {
+            values.insert(to, value);
+        }
+    }
+}
+
+fn book_video_path_mappings(
+    mappings: &[crate::books::BookPathMapping],
+) -> Vec<crate::books::BookPathMapping> {
+    mappings
+        .iter()
+        .filter(|mapping| {
+            !crate::folder_tree::path_eq(&mapping.from, &mapping.to)
+                && crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.from).as_str())
+        })
+        .cloned()
+        .collect()
+}
+
 /// bundle が削除 / リネーム対象 path を「表示中 / 再生中」か。判定対象は現在表示
 /// アイテム (fullscreen_idx)・bundle の current_folder (フォルダ / コンテナ自体の削除)・
 /// fs_cache 内の VideoPlayer (再生中 handle)。含まれるだけのアイテムは対象外。
@@ -19067,6 +19107,8 @@ pub struct App {
     /// 進行中の Append 元に、ファイルへ未焼き込みの編集が含まれるか。
     /// Append 成功後の警告トーストを 1 回に集約するため、単一 book worker と同じ寿命で保持する。
     pub(crate) show_book_manager: bool,
+    pub(crate) book_video_append_confirmation:
+        Option<crate::ui_fullscreen::BookVideoAppendConfirmation>,
     pub(crate) book_manager_new_name: String,
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
@@ -23226,6 +23268,7 @@ impl App {
             book_append_undo_revision: 0,
             book_append_operation_sequence: 0,
             show_book_manager: false,
+            book_video_append_confirmation: None,
             book_manager_new_name: String::new(),
             book_manager_rename_name: String::new(),
             book_manager_rename_inputs: std::collections::BTreeMap::new(),
@@ -26443,6 +26486,7 @@ impl App {
             self.show_rotation_reset_confirm => "rotation_reset_confirm",
             self.folder_order_reset_dialog_visible() => "folder_order_reset",
             self.reading_history_clear_dialog_visible() => "reading_history_clear_confirm",
+            self.book_video_append_confirmation.is_some() => "book_video_append_confirm",
             self.pdf_password_dialog_path().is_some() => "pdf_password",
             self.show_about_dialog => "about",
             self.show_update_dialog => "update",
@@ -30494,12 +30538,13 @@ impl App {
                     );
                     let _ = sender.send(result);
                 }
-                let scan = folder_scan::scan_directory_with_visibility_cancel(
+                let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                     &worker_folder,
                     include_convertible_archives,
                     include_epub,
                     show_hidden_files,
                     &file_type_visibility,
+                    folder_scan::FolderFilenamePolicy::for_path(&worker_folder, &listing_settings),
                     Some(&worker_cancel),
                 )
                 .ok()
@@ -32948,6 +32993,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
+        let filename_books_root = self.settings.book_root.clone();
         let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
@@ -32988,12 +33034,18 @@ impl App {
                 } else {
                     std::fs::metadata(&worker_path).and_then(|metadata| {
                         if metadata.is_dir() {
-                            let mut scan = folder_scan::scan_directory_with_visibility_cancel(
+                            let mut scan = folder_scan::scan_directory_with_filename_policy_cancel(
                                 &worker_path,
                                 include_convertible,
                                 include_epub,
                                 show_hidden,
                                 &file_type_visibility,
+                                folder_scan::FolderFilenamePolicy::with_root(
+                                    &worker_path,
+                                    &filename_books_root
+                                        .clone()
+                                        .unwrap_or_else(crate::books::default_books_root),
+                                ),
                                 Some(&worker_cancel),
                             )?;
                             folder_scan::collect_folder_listing_metadata_facts(
@@ -51488,12 +51540,23 @@ impl App {
 
     fn close_page_overview_if_reader_order_changed(&mut self) {
         let changed = self.page_overview.session().is_some_and(|session| {
-            session.view().projection.reader_order().as_slice()
-                != crate::ui_helpers::still_image_display_indices(
-                    &self.items,
-                    self.viewer_sequence_order(),
-                )
-                .as_slice()
+            let images = crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.viewer_sequence_order(),
+            );
+            let projection = &session.view().projection;
+            projection.reader_order().as_slice() != images.as_slice()
+                || if self.current_context_is_compiled_book() {
+                    projection.counted_order().as_slice()
+                        != crate::ui_helpers::counted_page_display_indices(
+                            &self.items,
+                            self.viewer_sequence_order(),
+                            true,
+                        )
+                        .as_slice()
+                } else {
+                    projection.counted_order().as_slice() != images.as_slice()
+                }
         });
         if changed {
             self.close_page_overview();
@@ -55621,6 +55684,9 @@ impl App {
         #[cfg(windows)]
         self.video_resume_thumb_last_request
             .retain(|key, _| !matches_key(key));
+        #[cfg(windows)]
+        self.video_resume_preview_cache
+            .retain(|entry| !matches_key(&entry.path_key));
     }
 
     /// delete worker が hard purge 済みの path に合わせて、DB を再読込せず App-global の
@@ -58359,6 +58425,74 @@ impl App {
         migrate_key_map_for_rename(&mut self.video_resume_thumb_last_request, &old_k, &new_k);
     }
 
+    /// Close old video surfaces before adopting their final saved playback state.
+    /// The worker supplies original-to-final paths, including swaps as one batch.
+    fn complete_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        mappings: &[crate::books::BookPathMapping],
+    ) {
+        let videos = book_video_path_mappings(mappings);
+        self.complete_changed_book_video_moves(ctx, &videos);
+    }
+
+    /// A folder rename supplies its exact affected videos, including case-only
+    /// folder renames that normalize to the same playback key.
+    fn complete_changed_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        videos: &[crate::books::BookPathMapping],
+    ) {
+        let old_paths: Vec<_> = videos.iter().map(|mapping| mapping.from.clone()).collect();
+        self.release_viewer_surfaces_for_removed_paths(ctx, &old_paths, "book_video_paths_changed");
+        let keys: Vec<_> = videos
+            .iter()
+            .map(|mapping| {
+                (
+                    crate::adjustment_db::normalize_path(&mapping.from),
+                    crate::adjustment_db::normalize_path(&mapping.to),
+                )
+            })
+            .filter(|(from, to)| from != to)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        remap_book_video_memory(&mut self.settings.video_resume_positions, &keys);
+        let mut watched: HashMap<_, _> = self
+            .settings
+            .video_watched_to_end
+            .drain()
+            .map(|key| (key, ()))
+            .collect();
+        remap_book_video_memory(&mut watched, &keys);
+        self.settings.video_watched_to_end = watched.into_keys().collect();
+        remap_book_video_memory(&mut self.settings.video_audio_track_choices, &keys);
+        #[cfg(windows)]
+        {
+            let affected: HashSet<_> = keys
+                .iter()
+                .flat_map(|(from, to)| [from.as_str(), to.as_str()])
+                .collect();
+            self.video_resume_thumb_last_request
+                .retain(|key, _| !affected.contains(key.as_str()));
+            self.video_resume_preview_cache
+                .retain(|entry| !affected.contains(entry.path_key.as_str()));
+        }
+    }
+
+    fn clear_book_video_copy_destinations(&mut self, mappings: &[crate::books::BookPathMapping]) {
+        let paths: Vec<_> = mappings
+            .iter()
+            .filter(|mapping| {
+                crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.to).as_str())
+            })
+            .map(|mapping| mapping.to.clone())
+            .collect();
+        self.purge_video_resume_positions_for_removed_paths(&paths);
+    }
+
     /// 起動時と後続 idle 時に delete purge journal を worker で再実行する。
     /// journal の path は「Shell 削除成功済み」の証跡だが、再作成された同名ファイルの
     /// 新メタを消さないよう、孤児整理と同じ親到達可能 + path 不在の条件も再確認する。
@@ -59415,9 +59549,10 @@ impl App {
             container_kind,
             page_identity,
             page_index_hint: crate::ui_helpers::image_reading_position(
-                &crate::ui_helpers::still_image_display_indices(
+                &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
+                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -59596,8 +59731,15 @@ impl App {
             match event {
                 crate::book_bookmarks::BookBookmarkEvent::MigrationJournalRecovered {
                     affected_operations,
+                    retained_errors,
                 } => {
-                    if affected_operations > 0 {
+                    if !retained_errors.is_empty() {
+                        let message = crate::book_bookmarks::format_abandoned_recovery_notices(
+                            &retained_errors,
+                        );
+                        crate::logger::log(&message);
+                        self.show_feedback_warning(message);
+                    } else if affected_operations > 0 {
                         crate::logger::log(format!(
                             "book structural journal recovered: {affected_operations}"
                         ));
@@ -61772,7 +61914,8 @@ impl App {
     }
 
     pub(crate) fn request_book_list_refresh(&mut self) {
-        if self.book_op_pending.is_some()
+        if self.book_video_append_confirmation.is_some()
+            || self.book_op_pending.is_some()
             || self.book_structural_op.is_some()
             || self.book_order_saving()
         {
@@ -61866,21 +62009,40 @@ impl App {
         sources: Vec<crate::books::BookPageSource>,
         skipped_containers: usize,
     ) {
+        let scope = self.shelf_scope();
+        self.start_book_append_to_named_with_scope(
+            ctx,
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+        );
+    }
+
+    pub(crate) fn start_book_append_to_named_with_scope(
+        &mut self,
+        ctx: &egui::Context,
+        scope: book_shelf::ShelfScope,
+        book_name: String,
+        sources: Vec<crate::books::BookPageSource>,
+        skipped_containers: usize,
+    ) -> bool {
         if sources.is_empty() {
             self.show_feedback_warning("追加するページがありません".to_string());
-            return;
+            return false;
         }
-        if self.book_op_pending.is_some() {
+        if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".into());
-            return;
+            return false;
         }
         if !self.admit_book_append_followup_mutation() {
-            return;
+            return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
-        let root = self.book_root_path();
+        let root = scope.root.clone();
         let intent = crate::books::BookOpIntent::Append {
+            origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
             accepted_revision: self.book_append_undo_revision,
@@ -61911,7 +62073,7 @@ impl App {
             .local_adjust_write_handle
             .as_ref()
             .map(|handle| handle.enqueue_fence());
-        self.start_book_op(ctx, "book-append", intent, move || {
+        self.start_book_op_with_scope(ctx, "book-append", intent, scope, move || {
             if let Some(fence) = local_adjust_fence {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))
@@ -61932,7 +62094,7 @@ impl App {
                 stores,
                 Some(&raw),
             )
-        });
+        })
     }
 
     pub(crate) fn start_book_reorder_flush(
@@ -62143,6 +62305,21 @@ impl App {
                 f,
             );
         }
+        let scope = self.shelf_scope();
+        self.start_book_op_with_scope(ctx, thread_name, intent, scope, f)
+    }
+
+    fn start_book_op_with_scope<F>(
+        &mut self,
+        ctx: &egui::Context,
+        thread_name: &'static str,
+        intent: crate::books::BookOpIntent,
+        scope: book_shelf::ShelfScope,
+        f: F,
+    ) -> bool
+    where
+        F: FnOnce() -> Result<crate::books::BookOpResult, String> + Send + 'static,
+    {
         if self.book_structural_op.is_some() || self.book_order_saving() {
             return false;
         }
@@ -62163,7 +62340,7 @@ impl App {
         self.book_op_pending = Some(crate::books::BookOpPending {
             rx,
             intent,
-            shelf_scope: Some(self.shelf_scope()),
+            shelf_scope: Some(scope),
         });
         match std::thread::Builder::new()
             .name(thread_name.into())
@@ -62296,6 +62473,55 @@ impl App {
     ) -> bool {
         let shelf_current = scope.is_none_or(|scope| self.shelf_scope_current(scope));
         match result {
+            Ok(crate::books::BookOpResult::LoopAnimExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                let mut append = append;
+                let effects = append
+                    .as_mut()
+                    .map(|summary| std::mem::take(&mut summary.metadata_copy.store_mutations))
+                    .unwrap_or_default();
+                if append.is_none() {
+                    self.loop_anim_index_stale = true;
+                }
+                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                if result.published.is_some() && result.notice.is_empty() {
+                    result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
+                    self.show_feedback_toast(result.notice.clone());
+                }
+                let _ = applied.send(
+                    crate::loop_anim::export::LoopAnimExportOutcome::BookApplied {
+                        path: result.published,
+                        notice: result.notice,
+                    },
+                );
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
+                }
+            }
+            Ok(crate::books::BookOpResult::FlipbookExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                self.loop_anim_index_stale = true;
+                self.complete_flipbook_book_export(outcome, applied);
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
+                }
+            }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {
                 // Legacy operation consumers invalidate their list. Keep its last
                 // complete value until the same worker's new snapshot is adopted,
@@ -62315,6 +62541,9 @@ impl App {
                 self.finish_book_order_write(ctx, result)
             }
             Ok(crate::books::BookOpResult::Append(summary)) => {
+                self.apply_content_identity_store_mutations(
+                    summary.metadata_copy.store_mutations.clone(),
+                );
                 if [
                     &summary.metadata_copy.adjusted,
                     &summary.metadata_copy.local_adjusted,
@@ -62371,9 +62600,26 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                let video_paths: Vec<_> = result
+                    .succeeded
+                    .iter()
+                    .filter(|path| {
+                        crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                            .contains(&path_extension_lower(path).as_str())
+                    })
+                    .cloned()
+                    .collect();
+                self.release_viewer_surfaces_for_removed_paths(
+                    ctx,
+                    &video_paths,
+                    "book_append_undo",
+                );
+                self.purge_video_resume_positions_for_removed_paths(&result.succeeded);
                 self.finish_book_append_undo(result);
             }
             Ok(crate::books::BookOpResult::Transfer(summary)) => {
+                self.complete_book_video_moves(ctx, &summary.edit_moves);
+                self.clear_book_video_copy_destinations(&summary.edit_copies);
                 self.apply_book_page_edit_moves_with_journal(
                     &summary.edit_moves,
                     summary.bookmark_migration_journal_id.as_deref(),
@@ -62427,9 +62673,11 @@ impl App {
                 source_folder,
                 target_folder,
                 edit_moves,
+                video_moves,
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_changed_book_video_moves(ctx, &video_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -62466,8 +62714,12 @@ impl App {
             Ok(crate::books::BookOpResult::Deleted {
                 name,
                 path,
+                video_paths,
+                leftover,
                 metadata,
             }) => {
+                self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
+                self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
                 self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
@@ -62507,6 +62759,12 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
+                if let Some((path, reason)) = leftover {
+                    self.show_feedback_warning(format!(
+                        "本は削除しましたが、ファイルが残っています: {}: {reason}",
+                        path.display()
+                    ));
+                }
             }
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
@@ -62516,6 +62774,7 @@ impl App {
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_book_video_moves(ctx, &edit_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -62538,6 +62797,11 @@ impl App {
                 ));
             }
             Err(err) => {
+                // Earlier pages may already be published with copied recipes.
+                // Rebuild the index even though Append has no success summary.
+                if matches!(intent, crate::books::BookOpIntent::Append { .. }) {
+                    self.loop_anim_index_stale = true;
+                }
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {
                     self.finish_book_order_write(
                         ctx,
@@ -67226,6 +67490,7 @@ impl App {
     /// 次のユーザー操作で即座に古い探索を畳めるようにする。
     fn spawn_folder_nav(&mut self, current: PathBuf, forward: bool, mode: FolderNavMode) {
         let skip_limit = self.settings.folder_skip_limit;
+        let filename_books_root = self.settings.book_root.clone();
         // Phase 4 (spec §8): `folder_tree::*_dfs` は内部で `Settings::load()` を呼ばず
         // 呼び出し側から `FolderTreeOptions` を受ける形に変更済み。ここで一度だけ
         // 値をスナップショットして worker thread に move する。
@@ -67445,7 +67710,7 @@ impl App {
             } else if let Some(o) = outcome.as_ref() {
                 if o.path.is_dir() {
                     let scan_t0 = std::time::Instant::now();
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                         &o.path,
                         tree_opts
                             .archive_policy
@@ -67453,6 +67718,12 @@ impl App {
                         tree_opts.include_epub,
                         show_hidden_files,
                         &tree_opts.file_type_visibility,
+                        folder_scan::FolderFilenamePolicy::with_root(
+                            &o.path,
+                            &filename_books_root
+                                .clone()
+                                .unwrap_or_else(crate::books::default_books_root),
+                        ),
                         Some(&cancel_w),
                     );
                     if crate::perf::is_enabled() {
@@ -69364,8 +69635,29 @@ impl App {
         }
     }
 
-    fn grid_items_are_image_only_folder_pages(items: &[GridItem]) -> bool {
-        !items.is_empty() && items.iter().all(|item| matches!(item, GridItem::Image(_)))
+    fn grid_items_are_image_only_folder_pages(&self, items: &[GridItem]) -> bool {
+        use crate::file_type_visibility::FileTypeCategory;
+        let compiled = self.current_folder.as_deref().is_some_and(|path| {
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            )
+        });
+        crate::books::folder_is_image_book(
+            compiled,
+            items.iter().any(|item| {
+                !matches!(
+                    item,
+                    GridItem::Image(_) | GridItem::Video(_) | GridItem::Audio(_)
+                )
+            }),
+            items.iter().filter_map(|item| match item {
+                GridItem::Image(_) => Some(FileTypeCategory::Image),
+                GridItem::Video(_) => Some(FileTypeCategory::Video),
+                GridItem::Audio(_) => Some(FileTypeCategory::Audio),
+                _ => None,
+            }),
+        )
     }
 
     /// Classify a completed physical directory scan with the same boundary used by
@@ -69373,23 +69665,26 @@ impl App {
     ///
     /// Unsupported files are absent from `ScannedDir` and therefore retain the historical
     /// behavior. Recognized child containers, video, or audio make an ordinary folder mixed.
-    /// A direct compiled-book folder intentionally ignores non-image entries during load, so
-    /// the classifier mirrors that exception as well.
+    /// A direct compiled-book folder remains an image book with at least one image,
+    /// irrespective of its video/audio inventory.
     fn scanned_folder_is_image_book(&self, path: &Path, scan: &ScannedDir) -> bool {
-        if crate::books::is_direct_book_folder(&self.book_root_path(), path) {
-            return scan
-                .all_media
-                .iter()
-                .any(|entry| entry.kind == crate::app::folder_scan::ScanMediaKind::Image);
-        }
-        crate::app::folder_scan::is_image_only_book_contents(
+        use crate::file_type_visibility::FileTypeCategory;
+        crate::books::folder_is_image_book(
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            ),
             !scan.folders.is_empty(),
-            &scan.all_media,
+            scan.all_media.iter().map(|entry| match entry.kind {
+                folder_scan::ScanMediaKind::Image => FileTypeCategory::Image,
+                folder_scan::ScanMediaKind::Video => FileTypeCategory::Video,
+                folder_scan::ScanMediaKind::Audio => FileTypeCategory::Audio,
+            }),
         )
     }
 
     fn items_are_image_only_folder_pages(&self) -> bool {
-        Self::grid_items_are_image_only_folder_pages(&self.items)
+        self.grid_items_are_image_only_folder_pages(&self.items)
     }
 
     /// ZIP/PDF コンテナ内、または opt-in の画像のみ通常フォルダ内のフルスクリーンで、
@@ -71529,13 +71824,15 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
+        // A shuffled playback keeps the saved position in the listing order. Compiled books are
+        // never shuffled, so the listing order here always counts still images only.
         let indices = if self.slideshow_shuffle_active() {
             Arc::new(crate::ui_helpers::still_image_display_indices(
                 &self.items,
                 self.current_reader_order(),
             ))
         } else {
-            self.get_still_image_indices()
+            self.get_counted_page_indices()
         };
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
@@ -71679,6 +71976,15 @@ impl App {
         self.last_reading_history_touch = Some((key, now));
     }
 
+    pub(crate) fn current_context_is_compiled_book(&self) -> bool {
+        matches!(
+            self.projection_recipe,
+            book_materialization::ProjectionRecipe::Book(
+                book_materialization::BookScope::CompiledFolder(_)
+            )
+        )
+    }
+
     fn current_reading_history_page_position(&self, idx: usize) -> Option<(i64, i64)> {
         if let book_composition_runtime::ViewerBookComposition::Accepted {
             layout: crate::book_composition::CompositionProjectionOutcome::Composed(projection),
@@ -71690,21 +71996,19 @@ impl App {
                 projection.resolved.visible_pages.len() as i64,
             ));
         }
-        let mut page_count = 0_i64;
-        let mut page_pos = None;
+        let compiled = self.current_context_is_compiled_book();
+        let mut total = 0_i64;
+        let mut position = None;
         for &candidate in self.current_reader_order() {
-            let item = self.items.get(candidate)?;
-            if !item.has_page_data() {
+            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
                 return None;
             }
-            page_count += 1;
+            total += 1;
             if candidate == idx {
-                page_pos = Some(page_count);
+                position = Some(total);
             }
         }
-        page_pos
-            .map(|pos| (pos, page_count))
-            .filter(|(_, count)| *count > 0)
+        position.map(|position| (position, total))
     }
 
     fn reading_history_target_for_page(
@@ -86537,7 +86841,9 @@ impl App {
 
     /// 指定 idx の画像を時計回りに 90° 回転する。
     pub(crate) fn rotate_image_cw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86549,7 +86855,9 @@ impl App {
 
     /// 指定 idx の画像を反時計回りに 90° 回転する。
     pub(crate) fn rotate_image_ccw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86565,7 +86873,9 @@ impl App {
         idx: usize,
         rotation: crate::rotation_db::Rotation,
     ) -> Result<(), String> {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return Err("本のページは回転できません".to_string());
         }
@@ -88297,6 +88607,7 @@ impl App {
     /// アイドルフレームを早期終了していたが、フィルタ変更で bbox 不変 × 内部構成変化 の
     /// ケースを取り逃す不具合があり廃止した)。
     pub(crate) fn enqueue_visible_tag_prewarms(&mut self) {
+        let books_root = std::cell::OnceCell::new();
         if self.book_structural_op.is_some() {
             return;
         }
@@ -88338,10 +88649,6 @@ impl App {
             if idx >= self.items.len() {
                 continue;
             }
-            if self.idx_is_compiled_book_page(idx) {
-                self.tag_prewarm_queued.insert(idx);
-                continue;
-            }
             // idx ベースで dedup: 処理済み idx は cache_key 文字列を組み立てずスキップ。
             if self.tag_prewarm_queued.contains(&idx) {
                 continue;
@@ -88363,6 +88670,16 @@ impl App {
             let read_rating = self.settings.write_rating_to_xmp
                 && self.rating_cache.get(&idx).copied().unwrap_or(0) == 0;
             if !read_rating {
+                self.tag_prewarm_queued.insert(idx);
+                continue;
+            }
+            // XMP ratings may be imported into the DB. Resolve the current root
+            // only for eligible reads, at most once for this enqueue call.
+            if crate::books::is_compiled_book_page(
+                books_root.get_or_init(|| self.book_root_path()),
+                p,
+                crate::file_type_visibility::FileTypeCategory::Image,
+            ) {
                 self.tag_prewarm_queued.insert(idx);
                 continue;
             }
@@ -113265,6 +113582,7 @@ impl App {
         self.show_ref_board_manager(ctx);
         self.show_ref_board_settings(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
+        self.show_book_video_append_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);
         self.render_main_dialogs_after_context(ctx, main_viewer_blocked);

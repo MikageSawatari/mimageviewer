@@ -34,7 +34,7 @@ StartupFolderMode::ReadingHistory、address の内部キーなど、永続化・
 
 | 開いた項目 | 履歴に記録する単位 | 備考 |
 | --- | --- | --- |
-| GridItem::Image(path) | 親フォルダ | 通常フォルダ。画像ページだけで読む文脈のときに記録する |
+| GridItem::Image(path) | 親フォルダ | 通常フォルダは画像ページだけで読む文脈、本棚直下の本は画像と動画だけの文脈で記録する |
 | GridItem::ZipImage | ZIP / CBZ 本体 | 変換アーカイブ閲覧中は元 RAR / 7z / LZH を記録する |
 | GridItem::PdfPage | PDF 本体 | パスワード付き PDF は開けた後だけ記録される |
 | GridItem::Video(path) | 動画ファイル | 履歴自身に最終位置と尺を保存する |
@@ -50,7 +50,9 @@ StartupFolderMode::ReadingHistory、address の内部キーなど、永続化・
 SlideshowEndAction::NextFolder による遷移は記録しない。
 遷移起点は HistoryTrigger の必須引数として記録地点まで伝え、現在の再生状態から推測しない。
 
-製本ルート / 本棚の本も、同じ画像条件を満たすなら閲覧履歴に載せる。ZIP / PDF や
+本棚直下の製本した本は、画像と動画だけが並び、画像ページを読んだときも本として閲覧履歴に載せる。
+この本の位置と総数は、現在の表示順の画像と動画を合わせて数える。動画を開いたときは従来どおり動画ファイル単位で記録する。
+通常のフォルダや、本棚以外の一覧の画像条件は変えない。ZIP / PDF や
 ネスト ZIP / 章分け CBZ は外側コンテナを記録する。深い階層ではページ位置を NULL にし、
 再オープンは既存の open / resume 設定に委ねる。
 

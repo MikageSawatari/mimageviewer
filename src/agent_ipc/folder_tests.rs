@@ -101,6 +101,38 @@ fn info_rating(fixture: &Fixture, row: &FolderItem) -> u8 {
 }
 
 #[test]
+fn compiled_book_video_listing_and_item_info_keep_video_kind() {
+    let f = Fixture::new();
+    let root = f._dir.path().join("shelf");
+    let book = root.join("Book");
+    std::fs::create_dir_all(&book).unwrap();
+    for name in ["0001.png", "0002.mp4", "bonus.mkv", "audio.mp3"] {
+        std::fs::write(book.join(name), b"fixture").unwrap();
+    }
+    settings(|settings| settings.book_root = Some(root));
+    let page = list(&f, &book, None, None, None).unwrap();
+    let items = rows(&page);
+    assert_eq!(items.len(), 3);
+    let videos = items
+        .iter()
+        .filter(|row| row.kind == FolderKind::Video)
+        .collect::<Vec<_>>();
+    assert_eq!(videos.len(), 2);
+    for row in videos {
+        let info = super::super::item_info::read(
+            &ItemRef {
+                path: row.path.clone(),
+                subresource: row.subresource.clone(),
+            },
+            context(&f).granted.0,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(info.kind, ItemKind::Video);
+    }
+}
+
+#[test]
 fn physical_ratings_tags_and_filters_match_info_without_writes() {
     let f = Fixture::new();
     let path = f._dir.path().join("photos");
