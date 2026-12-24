@@ -13,7 +13,7 @@ pub(super) fn body_input(ui: &mut egui::Ui, state: &mut PreferencesState, operat
     }
     if ui.button("Change state in body").clicked() {
         if operation {
-            state.command_capture_slot = Some(0);
+            state.operation_edit = operation_customize::OperationEdit::InputCapture;
         } else {
             let (_, rx) = std::sync::mpsc::channel();
             state.creative_lut_import_rx = Some(rx);

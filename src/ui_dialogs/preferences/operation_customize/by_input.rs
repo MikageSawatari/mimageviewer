@@ -26,9 +26,41 @@ pub fn patterns(state: &PreferencesState) -> Vec<Vec<MouseGestureDirection>> {
     }
     patterns
 }
-pub fn summary(state: &PreferencesState, input: &Input) -> String {
+pub fn cached_patterns(
+    state: &mut PreferencesState,
+) -> std::sync::Arc<Vec<Vec<MouseGestureDirection>>> {
+    state.operation_revision();
+    if let Some(p) = &state.operation_view.cache.patterns {
+        return std::sync::Arc::clone(p);
+    }
+    state.operation_view.cache.rebuilds[5] += 1;
+    let p = std::sync::Arc::new(patterns(state));
+    state.operation_view.cache.patterns = Some(std::sync::Arc::clone(&p));
+    p
+}
+pub fn summary(state: &mut PreferencesState, input: &Input) -> String {
+    state.operation_revision();
+    if let Some((_, s)) = state
+        .operation_view
+        .cache
+        .summaries
+        .iter()
+        .find(|(i, _)| i == input)
+    {
+        return s.clone();
+    }
+    state.operation_view.cache.rebuilds[4] += 1;
+    let result = summary_uncached(state, input);
+    state
+        .operation_view
+        .cache
+        .summaries
+        .push((input.clone(), result.clone()));
+    result
+}
+fn summary_uncached(state: &PreferencesState, input: &Input) -> String {
     match input {
-        Input::Keyboard => String::new(),
+        Input::Keyboard | Input::Gestures => String::new(),
         Input::Fixed => "固定".into(),
         Input::EditCommon => format!(
             "{} 個",
@@ -50,7 +82,7 @@ pub fn summary(state: &PreferencesState, input: &Input) -> String {
     }
 }
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
-    let pending = state.operation_view.pending.is_some();
+    let pending = state.operation_edit.proposal().is_some();
     let height = ui.available_height();
     let width = ui.available_width();
     if width < 720.0 {
@@ -73,7 +105,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             })
             .inner;
         access(&combo.response, "入力を選ぶ");
-        if input != state.operation_view.input && state.operation_view.pending.is_none() {
+        if input != state.operation_view.input && state.operation_edit.proposal().is_none() {
             cancel_capture(state);
             state.operation_view.input = input;
             state.operation_view.input_screen = None;
@@ -83,7 +115,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             return;
         }
         egui::ScrollArea::vertical()
-            .id_salt("input_right")
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Always,
+                ..Default::default()
+            })
+            .id_salt((
+                "input_right",
+                state.operation_view.input.label(),
+                state.operation_view.input_screen,
+            ))
             .max_height(ui.available_height())
             .auto_shrink([false, false])
             .show(ui, |ui| right(ui, state, blocked));
@@ -101,6 +141,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                         ui.disable();
                     }
                     egui::ScrollArea::vertical()
+                        .scroll_source(egui::scroll_area::ScrollSource {
+                            drag: egui::scroll_area::DragScroll::Always,
+                            ..Default::default()
+                        })
                         .id_salt("input_left")
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
@@ -118,12 +162,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                             ring_picker(ui, state);
                             ui.weak("ジェスチャ")
                                 .on_hover_text("右ドラッグで使います。用途は動きの設定で選びます");
-                            for p in patterns(state) {
-                                selector(ui, state, Input::Gesture(p));
+                            for p in cached_patterns(state).iter() {
+                                selector(ui, state, Input::Gesture(p.clone()));
                             }
                             if ui.button("ジェスチャを追加").clicked() {
                                 record(state, RingActionId::None, None);
                             }
+                            selector(ui, state, Input::Gestures);
                             selector(ui, state, Input::EditCommon);
                             ui.weak("ゲームパッド");
                             selector(ui, state, Input::Fixed);
@@ -145,7 +190,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                         return;
                     }
                     egui::ScrollArea::vertical()
-                        .id_salt("input_right")
+                        .scroll_source(egui::scroll_area::ScrollSource {
+                            drag: egui::scroll_area::DragScroll::Always,
+                            ..Default::default()
+                        })
+                        .id_salt((
+                            "input_right",
+                            state.operation_view.input.label(),
+                            state.operation_view.input_screen,
+                        ))
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| right(ui, state, blocked));
@@ -154,7 +207,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         );
     });
 }
-fn all_inputs(state: &PreferencesState) -> Vec<Input> {
+fn all_inputs(state: &mut PreferencesState) -> Vec<Input> {
     [
         MouseButtonSlot::Back,
         MouseButtonSlot::Forward,
@@ -163,9 +216,47 @@ fn all_inputs(state: &PreferencesState) -> Vec<Input> {
     .into_iter()
     .map(Input::Button)
     .chain(RingDirection::all().iter().copied().map(Input::Ring))
-    .chain(patterns(state).into_iter().map(Input::Gesture))
-    .chain([Input::EditCommon, Input::Fixed, Input::Keyboard])
+    .chain(cached_patterns(state).iter().cloned().map(Input::Gesture))
+    .chain([
+        Input::Gestures,
+        Input::EditCommon,
+        Input::Fixed,
+        Input::Keyboard,
+    ])
     .collect()
+}
+
+fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let Some(screen) = state.operation_view.input_screen else {
+        return;
+    };
+    let input = &state.operation_view.input;
+    if !matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
+        return;
+    }
+    if screen.is_edit() && matches!(input, Input::Ring(_)) {
+        return;
+    }
+    let kind = input.kind();
+    let category = match kind {
+        route::AssignmentInput::MouseButton => "マウスのボタン",
+        route::AssignmentInput::Ring => "リング",
+        route::AssignmentInput::Gesture => "ジェスチャ",
+    };
+    let label = format!(
+        "{}の{}を{}",
+        screen.label(),
+        category,
+        if screen.is_added() {
+            "元の動作に戻す"
+        } else {
+            "既定に戻す"
+        }
+    );
+    if ui.button(label).clicked() {
+        close_edit(state);
+        model::reset_screen(&mut state.settings.ring_shortcuts, screen, kind);
+    }
 }
 fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
     use RingDirection::*;
@@ -183,7 +274,7 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
                             .selected(state.operation_view.input == Input::Ring(d)),
                     );
                     access(&r, format!("リングの方向を選ぶ: {}", d.label()));
-                    if r.clicked() && state.operation_view.pending.is_none() {
+                    if r.clicked() && state.operation_edit.proposal().is_none() {
                         cancel_capture(state);
                         state.operation_view.input = Input::Ring(d);
                         state.operation_view.input_screen = None;
@@ -223,13 +314,14 @@ fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
         ],
     )
     .on_hover_text(format!("{} / {}", label, value));
-    if response.clicked() && state.operation_view.pending.is_none() {
+    if response.clicked() && state.operation_edit.proposal().is_none() {
         cancel_capture(state);
         state.operation_view.input = input;
         state.operation_view.input_screen = None;
     }
 }
 pub fn record(state: &mut PreferencesState, action: RingActionId, index: Option<usize>) {
+    close_edit(state);
     let context = if state.operation_view.input == Input::EditCommon {
         RightDragContext::EditMode
     } else {
@@ -237,21 +329,23 @@ pub fn record(state: &mut PreferencesState, action: RingActionId, index: Option<
             state.operation_view.input_screen.unwrap_or(Screen::Image),
         ))
     };
-    state.operation_mouse_gesture_recorder = Some(OperationMouseGestureRecorder {
-        destination: state
-            .operation_view
-            .input_screen
-            .filter(|s| s.is_added())
-            .filter(|_| state.operation_view.input != Input::EditCommon)
-            .map(GestureDestination::Screen)
-            .unwrap_or(GestureDestination::Legacy(context)),
-        action,
-        replace_index: index,
-        pattern: vec![],
-        points: vec![],
-        recording: false,
-        error: None,
-    });
+    state
+        .operation_edit
+        .set_recorder(Some(OperationMouseGestureRecorder {
+            destination: state
+                .operation_view
+                .input_screen
+                .filter(|s| s.is_added())
+                .filter(|_| state.operation_view.input != Input::EditCommon)
+                .map(GestureDestination::Screen)
+                .unwrap_or(GestureDestination::Legacy(context)),
+            action,
+            replace_index: index,
+            pattern: vec![],
+            points: vec![],
+            recording: false,
+            error: None,
+        }));
 }
 fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     let input = state.operation_view.input.clone();
@@ -274,12 +368,37 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             keyboard(ui, state, blocked);
             return;
         }
+        Input::Gestures => {
+            let mut screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
+            egui::ComboBox::from_id_salt("gesture_profile_screen")
+                .selected_text(screen.label())
+                .show_ui(ui, |ui| {
+                    for s in model::screens(state.assignment_screens) {
+                        ui.selectable_value(&mut screen, s, s.label());
+                    }
+                });
+            if state.operation_view.input_screen != Some(screen) {
+                close_edit(state);
+                state.operation_view.input_screen = Some(screen);
+            }
+            if screen.is_added() {
+                screen_gestures(ui, state, screen);
+            } else {
+                gesture_profile(
+                    ui,
+                    state,
+                    controls::right_drag_context_for_ring_context(route::legacy_context(screen)),
+                );
+            }
+            return;
+        }
         Input::EditCommon => {
             gesture_profile(ui, state, RightDragContext::EditMode);
             return;
         }
         _ => {}
     }
+    screen_restore(ui, state);
     let common = model::common(
         &state.settings.ring_shortcuts,
         &input,
@@ -320,6 +439,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         })
         .count();
     egui::CollapsingHeader::new(format!("画面ごとの設定 ({} 画面に設定あり)", primary_count))
+        .id_salt(("primary_assignments", input.label()))
         .default_open(common.is_none())
         .show(ui, |ui| {
             table_header(ui, &[("画面", 0.28), ("操作", 0.72)]);
@@ -349,6 +469,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             "ページ一覧・編集画面の設定 ({} 画面に設定あり)",
             count
         ))
+        .id_salt(("extra_assignments", input.label()))
         .default_open(state.operation_view.expanded_screens)
         .show(ui, |ui| {
             table_header(ui, &[("画面", 0.28), ("操作", 0.72)]);
@@ -365,9 +486,25 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         state.assignment_screens,
     );
     let inherit = screen.is_added().then(|| {
+        state.operation_revision();
+        if let Some((_, _, s)) = state
+            .operation_view
+            .cache
+            .inherited
+            .iter()
+            .find(|(s, i, _)| *s == screen && *i == input)
+        {
+            return s.clone();
+        }
         let mut inherited = state.settings.ring_shortcuts.clone();
         model::write(&mut inherited, screen, &input, None);
-        model::description(&inherited, screen, &input, state.assignment_screens)
+        let description = model::description(&inherited, screen, &input, state.assignment_screens);
+        state
+            .operation_view
+            .cache
+            .inherited
+            .push((screen, input.clone(), description.clone()));
+        description
     });
     ui.separator();
     ui.strong(if state.operation_view.input_screen.is_some() {
@@ -380,11 +517,25 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     } else {
         Some(&current.action)
     };
-    if let Some(value) = candidates::draw(ui, state, screen, &input, selected, inherit) {
-        if let Some(screen) = state.operation_view.input_screen {
-            model::write(&mut state.settings.ring_shortcuts, screen, &input, value);
-        } else if let Some(action) = value {
-            propose(state, input.clone(), action, model::PRIMARY, true);
+    if !matches!(state.operation_edit, OperationEdit::Assignment(_)) {
+        let target = state
+            .operation_view
+            .input_screen
+            .map(model::CandidateTarget::Screen)
+            .unwrap_or(model::CandidateTarget::Grouped);
+        if let Some(value) = candidates::draw(ui, state, target, &input, selected, inherit) {
+            if let Some(screen) = state.operation_view.input_screen {
+                model::write_candidate(
+                    &mut state.settings.ring_shortcuts,
+                    model::CandidateTarget::Screen(screen),
+                    &input,
+                    value,
+                    state.assignment_screens,
+                );
+                close_edit(state);
+            } else if let Some(action) = value {
+                propose(state, input.clone(), action, model::PRIMARY, true);
+            }
         }
     }
     if matches!(input, Input::Ring(_)) {
@@ -402,6 +553,7 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     if let Input::Gesture(_) = &input {
         let ctx = controls::right_drag_context_for_ring_context(route::legacy_context(screen));
         egui::CollapsingHeader::new("形の描き直し・順番・削除")
+            .id_salt(("gesture_detail", input.label(), screen))
             .default_open(state.operation_view.expanded_gestures)
             .show(ui, |ui| {
                 if screen.is_added() {
@@ -413,60 +565,91 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
     }
 }
 fn screen_gestures(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen) {
-    let rows = state
-        .settings
-        .ring_shortcuts
-        .screens
-        .get(screen.name())
-        .map(|f| f.gestures.clone())
-        .unwrap_or_default();
+    let (rows, ids) = state.operation_gestures(screen.name().into(), |settings| {
+        model::gesture_rows(settings, screen).to_vec()
+    });
     if ui.button("この画面に描いて追加").clicked() {
         record(state, RingActionId::None, None);
     }
-    if ui.button("この画面のジェスチャを既定に戻す").clicked() {
+    if ui.button("この画面のジェスチャを元の動作に戻す").clicked() {
+        close_edit(state);
         if let Some(fields) = state.settings.ring_shortcuts.screens.get_mut(screen.name()) {
             fields.gestures.clear();
         }
     }
     for (index, b) in rows.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} / {}",
-                format_mouse_gesture_pattern(&b.pattern),
-                b.action.label_for_context(route::legacy_context(screen))
-            ));
-            if rows[..index].iter().any(|p| p.pattern == b.pattern) {
-                ui.colored_label(ui.visuals().warn_fg_color, "重複: 先頭の設定が働きます");
-            }
-            if ui.button("描き直し").clicked() {
-                record(state, b.action.clone(), Some(index));
-            }
-            if let Some(fields) = state.settings.ring_shortcuts.screens.get_mut(screen.name()) {
-                if index > 0 && ui.button("上へ").clicked() {
-                    fields.gestures.swap(index, index - 1);
+        ui.push_id(ids[index], |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} / {}",
+                    format_mouse_gesture_pattern(&b.pattern),
+                    b.action.label_for_context(route::legacy_context(screen))
+                ));
+                if rows[..index].iter().any(|p| p.pattern == b.pattern) {
+                    ui.colored_label(ui.visuals().warn_fg_color, "重複: 先頭の設定が働きます");
                 }
-                if index + 1 < rows.len() && ui.button("下へ").clicked() {
-                    fields.gestures.swap(index, index + 1);
+                if ui.button("描き直し").clicked() {
+                    record(state, b.action.clone(), Some(index));
                 }
-                let remove = ui.button("削除");
-                access(
-                    &remove,
-                    format!(
-                        "{}のジェスチャ{}を削除: {}",
-                        screen.label(),
-                        index + 1,
-                        format_mouse_gesture_pattern(&b.pattern)
-                    ),
-                );
-                if remove.clicked() {
-                    fields.gestures.remove(index);
+                let mut changed = false;
+                if let Some(fields) = state.settings.ring_shortcuts.screens.get_mut(screen.name()) {
+                    if index > 0 && ui.button("上へ").clicked() {
+                        fields.gestures.swap(index, index - 1);
+                        changed = true;
+                    }
+                    if index + 1 < rows.len() && ui.button("下へ").clicked() {
+                        fields.gestures.swap(index, index + 1);
+                        changed = true;
+                    }
+                    let remove = ui.button("削除");
+                    access(
+                        &remove,
+                        format!(
+                            "{}のジェスチャ{}を削除: {}",
+                            screen.label(),
+                            index + 1,
+                            format_mouse_gesture_pattern(&b.pattern)
+                        ),
+                    );
+                    if remove.clicked() {
+                        fields.gestures.remove(index);
+                        changed = true;
+                    }
                 }
-            }
-            if ui.button("操作を選ぶ").clicked() {
-                state.operation_view.input = Input::Gesture(b.pattern.clone());
-                state.operation_view.input_screen = Some(screen);
-            }
+                if changed {
+                    close_edit(state);
+                }
+                if ui.button("操作を選ぶ").clicked() {
+                    state.set_operation_assignment(Some(OperationAssignmentEditor {
+                        target: OperationAssignmentTarget::ScreenGesture { screen, index },
+                        tab: OperationAssignmentTab::MouseGesture,
+                    }));
+                }
+            });
         });
+    }
+    if let Some(OperationAssignmentEditor {
+        target: OperationAssignmentTarget::ScreenGesture { screen: s, index },
+        ..
+    }) = state.operation_edit.assignment()
+    {
+        if s == screen {
+            if let Some(binding) = rows.get(index) {
+                let input = Input::Gesture(binding.pattern.clone());
+                let target = model::CandidateTarget::Registered { screen, index };
+                if let Some(value) =
+                    candidates::draw(ui, state, target, &input, Some(&binding.action), None)
+                {
+                    model::write_candidate(
+                        &mut state.settings.ring_shortcuts,
+                        target,
+                        &input,
+                        value,
+                        state.assignment_screens,
+                    );
+                }
+            }
+        }
     }
 }
 fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, input: &Input) {
@@ -485,7 +668,7 @@ fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, i
         &[Cell::new(screen.label(), 0.28), Cell::new(&text, 0.72)],
     )
     .on_hover_text(&text);
-    if response.clicked() && state.operation_view.pending.is_none() {
+    if response.clicked() && state.operation_edit.proposal().is_none() {
         cancel_capture(state);
         state.operation_view.input_screen = Some(screen);
     }
@@ -500,78 +683,78 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
         })
         .clicked()
     {
+        close_edit(state);
         state
             .settings
             .ring_shortcuts
             .reset_mouse_gesture_profile(context);
     }
     if ui.button("描いて追加").clicked() {
-        state.operation_view.input = if context == RightDragContext::EditMode {
-            Input::EditCommon
-        } else {
-            Input::Gesture(vec![])
-        };
         record(state, RingActionId::None, None);
+        state.operation_edit.recorder_mut().unwrap().destination =
+            GestureDestination::Legacy(context);
     }
-    let rows = state
-        .settings
-        .ring_shortcuts
-        .mouse_gesture_profile(context)
-        .bindings
-        .clone();
+    let (rows, ids) = state.operation_gestures(format!("legacy:{context:?}"), |settings| {
+        settings.mouse_gesture_profile(context).bindings.clone()
+    });
     for (index, b) in rows.iter().enumerate() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "{} / {}",
-                format_mouse_gesture_pattern(&b.pattern),
-                b.action.label_for_context(context.gesture_action_context())
-            ));
-            if rows[..index].iter().any(|p| p.pattern == b.pattern) {
-                ui.colored_label(ui.visuals().warn_fg_color, "重複: 先頭の設定が働きます");
-            }
-            if ui.button("描き直し").clicked() {
-                record(state, b.action.clone(), Some(index));
-            }
-            if index > 0 && ui.button("上へ").clicked() {
-                state
-                    .settings
-                    .ring_shortcuts
-                    .mouse_gesture_profile_mut(context)
-                    .bindings
-                    .swap(index, index - 1);
-            }
-            if index + 1 < rows.len() && ui.button("下へ").clicked() {
-                state
-                    .settings
-                    .ring_shortcuts
-                    .mouse_gesture_profile_mut(context)
-                    .bindings
-                    .swap(index, index + 1);
-            }
-            let remove = ui.button("削除");
-            access(
-                &remove,
-                format!(
-                    "{}のジェスチャ{}を削除: {}",
-                    drag_context_label(context),
-                    index + 1,
-                    format_mouse_gesture_pattern(&b.pattern)
-                ),
-            );
-            if remove.clicked() {
-                state
-                    .settings
-                    .ring_shortcuts
-                    .mouse_gesture_profile_mut(context)
-                    .bindings
-                    .remove(index);
-            }
-            if ui.button("操作を選ぶ").clicked() {
-                state.operation_assignment_editor = Some(OperationAssignmentEditor {
-                    target: OperationAssignmentTarget::MouseGesture { context, index },
-                    tab: OperationAssignmentTab::MouseGesture,
-                });
-            }
+        ui.push_id(ids[index], |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} / {}",
+                    format_mouse_gesture_pattern(&b.pattern),
+                    b.action.label_for_context(context.gesture_action_context())
+                ));
+                if rows[..index].iter().any(|p| p.pattern == b.pattern) {
+                    ui.colored_label(ui.visuals().warn_fg_color, "重複: 先頭の設定が働きます");
+                }
+                if ui.button("描き直し").clicked() {
+                    record(state, b.action.clone(), Some(index));
+                }
+                if index > 0 && ui.button("上へ").clicked() {
+                    close_edit(state);
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(context)
+                        .bindings
+                        .swap(index, index - 1);
+                }
+                if index + 1 < rows.len() && ui.button("下へ").clicked() {
+                    close_edit(state);
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(context)
+                        .bindings
+                        .swap(index, index + 1);
+                }
+                let remove = ui.button("削除");
+                access(
+                    &remove,
+                    format!(
+                        "{}のジェスチャ{}を削除: {}",
+                        drag_context_label(context),
+                        index + 1,
+                        format_mouse_gesture_pattern(&b.pattern)
+                    ),
+                );
+                if remove.clicked() {
+                    close_edit(state);
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(context)
+                        .bindings
+                        .remove(index);
+                }
+                if ui.button("操作を選ぶ").clicked() {
+                    state.set_operation_assignment(Some(OperationAssignmentEditor {
+                        target: OperationAssignmentTarget::MouseGesture { context, index },
+                        tab: OperationAssignmentTab::MouseGesture,
+                    }));
+                }
+            });
         });
     }
     if let Some(OperationAssignmentEditor {
@@ -581,7 +764,7 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
                 index,
             },
         ..
-    }) = state.operation_assignment_editor.clone()
+    }) = state.operation_edit.assignment()
     {
         if ctx == context {
             if let Some(b) = rows.get(index) {
@@ -593,11 +776,29 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
                 if let Some(Some(a)) = candidates::draw(
                     ui,
                     state,
-                    route::screen_for_context(context.gesture_action_context()),
+                    if context == RightDragContext::EditMode {
+                        model::CandidateTarget::EditCommon
+                    } else {
+                        model::CandidateTarget::Registered {
+                            screen: route::screen_for_context(context.gesture_action_context()),
+                            index,
+                        }
+                    },
                     &input,
                     Some(&b.action),
                     None,
                 ) {
+                    let target = if context == RightDragContext::EditMode {
+                        model::CandidateTarget::EditCommon
+                    } else {
+                        model::CandidateTarget::Registered {
+                            screen: route::screen_for_context(context.gesture_action_context()),
+                            index,
+                        }
+                    };
+                    if !target.allows(&a, &input, state.assignment_screens) {
+                        return;
+                    }
                     let a = if context == RightDragContext::EditMode {
                         match route::edit_common_action(a) {
                             Ok(a) => a,
@@ -628,33 +829,37 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 e.desired_width(180.0).hint_text("キーの組み合わせ")
             });
         access(&response, "操作を決めるキーの組み合わせ");
+        if response.changed() {
+            close_edit(state);
+        }
+        if response.has_focus() && state.operation_edit.capturing() {
+            close_edit(state);
+        }
         if ui.button("押して選ぶ").clicked() {
-            state.command_capture_slot = Some(0);
+            close_edit(state);
+            if let Some(id) = ui.ctx().memory(|m| m.focused()) {
+                ui.ctx().memory_mut(|m| m.surrender_focus(id));
+            }
+            state.operation_edit = OperationEdit::InputCapture;
         }
     });
-    if state.command_capture_slot.is_some() {
-        if let Some(result) =
-            controls::poll_command_chord_capture(ui.ctx(), KeyAction::GlobalOpenFolder, blocked)
-        {
-            if let Ok(label) = result {
-                state.operation_view.key_input = label;
-            }
-            state.command_capture_slot = None;
-        }
-    }
     let cache = state.command_keymap();
     ui.collapsing("キーボードの図から選ぶ", |ui| {
         egui::ScrollArea::horizontal()
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Always,
+                ..Default::default()
+            })
             .id_salt("input_keyboard_diagram")
             .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
     });
     if let Some(OperationAssignmentEditor {
         target: OperationAssignmentTarget::Chord(c),
         ..
-    }) = state.operation_assignment_editor.clone()
+    }) = state.operation_edit.assignment()
     {
         state.operation_view.key_input = c.display_name();
-        state.operation_assignment_editor = None;
+        state.set_operation_assignment(None);
     }
     let Ok(Some(chord)) = crate::keymap::parse_chord_for_action(
         KeyAction::GlobalOpenFolder,
@@ -671,19 +876,20 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
         let valid = crate::keymap::parse_chord_for_action(action, &chord.display_name()).is_ok();
         if !chords.contains(&chord) && chords.len() < 3 && valid {
             chords.push(chord);
-            state.settings.keymap.set_override_chords(action, chords);
+            let _ = model::write_keys(&mut state.settings.keymap, action, chords);
+            close_edit(state);
         } else if !chords.contains(&chord) {
-            state.command_editor_source_chord = Some(chord);
-            state.operation_assignment_editor = Some(OperationAssignmentEditor {
+            state.set_operation_assignment(Some(OperationAssignmentEditor {
                 target: OperationAssignmentTarget::Key(action),
                 tab: OperationAssignmentTab::Keyboard,
-            });
+            }));
+            state.key_edit_mut().source = Some(chord);
         }
     }
     if let Some(OperationAssignmentEditor {
         target: OperationAssignmentTarget::Key(action),
         ..
-    }) = state.operation_assignment_editor.clone()
+    }) = state.operation_edit.assignment()
     {
         controls::command_editor_for_action(
             ui,
@@ -776,7 +982,8 @@ pub(super) fn key_assignments(
                     .into_iter()
                     .filter(|c| *c != chord)
                     .collect();
-                state.settings.keymap.set_override_chords(action, chords);
+                let _ = model::write_keys(&mut state.settings.keymap, action, chords);
+                close_edit(state);
             }
             if !kinds.is_empty() {
                 ui.add_sized(

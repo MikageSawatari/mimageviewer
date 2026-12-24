@@ -38,13 +38,13 @@ fn owners() -> &'static Owners {
                     let key = a
                         .script_slot_key_action()
                         .or_else(|| a.saved_group_key_action())
-                        .or_else(|| route::row_key(&a, s))
                         .or_else(|| {
                             declared
                                 .iter()
                                 .find(|(screen, action, _)| *screen == s && *action == a)
                                 .map(|(_, _, k)| *k)
-                        });
+                        })
+                        .or_else(|| route::row_key(&a, s));
                     if let Some(k) = key {
                         rows.push((a, k));
                     }
@@ -86,4 +86,55 @@ pub(super) fn accepts(
         && route::assigned_route(&action, screen, input, opened)
             .selectable
             .is_ok()
+}
+
+pub(super) fn stored(
+    state: &PreferencesState,
+    target: &Target,
+    screen: Screen,
+    kind: route::AssignmentInput,
+) -> bool {
+    let inputs: Vec<Input> = match kind {
+        route::AssignmentInput::MouseButton => [
+            MouseButtonSlot::Back,
+            MouseButtonSlot::Forward,
+            MouseButtonSlot::Middle,
+        ]
+        .into_iter()
+        .map(Input::Button)
+        .collect(),
+        route::AssignmentInput::Ring => RingDirection::all()
+            .iter()
+            .copied()
+            .map(Input::Ring)
+            .collect(),
+        route::AssignmentInput::Gesture => {
+            return model::gesture_rows(&state.settings.ring_shortcuts, screen)
+                .iter()
+                .any(|b| self::target(&b.action, screen) == *target);
+        }
+    };
+    inputs.iter().any(|i| {
+        self::target(
+            &model::resolved(
+                &state.settings.ring_shortcuts,
+                screen,
+                i,
+                state.assignment_screens,
+            )
+            .action,
+            screen,
+        ) == *target
+    })
+}
+pub(super) fn shared_script(target: &Target) -> Option<KeyAction> {
+    let Target::Key(key) = target else {
+        return None;
+    };
+    let name = key.ini_name();
+    let start = name.find("ScriptSlot")?;
+    if start == 0 {
+        return None;
+    }
+    KeyAction::parse_ini_name(&name[start..])
 }

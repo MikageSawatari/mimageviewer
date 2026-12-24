@@ -91,14 +91,14 @@ impl OperationCustomizeSnapshot {
                     state.settings.ring_shortcuts.mouse_buttons_grid.back,
                     RingActionId::None
                 );
-                state.operation_view.pending = Some(model::Proposal::new(
+                state.operation_edit.set_proposal(Some(model::Proposal::new(
                     &state.settings.ring_shortcuts,
                     Input::Button(MouseButtonSlot::Back),
                     RingActionId::CopyFiles,
                     &[Screen::Grid],
                     state.assignment_screens,
                     false,
-                ));
+                )));
             }
             "conflict" => {
                 state.operation_view.input_filter = 5;
@@ -146,14 +146,14 @@ impl OperationCustomizeSnapshot {
                 }
                 if scene == "grouped" {
                     state.operation_view.input = Input::Button(MouseButtonSlot::Middle);
-                    state.operation_view.pending = Some(model::Proposal::new(
+                    state.operation_edit.set_proposal(Some(model::Proposal::new(
                         &state.settings.ring_shortcuts,
                         Input::Button(MouseButtonSlot::Middle),
                         RingActionId::CopyFiles,
                         model::PRIMARY,
                         state.assignment_screens,
                         true,
-                    ));
+                    )));
                 }
                 if scene == "ring" {
                     state.operation_view.input = Input::Ring(RingDirection::all()[0]);

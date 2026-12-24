@@ -2,6 +2,9 @@
 use super::*;
 use crate::assigned_route as route;
 use crate::keymap::{KeyAction, OperationScreenId as Screen};
+mod cache;
+mod edit;
+pub(crate) use edit::{OperationEdit, close_edit, open_key_edit, open_selected_key_edit};
 mod behavior;
 mod by_input;
 pub(in crate::ui_dialogs::preferences) mod by_operation;
@@ -32,11 +35,12 @@ impl OperationCustomizeTab {
 }
 #[derive(Default)]
 pub(crate) struct View {
+    pub cache: cache::DraftCache,
+    pub candidate_key_search: String,
     pub input: Input,
     pub filter_screen: Option<Screen>,
     pub input_screen: Option<Screen>,
     pub key_input: String,
-    pub key_editor_open: bool,
     pub reveal_selected: bool,
     pub reset_confirm: bool,
     pub category: String,
@@ -45,7 +49,6 @@ pub(crate) struct View {
     pub selected: Option<controls::OperationOverviewTarget>,
     pub editor_height: Option<by_operation::EditorHeight>,
     pub targets: Vec<Screen>,
-    pub pending: Option<model::Proposal>,
     pub input_filter: usize,
     pub rows: Option<by_operation::Rows>,
     pub candidates: Option<candidates::Cache>,
@@ -75,19 +78,33 @@ pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
+    if matches!(&state.operation_edit, OperationEdit::Keys(k) if k.original != state.settings.keymap)
+    {
+        close_edit(state);
+    }
+    if !state.operation_edit.key_open() {
+        if let Some(error) = &state.command_edit_error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+    }
     match state.operation_tab {
         OperationCustomizeTab::Commands => by_operation::draw(ui, state, blocked),
         OperationCustomizeTab::Input => by_input::draw(ui, state, blocked),
         OperationCustomizeTab::Settings => {
             egui::ScrollArea::vertical()
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Always,
+                    ..Default::default()
+                })
                 .id_salt("operation_behavior")
                 .show(ui, |ui| behavior::draw(ui, state));
         }
     }
+    edit::capture(ui.ctx(), state, blocked);
 }
 
 pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let Some(p) = state.operation_view.pending.clone() else {
+    let Some(p) = state.operation_edit.proposal().cloned() else {
         return;
     };
     ui.heading(format!(
@@ -99,8 +116,22 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
             "の割り当てを入れ替えますか"
         }
     ));
+    for change in &p.changes {
+        if !p.removals.is_empty() {
+            ui.label(format!(
+                "この形では次から〈{}〉が働きます",
+                change
+                    .after
+                    .label_for_context(route::legacy_context(change.screen))
+            ));
+        }
+    }
     let height = (ui.available_height() - 38.0).max(28.0);
     egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
         .id_salt("assignment_confirmation")
         .max_height(height)
         .auto_shrink([false, true])
@@ -171,12 +202,12 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
             })
             .clicked()
         {
-            if let Some(p) = state.operation_view.pending.take() {
+            if let Some(p) = state.operation_edit.take_proposal() {
                 p.apply(&mut state.settings.ring_shortcuts);
             }
         }
         if ui.button("やめる").clicked() {
-            state.operation_view.pending = None;
+            close_edit(state);
         }
     });
 }
@@ -188,6 +219,7 @@ fn propose(
     targets: &[Screen],
     grouped: bool,
 ) {
+    close_edit(state);
     let p = model::Proposal::new(
         &state.settings.ring_shortcuts,
         input,
@@ -197,7 +229,7 @@ fn propose(
         grouped,
     );
     if p.needs_confirmation() {
-        state.operation_view.pending = Some(p);
+        state.operation_edit.set_proposal(Some(p));
     } else {
         p.apply(&mut state.settings.ring_shortcuts);
     }
@@ -238,12 +270,7 @@ pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTa
     if state.operation_tab == tab {
         return;
     }
-    state.command_capture_slot = None;
-    state.command_edit_loaded_for = None;
-    state.command_editor_source_chord = None;
-    state.operation_assignment_editor = None;
-    state.operation_mouse_gesture_recorder = None;
-    state.operation_view.pending = None;
+    close_edit(state);
     state.operation_view.reset_confirm = false;
     state.operation_tab = tab;
 }
@@ -506,13 +533,13 @@ fn table_row(
 }
 
 pub(crate) fn cancel_capture(state: &mut PreferencesState) {
-    state.command_capture_slot = None;
-    state.command_editor_source_chord = None;
+    close_edit(state);
 }
 pub(crate) const DIALOG_SIZE: egui::Vec2 = egui::vec2(900.0, 640.0);
 // Drawing returns an intent: MeasuredFooter also draws this during sizing.
 pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
-    if state.operation_view.pending.is_some() || state.operation_tab != OperationCustomizeTab::Input
+    if state.operation_edit.proposal().is_some()
+        || state.operation_tab != OperationCustomizeTab::Input
     {
         return false;
     }
@@ -544,18 +571,21 @@ pub(crate) fn apply_footer_intent(state: &mut PreferencesState, reset: bool) {
     if !reset {
         return;
     }
-    let input = &state.operation_view.input;
-    if *input == Input::Keyboard {
+    let input = state.operation_view.input.clone();
+    if input == Input::Keyboard {
         if let Ok(Some(chord)) = crate::keymap::parse_chord_for_action(
             KeyAction::GlobalOpenFolder,
             &state.operation_view.key_input,
         ) {
-            model::reset_key(&mut state.settings.keymap, chord);
+            let errors = model::reset_key(&mut state.settings.keymap, chord);
+            close_edit(state);
+            state.command_edit_error = (!errors.is_empty()).then(|| errors.join("\n"));
         }
     } else {
+        close_edit(state);
         model::reset_input(
             &mut state.settings.ring_shortcuts,
-            input,
+            &input,
             state.assignment_screens,
         );
     }
@@ -570,7 +600,7 @@ fn drag_context_label(context: RightDragContext) -> &'static str {
 }
 pub(super) fn apply_button(ui: &mut egui::Ui, state: &PreferencesState) -> egui::Response {
     ui.add_enabled(
-        state.operation_view.pending.is_none(),
+        state.operation_edit.proposal().is_none(),
         egui::Button::new("  OK  "),
     )
 }

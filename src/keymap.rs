@@ -10075,6 +10075,13 @@ impl Keymap {
     }
 
     pub fn from_settings(settings: &KeymapSettings) -> Self {
+        let mut keymap = Self::for_assignment_preview(settings);
+        keymap.append_binding_conflict_warnings();
+        keymap
+    }
+
+    /// Dialog projections compute and present conflicts once, without also building warning strings.
+    pub(crate) fn for_assignment_preview(settings: &KeymapSettings) -> Self {
         let mut warnings = Vec::new();
         let mut overrides = HashMap::new();
         for binding in &settings.overrides {
@@ -10094,9 +10101,7 @@ impl Keymap {
                 ));
             }
         }
-        let mut keymap = Self::with_arrow_candidates(overrides, warnings);
-        keymap.append_binding_conflict_warnings();
-        keymap
+        Self::with_arrow_candidates(overrides, warnings)
     }
 
     pub fn load_from_file(path: &Path) -> Self {

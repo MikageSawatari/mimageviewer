@@ -47,12 +47,12 @@ pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
     change_tab(s, OperationCustomizeTab::Commands);
     cancel_capture(s);
     clear_filters(s);
-    s.command_edit_loaded_for = None;
-    s.operation_assignment_editor = None;
+    operation_customize::close_edit(s);
+    s.set_operation_assignment(None);
     let target = controls::OperationOverviewTarget::Key(action);
     by_operation::select_targets(s, &target);
     s.operation_view.selected = Some(target);
-    s.operation_view.key_editor_open = true;
+    operation_customize::open_selected_key_edit(s);
     s.operation_view.reveal_selected = true;
 }
 pub(super) fn draw_notices(

@@ -1071,6 +1071,10 @@ pub(crate) enum OperationAssignmentTab {
 pub(crate) enum OperationAssignmentTarget {
     Key(crate::keymap::KeyAction),
     Chord(crate::keymap::Chord),
+    ScreenGesture {
+        screen: crate::keymap::OperationScreenId,
+        index: usize,
+    },
     MouseGesture {
         context: RightDragContext,
         index: usize,
@@ -1480,6 +1484,7 @@ pub fn draw_clipboard_capture_html_settings_snapshot_fixture(
 /// Derived keyboard data lives only as long as its editing dialog. Equality is checked
 /// on use, including direct settings edits/imports; no mutation-specific invalidation.
 struct CommandKeymapCache {
+    revision: u64,
     source: crate::keymap::KeymapSettings,
     keymap: crate::keymap::Keymap,
     conflicts: Vec<crate::keymap::BindingConflict>,
@@ -1628,23 +1633,18 @@ pub(crate) struct PreferencesState {
     pub command_filter: String,
     pub command_key_filter: String,
     pub command_assignment_filter: CommandAssignmentFilter,
-    pub command_edit_loaded_for: Option<crate::keymap::KeyAction>,
-    pub command_chord_inputs: [String; 3],
-    pub command_capture_slot: Option<usize>,
     pub command_edit_error: Option<String>,
     pub command_edit_notice: Option<String>,
-    pub command_editor_source_chord: Option<crate::keymap::Chord>,
     pub operation_tab: OperationCustomizeTab,
     pub assignment_screens: &'static [crate::keymap::OperationScreenId],
+    pub operation_edit: operation_customize::OperationEdit,
     pub operation_view: operation_customize::View,
-    pub operation_assignment_editor: Option<OperationAssignmentEditor>,
     /// 開いている割り当て編集セッションだけが使う場所。Key target では action から導出する。
     pub operation_assignment_keyboard_context: Option<crate::keymap::KeyContext>,
     pub operation_keyboard_ctrl: bool,
     pub operation_keyboard_shift: bool,
     pub operation_keyboard_alt: bool,
     pub operation_mouse_gesture_inputs: HashMap<(RightDragContext, usize), String>,
-    pub operation_mouse_gesture_recorder: Option<OperationMouseGestureRecorder>,
     /// EXIF タグ設定で折りたたみ中のグループ。`HashSet` に入っているものが折りたたみ。
     pub exif_collapsed_groups: HashSet<crate::exif_reader::TagGroup>,
     pub duplicate_priority_scroll_y: f32,
@@ -1838,14 +1838,17 @@ fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
+        let revision = self.operation_revision();
         if let Some(cache) = &self.command_keymap_cache
-            && cache.source == self.settings.keymap
+            && cache.revision == revision
         {
             return Arc::clone(cache);
         }
-        let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
+        let keymap = crate::keymap::Keymap::for_assignment_preview(&self.settings.keymap);
         let conflicts = keymap.presented_binding_conflicts();
+        self.operation_view.cache.rebuilds[1] += 1;
         let cache = Arc::new(CommandKeymapCache {
+            revision,
             source: self.settings.keymap.clone(),
             keymap,
             conflicts,
@@ -2260,22 +2263,17 @@ impl PreferencesState {
             command_assignment_filter: CommandAssignmentFilter::All,
             command_keymap_cache: None,
             keyboard_tooltip_cache: None,
-            command_edit_loaded_for: None,
-            command_chord_inputs: std::array::from_fn(|_| String::new()),
-            command_capture_slot: None,
             command_edit_error: None,
             command_edit_notice: None,
-            command_editor_source_chord: None,
             operation_tab: OperationCustomizeTab::Commands,
             assignment_screens: crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+            operation_edit: Default::default(),
             operation_view: Default::default(),
-            operation_assignment_editor: None,
             operation_assignment_keyboard_context: None,
             operation_keyboard_ctrl: false,
             operation_keyboard_shift: false,
             operation_keyboard_alt: false,
             operation_mouse_gesture_inputs: HashMap::new(),
-            operation_mouse_gesture_recorder: None,
             exif_collapsed_groups: HashSet::new(),
             duplicate_priority_scroll_y: 0.0,
             exif_scroll_to_added: None,
@@ -4380,7 +4378,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     #[cfg(test)]
                     footer_state_tests::body_input(ui, state, false);
-                    command_capture_waiting = state.command_capture_slot.is_some();
+                    command_capture_waiting = state.operation_edit.capturing();
                     if state.showing_results {
                         let query = state.search_query.clone();
                         match draw_preference_search_results(ui, &query) {
@@ -4780,7 +4778,11 @@ impl App {
             self.operation_customize_state = Some(Box::new(state));
         }
 
-        let child_blocks_parent = self.show_operation_customize_discard_confirm;
+        let child_blocks_parent = self.show_operation_customize_discard_confirm
+            || self
+                .operation_customize_state
+                .as_ref()
+                .is_some_and(|s| s.operation_edit.recorder().is_some());
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -4793,9 +4795,9 @@ impl App {
             && !keyboard_capture_blocked
             && !self.show_settings_restore
             && let Some(state) = self.operation_customize_state.as_mut()
-            && state.command_capture_slot.is_none()
-            && state.operation_mouse_gesture_recorder.is_none()
-            && state.operation_view.pending.take().is_some()
+            && !state.operation_edit.capturing()
+            && state.operation_edit.recorder().is_none()
+            && state.operation_edit.take_proposal().is_some()
         {
             Self::consume_dialog_key(ctx, egui::Key::Escape);
         }
@@ -4882,8 +4884,17 @@ impl App {
             .operation_customize_state
             .as_mut()
             .is_some_and(|state| std::mem::take(&mut state.operation_view.share_requested));
-        if share_requested {
+        if share_requested
+            && self
+                .operation_customize_state
+                .as_ref()
+                .is_some_and(|s| !s.operation_share_dirty())
+        {
+            self.operation_customize_state = None;
+            self.show_operation_customize = false;
+            self.show_operation_customize_discard_confirm = false;
             self.open_operation_customize_share_dialog();
+            return;
         }
 
         if child_blocks_parent {
@@ -5562,8 +5573,8 @@ mod tests {
                     .operation_customize_state
                     .as_ref()
                     .unwrap()
-                    .operation_view
-                    .key_editor_open
+                    .operation_edit
+                    .key_open()
             );
             h.get_by_label("割り当て編集");
             h.get_by_label("キーを追加").scroll_to_me();
@@ -5571,8 +5582,8 @@ mod tests {
             h.get_by_label("キーを追加").click();
             h.run();
             let state = h.state().operation_customize_state.as_ref().unwrap();
-            assert!(!state.operation_view.key_editor_open);
-            assert!(state.command_capture_slot.is_none());
+            assert!(!state.operation_edit.key_open());
+            assert!(!state.operation_edit.capturing());
             assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
             assert!(h.state().show_operation_customize);
         }
@@ -15172,7 +15183,7 @@ fn draw_operation_customize_footer(
     ui: &mut egui::Ui,
     state: &PreferencesState,
 ) -> (bool, bool, bool) {
-    let capture_waiting = state.command_capture_slot.is_some();
+    let capture_waiting = state.operation_edit.capturing();
     #[cfg(test)]
     if !ui.is_sizing_pass() {
         ui.ctx().data_mut(|data| {

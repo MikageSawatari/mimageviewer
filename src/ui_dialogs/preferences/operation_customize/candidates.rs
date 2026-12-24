@@ -113,11 +113,34 @@ pub fn inventory(
 pub fn draw(
     ui: &mut egui::Ui,
     state: &mut PreferencesState,
-    screen: Screen,
+    target: impl Into<model::CandidateTarget>,
     input: &Input,
     current: Option<&RingActionId>,
     inherit: Option<String>,
 ) -> Option<Option<RingActionId>> {
+    let target = target.into();
+    ui.push_id(
+        (
+            "assignment_candidates",
+            target.screen(),
+            target == model::CandidateTarget::Grouped,
+            target == model::CandidateTarget::EditCommon,
+            input.label(),
+            current.map(|a| a.as_str()),
+        ),
+        |ui| draw_target(ui, state, target, input, current, inherit),
+    )
+    .inner
+}
+fn draw_target(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    target: model::CandidateTarget,
+    input: &Input,
+    current: Option<&RingActionId>,
+    inherit: Option<String>,
+) -> Option<Option<RingActionId>> {
+    let screen = target.screen();
     ui.horizontal_wrapped(|ui| {
         let response = filter_slot(ui, 190.0, |ui| {
             crate::ime_focus::add_singleline(
@@ -135,9 +158,7 @@ pub fn draw(
             "assignment_candidate_category",
         );
     });
-    let grouped = *input != Input::EditCommon
-        && state.operation_tab == OperationCustomizeTab::Input
-        && state.operation_view.input_screen.is_none();
+    let grouped = target == model::CandidateTarget::Grouped;
     let mut selected = None;
     if let Some(label) = inherit {
         if ui.button(format!("元の動作 ({label})")).clicked() {
@@ -152,21 +173,22 @@ pub fn draw(
             Cell::new("今のキー", 0.22),
         ],
     );
-    if candidate_row(
-        ui,
-        "none",
-        current == Some(&RingActionId::None),
-        &assignment_name(screen, grouped, "なし"),
-        None,
-        if current == Some(&RingActionId::None) {
-            "今の設定: なし"
-        } else {
-            "なし"
-        },
-        "",
-        "",
-    )
-    .clicked()
+    if target.allows(&RingActionId::None, input, state.assignment_screens)
+        && candidate_row(
+            ui,
+            "none",
+            current == Some(&RingActionId::None),
+            &assignment_name(screen, grouped, "なし"),
+            None,
+            if current == Some(&RingActionId::None) {
+                "今の設定: なし"
+            } else {
+                "なし"
+            },
+            "",
+            "",
+        )
+        .clicked()
     {
         selected = Some(Some(RingActionId::None));
     }
@@ -238,7 +260,12 @@ pub fn draw(
     };
     let mut available: Vec<_> = candidates
         .iter()
-        .filter(|(a, r)| *a != RingActionId::None && r.is_ok() && matches(a))
+        .filter(|(a, r)| {
+            *a != RingActionId::None
+                && r.is_ok()
+                && target.allows(a, input, state.assignment_screens)
+                && matches(a)
+        })
         .collect();
     available.sort_by_key(|(a, _)| current != Some(a));
     virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
@@ -256,7 +283,7 @@ pub fn draw(
                 .unwrap_or_default();
             let response = candidate_row(
                 ui,
-                index,
+                action.as_str(),
                 current == Some(action),
                 &assignment_name(
                     screen,
@@ -334,6 +361,19 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         })
         .inner;
         access(&response, "キーに追加する操作を検索");
+        let key = crate::ime_focus::add_singleline(
+            ui,
+            &mut state.operation_view.candidate_key_search,
+            None,
+            |e| e.desired_width(145.0).hint_text("今のキーで検索"),
+        );
+        access(&key, "候補を今のキーで検索");
+        if ui.button("候補の検索をクリア").clicked() {
+            state.operation_view.candidate_search.clear();
+            state.operation_view.candidate_key_search.clear();
+            state.operation_view.candidate_category.clear();
+        }
+
         category_filter(
             ui,
             &mut state.operation_view.candidate_category,
@@ -361,12 +401,22 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         });
     });
     let cache = state.command_keymap();
-    let query = state.operation_view.candidate_search.to_lowercase();
+    let query = state.operation_view.candidate_search.trim().to_lowercase();
     let actions: Vec<_> = KeyAction::all()
         .iter()
         .copied()
         .filter(|a| {
             a.is_user_facing()
+                && (state.operation_view.candidate_key_search.trim().is_empty()
+                    || cache.keymap.chord_labels(*a).iter().any(|k| {
+                        k.to_lowercase().contains(
+                            &state
+                                .operation_view
+                                .candidate_key_search
+                                .trim()
+                                .to_lowercase(),
+                        )
+                    }))
                 && operation_keyboard_context_filter_matches(
                     state.operation_assignment_keyboard_context,
                     a.context(),
@@ -403,7 +453,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             );
             let response = table_row(
                 ui,
-                index,
+                ("key_candidate", a),
                 &format!(
                     "キーに追加: {} / {}{}",
                     a.context().description(),

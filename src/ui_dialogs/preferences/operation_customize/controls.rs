@@ -313,7 +313,7 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
     ctx: &egui::Context,
     state: &mut PreferencesState,
 ) {
-    let Some(mut recorder) = state.operation_mouse_gesture_recorder.clone() else {
+    let Some(mut recorder) = state.operation_edit.recorder().cloned() else {
         return;
     };
 
@@ -325,7 +325,11 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
     } else {
         format!("マウスジェスチャ追加: {}", recorder.destination_label())
     };
-    egui::Window::new(title).drag_area(egui::WindowDrag::Anywhere)
+    let modal = crate::ui_dialogs::modal_backdrop::ModalWindow::new(egui::Id::unique(
+        "operation_gesture_recorder",
+    ));
+    modal.show_backdrop(ctx, egui::Id::unique("operation_gesture_recorder_backdrop"));
+    modal.window(title).drag_area(egui::WindowDrag::Anywhere)
         .open(&mut open)
         .resizable(true)
         .movable(false)
@@ -453,6 +457,19 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
         } else if let operation_customize::GestureDestination::Screen(screen) =
             recorder.destination.clone()
         {
+            if let Some(index) = recorder.replace_index {
+                if state
+                    .settings
+                    .ring_shortcuts
+                    .screens
+                    .get(screen.name())
+                    .and_then(|f| f.gestures.get(index))
+                    .is_none()
+                {
+                    operation_customize::close_edit(state);
+                    return;
+                }
+            }
             let fields = state
                 .settings
                 .ring_shortcuts
@@ -467,11 +484,13 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                     crate::assigned_route::AssignmentInput::Gesture,
                 ),
             );
-            if let Some(slot) = recorder
-                .replace_index
-                .and_then(|i| fields.gestures.get_mut(i))
-            {
-                *slot = binding;
+            if let Some(index) = recorder.replace_index {
+                if let Some(slot) = fields.gestures.get_mut(index) {
+                    *slot = binding;
+                } else {
+                    operation_customize::close_edit(state);
+                    return;
+                }
             } else {
                 fields.gestures.push(binding);
             }
@@ -489,8 +508,8 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                     *slot = binding;
                     idx
                 } else {
-                    profile.bindings.push(binding);
-                    profile.bindings.len() - 1
+                    operation_customize::close_edit(state);
+                    return;
                 }
             } else {
                 profile.bindings.push(binding);
@@ -509,11 +528,15 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
         } else {
             operation_customize::model::Input::Gesture(recorder.pattern.clone())
         };
-        state.operation_mouse_gesture_recorder = None;
+        if state.operation_edit.recorder().is_some() {
+            operation_customize::close_edit(state);
+        }
     } else if open && !close_requested {
-        state.operation_mouse_gesture_recorder = Some(recorder);
+        state.operation_edit.set_recorder(Some(recorder));
     } else {
-        state.operation_mouse_gesture_recorder = None;
+        if state.operation_edit.recorder().is_some() {
+            operation_customize::close_edit(state);
+        }
     }
 }
 
@@ -580,25 +603,11 @@ pub(crate) fn open_operation_assignment_editor(
     target: OperationAssignmentTarget,
     tab: OperationAssignmentTab,
 ) {
-    // 一覧 filter は利用者の選択として保持する。編集側はセッション固有の値を持ち、
-    // Key target では対象 action から導出するため、編集を開いても一覧 filter は変えない。
-    state.operation_assignment_keyboard_context = match &target {
-        OperationAssignmentTarget::Key(action) => Some(action.context()),
-        OperationAssignmentTarget::Chord(_) => state.operation_assignment_keyboard_context,
-        _ => None,
-    };
-    if let OperationAssignmentTarget::Chord(chord) = &target {
-        state.command_editor_source_chord = Some(*chord);
-    }
-    state.operation_assignment_editor = Some(OperationAssignmentEditor { target, tab });
+    state.set_operation_assignment(Some(OperationAssignmentEditor { target, tab }));
 }
 
 pub(crate) fn close_assignment_editors(state: &mut PreferencesState) {
-    state.operation_assignment_editor = None;
-    state.operation_assignment_keyboard_context = None;
-    state.command_editor_source_chord = None;
-    state.command_capture_slot = None;
-    state.command_edit_notice = None;
+    operation_customize::close_edit(state);
 }
 
 pub(in crate::ui_dialogs::preferences) fn keyboard_chord_picker(
@@ -1000,22 +1009,14 @@ pub(crate) fn assign_keyboard_picker_chord(
     keymap: &Keymap,
     chord: Chord,
 ) {
-    let matches = actions_for_chord(keymap, chord, state.operation_assignment_keyboard_context);
-    state.command_editor_source_chord = Some(chord);
-    state.command_edit_loaded_for = None;
-    state.command_capture_slot = None;
-    state.command_edit_error = None;
-    state.command_edit_notice = None;
-    open_operation_assignment_editor(
-        state,
-        OperationAssignmentTarget::Chord(chord),
-        OperationAssignmentTab::Keyboard,
-    );
-    state.command_edit_error = if matches.is_empty() {
-        Some("このキーに割り当てるコマンドを下の一覧から選んでください。".to_string())
+    let _ = keymap;
+    if state.operation_edit.key_open() {
+        state.key_edit_mut().source = Some(chord);
+        state.key_edit_mut().capture = None;
     } else {
-        None
-    };
+        operation_customize::close_edit(state);
+        state.operation_view.key_input = chord.display_name();
+    }
 }
 
 pub(crate) fn actions_for_chord(
@@ -1066,28 +1067,6 @@ pub(crate) fn command_editor_for_action(
 ) {
     ui.label(egui::RichText::new("割り当て編集").strong());
     ensure_command_editor_loaded(state, keymap, action);
-    if let Some(slot) = state.command_capture_slot
-        && let Some(result) = poll_command_chord_capture(ui.ctx(), action, keyboard_capture_blocked)
-    {
-        match result {
-            Ok(label) if slot < state.command_chord_inputs.len() => {
-                state.command_chord_inputs[slot] = label;
-                state.command_edit_error = None;
-                state.command_edit_notice = Some(format!(
-                    "キー {} に {} を入力しました。「キーの変更を適用」で下書きに反映します。",
-                    slot + 1,
-                    state.command_chord_inputs[slot]
-                ));
-            }
-            Ok(_) => {}
-            Err(message) => {
-                state.command_edit_error = Some(message);
-                state.command_edit_notice = None;
-            }
-        }
-        state.command_capture_slot = None;
-    }
-
     let title = compact_key_action_label(action);
     ui.label(egui::RichText::new(&title).strong());
     if title != action.description() {
@@ -1109,7 +1088,7 @@ pub(crate) fn command_editor_for_action(
         None => "状態: 既定キーを使用中",
     };
     ui.small(assignment_state);
-    if let Some(source_chord) = state.command_editor_source_chord {
+    if let Some(source_chord) = state.key_edit().source {
         ui.small(format!(
             "選択中のキー: {}。空欄に追加するか、任意の行をこのキーに置換できます。",
             source_chord.display_name()
@@ -1122,25 +1101,24 @@ pub(crate) fn command_editor_for_action(
         modifier_hold_command_editor(ui, state);
     } else {
         let preview_conflicts = preview_command_editor_conflicts(state, action, conflicts);
-        for idx in 0..state.command_chord_inputs.len() {
+        for idx in 0..state.key_edit().inputs.len() {
             ui.horizontal(|ui| {
                 let key_label = ui.add_sized(
                     [48.0, ui.spacing().interact_size.y],
                     egui::Label::new(format!("キー {}", idx + 1)),
                 );
                 {
-                    let input = &mut state.command_chord_inputs[idx];
-                    ui.add_sized(
-                        [command_chord_input_width(), ui.spacing().interact_size.y],
-                        egui::TextEdit::singleline(input).hint_text(if idx == 0 {
+                    let field_id = ui.make_persistent_id(("command_chord", action.ini_name(), idx));
+                    let input = &mut state.key_edit_mut().inputs[idx];
+                    let response = crate::ime_focus::add_singleline(ui, input, None, |edit| edit.id(field_id).desired_width(command_chord_input_width()).hint_text(if idx == 0 {
                             "例: Ctrl+F / F13 / none"
                         } else {
                             ""
-                        }),
-                    )
+                        }))
                     .labelled_by(key_label.id);
+                    if response.has_focus() { state.key_edit_mut().capture = None; }
                 }
-                let capture_active = state.command_capture_slot == Some(idx);
+                let capture_active = state.key_edit().capture == Some(idx);
                 let capture_label = if capture_active {
                     "入力待ち..."
                 } else {
@@ -1151,7 +1129,8 @@ pub(crate) fn command_editor_for_action(
                     .on_hover_text("次に押したキーをこの欄へ入れます。Esc でキャンセルします")
                     .clicked()
                 {
-                    state.command_capture_slot = Some(idx);
+                    if let Some(id)=ui.ctx().memory(|m| m.focused()) { ui.ctx().memory_mut(|m| m.surrender_focus(id)); }
+                    state.key_edit_mut().capture = Some(idx);
                     state.command_edit_error = None;
                     state.command_edit_notice = None;
                 }
@@ -1160,19 +1139,19 @@ pub(crate) fn command_editor_for_action(
                     .on_hover_text("この行のキー割り当てだけを解除します");
                 crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",compact_key_action_label(action),idx+1));
                 if remove.clicked() {
-                    state.command_chord_inputs[idx].clear();
-                    if state.command_capture_slot == Some(idx) {
-                        state.command_capture_slot = None;
+                    state.key_edit_mut().inputs[idx].clear();
+                    if state.key_edit().capture == Some(idx) {
+                        state.key_edit_mut().capture = None;
                     }
                     state.command_edit_error = None;
                     state.command_edit_notice =
                         Some(format!("キー {} の割り当てを解除しました。", idx + 1));
                 }
-                if let Some(source_chord) = state.command_editor_source_chord {
+                if let Some(source_chord) = state.key_edit().source {
                     let source_label = source_chord.display_name();
                     let already_this_row = command_input_matches_chord(
                         action,
-                        state.command_chord_inputs[idx].as_str(),
+                        state.key_edit().inputs[idx].as_str(),
                         source_chord,
                     );
                     if already_this_row {
@@ -1186,13 +1165,13 @@ pub(crate) fn command_editor_for_action(
                         ))
                         .clicked()
                     {
-                        state.command_chord_inputs[idx] = source_label;
-                        state.command_capture_slot = None;
+                        state.key_edit_mut().inputs[idx] = source_label;
+                        state.key_edit_mut().capture = None;
                         state.command_edit_error = None;
                         state.command_edit_notice = Some(format!(
                             "キー {} を {} に置き換えました。「キーの変更を適用」で下書きに反映します。",
                             idx + 1,
-                            state.command_chord_inputs[idx]
+                            state.key_edit().inputs[idx]
                         ));
                     }
                 }
@@ -1200,7 +1179,7 @@ pub(crate) fn command_editor_for_action(
             if let Some((label, conflict)) = command_slot_message(
                 &preview_conflicts,
                 action,
-                state.command_chord_inputs[idx].as_str(),
+                state.key_edit().inputs[idx].as_str(),
             ) {
                 ui.horizontal(|ui| {
                     ui.add_space(56.0);
@@ -1229,9 +1208,15 @@ pub(crate) fn command_editor_for_action(
             }
         }
         if ui.button("既定に戻す").clicked() {
+            let defaults = Keymap::from_settings(&Default::default()).effective_chords(action);
+            if let Err(error) =
+                super::model::write_keys(&mut state.settings.keymap, action, defaults)
+            {
+                state.command_edit_error = Some(error);
+                return;
+            }
             state.settings.keymap.remove_override(action);
-            state.command_edit_loaded_for = None;
-            state.command_capture_slot = None;
+            operation_customize::close_edit(state);
             state.command_edit_error = None;
             close_assignment_editors(state);
         }
@@ -1290,13 +1275,22 @@ pub(crate) fn command_input_matches_chord(action: KeyAction, input: &str, chord:
 }
 
 pub(crate) fn preview_command_editor_conflicts(
-    state: &PreferencesState,
+    state: &mut PreferencesState,
     action: KeyAction,
     fallback: &[BindingConflict],
-) -> Vec<BindingConflict> {
-    let Ok(chords) = parse_command_chord_inputs_for_editor(action, &state.command_chord_inputs)
-    else {
-        return fallback.to_vec();
+) -> Arc<Vec<BindingConflict>> {
+    let revision = state.operation_revision();
+    let inputs = state.key_edit().inputs.clone();
+    if let Some((r, a, i, v)) = &state.operation_view.cache.preview {
+        if *r == revision && *a == action && *i == inputs {
+            return Arc::clone(v);
+        }
+    }
+    state.operation_view.cache.rebuilds[3] += 1;
+    let Ok(chords) = parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) else {
+        let result = Arc::new(fallback.to_vec());
+        state.operation_view.cache.preview = Some((revision, action, inputs, Arc::clone(&result)));
+        return result;
     };
     let mut settings = state.settings.keymap.clone();
     if chords.is_empty() {
@@ -1304,7 +1298,9 @@ pub(crate) fn preview_command_editor_conflicts(
     } else {
         settings.set_override_chords(action, chords);
     }
-    Keymap::from_settings(&settings).presented_binding_conflicts()
+    let result = Arc::new(Keymap::for_assignment_preview(&settings).presented_binding_conflicts());
+    state.operation_view.cache.preview = Some((revision, action, inputs, Arc::clone(&result)));
+    result
 }
 
 pub(crate) fn command_slot_message(
@@ -1358,15 +1354,15 @@ pub(crate) fn modifier_hold_command_editor(ui: &mut egui::Ui, state: &mut Prefer
     ui.horizontal_wrapped(|ui| {
         for &kind in ModKind::all() {
             let label = kind.display_name();
-            let selected = modifier_hold_editor_choice(&state.command_chord_inputs) == Some(kind);
+            let selected = modifier_hold_editor_choice(&state.key_edit().inputs) == Some(kind);
             if ui.selectable_label(selected, label).clicked() {
                 set_single_command_chord_input(state, kind.settings_name());
             }
         }
-        let disabled = modifier_hold_editor_choice(&state.command_chord_inputs).is_none();
+        let disabled = modifier_hold_editor_choice(&state.key_edit().inputs).is_none();
         if ui.selectable_label(disabled, "割り当て解除").clicked() {
-            state.command_chord_inputs = std::array::from_fn(|_| String::new());
-            state.command_capture_slot = None;
+            state.key_edit_mut().inputs = std::array::from_fn(|_| String::new());
+            state.key_edit_mut().capture = None;
             state.command_edit_error = None;
         }
     });
@@ -1383,14 +1379,14 @@ pub(crate) fn modifier_hold_editor_choice(inputs: &[String; 3]) -> Option<ModKin
 }
 
 pub(crate) fn set_single_command_chord_input(state: &mut PreferencesState, label: &str) {
-    state.command_chord_inputs = std::array::from_fn(|idx| {
+    state.key_edit_mut().inputs = std::array::from_fn(|idx| {
         if idx == 0 {
             label.to_string()
         } else {
             String::new()
         }
     });
-    state.command_capture_slot = None;
+    state.key_edit_mut().capture = None;
     state.command_edit_error = None;
 }
 
@@ -1400,15 +1396,12 @@ pub(crate) fn select_command_action(state: &mut PreferencesState, action: KeyAct
         super::by_operation::select_targets(state, &target);
         state.operation_view.selected = Some(target);
     } else {
-        state.operation_assignment_editor = Some(OperationAssignmentEditor {
+        state.set_operation_assignment(Some(OperationAssignmentEditor {
             target: OperationAssignmentTarget::Key(action),
             tab: OperationAssignmentTab::Keyboard,
-        });
+        }));
     }
-    state.command_edit_loaded_for = None;
-    state.command_capture_slot = None;
-    state.command_edit_error = None;
-    state.command_edit_notice = None;
+    operation_customize::open_key_edit(state, action);
 }
 
 pub(crate) fn ensure_command_editor_loaded(
@@ -1416,37 +1409,34 @@ pub(crate) fn ensure_command_editor_loaded(
     keymap: &Keymap,
     action: KeyAction,
 ) {
-    if state.command_edit_loaded_for == Some(action) {
-        return;
-    }
     let labels = state
         .settings
         .keymap
         .override_chord_labels(action)
         .unwrap_or_else(|| keymap.chord_labels(action));
-    state.command_chord_inputs =
-        std::array::from_fn(|idx| labels.get(idx).cloned().unwrap_or_default());
-    state.command_edit_loaded_for = Some(action);
-    state.command_capture_slot = None;
-    state.command_edit_error = None;
-    state.command_edit_notice = None;
+    let original: [String; 3] = std::array::from_fn(|i| labels.get(i).cloned().unwrap_or_default());
+    if state.operation_edit.key_action() != Some(action)
+        || state.key_edit().original_inputs != original
+    {
+        operation_customize::open_key_edit(state, action);
+        state.key_edit_mut().inputs = original.clone();
+        state.key_edit_mut().original_inputs = original;
+    }
 }
 
 pub(crate) fn apply_command_editor(state: &mut PreferencesState, action: KeyAction) {
-    let deduped = match parse_command_chord_inputs_for_editor(action, &state.command_chord_inputs) {
+    let deduped = match parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) {
         Ok(chords) => chords,
         Err(message) => {
             state.command_edit_error = Some(message);
             return;
         }
     };
-    if deduped.is_empty() {
-        state.settings.keymap.disable_action(action);
-    } else {
-        state.settings.keymap.set_override_chords(action, deduped);
+    if let Err(error) = super::model::write_keys(&mut state.settings.keymap, action, deduped) {
+        state.command_edit_error = Some(error);
+        return;
     }
-    state.command_edit_loaded_for = None;
-    state.command_capture_slot = None;
+    operation_customize::close_edit(state);
     state.command_edit_error = None;
     state.command_edit_notice = Some("キー割り当てを保存しました。".to_string());
 }

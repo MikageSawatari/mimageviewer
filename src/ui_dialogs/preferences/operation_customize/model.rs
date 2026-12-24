@@ -5,12 +5,181 @@ use crate::ring_shortcut::*;
 
 pub const PRIMARY: &[Screen] = &[Screen::Grid, Screen::Image, Screen::Video];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateTarget {
+    Grouped,
+    Screen(Screen),
+    Registered { screen: Screen, index: usize },
+    EditCommon,
+}
+impl From<Screen> for CandidateTarget {
+    fn from(s: Screen) -> Self {
+        Self::Screen(s)
+    }
+}
+impl CandidateTarget {
+    pub fn screen(self) -> Screen {
+        match self {
+            Self::Screen(s) | Self::Registered { screen: s, .. } => s,
+            _ => Screen::Image,
+        }
+    }
+    pub fn allows(self, action: &RingActionId, input: &Input, opened: &[Screen]) -> bool {
+        match self {
+            Self::Grouped => PRIMARY
+                .iter()
+                .any(|&s| Self::Screen(s).allows(action, input, opened)),
+            Self::EditCommon => route::edit_common_action(action.clone()).is_ok(),
+            _ => route::assigned_route(
+                &route::canonical(action.clone(), self.screen(), input.kind()),
+                self.screen(),
+                input.kind(),
+                opened,
+            )
+            .selectable
+            .is_ok(),
+        }
+    }
+}
+pub fn write_candidate(
+    settings: &mut RingShortcutSettings,
+    target: CandidateTarget,
+    input: &Input,
+    value: Option<RingActionId>,
+    opened: &[Screen],
+) {
+    if !target.allows(value.as_ref().unwrap_or(&RingActionId::None), input, opened) {
+        return;
+    }
+    match target {
+        CandidateTarget::Registered { screen, index } => {
+            if let Some(binding) = gesture_rows_mut(settings, screen).get_mut(index) {
+                if let Some(a) = value {
+                    binding.action = route::canonical(a, screen, input.kind());
+                }
+            }
+        }
+        CandidateTarget::Screen(s) => write(settings, s, input, value),
+        _ => {}
+    }
+}
+pub fn gesture_rows_mut(
+    settings: &mut RingShortcutSettings,
+    screen: Screen,
+) -> &mut Vec<MouseGestureBinding> {
+    if screen.is_added() {
+        &mut settings
+            .screens
+            .entry(screen.name().into())
+            .or_default()
+            .gestures
+    } else {
+        &mut settings
+            .mouse_gesture_profile_mut(super::controls::right_drag_context_for_ring_context(
+                route::legacy_context(screen),
+            ))
+            .bindings
+    }
+}
+pub fn gesture_rows(settings: &RingShortcutSettings, screen: Screen) -> &[MouseGestureBinding] {
+    if screen.is_added() {
+        settings
+            .screens
+            .get(screen.name())
+            .map(|f| f.gestures.as_slice())
+            .unwrap_or_default()
+    } else {
+        &settings
+            .mouse_gesture_profile(super::controls::right_drag_context_for_ring_context(
+                route::legacy_context(screen),
+            ))
+            .bindings
+    }
+}
+pub fn remove_gesture_rows(
+    state: &mut super::PreferencesState,
+    rows: Vec<(Screen, usize, MouseGestureBinding)>,
+) {
+    let mut proposal = Proposal {
+        input: Input::Gesture(
+            rows.first()
+                .map(|r| r.2.pattern.clone())
+                .unwrap_or_default(),
+        ),
+        changes: vec![],
+        unchanged: vec![],
+        inherited: vec![],
+        grouped: false,
+        removals: rows,
+        opened: state.assignment_screens.to_vec(),
+    };
+    for (screen, index, binding) in &proposal.removals {
+        let all = gesture_rows(&state.settings.ring_shortcuts, *screen);
+        if all.get(*index) != Some(binding) {
+            continue;
+        }
+        if !all[..*index].iter().any(|b| b.pattern == binding.pattern) {
+            if let Some(next) = all
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .find(|(i, b)| {
+                    b.pattern == binding.pattern
+                        && !proposal
+                            .removals
+                            .iter()
+                            .any(|(s, j, _)| s == screen && j == i)
+                })
+                .map(|(_, b)| b)
+            {
+                proposal.changes.push(Change {
+                    screen: *screen,
+                    before: binding.action.clone(),
+                    after: next.action.clone(),
+                });
+            }
+        }
+    }
+    super::close_edit(state);
+    if proposal.changes.is_empty() {
+        proposal.apply(&mut state.settings.ring_shortcuts);
+    } else {
+        state.operation_edit.set_proposal(Some(proposal));
+    }
+}
+
+/// All keyboard writes, including restores, validate the complete replacement.
+pub fn write_keys(
+    settings: &mut crate::keymap::KeymapSettings,
+    action: crate::keymap::KeyAction,
+    chords: Vec<crate::keymap::Chord>,
+) -> Result<(), String> {
+    if chords.len() > 3 {
+        return Err(format!(
+            "{}はキーが 3 個あるので戻せません。1 つ外してください",
+            crate::keymap::compact_key_action_label(action)
+        ));
+    }
+    let mut unique = Vec::new();
+    for chord in chords {
+        crate::keymap::parse_chord_for_action(action, &chord.display_name())
+            .map_err(|e| e.to_string())?;
+        if unique.contains(&chord) {
+            return Err("同じキーは複数登録できません".into());
+        }
+        unique.push(chord);
+    }
+    settings.set_override_chords(action, unique);
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Button(MouseButtonSlot),
     Ring(RingDirection),
     Gesture(Vec<MouseGestureDirection>),
     EditCommon,
+    Gestures,
     Keyboard,
     Fixed,
 }
@@ -23,7 +192,7 @@ impl Input {
     pub fn kind(&self) -> AssignmentInput {
         match self {
             Self::Ring(_) => AssignmentInput::Ring,
-            Self::Gesture(_) | Self::EditCommon => AssignmentInput::Gesture,
+            Self::Gesture(_) | Self::EditCommon | Self::Gestures => AssignmentInput::Gesture,
             _ => AssignmentInput::MouseButton,
         }
     }
@@ -47,6 +216,7 @@ impl Input {
             Self::Ring(d) => format!("リング {}", d.label()),
             Self::Gesture(p) => format_mouse_gesture_pattern(p),
             Self::EditCommon => "編集画面で共通のジェスチャ".into(),
+            Self::Gestures => "ジェスチャの追加・画面別設定".into(),
             Self::Keyboard => "キーボード".into(),
             Self::Fixed => "ゲームパッドの固定ボタン".into(),
         }
@@ -55,6 +225,15 @@ impl Input {
 pub fn screens(opened: &[Screen]) -> Vec<Screen> {
     Screen::all()
         .filter(|s| !s.is_added() || opened.contains(s))
+        .collect()
+}
+pub fn display_screens(state: &super::PreferencesState) -> Vec<Screen> {
+    Screen::all()
+        .filter(|s| {
+            !s.is_added()
+                || state.assignment_screens.contains(s)
+                || state.settings.ring_shortcuts.screens.contains_key(s.name())
+        })
         .collect()
 }
 pub fn resolved(
@@ -101,8 +280,8 @@ pub fn equivalent(
     let a = route::canonical(a.clone(), sa, kind);
     let b = route::canonical(b.clone(), sb, kind);
     a == b
-        || route::row_key(&a, sa)
-            .zip(route::row_key(&b, sb))
+        || super::row_owner::key(&a, sa)
+            .zip(super::row_owner::key(&b, sb))
             .is_some_and(|(a, b)| a == b)
 }
 pub fn common(
@@ -145,12 +324,17 @@ pub fn write(
                 }
             }
             Input::Gesture(p) => {
-                fields.gestures.retain(|b| b.pattern != *p);
                 if let Some(action) = value {
-                    fields.gestures.push(MouseGestureBinding {
-                        pattern: p.clone(),
-                        action,
-                    });
+                    if let Some(b) = fields.gestures.iter_mut().find(|b| b.pattern == *p) {
+                        b.action = action;
+                    } else {
+                        fields.gestures.push(MouseGestureBinding {
+                            pattern: p.clone(),
+                            action,
+                        });
+                    }
+                } else if let Some(index) = fields.gestures.iter().position(|b| b.pattern == *p) {
+                    fields.gestures.remove(index);
                 }
             }
             _ => return,
@@ -160,6 +344,15 @@ pub fn write(
         }
     } else {
         let context = route::legacy_context(screen);
+        if let Input::Gesture(pattern) = input {
+            if value.is_none() || value == Some(RingActionId::None) {
+                let rows = gesture_rows_mut(settings, screen);
+                if let Some(index) = rows.iter().position(|b| b.pattern == *pattern) {
+                    rows.remove(index);
+                }
+                return;
+            }
+        }
         let value = value.unwrap_or_default();
         match input {
             Input::Button(b) => {
@@ -230,6 +423,8 @@ pub struct Proposal {
     pub unchanged: Vec<(Screen, UnchangedReason)>,
     pub inherited: Vec<Screen>,
     pub grouped: bool,
+    pub removals: Vec<(Screen, usize, MouseGestureBinding)>,
+    pub opened: Vec<Screen>,
 }
 impl Proposal {
     pub fn new(
@@ -246,6 +441,8 @@ impl Proposal {
             unchanged: vec![],
             inherited: vec![],
             grouped,
+            removals: vec![],
+            opened: opened.to_vec(),
         };
         for &screen in targets {
             let after = route::canonical(action.clone(), screen, p.input.kind());
@@ -282,7 +479,19 @@ impl Proposal {
         self.grouped || self.changes.iter().any(|c| c.before != RingActionId::None)
     }
     pub fn apply(self, settings: &mut RingShortcutSettings) {
+        for (screen, index, binding) in self.removals.iter().rev() {
+            let rows = gesture_rows_mut(settings, *screen);
+            if rows.get(*index) == Some(binding) {
+                rows.remove(*index);
+            }
+        }
         for c in self.changes {
+            if !self.removals.is_empty() {
+                continue;
+            }
+            if !CandidateTarget::Screen(c.screen).allows(&c.after, &self.input, &self.opened) {
+                continue;
+            }
             write(settings, c.screen, &self.input, Some(c.after));
         }
     }
@@ -291,6 +500,9 @@ pub fn reset_input(settings: &mut RingShortcutSettings, input: &Input, opened: &
     let defaults = RingShortcutSettings::default();
     if let Input::Gesture(pattern) = input {
         for &context in RightDragContext::all() {
+            if context == RightDragContext::EditMode {
+                continue;
+            }
             let original = defaults.mouse_gesture_profile(context);
             let bindings = &mut settings.mouse_gesture_profile_mut(context).bindings;
             bindings.retain(|b| b.pattern != *pattern);
@@ -318,6 +530,56 @@ pub fn reset_input(settings: &mut RingShortcutSettings, input: &Input, opened: &
     }
 }
 
+pub fn reset_screen(settings: &mut RingShortcutSettings, screen: Screen, kind: AssignmentInput) {
+    if screen.is_added() {
+        if let Some(fields) = settings.screens.get_mut(screen.name()) {
+            match kind {
+                AssignmentInput::MouseButton => {
+                    for b in [
+                        MouseButtonSlot::Back,
+                        MouseButtonSlot::Forward,
+                        MouseButtonSlot::Middle,
+                    ] {
+                        *fields.button_mut(b) = None;
+                    }
+                }
+                AssignmentInput::Ring => fields.ring.clear(),
+                AssignmentInput::Gesture => fields.gestures.clear(),
+            }
+        }
+        settings.screens.retain(|_, f| !f.is_empty());
+    } else {
+        let defaults = RingShortcutSettings::default();
+        let context = route::legacy_context(screen);
+        match kind {
+            AssignmentInput::MouseButton => {
+                for b in [
+                    MouseButtonSlot::Back,
+                    MouseButtonSlot::Forward,
+                    MouseButtonSlot::Middle,
+                ] {
+                    let input = Input::Button(b);
+                    let value = resolved(&defaults, screen, &input, &[]).action;
+                    write(settings, screen, &input, Some(value));
+                }
+            }
+            AssignmentInput::Ring => {
+                for &d in RingDirection::all() {
+                    write(
+                        settings,
+                        screen,
+                        &Input::Ring(d),
+                        Some(defaults.profile(context).slots[d.slot_index()].clone()),
+                    );
+                }
+            }
+            AssignmentInput::Gesture => settings.reset_mouse_gesture_profile(
+                super::controls::right_drag_context_for_ring_context(context),
+            ),
+        }
+    }
+}
+
 /// Removing a legacy gesture deletes the binding; an inheriting screen needs
 /// an explicit None so its fallback does not start running instead.
 pub fn remove(settings: &mut RingShortcutSettings, screen: Screen, input: &Input) {
@@ -328,17 +590,21 @@ pub fn remove(settings: &mut RingShortcutSettings, screen: Screen, input: &Input
                 RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
                 RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
             };
-            settings
-                .mouse_gesture_profile_mut(ctx)
-                .bindings
-                .retain(|b| b.pattern != *pattern);
+            let rows = &mut settings.mouse_gesture_profile_mut(ctx).bindings;
+            if let Some(index) = rows.iter().position(|b| b.pattern == *pattern) {
+                rows.remove(index);
+            }
             return;
         }
     }
     write(settings, screen, input, Some(RingActionId::None));
 }
 
-pub fn reset_key(settings: &mut crate::keymap::KeymapSettings, chord: crate::keymap::Chord) {
+pub fn reset_key(
+    settings: &mut crate::keymap::KeymapSettings,
+    chord: crate::keymap::Chord,
+) -> Vec<String> {
+    let mut errors = Vec::new();
     let current = crate::keymap::Keymap::from_settings(settings);
     let defaults = crate::keymap::Keymap::from_settings(&Default::default());
     for &action in crate::keymap::KeyAction::all() {
@@ -351,10 +617,15 @@ pub fn reset_key(settings: &mut crate::keymap::KeymapSettings, chord: crate::key
         if default.contains(&chord) {
             after.push(chord);
         }
+        if after != before {
+            if let Err(error) = write_keys(settings, action, after.clone()) {
+                errors.push(error);
+                continue;
+            }
+        }
         if after.len() == default.len() && after.iter().all(|c| default.contains(c)) {
             settings.remove_override(action);
-        } else if after != before {
-            settings.set_override_chords(action, after);
         }
     }
+    errors
 }

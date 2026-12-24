@@ -10989,6 +10989,7 @@ mod tests {
         MouseGestureBinding, MouseGestureDirection, RightDragContext, RightDragMode, RingActionId,
         RingShortcutContext, RingShortcutSettings,
     };
+    use crate::ui_dialogs::preferences::operation_customize;
     use eframe::egui;
     use std::{collections::HashSet, sync::Arc};
 
@@ -11634,7 +11635,8 @@ mod tests {
         state.operation_assignment_keyboard_context = None;
         let chord = Chord::key(KeyName::F24);
         super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        operation_customize::open_key_edit(&mut state, KeyAction::GridCopyFiles);
+        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
         apply_command_editor(&mut state, KeyAction::GridCopyFiles);
         let changed = state.command_keymap();
         super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
@@ -11802,7 +11804,8 @@ mod tests {
             cache
         }
         let action = KeyAction::GridCopyFiles;
-        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        operation_customize::open_key_edit(&mut state, action);
+        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
         apply_command_editor(&mut state, action);
         let assigned = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&initial, &assigned));
@@ -12049,8 +12052,8 @@ mod tests {
             OperationAssignmentTab::Keyboard,
         );
         super::ensure_command_editor_loaded(&mut state, &keymap, action);
-        assert_eq!(state.command_chord_inputs[0], "+");
-        state.command_chord_inputs[2] = "F24".into();
+        assert_eq!(state.key_edit().inputs[0], "+");
+        state.key_edit_mut().inputs[2] = "F24".into();
         apply_command_editor(&mut state, action);
         assert_eq!(state.command_edit_error, None);
         let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
@@ -12107,7 +12110,8 @@ mod tests {
                         .unwrap()
                         .unwrap();
                     assert_eq!(captured, expected.display_name());
-                    state.command_chord_inputs[0] = captured;
+                    operation_customize::open_key_edit(&mut state, action);
+                    state.key_edit_mut().inputs[0] = captured;
                     apply_command_editor(&mut state, action);
                     assert_eq!(state.command_edit_error, None);
                     let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
@@ -12148,7 +12152,7 @@ mod tests {
             Some(action.context())
         );
 
-        state.command_chord_inputs[0] = "F24".to_string();
+        state.key_edit_mut().inputs[0] = "F24".to_string();
         apply_command_editor(&mut state, action);
         assert_eq!(state.command_edit_error, None);
         close_assignment_editors(&mut state);

@@ -471,8 +471,8 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Input);
-    assert!(state.operation_assignment_editor.is_none());
-    assert!(state.command_capture_slot.is_none());
+    assert!(state.operation_edit.assignment().is_none());
+    assert!(!state.operation_edit.capturing());
     assert!(state.operation_view.selected.is_none());
     assert!(state.search_query.is_empty());
     if scene != Scene::Outside {
@@ -672,12 +672,16 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Commands);
     assert!(state.operation_assignment_keyboard_context.is_none());
-    assert!(state.operation_assignment_editor.is_none());
+    assert!(state.operation_edit.assignment().is_none());
     assert!(state.operation_view.selected.is_none());
-    assert!(state.command_edit_loaded_for.is_none());
-    assert!(state.command_capture_slot.is_none());
-    assert!(state.command_editor_source_chord.is_none());
-    assert!(state.command_chord_inputs.iter().all(String::is_empty));
+    assert!(!state.operation_edit.key_open());
+    assert!(!state.operation_edit.capturing());
+    assert!(
+        !matches!(&state.operation_edit, operation_customize::OperationEdit::Keys(k) if k.source.is_some())
+    );
+    assert!(
+        !matches!(&state.operation_edit, operation_customize::OperationEdit::Keys(k) if k.inputs.iter().any(|s| !s.is_empty()))
+    );
     assert!(state.command_edit_error.is_none() && state.command_edit_notice.is_none());
     assert!(state.command_filter.is_empty() && state.command_key_filter.is_empty());
     assert!(state.search_query.is_empty());
