@@ -40,7 +40,7 @@ pub(crate) fn start(
     workers.spawn_publishing(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         let start = Instant::now();
         let (format, size, steps) = (request.plan.format, request.plan.size, request.plan.steps);
-        let result = run_request(&request, cancel, progress, None).map(|(_, result)| result);
+        let result = run_request(request, cancel, progress, None).map(|(_, result)| result);
         let bytes = result.as_ref().ok().and_then(|(output, skipped)| {
             (!*skipped)
                 .then(|| std::fs::metadata(output).ok().map(|file| file.len()))
@@ -120,7 +120,7 @@ pub(crate) fn start_book(
 ) -> Result<DepthExportJob<FlipbookExportOutcome>, String> {
     workers.spawn_typed(ctx, egui::ViewportId::ROOT, move |cancel, progress| {
         Ok(finish_book_export(&target, || {
-            match run_request(&request, cancel, progress, Some((&data, &target))) {
+            match run_request(request, cancel, progress, Some((&data, &target))) {
                 Ok((append, (output, skipped))) => {
                     let bytes = std::fs::metadata(&output).ok().map(|file| file.len());
                     (
@@ -170,7 +170,7 @@ fn finish_book_export(
 }
 
 fn run_request(
-    request: &ExportRequest,
+    request: ExportRequest,
     cancel: &AtomicBool,
     progress: &dyn Fn(u32, u32),
     book: Option<(&Path, &crate::book_export::BookExportTarget)>,
@@ -185,7 +185,7 @@ fn run_request(
     if book.is_none() {
         create_output_directory(&request.directory)?;
     }
-    let stem = request_stem(request)?;
+    let stem = request_stem(&request)?;
     let filename = format!("{stem}.{}", request.plan.format.extension());
     let output = request.directory.join(&filename);
     if book.is_none() {
