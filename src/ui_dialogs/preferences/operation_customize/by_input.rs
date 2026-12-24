@@ -831,7 +831,7 @@ impl GestureColumns {
     }
 
     fn header(&self, ui: &mut egui::Ui) {
-        let h = ui.spacing().interact_size.y;
+        let h = gesture_row_height(ui);
         let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), h));
         let x = rect.left() + 4.0;
         gesture_cell(
@@ -868,6 +868,19 @@ impl GestureColumns {
     }
 }
 
+// The standard interact height is lower than a line of Japanese text, which would
+// clip the buttons and leave their text below the operation name.
+fn gesture_row_height(ui: &egui::Ui) -> f32 {
+    let text = ui
+        .text_style_height(&egui::TextStyle::Button)
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    ui.spacing()
+        .interact_size
+        .y
+        .max(text + ui.spacing().button_padding.y * 2.0)
+        .ceil()
+}
+
 fn gesture_cell<R>(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -892,7 +905,7 @@ fn gesture_row(
     context: RingShortcutContext,
     owner_label: &str,
 ) -> Option<GestureRowAction> {
-    let h = ui.spacing().interact_size.y;
+    let h = gesture_row_height(ui);
     let gap_y = ui.spacing().item_spacing.y;
     let warning = "先の行が使われるため働きません";
     let warning_galley = shadowed.then(|| {

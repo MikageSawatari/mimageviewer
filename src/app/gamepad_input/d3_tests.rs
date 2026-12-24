@@ -99,7 +99,32 @@ fn native_picker_direction_part(part: usize, _: usize) {
     ][part];
     for rebound in [false, true] {
         for repeat in [false, true] {
-            let mut expected = native_picker_app();
+            // The App fixture holds a process-wide lock, so the two sides run in turn.
+            let ctx = egui::Context::default();
+            let expected = {
+                let mut pad = native_picker_app();
+                crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+                    pad.dispatch_gamepad_favorite_picker_button(
+                        ctx,
+                        PadAction {
+                            operation_id: PadOperationId::unassigned(),
+                            button,
+                            kind: if repeat {
+                                PadActionKind::Repeat
+                            } else {
+                                PadActionKind::Press
+                            },
+                        },
+                    );
+                })
+                .drop_without_applying_deltas();
+                let picker = pad.gamepad_favorite_picker.as_ref().unwrap();
+                (
+                    picker.tab,
+                    picker.favorites.selected,
+                    picker.smart_folders.selected,
+                )
+            };
             let mut app = native_picker_app();
             let ctx = egui::Context::default();
             if rebound {
@@ -112,18 +137,6 @@ fn native_picker_direction_part(part: usize, _: usize) {
                 player.volume(),
             );
             crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-                expected.dispatch_gamepad_favorite_picker_button(
-                    ctx,
-                    PadAction {
-                        operation_id: PadOperationId::unassigned(),
-                        button,
-                        kind: if repeat {
-                            PadActionKind::Repeat
-                        } else {
-                            PadActionKind::Press
-                        },
-                    },
-                );
                 let outcome =
                     app.dispatch_native_video_key_event(ctx, 0, native_picker_key(vk, repeat));
                 assert_eq!(
@@ -135,14 +148,13 @@ fn native_picker_direction_part(part: usize, _: usize) {
             })
             .drop_without_applying_deltas();
             let picker = app.gamepad_favorite_picker.as_ref().unwrap();
-            let pad = expected.gamepad_favorite_picker.as_ref().unwrap();
             assert_eq!(
                 (
                     picker.tab,
                     picker.favorites.selected,
                     picker.smart_folders.selected
                 ),
-                (pad.tab, pad.favorites.selected, pad.smart_folders.selected)
+                expected
             );
             let player = app.fs_video_player(0).unwrap();
             assert_eq!(
@@ -164,25 +176,35 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
     let _serial = crate::key_input::lock_test_input();
     for (vk, button) in [(0x0D, PadButton::South), (0x1B, PadButton::East)] {
         for refused in [false, true] {
-            let mut app = native_picker_app();
-            let mut pad = native_picker_app();
-            if refused {
-                let path = app.tmp.path().to_owned();
-                crate::app::root_dialog_test_effects::refuse_close(&mut app, &path);
-                let path = pad.tmp.path().to_owned();
-                crate::app::root_dialog_test_effects::refuse_close(&mut pad, &path);
-            }
+            let picker_app = || {
+                let mut app = native_picker_app();
+                if refused {
+                    let path = app.tmp.path().to_owned();
+                    crate::app::root_dialog_test_effects::refuse_close(&mut app, &path);
+                }
+                app
+            };
+            // The App fixture holds a process-wide lock, so the two sides run in turn.
+            let pad_page = {
+                let mut pad = picker_app();
+                let ctx = egui::Context::default();
+                crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+                    let nav = pad.dispatch_gamepad_favorite_picker_button(
+                        ctx,
+                        PadAction {
+                            operation_id: PadOperationId::unassigned(),
+                            button,
+                            kind: PadActionKind::Press,
+                        },
+                    );
+                    assert_eq!(nav.is_some(), vk == 0x0D);
+                })
+                .drop_without_applying_deltas();
+                pad.fullscreen_idx
+            };
+            let mut app = picker_app();
             let ctx = egui::Context::default();
             crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
-                let nav = pad.dispatch_gamepad_favorite_picker_button(
-                    ctx,
-                    PadAction {
-                        operation_id: PadOperationId::unassigned(),
-                        button,
-                        kind: PadActionKind::Press,
-                    },
-                );
-                assert_eq!(nav.is_some(), vk == 0x0D);
                 assert!(
                     app.handle_native_video_key_event(ctx, 0, native_picker_key(vk, false))
                         .is_none(),
@@ -191,7 +213,7 @@ fn d3_native_picker_confirm_and_cancel_share_pad_close_and_navigation() {
             })
             .drop_without_applying_deltas();
             assert!(app.gamepad_favorite_picker.is_none());
-            assert_eq!(app.fullscreen_idx, pad.fullscreen_idx);
+            assert_eq!(app.fullscreen_idx, pad_page);
             if vk == 0x0D {
                 let expected = app.settings.favorites[1].path.clone();
                 assert!(
@@ -301,6 +323,7 @@ fn body_part(part: usize, _: usize) {
             let mut app = crate::app::setup_app_for_test();
             let ctx = egui::Context::default();
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+            app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending];
             app.visible_indices = vec![0];
             app.selected = Some(0);
             app.rebuild_page_identities_for_test();
@@ -407,31 +430,34 @@ fn d3_window_commands_are_requests_without_moving_windows() {
     ] {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
-        let output = crate::test_ui::run_1212_pass(&ctx, Default::default(), |ctx| {
+        let mut input = egui::RawInput::default();
+        if key == KeyAction::FsMinimizeWindow {
+            // The viewer reads its keys in its own window, which is the one to minimize.
+            input.viewport_id = app.fullscreen_viewport_id();
+            input.viewports.entry(input.viewport_id).or_default();
+        }
+        let output = crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
             app.execute_ring_command_key_action(ctx, key);
         });
-        let commands: Vec<_> = output
+        let count = output
             .viewport_output
             .values()
             .flat_map(|v| &v.commands)
-            .collect();
-        assert_eq!(
-            commands
-                .iter()
-                .filter(|c| if minimize {
+            .filter(|c| {
+                if minimize {
                     matches!(c, egui::ViewportCommand::Minimized(true))
                 } else {
                     matches!(c, egui::ViewportCommand::Close)
-                })
-                .count(),
-            1
-        );
+                }
+            })
+            .count();
+        output.drop_without_applying_deltas();
+        assert_eq!(count, 1, "{key:?}");
         assert_eq!(
             app.shutdown_requested
                 .load(std::sync::atomic::Ordering::SeqCst),
             quit
         );
-        output.drop_without_applying_deltas();
     }
 }
 
@@ -621,6 +647,15 @@ fn d3_all_eleven_bindings_claim_hold_without_reexecution() {
         let ctx = egui::Context::default();
         for repeat in [false, true, true] {
             crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::F16, repeat), |ctx| {
+                crate::keyboard_input::cache_keyboard_owner(
+                    ctx,
+                    crate::keyboard_input::KeyboardOwner::ApplicationShortcut {
+                        scope: crate::keyboard_input::ShortcutScope::new(
+                            ctx.viewport_id(),
+                            crate::keyboard_input::ShortcutSurface::Main,
+                        ),
+                    },
+                );
                 assert_eq!(
                     map.consume_action_no_repeat(ctx, *key),
                     !repeat,
