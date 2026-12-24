@@ -47,11 +47,6 @@
 - 原因: `reading_history.last_page` は 1 から数えた値で、本体はそのまま表示する (`src/ui_main.rs` の閲覧履歴の進み具合)。Remote は 0 から数えた値と見なして 1 を足す (`src/remote_ipc/collections.rs` の `candidate_from_reading_history_entry`)。2026-07-31 (bdde659b8) からある。
 - 直し方: Remote で 1 を足さない。0 以下は本体と同じく「無し」にする。同じ値を Remote のほかの所で使っていないかも見る。§1.1200 の取り込みの後に行う (同じ履歴の書き手を変えているため)。
 
-### 1.1279 音楽ビューの波形の下の帯の説明が、日本語の画面でも英語で出る (v6.7、利用者決定 2026-12-25) (2026-12-25)
-
-- 観測者: サブ PC2 の Claude (公開版 v6.6.0、宣伝動画の撮影中)。「Height low-band loudness, color bass root」「Height confidence, color key」。
-- 原因 (コードの読み): `src/ui_music_timeline.rs` の `timeline_metric_description` が英語の固定の文字を返す。テストと `docs/music-integration-plan.md` も同じ英語。日本語に直し、同じ画面のほかの英語の文字も調べる。
-
 ### 1.1277 押した部品が動く・開いた直後や処理の途中で窓が動くダイアログを直す (v6.8、利用者決定 2026-12-25)
 
 - 出どころ: §1.1249 の共通テスト (メイン PC でのテストの実行)。実際の画面では未確認。窓・操作・量・版の表は `docs/dialog-stability-test-plan.md` §6.2 (ブランチ `claude/exciting-saha-e33fb6`、master へは取り込み前)。
