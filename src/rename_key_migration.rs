@@ -2079,6 +2079,8 @@ pub(crate) fn same_metadata_key(old: &Path, new: &Path) -> bool {
     crate::path_key::eq_keep_drive(old, new)
 }
 
+const STALE_DESTINATION_MARKER: &str = " (前の項目 ";
+
 /// Timestamp is supplied by the caller; truncation counts UTF-16 code units.
 pub(crate) fn stale_destination_parked_path(path: &Path, timestamp: &str) -> PathBuf {
     let name = path
@@ -2092,7 +2094,7 @@ pub(crate) fn stale_destination_parked_path(path: &Path, timestamp: &str) -> Pat
         .map(|value| format!(".{value}"))
         .unwrap_or_default();
     let stem = &name[..name.len() - suffix.len()];
-    let marker = format!(" (前の項目 {timestamp})");
+    let marker = format!("{STALE_DESTINATION_MARKER}{timestamp})");
     let budget =
         255usize.saturating_sub(marker.encode_utf16().count() + suffix.encode_utf16().count());
     let mut units = 0;
@@ -2104,6 +2106,31 @@ pub(crate) fn stale_destination_parked_path(path: &Path, timestamp: &str) -> Pat
         })
         .collect();
     path.with_file_name(format!("{stem}{marker}{suffix}"))
+}
+
+/// Decode only the parked-name spelling; never consult the filesystem.
+pub(crate) fn stale_destination_original_path(path: &Path) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    let (original, timestamp) = stem
+        .strip_suffix(')')?
+        .rsplit_once(STALE_DESTINATION_MARKER)?;
+    let bytes = timestamp.as_bytes();
+    if original.is_empty()
+        || bytes.len() != 15
+        || bytes[8] != b'-'
+        || !bytes[..8].iter().all(u8::is_ascii_digit)
+        || !bytes[9..].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let prefix = path.to_str()?.strip_suffix(path.file_name()?.to_str()?)?;
+    let mut name = std::ffi::OsString::from(prefix);
+    name.push(original);
+    if let Some(extension) = path.extension() {
+        name.push(".");
+        name.push(extension);
+    }
+    Some(PathBuf::from(name))
 }
 
 pub(crate) fn park_stale_destination_at(
@@ -7427,6 +7454,45 @@ mod tests {
             &composition,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn rename1227_restore_original_path_preserves_separator_spelling() {
+        for prefix in ["C:/original/", r"C:\original\", ""] {
+            for (parked_name, original_name) in [
+                ("b (前の項目 20261224-002017).jpg", "b.jpg"),
+                ("a.tar (前の項目 20261224-002017).gz", "a.tar.gz"),
+                ("a (前の項目 20261224-002017)", "a"),
+            ] {
+                let parked = format!("{prefix}{parked_name}");
+                let restored = stale_destination_original_path(Path::new(&parked)).unwrap();
+                assert_eq!(
+                    restored.to_str().unwrap(),
+                    format!("{prefix}{original_name}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rename1227_restore_parked_name_roundtrip_and_rejects_other_shapes() {
+        for name in ["a.jpg", "a.tar.gz", "a"] {
+            let path = Path::new("c:/pics").join(name);
+            let parked = stale_destination_parked_path(&path, "20261224-002017");
+            assert_eq!(stale_destination_original_path(&parked), Some(path));
+        }
+        for name in [
+            "a (前の項目 2026124-002017).jpg",
+            "a (前の項目 202612244-002017).jpg",
+            "a (前の項目 20261224-00201).jpg",
+            "a (前の項目 20261224-0020177).jpg",
+            "a (前の項目 2026122x-002017).jpg",
+            "a (別の項目 20261224-002017).jpg",
+            "a (前の項目 20261224-002017)x.jpg",
+            " (前の項目 20261224-002017).jpg",
+        ] {
+            assert_eq!(stale_destination_original_path(Path::new(name)), None);
+        }
     }
 
     #[test]

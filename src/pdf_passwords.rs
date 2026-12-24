@@ -34,7 +34,7 @@ pub struct PdfPasswordStore {
     /// Process-only plaintext cache keyed by ciphertext; never shared with clones.
     decrypted: Mutex<HashMap<String, String>>,
     #[cfg(test)]
-    decrypt_calls: std::sync::atomic::AtomicUsize,
+    decrypt_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// path_hash → process-local credential revision.
     ///
     /// This is deliberately not persisted and contains no password-derived data.  It lets
@@ -110,6 +110,127 @@ impl PdfPasswordSnapshot {
     }
 }
 
+/// Owned worker input. Neither formatting nor constructing it exposes plaintext
+/// or invokes DPAPI. Saved values carry only their selected ciphertext.
+#[derive(Clone, Default)]
+pub enum PdfCredential {
+    #[default]
+    None,
+    Plain(String),
+    Saved {
+        ciphertext: String,
+        fallback: Option<String>,
+        #[cfg(test)]
+        decrypt_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    },
+}
+
+impl std::fmt::Debug for PdfCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PdfCredential([redacted])")
+    }
+}
+
+impl From<Option<String>> for PdfCredential {
+    fn from(password: Option<String>) -> Self {
+        password.map_or(Self::None, Self::Plain)
+    }
+}
+
+impl PdfCredential {
+    /// Resolve only on the worker immediately before reading PDF source data.
+    pub(crate) fn resolve(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Plain(password) => Some(password.clone()),
+            Self::Saved {
+                ciphertext,
+                fallback,
+                ..
+            } => {
+                #[cfg(windows)]
+                {
+                    let decrypted = BASE64.decode(ciphertext).ok().and_then(|encrypted| {
+                        #[cfg(test)]
+                        if let Self::Saved { decrypt_calls, .. } = self {
+                            decrypt_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        decrypt_data(&encrypted, Scope::User, None).ok()
+                    });
+                    decrypted
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .or_else(|| fallback.clone())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = ciphertext;
+                    fallback.clone()
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_saved(&self) -> bool {
+        matches!(self, Self::Saved { .. })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PdfCredentialScope<'a> {
+    pub(crate) store: &'a PdfPasswordStore,
+    pub(crate) current_pdf: Option<&'a Path>,
+    pub(crate) current_password: Option<&'a str>,
+}
+
+// Keep single opens and deferred thumbnail requests on one selection policy.
+enum CredentialSelection<'a> {
+    None,
+    Current(&'a str),
+    SavedOrFallback(Option<&'a str>),
+}
+
+fn credential_selection<'a>(
+    current_pdf: Option<&Path>,
+    current_password: Option<&'a str>,
+    pdf_path: &Path,
+) -> CredentialSelection<'a> {
+    if !pdf_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| crate::folder_tree::is_pdf_extension(&ext.to_ascii_lowercase()))
+    {
+        return CredentialSelection::None;
+    }
+    if current_pdf.is_some_and(|current| crate::folder_tree::path_eq(current, pdf_path))
+        && let Some(password) = current_password
+    {
+        return CredentialSelection::Current(password);
+    }
+    CredentialSelection::SavedOrFallback(current_password)
+}
+
+impl PdfCredentialScope<'_> {
+    pub(crate) fn for_path(self, path: &Path) -> PdfCredential {
+        match credential_selection(self.current_pdf, self.current_password, path) {
+            CredentialSelection::None => PdfCredential::None,
+            CredentialSelection::Current(password) => PdfCredential::Plain(password.to_owned()),
+            CredentialSelection::SavedOrFallback(fallback) => {
+                let mut credential = self.store.saved_credential(path);
+                if let PdfCredential::Saved {
+                    fallback: saved_fallback,
+                    ..
+                } = &mut credential
+                {
+                    *saved_fallback = fallback.map(str::to_owned);
+                    credential
+                } else {
+                    fallback.map(str::to_owned).into()
+                }
+            }
+        }
+    }
+}
+
 /// Shared open policy for App and background book-cover readers. A validated
 /// current session wins for that PDF; other PDFs prefer their saved password.
 pub(crate) fn pdf_open_password(
@@ -118,24 +239,34 @@ pub(crate) fn pdf_open_password(
     current_password: Option<&str>,
     pdf_path: &Path,
 ) -> Option<String> {
-    if !pdf_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| crate::folder_tree::is_pdf_extension(&ext.to_ascii_lowercase()))
-    {
-        return None;
+    match credential_selection(current_pdf, current_password, pdf_path) {
+        CredentialSelection::None => None,
+        CredentialSelection::Current(password) => Some(password.to_owned()),
+        CredentialSelection::SavedOrFallback(fallback) => {
+            store.get(pdf_path).or_else(|| fallback.map(str::to_owned))
+        }
     }
-    if current_pdf.is_some_and(|current| crate::folder_tree::path_eq(current, pdf_path))
-        && let Some(password) = current_password
-    {
-        return Some(password.to_owned());
-    }
-    store
-        .get(pdf_path)
-        .or_else(|| current_password.map(str::to_owned))
 }
 
 impl PdfPasswordStore {
+    /// Copy only this PDF's encrypted memory value, without a session fallback.
+    pub(crate) fn saved_credential(&self, path: &Path) -> PdfCredential {
+        if !matches!(
+            credential_selection(None, None, path),
+            CredentialSelection::SavedOrFallback(_)
+        ) {
+            return PdfCredential::None;
+        }
+        self.entries
+            .get(&Self::path_hash(path))
+            .map_or(PdfCredential::None, |ciphertext| PdfCredential::Saved {
+                ciphertext: ciphertext.clone(),
+                fallback: None,
+                #[cfg(test)]
+                decrypt_calls: self.decrypt_calls.clone(),
+            })
+    }
+
     /// Copy encrypted memory values only; do not decrypt credentials on the UI.
     pub(crate) fn snapshot_for_paths<'a>(
         &self,
@@ -347,11 +478,77 @@ impl PdfPasswordStore {
     pub(crate) fn bump_credential_revision_for_test(&mut self, pdf_path: &Path) {
         self.bump_credential_revision(&Self::path_hash(pdf_path));
     }
+
+    pub(crate) fn decrypt_calls_for_test(&self) -> usize {
+        self.decrypt_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_credentials_scope_is_lazy_and_matches_single_open_order() {
+        let mut store = PdfPasswordStore::empty_for_test();
+        let current = Path::new("c:/books/current.pdf");
+        let other = Path::new("c:/books/other.PDF");
+        store.set(current, "old");
+        store.set(other, "other");
+        let scope = PdfCredentialScope {
+            store: &store,
+            current_pdf: Some(current),
+            current_password: Some("session"),
+        };
+        let credentials: Vec<_> = [
+            current,
+            other,
+            Path::new("c:/books/new.pdf"),
+            Path::new("c:/books/book.epub"),
+        ]
+        .into_iter()
+        .map(|path| scope.for_path(path))
+        .collect();
+        assert_eq!(store.decrypt_calls_for_test(), 0);
+        assert!(credentials[0].resolve().as_deref() == Some("session"));
+        assert!(credentials[1].resolve().as_deref() == Some("other"));
+        assert!(credentials[2].resolve().as_deref() == Some("session"));
+        assert!(credentials[3].resolve().is_none());
+        assert_eq!(store.decrypt_calls_for_test(), 1);
+        assert!(
+            store
+                .saved_credential(Path::new("c:/books/new.pdf"))
+                .resolve()
+                .is_none()
+        );
+        for credential in credentials {
+            assert!(format!("{credential:?}") == "PdfCredential([redacted])");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pdf_credentials_saved_decrypt_failure_uses_captured_fallback() {
+        let mut store = PdfPasswordStore::empty_for_test();
+        let path = Path::new("c:/books/invalid.pdf");
+        store.entries.insert(
+            PdfPasswordStore::path_hash(path),
+            BASE64.encode(b"invalid DPAPI"),
+        );
+        let credential = PdfCredentialScope {
+            store: &store,
+            current_pdf: None,
+            current_password: Some("fallback"),
+        }
+        .for_path(path);
+        assert_eq!(store.decrypt_calls_for_test(), 0);
+        assert!(credential.resolve().as_deref() == Some("fallback"));
+        assert_eq!(store.decrypt_calls_for_test(), 1);
+        assert!(store.saved_credential(path).resolve().is_none());
+        assert_eq!(store.decrypt_calls_for_test(), 2);
+    }
 
     #[test]
     fn flipbook_password_snapshot_copies_only_selected_ciphertext_and_resolves_once() {

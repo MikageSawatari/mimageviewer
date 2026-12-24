@@ -91,6 +91,7 @@ filter = '''
     | test(/^ui_fullscreen::left_panel_lock_snapshot_tests::/)
     | test(/^video::native_presenter::render_core::left_panel_lock_tests::left_panel_lock_native_snapshot_/)
     | test(/^video::native_window_thread_spike::/)
+    | test(=ui_main::rating_color_1206_tests::content_category_clear_all_review_images)
     | test(=ai::vlm_worker::tests::real_model_serve_matches_v1_0_on_all_26_images_when_configured)
     | test(=ai::detect::ultralytics::tests::detect_ultralytics_reference_matches_external_models)
     | test(/^app::book_composition_permission::tests::realmachine50_composition_(context_continuation_recheck_keeps_its_window_owner|hidden_main_target_does_not_handoff_previous_owner|main_open_recheck_parks_previous_owner)$/)

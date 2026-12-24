@@ -313,6 +313,12 @@ fn navigation_tree_frame_height_before_navigation(
     started
 }
 
+// Start scripted input after the last preparation frame. The gap also prevents
+// a preparation click from joining the test's first double-click sequence.
+fn tree_input_time_after(frame: u64) -> f64 {
+    frame as f64 / 60.0 + 1.0
+}
+
 fn navigation_tree_fixture() -> (AppTestEnvForTest, egui::Context, u64, PathBuf, PathBuf) {
     let mut app = setup_app_for_test();
     prepare_headless_folder_pane_fixture(&mut app);
@@ -804,6 +810,7 @@ enum SidecarTreeFixtureMode {
 struct SidecarTreeFixture {
     app: AppTestEnvForTest,
     ctx: egui::Context,
+    t: f64,
     b: PathBuf,
     c: PathBuf,
     pos: egui::Pos2,
@@ -837,8 +844,9 @@ fn sidecar_tree_fixture(mode: SidecarTreeFixtureMode) -> SidecarTreeFixture {
     } else {
         rect.center()
     };
-    // Fixed egui time is independent of disk/worker scheduling.
-    let t = 10.0;
+    // Keep scripted intervals independent of disk/worker scheduling, starting
+    // strictly after the final preparation draw.
+    let t = tree_input_time_after(frame);
     sidecar_tree_frame(
         &mut app,
         &ctx,
@@ -957,6 +965,7 @@ fn sidecar_tree_fixture(mode: SidecarTreeFixtureMode) -> SidecarTreeFixture {
     SidecarTreeFixture {
         app,
         ctx,
+        t,
         b,
         c,
         pos,
@@ -987,13 +996,13 @@ fn folder_pane_sidecar_second_click_scenario(timing: &str) {
     let SidecarTreeFixture {
         mut app,
         ctx,
+        t,
         b,
         pos,
         first,
         relay,
         ..
     } = sidecar_tree_fixture(SidecarTreeFixtureMode::Name);
-    let t = 10.0;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     if timing == "during" || timing == "modal" {
         if timing == "modal" {
@@ -1176,6 +1185,7 @@ fn sidecar_rejected_input_scenario(kind: &str) {
     let SidecarTreeFixture {
         mut app,
         ctx,
+        t,
         b,
         c,
         pos,
@@ -1193,7 +1203,7 @@ fn sidecar_rejected_input_scenario(kind: &str) {
             .unwrap()
             .reset_modal_grace_for_test();
     }
-    for time in [10.04, 10.05] {
+    for time in [t + 0.04, t + 0.05] {
         sidecar_tree_frame(&mut app, &ctx, time, vec![], None);
     }
     assert_eq!(
@@ -1221,7 +1231,7 @@ fn sidecar_rejected_input_scenario(kind: &str) {
         sidecar_tree_frame(
             &mut app,
             &ctx,
-            10.08,
+            t + 0.08,
             vec![primary_event(other, false)],
             None,
         );
@@ -1239,7 +1249,7 @@ fn sidecar_rejected_input_scenario(kind: &str) {
         sidecar_tree_frame(
             &mut app,
             &ctx,
-            10.08,
+            t + 0.08,
             vec![
                 egui::Event::PointerMoved(target),
                 primary_event(target, true),
@@ -1249,7 +1259,7 @@ fn sidecar_rejected_input_scenario(kind: &str) {
         sidecar_tree_frame(
             &mut app,
             &ctx,
-            10.09,
+            t + 0.09,
             vec![primary_event(target, false)],
             None,
         );
@@ -1276,16 +1286,16 @@ fn sidecar_rejected_input_scenario(kind: &str) {
         request
     );
     app.show_preferences = false;
-    finish_sidecar_tree(&mut app, &ctx, &relay, 10.11);
+    finish_sidecar_tree(&mut app, &ctx, &relay, t + 0.11);
     assert_eq!(app.current_folder.as_ref(), Some(&b));
     assert_label_expanded(&app, &b, false);
     if kind.starts_with("arrow-") {
         // The disabled arrow ended the name gesture. A fresh name click at the
         // old position after recovery is a single click, even inside the delay.
-        for time in [10.115, 10.12] {
+        for time in [t + 0.115, t + 0.12] {
             sidecar_tree_frame(&mut app, &ctx, time, vec![], None);
         }
-        for (time, pressed) in [(10.13, true), (10.14, false)] {
+        for (time, pressed) in [(t + 0.13, true), (t + 0.14, false)] {
             sidecar_tree_frame(
                 &mut app,
                 &ctx,
@@ -1296,7 +1306,13 @@ fn sidecar_rejected_input_scenario(kind: &str) {
         }
         assert_label_expanded(&app, &b, false);
         assert!(app.folder_pane_open_pending.is_none());
-        sidecar_tree_frame(&mut app, &ctx, 10.15, vec![primary_event(pos, true)], None);
+        sidecar_tree_frame(
+            &mut app,
+            &ctx,
+            t + 0.15,
+            vec![primary_event(pos, true)],
+            None,
+        );
         assert_label_expanded(&app, &b, true);
     }
 }
@@ -5170,6 +5186,7 @@ fn folder_pane_sidecar_with_grid_menu_scenario(continuation: bool) {
     let SidecarTreeFixture {
         mut app,
         ctx,
+        t,
         b,
         c,
         pos,
@@ -5192,7 +5209,7 @@ fn folder_pane_sidecar_with_grid_menu_scenario(continuation: bool) {
     {
         app.main_hwnd = None; // The actual menu uses egui, never the desktop.
     }
-    for time in [10.04, 10.05] {
+    for time in [t + 0.04, t + 0.05] {
         sidecar_tree_frame(&mut app, &ctx, time, vec![], None);
         assert_eq!(app.context_menu_idx, Some(menu_owner));
     }
@@ -5234,13 +5251,13 @@ fn folder_pane_sidecar_with_grid_menu_scenario(continuation: bool) {
 
     for (time, events) in [
         (
-            10.08,
+            t + 0.08,
             vec![
                 egui::Event::PointerMoved(target),
                 primary_event(target, true),
             ],
         ),
-        (10.10, vec![primary_event(target, false)]),
+        (t + 0.10, vec![primary_event(target, false)]),
     ] {
         sidecar_tree_frame(&mut app, &ctx, time, events, None);
         assert_label_expanded(&app, &b, continuation);
@@ -5278,7 +5295,7 @@ fn folder_pane_sidecar_with_grid_menu_scenario(continuation: bool) {
     // Close only the disposable menu, then release the real checking response
     // and run the existing hydration/adoption path to completion.
     app.context_menu_idx = None;
-    finish_sidecar_tree(&mut app, &ctx, &relay, 10.11);
+    finish_sidecar_tree(&mut app, &ctx, &relay, t + 0.11);
     assert!(app.sidecar_restore.is_none());
     assert_eq!(app.current_folder.as_ref(), Some(&b));
     assert!(app.folder_pane_open_pending.is_none());

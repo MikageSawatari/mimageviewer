@@ -25,9 +25,13 @@ impl App {
     ) {
         let logical_matches = removed_path_key_matcher(&[old.to_path_buf(), new.to_path_buf()]);
         let matches = |key: &str| logical_matches(key) || converted.contains(key);
+        self.refresh_tags_matching_for_contexts(&matches);
+    }
+
+    pub(crate) fn refresh_tags_matching_for_contexts(&mut self, matches: &impl Fn(&str) -> bool) {
         for id in self.viewer_context_ids() {
             self.with_viewer_context_state(id, |app| {
-                app.refresh_rename_tags_matching(&matches);
+                app.refresh_rename_tags_matching(matches);
             })
             .unwrap_or_else(|error| panic!("rename tag context {id:?} failed to mount: {error:?}"));
         }

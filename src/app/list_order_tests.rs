@@ -535,6 +535,7 @@ fn list_order_cached_epub_adoption_uses_logical_source_with_generation_lease() {
             stamp: Some(target.stamp.clone()),
         },
         OpenRequestOwner::Navigation,
+        None,
         StartupListIntent::ExplicitList,
     );
     app.finish_page_identity_preparation_for_test();

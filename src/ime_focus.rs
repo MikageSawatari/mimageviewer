@@ -1049,7 +1049,8 @@ mod tests {
     }
 
     fn diagnostic_for_pass(ctx: &egui::Context) -> Option<TextInputKeyDiagnostic> {
-        ctx.data(|data| data.get_temp(text_input_key_diagnostic_id(ctx.viewport_id())))
+        let viewport = ctx.viewport_id();
+        ctx.data(|data| data.get_temp(text_input_key_diagnostic_id(viewport)))
     }
 
     fn record_text_owner(ctx: &egui::Context, widget_id: egui::Id) {

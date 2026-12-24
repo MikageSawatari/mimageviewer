@@ -1852,6 +1852,51 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn pdf_credentials_worker_resolves_only_pdf_source_miss_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("book.pdf");
+        std::fs::write(&source, b"fixture source").unwrap();
+        let cache = temp.path().join("cache");
+        let mut store = crate::pdf_passwords::PdfPasswordStore::empty_for_test();
+        store.set(&source, "saved");
+        let provider = ThumbnailCatalogProvider::fixed(None);
+        let mut req = parent_pdf_request(&source, &cache);
+        req.pdf_credential = store.saved_credential(&source);
+        let memory = pdf_memory(&req);
+        let messages = run(&mut req, &provider, CachePolicy::Always, &memory);
+        assert_eq!(
+            messages[0].pixels().unwrap().origin,
+            ThumbLoadOrigin::UpgradeableCache
+        );
+        assert_eq!(store.decrypt_calls_for_test(), 0);
+        req.source_policy = LoadSourcePolicy::CacheOnly;
+        run(&mut req, &provider, CachePolicy::Always, &RwLock::default());
+        assert_eq!(store.decrypt_calls_for_test(), 0);
+        req.source_policy = LoadSourcePolicy::SourceOnly;
+        let messages = with_test_pdf_render_result(fake_pdf_render(12), || {
+            run(&mut req, &provider, CachePolicy::Always, &RwLock::default())
+        });
+        assert!(
+            messages
+                .iter()
+                .any(|message| matches!(message.payload, ThumbMsgPayload::SourcePixels(_)))
+        );
+        assert_eq!(store.decrypt_calls_for_test(), 1);
+        let image = image_source(temp.path());
+        let mut image_request = request(&image, &cache);
+        image_request.pdf_credential = store.saved_credential(&source);
+        image_request.source_policy = LoadSourcePolicy::SourceOnly;
+        run(
+            &mut image_request,
+            &provider,
+            CachePolicy::Always,
+            &RwLock::default(),
+        );
+        assert_eq!(store.decrypt_calls_for_test(), 1);
+    }
+
     fn fake_pdf_render(page_count: u32) -> crate::pdf_loader::RenderResult {
         crate::pdf_loader::RenderResult {
             image: image::DynamicImage::new_rgb8(12, 8),
@@ -2069,7 +2114,7 @@ mod tests {
             let provider = ThumbnailCatalogProvider::fixed(Some(fixed.clone()));
             let mut req = parent_pdf_request(&source, &cache);
             req.file_size = 0;
-            req.pdf_password = password.map(str::to_owned);
+            req.pdf_credential = password.map(str::to_owned).into();
             let memory = RwLock::default();
             PARENT_STAT_COUNT.with(|count| count.set(0));
             let messages = with_test_pdf_render_result(fake_pdf_render(12), || {

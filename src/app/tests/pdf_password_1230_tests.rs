@@ -50,7 +50,8 @@ fn pdf_password_1230_warm_rows_and_thumbnail_use_saved_password_before_enumerati
     assert!(
         env.folder_grid_request_for_test(0)
             .unwrap()
-            .pdf_password
+            .pdf_credential
+            .resolve()
             .as_deref()
             == Some("next-saved")
     );
@@ -94,7 +95,8 @@ fn pdf_password_1230_adoption_installs_none_and_refusal_preserves_session() {
             assert!(
                 env.folder_grid_request_for_test(0)
                     .unwrap()
-                    .pdf_password
+                    .pdf_credential
+                    .resolve()
                     .is_none()
             );
         } else {
@@ -121,14 +123,15 @@ fn pdf_password_1230_mixed_pages_use_document_password_for_thumbnail_color_and_c
         assert!(
             env.folder_grid_request_for_test(idx)
                 .unwrap()
-                .pdf_password
+                .pdf_credential
+                .resolve()
                 .as_deref()
                 == Some(expected)
         );
         let (_, request) = env
             .color_work_identity_for_idx_with_crop_scope(idx, &env.thumbnail_auto_crop_scope())
             .unwrap();
-        assert!(request.pdf_password.as_deref() == Some(expected));
+        assert!(request.pdf_credential.resolve().as_deref() == Some(expected));
         // Capture the real composite_source_for_idx output through its existing clipboard API.
         let captured = env.prepare_edited_clipboard_pages(idx, false).unwrap();
         let crate::edited_clipboard_copy::EditedClipboardPages::Single(captured) = captured else {
@@ -146,9 +149,10 @@ fn pdf_password_1230_mixed_pages_use_document_password_for_thumbnail_color_and_c
     assert!(
         env.folder_grid_request_for_test(2)
             .unwrap()
-            .pdf_password
+            .pdf_credential
+            .resolve()
             .as_deref()
-            == Some("session-a")
+            == Some("saved-b")
     );
 }
 
@@ -241,7 +245,7 @@ fn pdf_password_1230_production_priority_keep_and_idle_queues_use_document_crede
         for (idx, expected) in [(0, "session-a"), (1, "saved-b")] {
             let request = queue.iter().find(|request| request.idx == idx).unwrap();
             assert!(
-                request.pdf_password.as_deref() == Some(expected),
+                request.pdf_credential.resolve().as_deref() == Some(expected),
                 "{route}, idx={idx}"
             );
         }

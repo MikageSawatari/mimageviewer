@@ -2,7 +2,7 @@
 ; Build: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\mimageviewer.iss
 
 #define MyAppName "mImageViewer"
-#define MyAppVersion "6.5.0"
+#define MyAppVersion "6.6.0"
 #define MyAppPublisher "Mikage Sawatari"
 #define MyAppURL "https://mikage.to/mimageviewer/"
 #ifndef MyAppId
@@ -74,6 +74,7 @@ Source: "..\UNRAR-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; PDF, RAW, AVIF and JPEG components: full upstream licenses and attributions.
 Source: "..\LIBRAW-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\YUNET-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\AI-MODELS-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\PDFIUM-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LIBAVIF-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\DAV1D-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion

@@ -819,7 +819,13 @@ un-hide して映像が出ている間は発火させる。新しい動画への
 同じ量を渡し、切替中のプレビューだけがパネルの下へ潜らないようにする。**場所を占めるかは
 `right_panel_reserves_space` (= 固定中かつ `right_panel_visible`) が唯一の答えを出す** —
 ヘルプ / 360 / 通常動画拡大 / 外部ドラッグ / VST / メタデータ無し / 速度ポップアップでは占めない
-(占めると右に空白の帯だけが残る)。固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
+(占めると右に空白の帯だけが残る)。シークプレビュー中は、有効な左右の固定パネルの可視性・予約・映像の矩形を保つ
+([§1.1253](video-scrub-keeps-panels-1253-plan.md))。固定していない欄は従来どおり消える。
+見本は既存の操作バーの Area に描き、ダイアログ・一覧・メニューがない間だけ、表示中のストリップ、操作バーの順に前へ出す。
+見本が消えたら、固定した欄を前へ戻す (以前は欄が出直すときに前へ出ていた)。
+固定かつ可視の欄と見本が重なる部分は、ピン・しおりより先に左右別のクリック・ドラッグ判定を登録し、下の欄や動画へ抜かさない。
+ホイールは実描画の見本の矩形、および `layer_id_at` がストリップの層を返す位置では欄へ送らず、従来の動画・ストリップの経路へ渡す。
+固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
 解除、window ごとに独立) は静止画と共通で、
 [fullscreen-side-panel-mode-plan.md §6.6](fullscreen-side-panel-mode-plan.md) を正本とする。
 callout は実際にクリックする UI なので、表示中の bar rect だけを HUD region に含める。
@@ -974,11 +980,17 @@ region 化は passive な source swap 表示なので、カーソルの auto-hid
   カーソルを書かず隠さず、外部 window の `WM_SETCURSOR` に任せる。
   polling は Owned + client rect 内だけ合成の移動と activation zone の前面化を行う。
   Owned + 外側は何もしない。Released + 内側は現ポインタを保ち、合成の移動・前面化・消去を
-  行わない。Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
+  行わない。非接触中の Released + 外側と Unknown (内外とも) は polling 専用の消去で pointer_pos、
   raw_hover_pos (暗転 HUD の実座標)、速度ホイールの端数を消し、PointerGone と dirty を発行する。
   HUD がある間の汎用 MouseLeave は Owned / Released なら、暗転処理や端数リセットより前に
   無視する。HUD がない経路と App への汎用 MouseLeave 転送、HUD の leave を egui へ流さない
   規則は維持する。
+- §1.1247: 接触中は、最後に知ったマウスの client 物理 px と完全一致する MouseMove を、
+  暗転処理・端数処理の前で無視する。比較は overlay の入口 1 か所で行い、pointer_pos から復元しない。
+  最後のマウス座標を書くのは MouseMove と非接触中の polling (所有・窓の内外を問わない) だけ。
+  接触の事実は NativeTouchAdapter の recognizer から読み、タッチはマウス座標を書かない。
+  polling の消去は接触中も端数・raw_hover_pos を消すが、pointer_pos を保ち PointerGone を入れず、
+  実際に消したときだけ dirty にする。動いたマウス・ボタン・ホイールと activation zone の戻り値は維持する。
 - 解除時の窓判定にも `WindowFromPoint` / `SendMessage` の同期 hit-test を使わない。
   幾何だけでは同じ rect 上の VST editor を区別できず、同期 hit-test は過去の pump 固まりと
   同時に起きた経緯がある。OS の離脱通知なら region と z 順を OS 自身が判断できる。
@@ -3325,21 +3337,23 @@ reflection を保持するため、4 回転と反転の全 8 orientation を表�
 
 `present()` は毎フレームの先頭でフレーム実寸・SAR・orientation を見て分岐する:
 
-- **解像度不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
+- **表示面の寸法と種類がともに不変** (`present_reusing_surface`): 既存の `swap_chain` / `backbuffer` をそのまま
   再利用。SAR / orientation だけ変わった場合は `update_video_visual_transform` で transform を
   作り直す (swap chain content は正しいので中間状態は生じない)。
-- **解像度変更** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
+- **表示面の寸法か種類が変わったとき** (`present_with_surface_swap`): **新しい video swap chain を別途生成し、
   原子的に差し替える**。手順:
   1. `create_video_swap_chain` で新 swap chain + backbuffer を生成 (まだ visual には繋がない)。
   2. 最初の正しいフレームを新 backbuffer へ copy。
-  3. 新 swap chain を `Present` (= 新 swap chain は「正しいフレーム投入済み」状態)。
-  4. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
+  3. GPU がそのフレームを**描き終えるのを待つ** (`IDXGIDevice2::EnqueueSetEvent`、上限 300 ms)。
+     待つ間は旧 swap chain が付いたままなので、旧フレームが見え続ける。
+  4. 新 swap chain を `Present`。
+  5. `_video_visual.SetContent(新 swap chain)` + `SetTransform2(新 transform)` を
      **1 回の `Commit`** で適用。DComp は 1 Commit のバッチを原子的に適用するので、
      compositor から見ると「旧 swap chain + 旧 transform (整合)」→「新 swap chain
-     (フレーム投入済み) + 新 transform (整合)」と一気に切り替わる。
-  5. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
+     (描き終えたフレームを提出済み) + 新 transform (整合)」と一気に切り替わる。
+  6. `wait_for_video_transform_commit` (`WaitForCommitCompletion` + `DwmFlush`) で
      Commit が DWM 側の表示 tick まで反映されるのを待つ。
-  6. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
+  7. 旧 swap chain を `retired_video_surfaces` (深さ `RETIRED_VIDEO_SURFACE_DEPTH`) へ
      移して遅延破棄。
 
 **なぜ原子的差し替えか**: 旧実装は同一 swap chain に `ResizeBuffers` をかけていたが、
@@ -3353,13 +3367,24 @@ swap chain `Present` は compositor に原子的にラッチされないため�
 新 content が旧 transform で 1 refresh 見えることがあったため、黒フレームを挿入せず
 `DwmFlush` だけを追加して DWM 側の反映まで同期する。
 
+**なぜ描き終えるのを待つか (§1.1257)**: `Present` が返っても、GPU が描き終えたとは限らない。以前は待たずに
+付け替えていた。観測 (2026-12-24、サブ PC2 の録画、一時停止中のシーク): 差し替えの直後に後ろの余白の色が
+1〜3 コマ見えることが 20 回中 20 回あり、待つようにした試験用の版では 20 回中 0 回。
+推定: 描き終えていない新しい面に、付け替えた時点でまだ何も出ていなかった。
+保証するのは描く命令が終わったところまでで、DWM がその絵を採ったことまでは保証しない。
+時間切れ、またはイベントを使えないときは、ログを残して以前と同じ順番で進む (イベントの後始末は下の設計書 §8.4)。
+待った後にデバイスの喪失を確かめ、失われていれば `Present` の失敗と同じ `Err` を返して旧 surface のまま残す。
+待ちの実測は、一時停止中のシークで 30〜122 ms、再生中で 0〜13 ms、多くは 4 ms 以下 (サブ PC2)。
+待つのは動画の描画スレッドだけで、UI スレッドと窓のメッセージの処理は待たない。
+設計と比べの記録は [video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md)。
+
 **旧 surface の遅延破棄**: `SetContent` 切替後も DComp/DWM がしばらく旧 content を参照
 しうるため、旧 swap chain を即 drop せず `retired_video_surfaces` に数世代分残す。
 `RetiredVideoSurface` の Drop が swap chain + frame-latency waitable を解放する。
 
 `video_surface_swap` perf イベントに `surface_width/height` / `sar` /
 `rotation_degrees` / `reflected` / `geom_ms` /
-`commit_sync_ms` / `retired_len` を記録する。
+`commit_sync_ms` / `retired_len` / `draw_wait_result` / `draw_wait_ms` を記録する。`geom_ms` は差し替え全体の時間で、描き終えるのを待つ分を含む。
 
 動画→動画 source swap では native presenter HWND / DComp tree を維持するため、
 `App::open_fullscreen` は既存 presenter HWND がある場合にメイン HWND を再 cloak しない。

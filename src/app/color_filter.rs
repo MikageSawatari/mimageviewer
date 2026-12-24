@@ -945,7 +945,7 @@ impl App {
             mtime,
             file_size,
             false,
-            self.pdf_password_for_grid_item(item).as_deref(),
+            Some(self.pdf_credential_scope()),
             Some(self.settings.folder_thumb_sort),
             self.settings.folder_thumb_depth,
             if color_filter_representative_supported(item) {
@@ -1041,7 +1041,7 @@ fn run_color_scan_worker(
                 crate::path_key::normalize_keep_drive(&container),
                 source,
             )]);
-            let password = item.req.pdf_password.clone();
+            let credential = item.req.pdf_credential.clone();
             item.req = apply_folder_thumb_pin(
                 item.req,
                 &container,
@@ -1052,8 +1052,12 @@ fn run_color_scan_worker(
                 &std::collections::HashMap::new(),
                 pin_db.as_deref(),
                 None,
-                password.as_deref(),
+                None,
             );
+            // PdfFile pins read a page of the same PDF. Keep the captured credential.
+            if item.req.pdf_page.is_some() {
+                item.req.pdf_credential = credential;
+            }
             item.req
                 .set_auto_cover_crop(auto.filter(|_| auto_crop_leaf_allowed(&item.req)));
         }

@@ -292,11 +292,14 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
    操作・既定の変更が無いリリースでは追記不要。追記したら
    `cargo test --lib version_highlights::` でテーブルがパースできることを確認。
    あわせて「重要な変更点」の起動時ダイアログのスナップショット (`tests/snapshots/startup_whats_new_1093x614.png`・`_1366x728.png`) も変わるので、`UPDATE_SNAPSHOTS=1` で `ui_snapshot::startup_dialogs_small_viewport` だけを流して更新し、目で確かめて同じコミットに入れる (v5.15.0 で漏れ、build-dist の全体テストで止まった)。
+   **暗い配色の 2 枚 (`startup_scale_parity_startup_whats_new_ui150_dark.png`・`_ui200_dark.png`) は本体 lib の別のテストなので、続けて**
+   `cargo nextest run -p mimageviewer --lib -E 'test(/startup_scale_parity_startup_whats_new/)'` も `UPDATE_SNAPSHOTS=1` で流す (v6.6.0 で漏れ、同じく全体テストで止まった)。
+   全体テストが途中の工程で失敗すると、後ろの工程 (doctest と vendor の egui 系) は流れない。直した後に `-SkipRustTests` で続けるなら、流れなかった工程を別に流す。
 6. `htdocs/` 以下 — 新機能がマニュアル・製品ページに反映されていることを確認
    - 製品ページのカードの長さを `python scripts/check_site_cards.py` で検査する (「製品ページのカードは短く保つ」)。
    - マニュアルのページ内の目次が見出しと揃っているかを `python scripts/check_manual_toc.py` で検査する
      (目次のあるページで、見出しを足したのに目次へ載せていない・id が無い、を見つける。§1.1121)。
-   - マニュアル左サイドバーを持つ通常ページ 39 ページでリンク一覧が揃っているか (2026-12-17 時点)
+   - マニュアル左サイドバーを持つ通常ページ 40 ページでリンク一覧が揃っているか (2026-12-24 時点)
      `htdocs/mimageviewer/manual/` 配下で一括確認:
      ```bash
      cd htdocs/mimageviewer/manual && for f in *.html; do
@@ -306,7 +309,7 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
          | grep -E 'href="[a-z-]+\.html"' | wc -l
      done
      ```
-     各ページが 39 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
+     各ページが 40 以外 (= いずれかのページ名リンクが抜けている) なら同期を合わせる。
      ページを増減したらこの数も更新する (数そのものより、**全ページが同じ数で揃っている**ことが要件)。
      `tut-*.html` など `sidebar-section` を持たないチュートリアルページは別レイアウトなので対象外。
      新規の通常ページを追加した際はサイドバーを持つ全ページを更新すること
@@ -407,6 +410,10 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
     `vendor/libavif/VERSION` と静的ライブラリの組合せを照合し、AVIF fixture gate を確認する。
     installer / portable に `LIBAVIF-LICENSE.txt` / `DAV1D-LICENSE.txt` /
     `LIBYUV-LICENSE.txt` の全文が入ることを確認する。
+10.3. 同梱 AI モデルのライセンス全文・著作権表記を確認する。
+    Real-ESRGAN realesr-general-x4v3 (BSD-3-Clause) / Real-CUGAN (MIT、改変版) / MI-GAN (MIT、改変版) の
+    `AI-MODELS-LICENSE.txt` と YuNet の `YUNET-LICENSE.txt` が installer / portable に入り、
+    アプリの「バージョン情報」からも全文を開けることを確認する (§1.1214)。
 11. VST3 host bridge の確認 (v0.9.0+):
     - `vendor/vst3sdk/` が配置済み (`bash scripts/setup-vst3-sdk.sh`)
     - `vendor/vst3-host/mimageviewer-vst3-host.exe` が最新の C++ ソースでビルド済み
@@ -672,9 +679,9 @@ Google/Microsoft の検出があれば公開を止める（送信の都度、利
 
 - **省けるのは、上流に新しい版があるかの問い合わせだけ**: 6.3 (`check-dependency-updates.ps1`) と、7・10・10.1・10.2 の `check`、
   11 の VST3 SDK の版の確認。条件は `git diff --quiet v<前版> <配布ビルドの入力> -- Cargo.lock rust-toolchain.toml .cargo` が成功すること
-  (依存を上げないので、上げるかの判断が要らない)。
+  (依存を上げないので、上げるかの判断が要らない)。10.3 のライセンス本文確認は省略しない。
 - **省けないもの**: 8 (ORT の配置)、9 (Susie ワーカーの再ビルド。build-dist は vendor の worker を作り直さないので、`crates/susie-worker` の
-  修正が配布物に入るのはこの手順だけ)、11 の VST3 host が最新のソースでビルド済みであること、7・10・10.1・10.2 のライセンス・実体・
+  修正が配布物に入るのはこの手順だけ)、11 の VST3 host が最新のソースでビルド済みであること、7・10・10.1・10.2・10.3 のライセンス・実体・
   同一性の確認、9.5 の bench (今の実施条件のまま。検索の修正は依存を変えずに性能を変え得る)、Phase 0 の承認、Phase 1 の版番号・
   更新履歴・既知の問題・サイトマップ、6.4 (panic.log の棚卸し)、9.8 の 2 つのテスト、build-dist、署名の確認、Phase 4〜6。
 - 12.6 (VirusTotal) は今の決まり (中身が変わったときだけ) のまま。9.6・9.7 (ReleaseChecks) を省けるのは、利用者が決めたときだけ。

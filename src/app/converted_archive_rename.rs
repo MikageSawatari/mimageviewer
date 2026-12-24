@@ -112,13 +112,6 @@ impl App {
         self.update_rotation_page_owner(rotations);
     }
 
-    pub(super) fn apply_converted_archive_rename_completion(
-        &mut self,
-        pairs: &[(PathBuf, PathBuf)],
-    ) {
-        self.apply_converted_archive_rename_completion_with_memory_adoption(pairs, false);
-    }
-
     pub(super) fn apply_converted_archive_rename_completion_with_memory_adoption(
         &mut self,
         pairs: &[(PathBuf, PathBuf)],

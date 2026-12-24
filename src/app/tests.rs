@@ -1,4 +1,6 @@
 mod pdf_password_1230_tests;
+mod pdf_password_1244_open_tests;
+mod pdf_password_1244_tests;
 
 #[cfg(windows)]
 mod ab_repeat;
@@ -6699,7 +6701,7 @@ fn phase_a2_content_restore_keeps_virtual_owner_and_reloads_saved_edit() {
         .unwrap()
         .set(&key, &[true], &[], 1, 1)
         .unwrap();
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     phase_a2_wait_for_mask(&mut app);
     assert!(app.page_edit_snapshot.as_ref().unwrap().mask.contains(&key));
 }
@@ -6718,7 +6720,7 @@ fn phase_a2_unrelated_restore_does_not_clear_virtual_projection() {
         .unwrap();
     phase_a2_install_virtual_page(&mut app, &image);
     let order = std::sync::Arc::clone(&app.page_edit_snapshot.as_ref().unwrap().order);
-    app.finish_content_identity_restore(Vec::new());
+    app.finish_content_identity_restore(Vec::new(), &Default::default());
     assert!(app.mask_pages.contains(&0));
     assert!(std::sync::Arc::ptr_eq(
         &order,
@@ -27305,6 +27307,7 @@ mod phase_c_folder_nav_history_tests {
                 pdf,
                 pages,
                 super::OpenRequestOwner::Navigation,
+                None,
                 crate::app::StartupListIntent::ExplicitList
             ),
             FolderOpenOutcome::Loaded
@@ -28950,7 +28953,7 @@ mod phase_c_folder_nav_history_tests {
                 mtime,
                 size,
                 false,
-                app.pdf_current_password.as_deref(),
+                Some(app.pdf_credential_scope()),
                 Some(app.settings.folder_thumb_sort),
                 app.settings.folder_thumb_depth,
                 &app.folder_pin_map,
@@ -29269,7 +29272,7 @@ mod phase_c_folder_nav_history_tests {
                     mtime,
                     size,
                     false,
-                    app.pdf_current_password.as_deref(),
+                    Some(app.pdf_credential_scope()),
                     Some(app.settings.folder_thumb_sort),
                     app.settings.folder_thumb_depth,
                     &app.folder_pin_map,
@@ -29889,6 +29892,9 @@ mod phase_c_folder_nav_history_tests {
         std::fs::create_dir_all(&saved).unwrap();
         let pdf = app.tmp.path().join("retry-rating-password.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let _pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        #[cfg(windows)]
+        app.pdf_passwords.set(&pdf, "stale-saved");
         app.active_quick_folder_slot = None;
         app.current_folder = Some(saved);
         app.enter_rating_view_from_menu(1);
@@ -29922,7 +29928,16 @@ mod phase_c_folder_nav_history_tests {
         app.poll_collection_history_transition(&egui::Context::default());
 
         assert_eq!(app.current_folder.as_deref(), Some(pdf.as_path()));
-        assert_eq!(app.pdf_current_password.as_deref(), Some("secret"));
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        // The store changes in the first-display tail, after the adopted rows are prepared.
+        app.finish_page_identity_preparation_for_test();
+        assert!(app.pdf_current_password.as_deref() == Some("secret"));
+        assert!(app.pdf_passwords.get(&pdf).is_none());
+        assert!(
+            crate::pdf_passwords::PdfPasswordStore::load()
+                .get(&pdf)
+                .is_none()
+        );
         assert!(app.pdf_enumerate_pending.is_none());
         assert!(app.pdf_placeholder_count.is_none());
         assert_eq!(app.rating_view_nav_stack, vec![pdf]);
@@ -78211,11 +78226,16 @@ mod still_window_mode_key_tests {
         );
         app.with_active_viewer_context(|active| {
             assert!(active.pdf_password_request.is_none());
-            assert!(
-                active.pdf_enumerate_pending.is_some(),
-                "password retry must resume enumeration in the detached bundle"
-            );
-            assert_eq!(active.pdf_current_password.as_deref(), Some("secret"));
+            let pending = active
+                .pdf_enumerate_pending
+                .as_deref()
+                .expect("password retry must resume enumeration in the detached bundle");
+            assert_eq!(pending.0, pdf);
+            // The request owns the input; the bundle takes it only once the PDF opens.
+            let entered = pending.1.as_ref().unwrap();
+            assert!(entered.value == "secret");
+            assert_eq!(entered.origin, PdfPasswordOrigin::Entered { save: false });
+            assert!(active.pdf_current_password.is_none());
         })
         .expect("the detached password owner must remain active while retrying");
     }
@@ -86635,7 +86655,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
         // These paths also run after completion and after a drag's deferred rebuild.
         // They must not invalidate tags again, including unrelated local cache values.
         app.rehydrate_mounted_context_after_rename();
-        app.apply_converted_archive_rename_completion(&pairs);
+        app.apply_converted_archive_rename_completion_with_memory_adoption(&pairs, false);
         assert_eq!(crate::tags_db::read_operations_for_test() - before, 2);
         assert_tags(app);
         app.with_window_viewer_context_state(1227, assert_tags)
