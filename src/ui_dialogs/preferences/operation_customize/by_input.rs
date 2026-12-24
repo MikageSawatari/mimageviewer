@@ -610,79 +610,55 @@ fn screen_gestures(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Scre
             fields.gestures.clear();
         }
     }
+    let columns = GestureColumns::new(ui, &rows);
+    columns.header(ui);
     for (index, b) in rows.iter().enumerate() {
         ui.push_id(ids[index], |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "{} / {}",
-                    format_mouse_gesture_pattern(&b.pattern),
-                    b.action.label_for_context(route::legacy_context(screen))
-                ));
-                let shadowed = rows[..index].iter().any(|p| p.pattern == b.pattern);
-                if shadowed {
-                    ui.colored_label(ui.visuals().warn_fg_color, "先の行が使われるため働きません");
-                }
-                if !shadowed
-                    && ui
-                        .add_enabled(
-                            b.action != RingActionId::None,
-                            egui::Button::new("描き直し"),
-                        )
-                        .on_disabled_hover_text(
-                            "操作が「なし」の行は描き直せません。操作を選んでください",
-                        )
-                        .clicked()
-                {
-                    record(state, Some(index));
-                }
-                let mut changed = false;
-                if let Some(fields) = state.settings.ring_shortcuts.screens.get_mut(screen.name()) {
-                    if index > 0 && ui.button("上へ").clicked() {
-                        fields.gestures.swap(index, index - 1);
+            let action = gesture_row(
+                ui,
+                &columns,
+                b,
+                index,
+                rows.len(),
+                rows[..index].iter().any(|p| p.pattern == b.pattern),
+                route::legacy_context(screen),
+                screen.label(),
+            );
+            match action {
+                Some(GestureRowAction::Choose) => edit::switch_candidate_target(
+                    state,
+                    Input::Gesture(b.pattern.clone()),
+                    Some(screen),
+                ),
+                Some(GestureRowAction::Redraw) => record(state, Some(index)),
+                Some(action) => {
+                    if let Some(fields) =
+                        state.settings.ring_shortcuts.screens.get_mut(screen.name())
+                    {
+                        let mutation = match action {
+                            GestureRowAction::Up => {
+                                fields.gestures.swap(index, index - 1);
+                                cache::RowMutation::Swap(index, index - 1)
+                            }
+                            GestureRowAction::Down => {
+                                fields.gestures.swap(index, index + 1);
+                                cache::RowMutation::Swap(index, index + 1)
+                            }
+                            GestureRowAction::Delete => {
+                                fields.gestures.remove(index);
+                                cache::RowMutation::Remove(index)
+                            }
+                            _ => unreachable!(),
+                        };
                         state
                             .operation_view
                             .cache
-                            .mutate_rows(screen.name(), cache::RowMutation::Swap(index, index - 1));
-                        changed = true;
-                    }
-                    if index + 1 < rows.len() && ui.button("下へ").clicked() {
-                        fields.gestures.swap(index, index + 1);
-                        state
-                            .operation_view
-                            .cache
-                            .mutate_rows(screen.name(), cache::RowMutation::Swap(index, index + 1));
-                        changed = true;
-                    }
-                    let remove = ui.button("削除");
-                    access(
-                        &remove,
-                        format!(
-                            "{}のジェスチャ{}を削除: {}",
-                            screen.label(),
-                            index + 1,
-                            format_mouse_gesture_pattern(&b.pattern)
-                        ),
-                    );
-                    if remove.clicked() {
-                        fields.gestures.remove(index);
-                        state
-                            .operation_view
-                            .cache
-                            .mutate_rows(screen.name(), cache::RowMutation::Remove(index));
-                        changed = true;
+                            .mutate_rows(screen.name(), mutation);
+                        close_edit(state);
                     }
                 }
-                if changed {
-                    close_edit(state);
-                }
-                if !shadowed && ui.button("操作を選ぶ").clicked() {
-                    edit::switch_candidate_target(
-                        state,
-                        Input::Gesture(b.pattern.clone()),
-                        Some(screen),
-                    );
-                }
-            });
+                None => {}
+            }
         });
     }
 }
@@ -708,7 +684,9 @@ fn screen_row(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Screen, i
     }
 }
 pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context: RightDragContext) {
-    ui.strong(drag_context_label(context));
+    if state.operation_view.input != Input::Gestures {
+        ui.strong(drag_context_label(context));
+    }
     if ui
         .button(if context == RightDragContext::EditMode {
             "編集画面で共通のジェスチャを既定に戻す"
@@ -731,81 +709,22 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
     let (rows, ids) = state.operation_gestures(format!("legacy:{context:?}"), |settings| {
         settings.mouse_gesture_profile(context).bindings.clone()
     });
+    let columns = GestureColumns::new(ui, &rows);
+    columns.header(ui);
     for (index, b) in rows.iter().enumerate() {
         ui.push_id(ids[index], |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "{} / {}",
-                    format_mouse_gesture_pattern(&b.pattern),
-                    b.action.label_for_context(context.gesture_action_context())
-                ));
-                let shadowed = rows[..index].iter().any(|p| p.pattern == b.pattern);
-                if shadowed {
-                    ui.colored_label(ui.visuals().warn_fg_color, "先の行が使われるため働きません");
-                }
-                if !shadowed
-                    && ui
-                        .add_enabled(
-                            b.action != RingActionId::None,
-                            egui::Button::new("描き直し"),
-                        )
-                        .on_disabled_hover_text(
-                            "操作が「なし」の行は描き直せません。操作を選んでください",
-                        )
-                        .clicked()
-                {
-                    record(state, Some(index));
-                }
-                if index > 0 && ui.button("上へ").clicked() {
-                    close_edit(state);
-                    state
-                        .settings
-                        .ring_shortcuts
-                        .mouse_gesture_profile_mut(context)
-                        .bindings
-                        .swap(index, index - 1);
-                    state.operation_view.cache.mutate_rows(
-                        &format!("legacy:{context:?}"),
-                        cache::RowMutation::Swap(index, index - 1),
-                    );
-                }
-                if index + 1 < rows.len() && ui.button("下へ").clicked() {
-                    close_edit(state);
-                    state
-                        .settings
-                        .ring_shortcuts
-                        .mouse_gesture_profile_mut(context)
-                        .bindings
-                        .swap(index, index + 1);
-                    state.operation_view.cache.mutate_rows(
-                        &format!("legacy:{context:?}"),
-                        cache::RowMutation::Swap(index, index + 1),
-                    );
-                }
-                let remove = ui.button("削除");
-                access(
-                    &remove,
-                    format!(
-                        "{}のジェスチャ{}を削除: {}",
-                        drag_context_label(context),
-                        index + 1,
-                        format_mouse_gesture_pattern(&b.pattern)
-                    ),
-                );
-                if remove.clicked() {
-                    close_edit(state);
-                    state
-                        .settings
-                        .ring_shortcuts
-                        .mouse_gesture_profile_mut(context)
-                        .bindings
-                        .remove(index);
-                    state.operation_view.cache.mutate_rows(
-                        &format!("legacy:{context:?}"),
-                        cache::RowMutation::Remove(index),
-                    );
-                }
-                if !shadowed && ui.button("操作を選ぶ").clicked() {
+            let action = gesture_row(
+                ui,
+                &columns,
+                b,
+                index,
+                rows.len(),
+                rows[..index].iter().any(|p| p.pattern == b.pattern),
+                context.gesture_action_context(),
+                drag_context_label(context),
+            );
+            match action {
+                Some(GestureRowAction::Choose) => {
                     let input = if context == RightDragContext::EditMode {
                         Input::EditCommon(b.pattern.clone())
                     } else {
@@ -815,9 +734,292 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
                         .then(|| route::screen_for_context(context.gesture_action_context()));
                     edit::switch_candidate_target(state, input, screen);
                 }
-            });
+                Some(GestureRowAction::Redraw) => record(state, Some(index)),
+                Some(action) => {
+                    close_edit(state);
+                    let bindings = &mut state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(context)
+                        .bindings;
+                    let mutation = match action {
+                        GestureRowAction::Up => {
+                            bindings.swap(index, index - 1);
+                            cache::RowMutation::Swap(index, index - 1)
+                        }
+                        GestureRowAction::Down => {
+                            bindings.swap(index, index + 1);
+                            cache::RowMutation::Swap(index, index + 1)
+                        }
+                        GestureRowAction::Delete => {
+                            bindings.remove(index);
+                            cache::RowMutation::Remove(index)
+                        }
+                        _ => unreachable!(),
+                    };
+                    state
+                        .operation_view
+                        .cache
+                        .mutate_rows(&format!("legacy:{context:?}"), mutation);
+                }
+                None => {}
+            }
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum GestureRowAction {
+    Choose,
+    Redraw,
+    Up,
+    Down,
+    Delete,
+}
+
+// Widths depend only on this frame's pane, font and rows; no Grid measurement
+// or previous-frame geometry participates in deciding whether buttons move down.
+struct GestureColumns {
+    shape: f32,
+    operation: f32,
+    buttons: [f32; 5],
+    stacked: bool,
+    gap: f32,
+}
+
+impl GestureColumns {
+    fn new(ui: &egui::Ui, rows: &[crate::ring_shortcut::MouseGestureBinding]) -> Self {
+        let text_width = |text: String| {
+            ui.painter()
+                .layout_no_wrap(
+                    text,
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x
+        };
+        let gap = ui.spacing().item_spacing.x;
+        let shape = rows
+            .iter()
+            .map(|b| text_width(format_mouse_gesture_pattern(&b.pattern)))
+            .fold(text_width("形".into()), f32::max)
+            + 8.0;
+        let buttons = ["操作を選ぶ", "描き直し", "上へ", "下へ", "削除"].map(|s| {
+            ui.painter()
+                .layout_no_wrap(
+                    s.into(),
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    ui.visuals().text_color(),
+                )
+                .size()
+                .x
+                + ui.spacing().button_padding.x * 2.0
+        });
+        let buttons_width = buttons.iter().sum::<f32>() + gap * 4.0;
+        let width = ui.available_width() - 8.0;
+        let stacked = width < shape + gap * 2.0 + 120.0 + buttons_width;
+        let operation =
+            (width - shape - gap - if stacked { 0.0 } else { buttons_width + gap }).max(1.0);
+        Self {
+            shape,
+            operation,
+            buttons,
+            stacked,
+            gap,
+        }
+    }
+
+    fn header(&self, ui: &mut egui::Ui) {
+        let h = ui.spacing().interact_size.y;
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), h));
+        let x = rect.left() + 4.0;
+        gesture_cell(
+            ui,
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(self.shape, h)),
+            |ui| {
+                ui.strong("形");
+            },
+        );
+        gesture_cell(
+            ui,
+            egui::Rect::from_min_size(
+                egui::pos2(x + self.shape + self.gap, rect.top()),
+                egui::vec2(self.operation, h),
+            ),
+            |ui| {
+                ui.strong("操作");
+            },
+        );
+        if !self.stacked {
+            gesture_cell(
+                ui,
+                egui::Rect::from_min_size(
+                    egui::pos2(x + self.shape + self.operation + self.gap * 2.0, rect.top()),
+                    egui::vec2(self.buttons.iter().sum::<f32>() + self.gap * 4.0, h),
+                ),
+                |ui| {
+                    ui.strong("ボタン");
+                },
+            );
+        } else {
+            ui.strong("ボタン (各行の下段)");
+        }
+    }
+}
+
+fn gesture_cell<R>(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    draw(&mut child)
+}
+
+fn gesture_row(
+    ui: &mut egui::Ui,
+    columns: &GestureColumns,
+    binding: &crate::ring_shortcut::MouseGestureBinding,
+    index: usize,
+    len: usize,
+    shadowed: bool,
+    context: RingShortcutContext,
+    owner_label: &str,
+) -> Option<GestureRowAction> {
+    let h = ui.spacing().interact_size.y;
+    let gap_y = ui.spacing().item_spacing.y;
+    let warning = "先の行が使われるため働きません";
+    let warning_galley = shadowed.then(|| {
+        ui.painter().layout(
+            warning.into(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().warn_fg_color,
+            columns.operation
+                + if columns.stacked {
+                    0.0
+                } else {
+                    columns.buttons.iter().sum::<f32>() + columns.gap * 5.0
+                },
+        )
+    });
+    let warning_height = warning_galley.as_ref().map_or(0.0, |g| g.size().y + gap_y);
+    let height = h + warning_height + if columns.stacked { h + gap_y } else { 0.0 } + 8.0;
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
+    if index % 2 == 1 {
+        ui.painter()
+            .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    let shape = format_mouse_gesture_pattern(&binding.pattern);
+    let x = rect.left() + 4.0;
+    let y = rect.top() + 4.0;
+    let op_x = x + columns.shape + columns.gap;
+    gesture_cell(
+        ui,
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(columns.shape, h)),
+        |ui| {
+            ui.add(egui::Label::new(&shape).extend());
+        },
+    );
+    let operation = binding.action.label_for_context(context);
+    gesture_cell(
+        ui,
+        egui::Rect::from_min_size(egui::pos2(op_x, y), egui::vec2(columns.operation, h)),
+        |ui| {
+            ui.add(egui::Label::new(operation).truncate())
+                .on_hover_text(operation);
+        },
+    );
+    if let Some(galley) = warning_galley {
+        gesture_cell(
+            ui,
+            egui::Rect::from_min_size(egui::pos2(op_x, y + h + gap_y), galley.size()),
+            |ui| {
+                ui.add(egui::Label::new(galley));
+            },
+        );
+    }
+    let button_x = if columns.stacked {
+        x
+    } else {
+        op_x + columns.operation + columns.gap
+    };
+    let button_y = if columns.stacked {
+        y + h + warning_height + gap_y
+    } else {
+        y
+    };
+    let mut clicked = None;
+    let mut bx = button_x;
+    for (i, (label, action, enabled, reason)) in [
+        ("操作を選ぶ", GestureRowAction::Choose, !shadowed, warning),
+        (
+            "描き直し",
+            GestureRowAction::Redraw,
+            !shadowed && binding.action != RingActionId::None,
+            if shadowed {
+                warning
+            } else {
+                "操作が「なし」の行は描き直せません。操作を選んでください"
+            },
+        ),
+        ("上へ", GestureRowAction::Up, index > 0, "先頭の行です"),
+        (
+            "下へ",
+            GestureRowAction::Down,
+            index + 1 < len,
+            "最後の行です",
+        ),
+        ("削除", GestureRowAction::Delete, true, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = gesture_cell(
+            ui,
+            egui::Rect::from_min_size(egui::pos2(bx, button_y), egui::vec2(columns.buttons[i], h)),
+            |ui| {
+                ui.add_enabled(
+                    enabled,
+                    egui::Button::new(label).min_size(egui::vec2(columns.buttons[i], h)),
+                )
+            },
+        );
+        if i == 4 {
+            access(
+                &r,
+                format!("{}のジェスチャ{}を削除: {}", owner_label, index + 1, shape),
+            );
+        }
+        if r.clicked() {
+            clicked = Some(action);
+        }
+        r.on_disabled_hover_text(reason);
+        bx += columns.buttons[i] + columns.gap;
+    }
+    clicked
+}
+
+fn key_assignment_cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            ui.add(label)
+        },
+    )
+    .inner
 }
 
 fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -932,9 +1134,12 @@ pub(super) fn key_assignments(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let width = (ui.available_width() - 12.0).max(0.0);
-            ui.add_sized(
-                [width * 0.18, ui.spacing().interact_size.y],
-                egui::Label::new(action.context().description()).truncate(),
+            key_assignment_cell(
+                ui,
+                width * 0.18,
+                egui::Label::new(action.context().description())
+                    .truncate()
+                    .halign(egui::Align::Min),
             )
             .on_hover_text(action.context().description());
             let suffix = kinds
@@ -945,15 +1150,19 @@ pub(super) fn key_assignments(
             let suffix_width = width * 0.31;
             let name = crate::keymap::compact_key_action_label(action);
             let name_width = width * 0.43;
-            ui.add_sized(
-                egui::vec2(name_width, ui.spacing().interact_size.y),
+            key_assignment_cell(
+                ui,
+                name_width,
                 egui::Label::new(&name).truncate().halign(egui::Align::Min),
             )
             .on_hover_text(&name);
-            let r = ui.add_sized(
-                [width * 0.08, ui.spacing().interact_size.y],
-                egui::Button::new("×"),
-            );
+            let r = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(width * 0.08, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| ui.small_button("×"),
+                )
+                .inner;
             access(
                 &r,
                 format!(
@@ -973,8 +1182,9 @@ pub(super) fn key_assignments(
                 close_edit(state);
             }
             if !kinds.is_empty() {
-                ui.add_sized(
-                    egui::vec2(suffix_width, ui.spacing().interact_size.y),
+                key_assignment_cell(
+                    ui,
+                    suffix_width,
                     egui::Label::new(
                         egui::RichText::new(&suffix).color(ui.visuals().warn_fg_color),
                     )
@@ -1009,7 +1219,7 @@ fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.strong(format!("{}のリング (8方向)", screen.label()));
     let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
     for pair in RingDirection::all().chunks(2) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             for &direction in pair {
                 let input = Input::Ring(direction);
                 let text = format!(
@@ -1088,4 +1298,139 @@ fn selection_label(state: &PreferencesState, input: &Input) -> String {
         label.push_str(" (未登録)");
     }
     label
+}
+
+#[cfg(test)]
+mod stage10_geometry_tests {
+    use super::*;
+    use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D};
+
+    #[test]
+    fn stage10_gesture_columns_and_whole_button_groups_align_at_three_sizes() {
+        for (size, scale) in [
+            (egui::vec2(1400.0, 900.0), 1.0),
+            (egui::vec2(1093.0, 614.0), 1.0),
+            (egui::vec2(546.5, 307.0), 2.0),
+        ] {
+            let pattern = vec![
+                D::Up,
+                D::Right,
+                D::Down,
+                D::Left,
+                D::Up,
+                D::Right,
+                D::Down,
+                D::Left,
+            ];
+            let rows = vec![
+                MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles),
+                MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles),
+                MouseGestureBinding::new(
+                    pattern.iter().copied().rev().collect(),
+                    RingActionId::CopyFiles,
+                ),
+            ];
+            // Actual row renderer at the right pane's width (900pt dialog),
+            // or the compact pane's width on the 200% desktop. This isolates
+            // the rows from scrolling while retaining the real font and scale.
+            let texts = super::super::tests::stage10_painted_texts(size, scale, |ui| {
+                ui.set_width(if scale == 1.0 { 594.0 } else { size.x - 32.0 });
+                let columns = GestureColumns::new(ui, &rows);
+                columns.header(ui);
+                for (index, binding) in rows.iter().enumerate() {
+                    ui.push_id(index, |ui| {
+                        gesture_row(
+                            ui,
+                            &columns,
+                            binding,
+                            index,
+                            rows.len(),
+                            index == 1,
+                            RingShortcutContext::ImageFullscreen,
+                            "画像",
+                        );
+                    });
+                }
+            });
+            let find = |label: &str| {
+                texts
+                    .iter()
+                    .filter(|(t, _)| t == label)
+                    .map(|(_, r)| *r)
+                    .collect::<Vec<_>>()
+            };
+            let choose = find("操作を選ぶ");
+            assert_eq!(choose.len(), rows.len(), "{size:?} x{scale}");
+            for label in ["描き直し", "上へ", "下へ", "削除"] {
+                let buttons = find(label);
+                assert_eq!(buttons.len(), choose.len(), "{label}");
+                assert!(
+                    buttons
+                        .iter()
+                        .all(|r| (r.left() - buttons[0].left()).abs() < 1.0)
+                );
+                for (a, b) in choose.iter().zip(buttons) {
+                    assert!(
+                        (a.top() - b.top()).abs() < 1.0,
+                        "{size:?} x{scale}: {label} {a:?} {b:?}"
+                    );
+                    assert!(b.right() <= size.x, "button clipped: {b:?}");
+                }
+            }
+            assert!(
+                choose
+                    .iter()
+                    .all(|r| (r.left() - choose[0].left()).abs() < 1.0)
+            );
+            let operation =
+                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen);
+            let operations = find(operation);
+            assert_eq!(operations.len(), rows.len());
+            assert!(
+                operations
+                    .iter()
+                    .all(|r| (r.left() - operations[0].left()).abs() < 1.0)
+            );
+            assert!((find("操作")[0].left() - operations[0].left()).abs() < 1.0);
+            let mut shapes: Vec<_> = rows
+                .iter()
+                .map(|b| format_mouse_gesture_pattern(&b.pattern))
+                .collect();
+            shapes.sort();
+            shapes.dedup();
+            let mut shape_rects: Vec<_> = shapes
+                .iter()
+                .flat_map(|p| {
+                    assert_eq!(p.chars().count(), 8);
+                    find(p)
+                })
+                .collect();
+            shape_rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            assert_eq!(shape_rects.len(), rows.len());
+            assert!(
+                shape_rects
+                    .iter()
+                    .all(|r| (r.left() - find("形")[0].left()).abs() < 1.0)
+            );
+            for ((shape, operation), button) in shape_rects.iter().zip(&operations).zip(&choose) {
+                assert!((shape.center().y - operation.center().y).abs() < 1.0);
+                assert!(
+                    shape.right() <= operation.left(),
+                    "eight motions must fit their column"
+                );
+                if scale == 2.0 {
+                    assert!(
+                        button.top() > operation.bottom(),
+                        "whole group must move down"
+                    );
+                } else {
+                    assert!((button.center().y - operation.center().y).abs() < 1.0);
+                }
+            }
+            let warning = find("先の行が使われるため働きません");
+            assert_eq!(warning.len(), 1);
+            assert!((warning[0].left() - operations[1].left()).abs() < 1.0);
+            assert!(warning[0].top() > operations[1].bottom());
+        }
+    }
 }

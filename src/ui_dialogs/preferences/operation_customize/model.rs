@@ -248,7 +248,7 @@ impl Input {
             Self::Gesture(p) => format_mouse_gesture_pattern(p),
             Self::EditCommon(p) => format!("編集画面で共通: {}", format_mouse_gesture_pattern(p)),
             Self::EditCommonProfiles => "編集画面で共通のジェスチャ".into(),
-            Self::Gestures => "ジェスチャの追加・画面別設定".into(),
+            Self::Gestures => "ジェスチャを画面ごとに見る".into(),
             Self::Keyboard => "キーボード".into(),
             Self::Fixed => "ゲームパッドの固定ボタン".into(),
         }

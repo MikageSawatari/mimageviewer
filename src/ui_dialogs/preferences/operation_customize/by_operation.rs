@@ -985,10 +985,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         .message();
                         ui.label(reason);
                     }
-                    if kind == route::AssignmentInput::Gesture {
-                        let mut removals = Vec::new();
-                        ui.horizontal_wrapped(|ui| {
-                            let mut any = false;
+                    ui.horizontal_wrapped(|ui| {
+                        let mut any = false;
+                        if kind == route::AssignmentInput::Gesture {
+                            let mut removals = Vec::new();
                             for &screen in &targets {
                                 let rows =
                                     model::gesture_rows(&state.settings.ring_shortcuts, screen);
@@ -1017,14 +1017,8 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                     }
                                 }
                             }
-                            if !any {
-                                ui.weak("なし");
-                            }
-                        });
-                        gesture_removals.extend(removals);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        let mut any = false;
+                            gesture_removals.extend(removals);
+                        }
                         for input in &inputs {
                             let assigned: Vec<_> = targets
                                 .iter()

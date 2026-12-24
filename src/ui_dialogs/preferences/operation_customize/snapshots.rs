@@ -129,7 +129,6 @@ impl OperationCustomizeSnapshot {
             "input_back_screens_dark" => {
                 state.operation_tab = OperationCustomizeTab::Input;
                 state.operation_view.input_screen = Some(Screen::Image);
-                state.operation_view.expanded_screens = true;
                 state.settings.ring_shortcuts.mouse_buttons_image.back =
                     RingActionId::ImageSlideshow;
                 state.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::VideoMute;

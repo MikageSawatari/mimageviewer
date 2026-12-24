@@ -165,73 +165,7 @@ fn draw_target(
             self::assignment_name(screen, grouped, action)
         }
     };
-    ui.horizontal_wrapped(|ui| {
-        let response = filter_slot(ui, 190.0, |ui| {
-            crate::ime_focus::add_singleline(
-                ui,
-                &mut state.operation_view.filters.candidate_search,
-                None,
-                |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
-            )
-        })
-        .inner;
-        access(&response, "割り当て候補を検索");
-        category_filter(
-            ui,
-            &mut state.operation_view.filters.candidate_category,
-            "assignment_candidate_category",
-        );
-    });
     let grouped = target == model::CandidateTarget::Grouped;
-    let mut selected = None;
-    if let Some(label) = inherit {
-        if ui.button(format!("元の動作 ({label})")).clicked() {
-            selected = Some(None);
-        }
-    }
-    table_header_cells(
-        ui,
-        &[
-            Cell::new("操作", 0.54).inset(16.0),
-            Cell::new("分類", 0.24),
-            Cell::new("今のキー", 0.22),
-        ],
-    );
-    if target.allows(&RingActionId::None, input, state.assignment_screens) {
-        let registered = model::accepts_none(&state.settings.ring_shortcuts, target, input);
-        let response = ui
-            .add_enabled_ui(registered, |ui| {
-                candidate_row(
-                    ui,
-                    "none",
-                    current == Some(&RingActionId::None),
-                    &assignment_name(screen, grouped, "なし"),
-                    None,
-                    if current == Some(&RingActionId::None) {
-                        "今の設定: なし"
-                    } else {
-                        "なし"
-                    },
-                    "",
-                    "",
-                )
-            })
-            .inner;
-        if response.clicked() && registered {
-            selected = Some(Some(RingActionId::None));
-        }
-        response.on_disabled_hover_text(
-            "登録した行がない形には「なし」を設定できません。操作を選んで登録してください",
-        );
-    }
-    let keymap = state.command_keymap();
-    let query = state
-        .operation_view
-        .filters
-        .candidate_search
-        .trim()
-        .to_lowercase();
-    let category_query = &state.operation_view.filters.candidate_category;
     let edit_common = target == model::CandidateTarget::EditCommon;
     let cached = state.operation_view.candidates.as_ref().filter(|c| {
         c.screen == screen
@@ -287,25 +221,94 @@ fn draw_target(
         });
         rows
     };
-    let matches = |a: &RingActionId| {
-        (a.label_for_context(route::legacy_context(screen))
-            .to_lowercase()
-            .contains(&query)
-            || row_owner::key(a, screen)
-                .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(&query)))
-            && (category_query.is_empty() || category(a, screen) == category_query)
-    };
-    ui.menu_button("選べない操作と理由", |ui| {
-        for (action, result) in candidates.iter().filter(|(a, r)| r.is_err() && matches(a)) {
-            if let Err(reason) = result {
-                ui.weak(format!(
-                    "{}: {}",
-                    action.label_for_context(route::legacy_context(screen)),
-                    reason.message()
-                ));
+    ui.horizontal_wrapped(|ui| {
+        let response = filter_slot(ui, 190.0, |ui| {
+            crate::ime_focus::add_singleline(
+                ui,
+                &mut state.operation_view.filters.candidate_search,
+                None,
+                |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
+            )
+        })
+        .inner;
+        access(&response, "割り当て候補を検索");
+        category_filter(
+            ui,
+            &mut state.operation_view.filters.candidate_category,
+            "assignment_candidate_category",
+        );
+        ui.menu_button("選べない操作と理由", |ui| {
+            let query = state
+                .operation_view
+                .filters
+                .candidate_search
+                .trim()
+                .to_lowercase();
+            let category_query = &state.operation_view.filters.candidate_category;
+            for (action, result) in candidates
+                .iter()
+                .filter(|(a, r)| r.is_err() && candidate_matches(a, screen, &query, category_query))
+            {
+                if let Err(reason) = result {
+                    ui.weak(format!(
+                        "{}: {}",
+                        action.label_for_context(route::legacy_context(screen)),
+                        reason.message()
+                    ));
+                }
             }
-        }
+        });
     });
+    let mut selected = None;
+    if let Some(label) = inherit {
+        if ui.button(format!("元の動作 ({label})")).clicked() {
+            selected = Some(None);
+        }
+    }
+    table_header_cells(
+        ui,
+        &[
+            Cell::new("操作", 0.54).inset(16.0),
+            Cell::new("分類", 0.24),
+            Cell::new("今のキー", 0.22),
+        ],
+    );
+    if target.allows(&RingActionId::None, input, state.assignment_screens) {
+        let registered = model::accepts_none(&state.settings.ring_shortcuts, target, input);
+        let response = ui
+            .add_enabled_ui(registered, |ui| {
+                candidate_row(
+                    ui,
+                    "none",
+                    current == Some(&RingActionId::None),
+                    &assignment_name(screen, grouped, "なし"),
+                    None,
+                    if current == Some(&RingActionId::None) {
+                        "今の設定: なし"
+                    } else {
+                        "なし"
+                    },
+                    "",
+                    "",
+                )
+            })
+            .inner;
+        if response.clicked() && registered {
+            selected = Some(Some(RingActionId::None));
+        }
+        response.on_disabled_hover_text(
+            "登録した行がない形には「なし」を設定できません。操作を選んで登録してください",
+        );
+    }
+    let keymap = state.command_keymap();
+    let query = state
+        .operation_view
+        .filters
+        .candidate_search
+        .trim()
+        .to_lowercase();
+    let category_query = &state.operation_view.filters.candidate_category;
+    let matches = |a: &RingActionId| candidate_matches(a, screen, &query, category_query);
     let mut available: Vec<_> = candidates
         .iter()
         .filter(|(a, r)| {
@@ -608,4 +611,19 @@ pub(super) fn assignment_name(screen: Screen, grouped: bool, action: &str) -> St
     } else {
         format!("{}に割り当てる: {action}", screen.label())
     }
+}
+
+fn candidate_matches(
+    action: &RingActionId,
+    screen: Screen,
+    query: &str,
+    category_query: &str,
+) -> bool {
+    (action
+        .label_for_context(route::legacy_context(screen))
+        .to_lowercase()
+        .contains(query)
+        || row_owner::key(action, screen)
+            .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(query)))
+        && (category_query.is_empty() || category(action, screen) == category_query)
 }

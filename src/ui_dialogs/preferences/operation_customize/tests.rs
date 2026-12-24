@@ -2,7 +2,228 @@ use super::*;
 use crate::keymap::{Chord, KeyName, Keymap};
 use crate::ring_shortcut::format_mouse_gesture_pattern;
 use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D, RingShortcutSettings};
+use egui_kittest::kittest::NodeT;
 use snapshots::ALL_SCREENS;
+
+// Disabled row buttons keep their positions. Keep the old uniqueness check
+// for the enabled action when selecting among these now-visible buttons.
+macro_rules! enabled_gesture_button {
+    ($h:expr, $label:expr) => {{
+        let mut buttons = $h
+            .get_all_by_label($label)
+            .filter(|n| !n.accesskit_node().is_disabled());
+        let button = buttons.next().expect("one enabled gesture button");
+        assert!(buttons.next().is_none(), "only one enabled gesture button");
+        button
+    }};
+}
+
+// Inspect the actual text shapes, rather than testing the column arithmetic.
+pub(super) fn stage10_painted_texts(
+    size: egui::Vec2,
+    scale: f32,
+    mut draw: impl FnMut(&mut egui::Ui),
+) -> Vec<(String, egui::Rect)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((
+                t.galley.text().into(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    ctx.set_pixels_per_point(scale);
+    let mut result = Vec::new();
+    for frame in 0..8 {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(frame as f64 / 60.0),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+            },
+        );
+        result.clear();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut result);
+        }
+        output.drop_without_applying_deltas();
+    }
+    result
+}
+
+#[test]
+fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_empty() {
+    for scene in ["operation_video_dark", "many"] {
+        let mut s = snapshots::OperationCustomizeSnapshot::new(scene).into_state();
+        let texts = stage10_painted_texts(egui::vec2(900.0, 800.0), 1.0, |ui| {
+            by_operation::draw(ui, &mut s)
+        });
+        let top = texts
+            .iter()
+            .rev()
+            .find(|(t, _)| t == "ジェスチャ")
+            .unwrap()
+            .1
+            .top();
+        let bottom = texts
+            .iter()
+            .find(|(t, _)| t == "リング (右ドラッグとパッド X+方向で共通)")
+            .unwrap()
+            .1
+            .top();
+        let none: Vec<_> = texts
+            .iter()
+            .filter(|(t, r)| t == "なし" && r.top() >= top && r.top() < bottom)
+            .collect();
+        assert_eq!(
+            none.len(),
+            usize::from(scene == "operation_video_dark"),
+            "{scene}"
+        );
+        // An empty second horizontal row must not survive below the value.
+        assert!(
+            bottom - top < 40.0,
+            "{scene}: gesture row has a blank line: {}",
+            bottom - top
+        );
+    }
+}
+
+#[test]
+fn stage10_candidate_filters_precede_the_uninterrupted_none_and_action_rows() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(700.0, 600.0))
+        .build_ui_state(
+            |ui, s| {
+                candidates::draw(
+                    ui,
+                    s,
+                    Screen::Image,
+                    &Input::Button(MouseButtonSlot::Back),
+                    None,
+                    None,
+                );
+            },
+            state(),
+        );
+    h.run();
+    let search = h.get_by_label("割り当て候補を検索").rect();
+    let reason = h.get_by_label("選べない操作と理由").rect();
+    let none_name = candidates::assignment_name(Screen::Image, false, "なし");
+    let none = h.get_by_label(&none_name).rect();
+    let first = h
+        .query_all_by_label_contains("画像に割り当てる:")
+        .filter(|n| n.accesskit_node().label() != Some(none_name.as_str()))
+        .map(|n| n.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    assert!((search.center().y - reason.center().y).abs() < 1.0);
+    assert!(reason.right() > search.right() && reason.bottom() < none.top());
+    assert!(
+        (first.top() - none.bottom() - h.ctx.style().spacing.item_spacing.y).abs() < 1.0,
+        "{none:?} {first:?}"
+    );
+}
+
+#[test]
+fn stage10_key_assignment_text_columns_are_left_aligned_and_remove_is_small() {
+    let mut s = state();
+    let actions = [
+        KeyAction::ScriptSlot1,
+        KeyAction::GridScriptSlot1,
+        KeyAction::GridCopyFiles,
+    ];
+    let chord = Chord::key(KeyName::F13);
+    for a in actions {
+        s.settings.keymap.set_override_chords(a, vec![chord]);
+    }
+    let texts = stage10_painted_texts(egui::vec2(650.0, 400.0), 1.0, |ui| {
+        let cache = s.command_keymap();
+        by_input::key_assignments(ui, &mut s, &cache.keymap, &cache.conflicts, chord);
+    });
+    let contexts: Vec<_> = texts
+        .iter()
+        .filter(|(t, _)| t == "全体共通" || t == "一覧")
+        .map(|(_, r)| *r)
+        .collect();
+    assert_eq!(contexts.len(), 3);
+    assert!(
+        contexts
+            .iter()
+            .all(|r| (r.left() - contexts[0].left()).abs() < 1.0)
+    );
+    let names: Vec<_> = texts
+        .iter()
+        .filter(|(t, _)| {
+            actions
+                .iter()
+                .any(|&a| t == &crate::keymap::compact_key_action_label(a))
+        })
+        .map(|(_, r)| *r)
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(
+        names
+            .iter()
+            .all(|r| (r.left() - names[0].left()).abs() < 1.0)
+    );
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(650.0, 400.0))
+        .build_ui_state(
+            |ui, s| {
+                let cache = s.command_keymap();
+                by_input::key_assignments(ui, s, &cache.keymap, &cache.conflicts, chord);
+                let r = ui.small_button("×");
+                access(&r, "比較用の小さい削除ボタン");
+            },
+            s,
+        );
+    h.run();
+    use egui_kittest::kittest::Queryable;
+    let reference = h.get_by_label("比較用の小さい削除ボタン").rect().size();
+    let removes: Vec<_> = h
+        .query_all_by_label_contains("のキーを外す:")
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(removes.len(), 3);
+    assert!(
+        removes
+            .iter()
+            .all(|r| r.size() == reference && (r.left() - removes[0].left()).abs() < 1.0)
+    );
+}
+
+#[test]
+fn stage10_ring_overview_pairs_have_identical_painted_top_edges() {
+    use egui_kittest::kittest::Queryable;
+    let s = snapshots::OperationCustomizeSnapshot::new("ring").into_state();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(900.0, 900.0))
+        .build_ui_state(by_input::draw, s);
+    h.run();
+    for pair in RingDirection::all().chunks(2) {
+        let rects: Vec<_> = pair
+            .iter()
+            .map(|d| {
+                h.get_by_label(&format!("リング全体から選ぶ: 画像 / {}", d.label()))
+                    .rect()
+            })
+            .collect();
+        assert!((rects[0].top() - rects[1].top()).abs() < 0.5);
+        assert!((rects[0].height() - rects[1].height()).abs() < 0.5);
+    }
+}
 
 #[test]
 fn d2_menu_names_find_existing_and_unified_command_rows() {
@@ -1074,7 +1295,7 @@ fn stage2_h_empty_gestures_keep_screen_tools_and_common_entry() {
         }
     }
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     h.get_by_label("この画面のジェスチャを既定に戻す")
@@ -1562,15 +1783,15 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
     }
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     h.get_by_label("操作を選ぶ").scroll_to_me();
     h.run();
-    h.get_by_label("操作を選ぶ").click();
+    enabled_gesture_button!(h, "操作を選ぶ").click();
     h.run();
     stage5_search!(h, "割り当て候補を検索", "ミュート");
     let action = RingActionId::Key(KeyAction::VideoMute);
@@ -3679,11 +3900,15 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
     );
     {
         use egui_kittest::kittest::NodeT;
-        assert!(h.get_by_label("描き直し").accesskit_node().is_disabled());
+        assert_eq!(h.get_all_by_label("描き直し").count(), 2);
+        assert!(
+            h.get_all_by_label("描き直し")
+                .all(|n| n.accesskit_node().is_disabled())
+        );
     }
-    h.get_by_label("上へ").click();
+    enabled_gesture_button!(h, "上へ").click();
     h.run();
-    h.get_by_label("描き直し").click();
+    enabled_gesture_button!(h, "描き直し").click();
     h.run();
     let recorder = h.state().operation_edit.recorder().unwrap();
     assert_eq!(recorder.context(), RightDragContext::EditMode);
@@ -5364,13 +5589,13 @@ fn stage5_management_selection_search_and_grouped_switch_use_only_the_selected_s
     )];
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
-    h.get_by_label("操作を選ぶ").click();
+    enabled_gesture_button!(h, "操作を選ぶ").click();
     h.run();
     let s = h.state().operation_customize_state.as_ref().unwrap();
     assert_eq!(s.operation_view.input, Input::Gesture(vec![D::Up]));
@@ -5742,18 +5967,30 @@ fn stage5_shadowed_gesture_has_only_move_and_delete_until_it_is_first() {
         .bindings = vec![first.clone(), second.clone()];
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     h.get_by_label("先の行が使われるため働きません");
-    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 1);
-    assert_eq!(h.get_all_by_label("描き直し").count(), 1);
-    h.get_by_label("上へ").click();
+    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 2);
+    assert_eq!(
+        h.get_all_by_label("操作を選ぶ")
+            .filter(|n| !n.accesskit_node().is_disabled())
+            .count(),
+        1
+    );
+    assert_eq!(h.get_all_by_label("描き直し").count(), 2);
+    assert_eq!(
+        h.get_all_by_label("描き直し")
+            .filter(|n| !n.accesskit_node().is_disabled())
+            .count(),
+        1
+    );
+    enabled_gesture_button!(h, "上へ").click();
     h.run();
-    h.get_by_label("操作を選ぶ").click();
+    enabled_gesture_button!(h, "操作を選ぶ").click();
     h.run();
     stage5_search!(
         h,
@@ -5809,8 +6046,14 @@ fn stage5_edit_common_management_search_and_candidate_keep_the_same_shape() {
         .click();
     h.run();
     h.get_by_label("先の行が使われるため働きません");
-    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 1);
-    h.get_by_label("操作を選ぶ").click();
+    assert_eq!(h.get_all_by_label("操作を選ぶ").count(), 2);
+    assert_eq!(
+        h.get_all_by_label("操作を選ぶ")
+            .filter(|n| !n.accesskit_node().is_disabled())
+            .count(),
+        1
+    );
+    enabled_gesture_button!(h, "操作を選ぶ").click();
     h.run();
     stage5_search!(
         h,
@@ -6001,10 +6244,10 @@ fn stage5_none_gesture_redraw_is_disabled_with_its_reason() {
         .bindings = vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None)];
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     let redraw = h.get_by_label("描き直し");
@@ -6283,10 +6526,10 @@ fn stage5_disabled_candidate_reason_appears_on_hover() {
     )];
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     h.get_all_by_label("操作を選ぶ").next().unwrap().click();
@@ -6342,10 +6585,10 @@ fn stage6_redraw_keeps_its_action_even_when_the_new_shape_is_shadowed() {
     ];
     h.get_by_label("入力から決める").click();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .scroll_to_me();
     h.run();
-    h.get_by_label("入力を選ぶ: ジェスチャの追加・画面別設定")
+    h.get_by_label("入力を選ぶ: ジェスチャを画面ごとに見る")
         .click();
     h.run();
     h.get_all_by_label("描き直し").nth(1).unwrap().click();
@@ -6410,13 +6653,13 @@ fn stage6_candidate_change_keeps_both_duplicate_registration_ids() {
         let manager = if common {
             "入力を選ぶ: 編集画面で共通のジェスチャ"
         } else {
-            "入力を選ぶ: ジェスチャの追加・画面別設定"
+            "入力を選ぶ: ジェスチャを画面ごとに見る"
         };
         h.get_by_label(manager).scroll_to_me();
         h.run();
         h.get_by_label(manager).click();
         h.run();
-        h.get_by_label("操作を選ぶ").click();
+        enabled_gesture_button!(h, "操作を選ぶ").click();
         h.run();
         let label =
             RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen);
