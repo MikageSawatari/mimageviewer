@@ -987,6 +987,10 @@ pub(crate) use prepared_edit::{
 mod depth_dialog;
 mod depth_export;
 mod depth_progress;
+mod slideshow_playback;
+#[cfg(test)]
+mod slideshow_shuffle_tests;
+use slideshow_playback::SlideshowShuffle;
 pub(crate) mod depth_view;
 mod plane_view;
 pub(crate) use depth_view::DepthEntryRequest;
@@ -11803,6 +11807,16 @@ pub(crate) struct FinalAiKey {
     pub(crate) bg: u8,
 }
 
+/// Listing metadata only; capturing a retained source must not perform source I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RetainedSourceStamp(pub(crate) Option<(i64, i64)>);
+
+impl RetainedSourceStamp {
+    fn matches(self, current: Self) -> bool {
+        !matches!((self.0, current.0), (Some(stored), Some(now)) if stored != now)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedFinalAiKey {
     pub(crate) raw_source: Option<(RawSourceIdentity, crate::raw::RawBrightness)>,
@@ -11824,6 +11838,7 @@ pub(crate) struct FinalAiEntry {
 }
 
 pub(crate) struct RetainedFinalAiEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) pixels: Arc<egui::ColorImage>,
@@ -11865,6 +11880,7 @@ pub(crate) struct PdfPageMetadataSnapshot {
 }
 
 pub(crate) struct RetainedPdfPageEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) metadata: Option<PdfPageMetadataSnapshot>,
     pub(crate) kind: RetainedPdfPageCacheKind,
@@ -12096,6 +12112,7 @@ pub(crate) struct FinalAiPending {
     pub(crate) job_id: u64,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) allow_retained_orphan: bool,
     pub(crate) cancel_on_drop: bool,
@@ -12117,6 +12134,7 @@ pub(crate) enum FinalAiResult {
         key: FinalAiKey,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         retained_key: Option<RetainedFinalAiKey>,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         source_size: [usize; 2],
         image: egui::ColorImage,
@@ -12171,6 +12189,7 @@ pub(crate) struct AiJob {
     pub(crate) priority: AiJobPriority,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub(crate) manager: Arc<crate::ai::model_manager::ModelManager>,
@@ -14260,7 +14279,7 @@ impl App {
         };
         Some(VisibleSpreadEditPages {
             pair: (left.idx, right.idx),
-            reading_start: AdjustSpreadTarget::reading_start(self.spread_mode, &pages),
+            reading_start: AdjustSpreadTarget::reading_start(self.viewer_unit_mode(), &pages),
         })
     }
 
@@ -14269,7 +14288,7 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Vec<crate::ui_fullscreen::SpreadPageOccurrence> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some(pages) = self.fullscreen_page_layout.spread_occurrences()
             && pages.iter().any(|page| {
                 page.role == crate::ui_fullscreen::SpreadPageRole::Navigation && page.idx == idx
@@ -14278,7 +14297,7 @@ impl App {
             pages.to_vec()
         } else {
             self.spread_display_composition_for_anchor(idx)
-                .pages_in_screen_order(self.spread_mode)
+                .pages_in_screen_order(self.viewer_unit_mode())
         }
     }
 
@@ -19902,6 +19921,8 @@ pub struct App {
     // ── スライドショー ────────────────────────────────────────────
     /// スライドショー再生中フラグ
     pub(crate) slideshow_playing: bool,
+    pub(crate) slideshow_shuffle: Option<SlideshowShuffle>,
+    pub(crate) slideshow_sequence_revision: u64,
     /// 次の画像に切り替える時刻
     pub(crate) slideshow_next_at: std::time::Instant,
     /// `slideshow_next_at` がどのフルスクリーン item の表示開始から数えているか。
@@ -23523,6 +23544,8 @@ impl App {
             fit_popup_open: false,
             fs_overflow_panel_state: FsOverflowPanelState::Closed,
             slideshow_playing: false,
+            slideshow_shuffle: None,
+            slideshow_sequence_revision: 0,
             slideshow_next_at: std::time::Instant::now(),
             slideshow_anchor_idx: None,
             continuous_reading_scroll_transition: None,
@@ -47675,21 +47698,67 @@ impl App {
             }
         }
         let restored_position = new_idx.is_some();
+        let mut resolved_folder_entry = true;
         if new_idx.is_none() {
             new_idx = if current_archive_book {
                 self.first_visible_archive_book_page()
             } else {
                 match self.composed_book_layout() {
                     Some(layout) => layout.visible_pages.first().map(|page| page.item_index),
-                    None => match self.find_fullscreen_nav_target_filtered(
-                        include_video,
-                        ArchiveBookEntry::Activation,
-                    ) {
-                        Some(FullscreenNavTarget::Page(idx)) => Some(idx),
-                        _ => None,
-                    },
+                    None => {
+                        // A failed or pending container open is not proof that the folder
+                        // has no images. Only an exhausted plain listing is terminal here.
+                        // The rows are only scanned when the landing can show the notice.
+                        let has_container = deferred.resume_slideshow
+                            && self.settings.slideshow_order
+                                == crate::settings::SlideshowOrder::Random
+                            && self.visible_indices.iter().any(|&idx| {
+                                matches!(
+                                    self.items.get(idx),
+                                    Some(
+                                        GridItem::ZipFile(_)
+                                            | GridItem::PdfFile(_)
+                                            | GridItem::ConvertibleArchive { .. }
+                                            | GridItem::ZipDir { .. }
+                                    )
+                                )
+                            });
+                        match self.find_fullscreen_nav_target_filtered(
+                            include_video,
+                            ArchiveBookEntry::Activation,
+                        ) {
+                            Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                            None => {
+                                resolved_folder_entry = !has_container
+                                    && self.pdf_enumerate_pending.is_none()
+                                    && self.zip_enumerate_pending.is_none()
+                                    && !self.sidecar_restore_blocks_projected_context()
+                                    && !self.book_deferred_open_wait_active()
+                                    && !self.staged_smart_child_preflight_from_visible_scope();
+                                None
+                            }
+                            _ => {
+                                resolved_folder_entry = false;
+                                None
+                            }
+                        }
+                    }
                 }
             };
+        }
+        if !restored_position
+            && resolved_folder_entry
+            && !deferred.position.is_last()
+            && matches!(
+                deferred.target,
+                DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
+            )
+        {
+            new_idx = self.slideshow_folder_entry_candidate_with_notice(
+                new_idx,
+                deferred.resume_slideshow,
+                false,
+            );
         }
         if deferred.position.is_last() {
             new_idx = new_idx.and_then(|entry_idx| {
@@ -47705,7 +47774,7 @@ impl App {
                     DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
                 ) && !deferred.position.resumes())
             {
-                book_composition_permission::BookTargetPurpose::FirstInBook
+                book_composition_permission::BookTargetPurpose::FirstInBook(None)
             } else {
                 book_composition_permission::BookTargetPurpose::Explicit
             };
@@ -47764,8 +47833,8 @@ impl App {
             deferred.viewer_adoption,
         );
         if deferred.resume_slideshow {
-            self.slideshow_playing = true;
-            self.schedule_next_slideshow_from_now();
+            let sequence_changed = self.begin_slideshow_playback(idx);
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -47916,10 +47985,7 @@ impl App {
             }
             DeferredFsOpenOutcome::ArchiveDfsNoPage => {
                 self.release_fs_nav_lock();
-                self.slideshow_playing = false;
-                self.slideshow_anchor_idx = None;
-                self.continuous_reading_scroll_transition = None;
-                self.slideshow_scroll_range_cache = None;
+                self.retire_slideshow_playback();
                 self.close_fullscreen();
             }
             DeferredFsOpenOutcome::ArchiveDfsContinue(continuation) => {
@@ -51400,7 +51466,7 @@ impl App {
             session.view().projection.reader_order().as_slice()
                 != crate::ui_helpers::still_image_display_indices(
                     &self.items,
-                    self.current_reader_order(),
+                    self.viewer_sequence_order(),
                 )
                 .as_slice()
         });
@@ -54703,6 +54769,33 @@ impl App {
         }
     }
 
+    /// Apply ownership and true-close cleanup after choosing a surviving target.
+    fn finish_removed_fullscreen_target(&mut self) {
+        if let Some(idx) = self.fullscreen_idx {
+            match self.try_own_fullscreen_epub_at(idx) {
+                OpenAdmission::Accepted => {}
+                OpenAdmission::NotApplicable => {
+                    self.fullscreen_idx = None;
+                    #[cfg(windows)]
+                    self.publish_effetune_auto_fullscreen();
+                    self.fullscreen_epub_source = None;
+                }
+                OpenAdmission::Refused(reason) => {
+                    self.show_open_admission_refusal(reason);
+                    self.fullscreen_idx = None;
+                    #[cfg(windows)]
+                    self.publish_effetune_auto_fullscreen();
+                    self.fullscreen_epub_source = None;
+                }
+            }
+        } else {
+            self.fullscreen_epub_source = None;
+        }
+        if self.fullscreen_idx.is_none() {
+            self.finish_fullscreen_navigation_for_true_close();
+        }
+    }
+
     /// 複数 idx をまとめて items から取り除く共通ルーチン。
     ///
     /// `sorted_desc_idxs` は降順ソート済み・重複なしの idx 配列を期待する。
@@ -54715,6 +54808,27 @@ impl App {
         if sorted_desc_idxs.is_empty() {
             return;
         }
+        let shuffle_neighbors = if self.slideshow_shuffle_active() {
+            self.fullscreen_idx
+                .filter(|idx| {
+                    sorted_desc_idxs.contains(idx) && self.viewer_sequence_order().contains(idx)
+                })
+                .map(|current| {
+                    let order = self.viewer_sequence_order();
+                    let position = order
+                        .iter()
+                        .position(|idx| *idx == current)
+                        .unwrap_or(order.len());
+                    order
+                        .iter()
+                        .skip(position.saturating_add(1))
+                        .chain(order[..position].iter().rev())
+                        .copied()
+                        .collect::<Vec<_>>()
+                })
+        } else {
+            None
+        };
         self.end_page_edit_tools_before_item_removal(sorted_desc_idxs);
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
         self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::OwnerChanged);
@@ -54934,31 +55048,15 @@ impl App {
                 Some(ni) => Some(ni),
                 None => {
                     let slid = old - sorted_asc.partition_point(|&x| x < old);
-                    fullscreen_neighbor_after_removal(&self.items, slid)
+                    if let Some(neighbors) = shuffle_neighbors.as_ref() {
+                        neighbors.iter().find_map(|idx| shift(*idx))
+                    } else {
+                        fullscreen_neighbor_after_removal(&self.items, slid)
+                    }
                 }
             };
-            if let Some(idx) = self.fullscreen_idx {
-                match self.try_own_fullscreen_epub_at(idx) {
-                    OpenAdmission::Accepted => {}
-                    OpenAdmission::NotApplicable => {
-                        self.fullscreen_idx = None;
-                        #[cfg(windows)]
-                        self.publish_effetune_auto_fullscreen();
-                        self.fullscreen_epub_source = None;
-                    }
-                    OpenAdmission::Refused(reason) => {
-                        self.show_open_admission_refusal(reason);
-                        self.fullscreen_idx = None;
-                        #[cfg(windows)]
-                        self.publish_effetune_auto_fullscreen();
-                        self.fullscreen_epub_source = None;
-                    }
-                }
-            } else {
-                self.fullscreen_epub_source = None;
-            }
-            if self.fullscreen_idx.is_none() {
-                self.finish_fullscreen_navigation_for_true_close();
+            if shuffle_neighbors.is_none() {
+                self.finish_removed_fullscreen_target();
             }
         }
         // 音声モード系の idx-keyed 状態は対象アイテムが残存したときだけ追随し、消えたら畳む
@@ -55191,6 +55289,17 @@ impl App {
         }
 
         self.rebuild_visible_indices();
+        if let Some(neighbors) = shuffle_neighbors {
+            self.refresh_slideshow_sequence();
+            let remaining: std::collections::HashSet<_> =
+                self.viewer_sequence_order().iter().copied().collect();
+            self.fullscreen_idx = neighbors
+                .into_iter()
+                .filter_map(shift)
+                .find(|idx| remaining.contains(idx));
+            self.slideshow_anchor_idx = None;
+            self.finish_removed_fullscreen_target();
+        }
 
         // auto_aspect: invalidate で samples を全クリアしたが、削除後も残存 thumbnails
         // (= 削除されなかった item の Loaded サムネ) がある。Auto モードならそれらから
@@ -59245,6 +59354,7 @@ impl App {
             && self.viewer_navigation_caches.all_items_are_images(
                 self.items_generation,
                 self.reading_flow,
+                self.slideshow_sequence_revision,
                 &self.items,
             );
         self.current_book_identity_with_image_classification(idx, all_images)
@@ -60066,6 +60176,7 @@ impl App {
             && self.viewer_navigation_caches.all_items_are_images(
                 self.items_generation,
                 self.reading_flow,
+                self.slideshow_sequence_revision,
                 &self.items,
             );
         let Some((container_path, _)) =
@@ -69574,6 +69685,11 @@ impl App {
             self.complete_deferred_book_composition_open(deferred);
             return "done";
         }
+        let target_idx = self.slideshow_folder_entry_candidate_with_notice(
+            target_idx,
+            resume_slideshow,
+            position.is_last(),
+        );
         if let Some(new_idx) = target_idx {
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
@@ -69582,8 +69698,8 @@ impl App {
 
             // スライドショー NextFolder の着地: 静止画を開けたのでスライドショーを再開。
             if resume_slideshow {
-                self.slideshow_playing = true;
-                self.schedule_next_slideshow_from_now();
+                let sequence_changed = self.begin_slideshow_playback(new_idx);
+                self.schedule_next_slideshow_after_begin(sequence_changed);
             }
 
             self.restore_folder_navigation_video_tile(ctx, new_idx, restore_video_tile);
@@ -69904,10 +70020,7 @@ impl App {
                 FolderNavMode::SlideshowNext => {
                     // 次に静止画フォルダが無い (DFS 末端): スライドショーを停止して
                     // 現在画像に留まる。フルスクリーンは維持。
-                    self.slideshow_playing = false;
-                    self.slideshow_anchor_idx = None;
-                    self.continuous_reading_scroll_transition = None;
-                    self.slideshow_scroll_range_cache = None;
+                    self.retire_slideshow_playback();
                     self.clear_pending_folder_nav_steps();
                     self.release_fs_nav_lock();
                 }
@@ -69923,10 +70036,7 @@ impl App {
         // SlideshowNext で skip_limit 内に静止画フォルダが見つからなかった場合は、
         // フォルダ移動せずスライドショーを停止して現在画像に留まる (カスケード防止)。
         if matches!(result.mode, FolderNavMode::SlideshowNext) && !result.hit_image_folder {
-            self.slideshow_playing = false;
-            self.slideshow_anchor_idx = None;
-            self.continuous_reading_scroll_transition = None;
-            self.slideshow_scroll_range_cache = None;
+            self.retire_slideshow_playback();
             self.clear_pending_folder_nav_steps();
             self.release_fs_nav_lock();
             emit_end(
@@ -71394,7 +71504,14 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
-        let indices = self.get_still_image_indices();
+        let indices = if self.slideshow_shuffle_active() {
+            Arc::new(crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.current_reader_order(),
+            ))
+        } else {
+            self.get_still_image_indices()
+        };
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
                 crate::book_resume_db::ReadingMeterValue::new(ordinal, indices.len())
@@ -77113,6 +77230,7 @@ impl App {
             cleanup_output,
         ) = self
             .with_active_viewer_context(|app| {
+                app.refresh_slideshow_sequence();
                 let mut close_results = close_return::ViewerCloseResults::default();
                 // 閉じる判定に使う識別子は **gamepad を配る前**に取る。Back は viewer を
                 // 閉じ得るので、配った後に読むと閉じた後の値になる。
@@ -80672,7 +80790,7 @@ impl App {
         );
     }
 
-    fn open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+    pub(crate) fn open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
         &mut self,
         idx: usize,
         history_trigger: HistoryTrigger,
@@ -83982,6 +84100,7 @@ impl App {
             self.visible_indices = (0..self.items.len()).collect();
             self.details_thumb_suppression_applied = false;
             self.details_order.clear();
+            self.refresh_slideshow_sequence();
             self.close_page_overview_if_reader_order_changed();
             self.viewer_navigation_caches.invalidate();
             self.finish_visible_selection(selection_policy);
@@ -84009,6 +84128,7 @@ impl App {
                 .unwrap_or_default();
             self.details_thumb_suppression_applied = false;
             self.details_order.clear();
+            self.refresh_slideshow_sequence();
             self.close_page_overview_if_reader_order_changed();
             self.viewer_navigation_caches.invalidate();
             if !self.checked.is_empty() {
@@ -84276,6 +84396,11 @@ impl App {
             }
         } else {
             self.details_order.clear();
+        }
+        if self.settings.grid_view_mode != crate::settings::GridViewMode::Details
+            || preserve_rating_details_order
+        {
+            self.refresh_slideshow_sequence();
         }
         self.close_page_overview_if_reader_order_changed();
         self.viewer_navigation_caches.invalidate();
@@ -85208,9 +85333,13 @@ impl App {
         previous_mode: crate::settings::GridViewMode,
         mode: crate::settings::GridViewMode,
     ) {
-        let previous_reader_order = self
-            .spread_step
-            .map(|_| self.reader_order_for_view_mode(previous_mode).to_vec());
+        let previous_reader_order = self.spread_step.map(|_| {
+            if self.slideshow_shuffle_active() {
+                self.viewer_sequence_order().to_vec()
+            } else {
+                self.reader_order_for_view_mode(previous_mode).to_vec()
+            }
+        });
         self.grid_scroll.renew_session();
         self.details_thumb_suppression_applied = false;
         // A bounded thumbnail request cannot complete the full details request.
@@ -85432,7 +85561,7 @@ impl App {
     pub(crate) fn rebuild_details_order(&mut self) {
         let previous_reader_order = self
             .spread_step
-            .map(|_| self.current_reader_order().to_vec());
+            .map(|_| self.viewer_sequence_order().to_vec());
         self.details_order_revision = self.details_order_revision.wrapping_add(1);
         self.viewer_navigation_caches.invalidate();
         if !self.details_sort_key_visible(self.settings.details_sort_key) {
@@ -85472,9 +85601,10 @@ impl App {
     }
 
     fn retire_spread_step_after_reader_order_adoption(&mut self, previous: Option<Vec<usize>>) {
+        self.refresh_slideshow_sequence();
         if previous
             .as_deref()
-            .is_some_and(|order| order != self.current_reader_order())
+            .is_some_and(|order| order != self.viewer_sequence_order())
         {
             retire_spread_step(&mut self.spread_step);
         }
@@ -91041,8 +91171,7 @@ impl App {
             return;
         };
         let Some(metadata) = self
-            .retained_pdf_page_cache
-            .get(&key)
+            .retained_pdf_entry_for(idx, &key)
             .and_then(|entry| entry.metadata)
         else {
             return;
@@ -92720,10 +92849,7 @@ impl App {
                 self.clear_meta_undo();
             }
         }
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
+        self.retire_slideshow_playback();
         self.fs_opened_at = None;
         self.fs_focus_grace_elapsed = false;
         self.fs_prev_focused = false;
@@ -93713,7 +93839,8 @@ impl App {
     pub(crate) fn page_turn_prefetch_policy_enabled(&self) -> bool {
         self.settings.page_turn_animation_enabled
             && self.reading_flow.is_paged()
-            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_none()
             && !self.remote_session_blocks_local_control()
     }
 
@@ -93838,8 +93965,9 @@ impl App {
     fn ai_spread_prefetch_without_animation_enabled(&self) -> bool {
         !self.settings.page_turn_animation_enabled
             && self.reading_flow.is_paged()
-            && self.spread_mode.is_spread()
-            && crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_none()
+            && self.viewer_unit_mode().is_spread()
+            && crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_none()
             && !self.remote_session_blocks_local_control()
     }
 
@@ -94568,14 +94696,17 @@ impl App {
             return Some(size);
         }
         if let Some(size) = self.final_ai_pending.iter().find_map(|(key, pending)| {
-            (key.edit_key == edit_key)
-                .then(|| {
-                    pending
-                        .retained_key
-                        .as_ref()
-                        .map(|retained| retained.edit_size)
-                })
-                .flatten()
+            (key.edit_key == edit_key
+                && pending
+                    .retained_source_stamp
+                    .matches(self.retained_source_stamp_for(idx)))
+            .then(|| {
+                pending
+                    .retained_key
+                    .as_ref()
+                    .map(|retained| retained.edit_size)
+            })
+            .flatten()
         }) {
             return Some(size);
         }
@@ -94594,17 +94725,25 @@ impl App {
         }
         let edit_key = self.current_edit_result_key(idx);
         let item_key = self.metadata_cache_key(idx)?;
-        self.retained_final_ai_cache.keys().find_map(|retained| {
-            if retained.item_key != item_key {
-                return None;
-            }
-            let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
-            (self
-                .retained_final_ai_key_for(idx, key, retained.edit_size)
-                .as_ref()
-                == Some(retained))
-            .then_some((key, retained.edit_size))
-        })
+        self.retained_final_ai_cache
+            .iter()
+            .find_map(|(retained, entry)| {
+                if !entry
+                    .source_stamp
+                    .matches(self.retained_source_stamp_for(idx))
+                {
+                    return None;
+                }
+                if retained.item_key != item_key {
+                    return None;
+                }
+                let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
+                (self
+                    .retained_final_ai_key_for(idx, key, retained.edit_size)
+                    .as_ref()
+                    == Some(retained))
+                .then_some((key, retained.edit_size))
+            })
     }
 
     // ── 画像補正 ──────────────────────────────────────────────────
@@ -96161,12 +96300,16 @@ impl App {
     fn cancel_final_ai_pending_for_retained_key(
         &mut self,
         retained_key: &RetainedFinalAiKey,
+        source_stamp: RetainedSourceStamp,
         reason: &str,
     ) -> usize {
         let keys: Vec<FinalAiKey> = self
             .final_ai_pending
             .iter()
-            .filter(|(_, pending)| pending.retained_key.as_ref() == Some(retained_key))
+            .filter(|(_, pending)| {
+                pending.retained_key.as_ref() == Some(retained_key)
+                    && source_stamp.matches(pending.retained_source_stamp)
+            })
             .map(|(key, _)| *key)
             .collect();
         let mut cancelled = 0usize;
@@ -98487,6 +98630,56 @@ impl App {
             .sum()
     }
 
+    pub(crate) fn retained_source_stamp_for(&self, idx: usize) -> RetainedSourceStamp {
+        if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Bookmarks
+        ) || (matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Snapshot
+        ) && matches!(
+            self.top_level_grid_view.return_to(),
+            Some(top_level_grid_view::TopLevelGridRestore::Bookmarks(_))
+        )) {
+            return RetainedSourceStamp(None);
+        }
+        let meta = self
+            .image_metas
+            .get(idx)
+            .copied()
+            .flatten()
+            .filter(|meta| *meta != (0, 0));
+        RetainedSourceStamp(match self.items.get(idx) {
+            Some(GridItem::ZipImage { .. }) => meta.map(|(mtime, _)| (mtime, 0)),
+            Some(GridItem::Image(_) | GridItem::PdfPage { .. }) => meta,
+            _ => None,
+        })
+    }
+
+    fn retained_pdf_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedPdfPageKey,
+    ) -> Option<&RetainedPdfPageEntry> {
+        self.retained_pdf_page_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
+    }
+
+    fn retained_ai_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedFinalAiKey,
+    ) -> Option<&RetainedFinalAiEntry> {
+        self.retained_final_ai_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
+    }
+
     fn retained_final_ai_key_for(
         &self,
         idx: usize,
@@ -98557,7 +98750,7 @@ impl App {
             return None;
         }
         let key = self.retained_pdf_page_key_for(idx)?;
-        let entry = self.retained_pdf_page_cache.get(&key)?;
+        let entry = self.retained_pdf_entry_for(idx, &key)?;
         let RetainedPdfPageCacheKind::FinalAi {
             edit_size,
             color_ai_hash,
@@ -98598,6 +98791,7 @@ impl App {
         source_dims: [usize; 2],
         pixels: Arc<egui::ColorImage>,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let Some(key) = self.retained_pdf_page_key_for(idx) else {
             return false;
         };
@@ -98652,6 +98846,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims: Some(crate::page_dims::CanonicalPageDimensions::new(
                         source_dims[0] as u32,
                         source_dims[1] as u32,
@@ -98699,7 +98894,7 @@ impl App {
         self.adopt_retained_pdf_page_metadata(idx);
         let dimensions = self
             .retained_pdf_page_key_for(idx)
-            .and_then(|key| self.retained_pdf_page_cache.get(&key))
+            .and_then(|key| self.retained_pdf_entry_for(idx, &key))
             .and_then(|entry| match &entry.kind {
                 RetainedPdfPageCacheKind::Raster { pixels, .. } => {
                     Some((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32))
@@ -98750,7 +98945,7 @@ impl App {
             return None;
         };
 
-        let Some(entry) = self.retained_pdf_page_cache.get(&key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &key) else {
             self.log_retained_pdf_page_raster_miss(
                 idx,
                 &key.item_key,
@@ -98896,7 +99091,7 @@ impl App {
             return None;
         }
         let page_key = self.retained_pdf_page_key_for(idx)?;
-        let Some(entry) = self.retained_pdf_page_cache.get(&page_key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &page_key) else {
             return None;
         };
         let (entry_edit_size, color_ai_hash, bg, output_size) = match &entry.kind {
@@ -99014,9 +99209,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             pixels,
             used_upscale,
             canonical_dims,
@@ -99029,6 +99226,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -99050,6 +99248,17 @@ impl App {
                  index_now_means={} - stored under computed_for",
                 key.item_key, current.item_key,
             ));
+        }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_pdf_page_cache
+                .get(&key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
         }
         let Some((max_entries, max_bytes)) = self.retained_final_ai_budget() else {
             self.clear_retained_pdf_page_cache("retained_pdf_page_budget_disabled");
@@ -99083,7 +99292,9 @@ impl App {
         let output_size = pixels.resolution();
         // Orphan AI jobs retain the metadata already filed under their computed
         // source key; they never borrow metadata from the current index's new page.
-        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key) {
+        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key)
+            && retained_source_stamp.matches(current_stamp)
+        {
             self.current_pdf_page_metadata_snapshot(idx)
         } else {
             None
@@ -99091,6 +99302,7 @@ impl App {
         .or_else(|| {
             self.retained_pdf_page_cache
                 .get(&key)
+                .filter(|entry| entry.source_stamp.matches(retained_source_stamp))
                 .and_then(|entry| entry.metadata)
         });
         let replaced = self
@@ -99098,6 +99310,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
@@ -99261,7 +99474,7 @@ impl App {
 
     /// `current` と一緒に画面へ出ている相方。単ページなら `None`。
     pub(crate) fn displayed_spread_partner(&mut self, current: usize) -> Option<usize> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
             && (left == current || right == current)
         {
@@ -100044,9 +100257,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             pixels,
             used_upscale,
@@ -100060,6 +100275,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
@@ -100093,10 +100309,22 @@ impl App {
             ));
             return false;
         }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_final_ai_cache
+                .get(&retained_key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
+        }
         if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
             let stored = self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
                 idx,
                 retained_key.clone(),
+                retained_source_stamp,
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
@@ -100104,7 +100332,11 @@ impl App {
                 sana_input,
             );
             if stored {
-                self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
+                self.cancel_final_ai_pending_for_retained_key(
+                    &retained_key,
+                    retained_source_stamp,
+                    "pdf_retained_store",
+                );
             }
             return stored;
         }
@@ -100149,6 +100381,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    source_stamp: retained_source_stamp,
                     sana_input,
                     info,
                     canonical_dims,
@@ -100161,8 +100394,11 @@ impl App {
             .is_some();
         self.prune_retained_cross_session_cache_to_budget(max_entries, max_bytes);
         if self.retained_final_ai_cache.contains_key(&retained_key_log) {
-            let cancelled_pending =
-                self.cancel_final_ai_pending_for_retained_key(&retained_key_log, "retained_store");
+            let cancelled_pending = self.cancel_final_ai_pending_for_retained_key(
+                &retained_key_log,
+                retained_source_stamp,
+                "retained_store",
+            );
             crate::logger::log(format!(
                 "[AI] Retained final AI store idx={idx} item={} source={}x{} output={}x{} \
                  bytes={bytes} entries={} total_bytes={} max_entries={max_entries} \
@@ -100201,6 +100437,7 @@ impl App {
             );
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
+        self.retained_ai_entry_for(idx, &retained_key)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
         let (pixels, used_upscale, info, sana_input, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
@@ -100225,7 +100462,11 @@ impl App {
             self.retained_final_ai_cache.len(),
             self.retained_final_ai_cache_bytes(),
         ));
-        self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
+        self.cancel_final_ai_pending_for_retained_key(
+            &retained_key,
+            self.retained_source_stamp_for(idx),
+            "retained_hit",
+        );
         Some(FinalAiEntry {
             sana_input,
             info,
@@ -100279,8 +100520,7 @@ impl App {
                 return false;
             };
             return self
-                .retained_pdf_page_cache
-                .get(&page_key)
+                .retained_pdf_entry_for(idx, &page_key)
                 .is_some_and(|entry| match &entry.kind {
                     RetainedPdfPageCacheKind::FinalAi {
                         edit_size: entry_edit_size,
@@ -100296,7 +100536,7 @@ impl App {
                 });
         }
         self.retained_final_ai_key_for(idx, key, edit_size)
-            .is_some_and(|retained_key| self.retained_final_ai_cache.contains_key(&retained_key))
+            .is_some_and(|retained_key| self.retained_ai_entry_for(idx, &retained_key).is_some())
     }
 
     fn prune_retained_cross_session_cache_to_budget(&mut self, max_entries: usize, max_bytes: u64) {
@@ -100766,6 +101006,7 @@ impl App {
             && priority == AiJobPriority::Display
             && retained_key.is_some()
             && self.retained_final_ai_budget().is_some();
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let retained_epoch = self.retained_final_ai_epoch;
         self.final_ai_job_seq = self.final_ai_job_seq.wrapping_add(1);
         let job_id = self.final_ai_job_seq;
@@ -100784,6 +101025,7 @@ impl App {
                 job_id,
                 cancel: Arc::clone(&cancel),
                 retained_key: retained_key.clone(),
+                retained_source_stamp,
                 retained_epoch,
                 allow_retained_orphan,
                 cancel_on_drop: true,
@@ -100825,6 +101067,7 @@ impl App {
                 priority,
                 cancel,
                 retained_key,
+                retained_source_stamp,
                 retained_epoch,
                 runtime,
                 manager,
@@ -102653,7 +102896,7 @@ impl App {
             })
             .or_else(|| {
                 let key = self.retained_pdf_page_key_for(idx)?;
-                self.retained_pdf_page_cache.get(&key)?.canonical_dims
+                self.retained_pdf_entry_for(idx, &key)?.canonical_dims
             })
             .or_else(|| {
                 let item_key = self.metadata_cache_key(idx)?;
@@ -102665,6 +102908,9 @@ impl App {
                         let current =
                             self.final_ai_key_for_pixels(edit_key, key.edit_size, params)?;
                         (key.item_key == item_key
+                            && entry
+                                .source_stamp
+                                .matches(self.retained_source_stamp_for(idx))
                             && key.raw_source.is_none()
                             && key.color_ai_hash == current.color_ai_hash
                             && key.bg == current.bg)
@@ -103219,6 +103465,7 @@ impl App {
                     key,
                     canonical_dims,
                     retained_key,
+                    retained_source_stamp,
                     retained_epoch,
                     source_size,
                     image,
@@ -103244,6 +103491,7 @@ impl App {
                         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                             key.edit_key.idx,
                             retained_key,
+                            retained_source_stamp,
                             retained_epoch,
                             Arc::clone(&pixels),
                             used_upscale,
@@ -103261,6 +103509,7 @@ impl App {
                             self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                                 idx,
                                 retained_key,
+                                retained_source_stamp,
                                 self.retained_final_ai_epoch,
                                 Arc::clone(&pixels),
                                 used_upscale,
@@ -107738,7 +107987,7 @@ impl App {
         if let Some((key, size)) = self.retained_final_ai_matches_current(fs_idx, params) {
             let result = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) {
                 self.retained_pdf_page_key_for(fs_idx)
-                    .and_then(|key| self.retained_pdf_page_cache.get(&key))
+                    .and_then(|key| self.retained_pdf_entry_for(fs_idx, &key))
                     .and_then(|entry| match &entry.kind {
                         RetainedPdfPageCacheKind::FinalAi {
                             used_upscale, info, ..
@@ -107747,7 +107996,7 @@ impl App {
                     })
             } else {
                 self.retained_final_ai_key_for(fs_idx, key, size)
-                    .and_then(|key| self.retained_final_ai_cache.get(&key))
+                    .and_then(|key| self.retained_ai_entry_for(fs_idx, &key))
                     .map(|entry| (entry.used_upscale, entry.info))
             };
             if let Some((used_upscale, info)) = result {
@@ -112181,6 +112430,7 @@ impl App {
     /// 書庫の ROOT ダイアログは Esc の検索 routing より前に描く必要があるため例外。
     /// 通常の conversion 段か、排他的な早期 return の直前で一度だけ描く。
     fn update_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) -> bool {
+        self.refresh_slideshow_sequence();
         let ctx = &ui.ctx().clone();
         self.poll_agent_changes();
         self.reject_agent_open_requests_during_startup();
@@ -117327,6 +117577,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let manager = &job.manager;
     let cancel = &job.cancel;
     let retained_key = job.retained_key.clone();
+    let retained_source_stamp = job.retained_source_stamp;
     let retained_epoch = job.retained_epoch;
 
     let (source, models) = crate::ai::final_pipeline::prepare_final_ai(
@@ -117388,6 +117639,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             job_id,
             key,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             source_size: output.source_size,
             image: output.image,
@@ -121173,6 +121425,92 @@ mod depth_slideshow_folder_tests {
                 "the accepted folder result did not finish its existing display continuation"
             );
             std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn slideshow_next_folder_result_empty_landing_notifies_random_once_after_cleanup() {
+        use crate::settings::SlideshowOrder;
+        for order in [SlideshowOrder::Random, SlideshowOrder::List] {
+            for contents in ["video", "filtered", "image"] {
+                let ctx = egui::Context::default();
+                let mut app = setup_app_for_test();
+                let source = app.tmp.path().join("slideshow-notice-source");
+                let destination = app.tmp.path().join("slideshow-notice-destination");
+                std::fs::create_dir_all(&source).unwrap();
+                std::fs::create_dir_all(&destination).unwrap();
+                let source_page = source.join("page.png");
+                image::RgbImage::new(2, 3).save(&source_page).unwrap();
+                if contents == "video" {
+                    std::fs::write(destination.join("clip.mp4"), []).unwrap();
+                } else {
+                    image::RgbImage::new(2, 3)
+                        .save(destination.join("page.png"))
+                        .unwrap();
+                }
+                app.current_folder = Some(source);
+                app.items = vec![GridItem::Image(source_page)];
+                app.visible_indices = vec![0];
+                app.fullscreen_idx = Some(0);
+                app.settings.detached_viewer_open_images_in_window = false;
+                app.settings.page_turn_animation_enabled = false;
+                app.settings.slideshow_order = order;
+                if contents == "filtered" {
+                    app.settings.rating_filter = [false; 6];
+                }
+                app.capture_fs_nav_holdover(0);
+                app.retire_slideshow_playback();
+                app.feedback_toasts_for_test.clear();
+                let result = FolderNavResult {
+                    resolution: FolderNavResolution::Resolved(
+                        app.capture_folder_nav_request_owner(),
+                    ),
+                    target: Some(FolderNavTarget {
+                        route: FolderNavRoute::FullFeature(destination.clone()),
+                        smart_kind: None,
+                        scanned: FolderNavScanResult::Ready(
+                            scan_directory_with_settings(&destination, &app.settings).unwrap(),
+                        ),
+                    }),
+                    // The accepted worker found this destination; its current visible rows
+                    // are resolved again at landing, including a now-empty filter.
+                    hit_image_folder: true,
+                    forward: true,
+                    mode: FolderNavMode::SlideshowNext,
+                    queued_steps: 0,
+                };
+                app.apply_folder_nav_result(&ctx, result);
+                if contents == "image" {
+                    settle_reopen(&mut app, &ctx);
+                } else {
+                    app.finish_page_identity_preparation_for_test();
+                }
+                assert_eq!(app.current_folder.as_ref(), Some(&destination));
+                assert_eq!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .filter(|(message, _)| message
+                            == "表示できる画像が無いため、スライドショーを停止しました")
+                        .count(),
+                    usize::from(order == SlideshowOrder::Random && contents != "image"),
+                    "order={order:?}, contents={contents}"
+                );
+                if contents == "image" {
+                    assert!(app.fullscreen_idx.is_some());
+                    assert!(app.slideshow_playing);
+                } else {
+                    assert!(!app.slideshow_playing);
+                    assert_eq!(app.fullscreen_idx, None);
+                    assert!(!app.fs_nav_is_locked());
+                    assert!(app.fs_holdover_tex.is_none());
+                    if order == SlideshowOrder::Random {
+                        assert_eq!(
+                            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                            Some("表示できる画像が無いため、スライドショーを停止しました")
+                        );
+                    }
+                }
+            }
         }
     }
 

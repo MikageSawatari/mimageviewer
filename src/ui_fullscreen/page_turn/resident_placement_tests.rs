@@ -364,6 +364,7 @@ fn initial_placement_offered_incomplete_final_retains_until_completed_material_i
                 job_id: 1726 + idx as u64,
                 cancel: Arc::new(AtomicBool::new(false)),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch,
                 allow_retained_orphan: false,
                 cancel_on_drop: true,

@@ -941,7 +941,10 @@ fn page_turn_merge_master_slideshow_barrier_commits_grid_and_deadline_once() {
 
     let _serial = crate::key_input::lock_test_input();
     crate::key_input::clear_test_frame();
-    for purpose in [BookTargetPurpose::Next, BookTargetPurpose::FirstInBook] {
+    for purpose in [
+        BookTargetPurpose::Next,
+        BookTargetPurpose::FirstInBook(None),
+    ] {
         let ctx = egui::Context::default();
         let mut app = ready_app(&ctx, SpreadMode::Single);
         seed_leaf(&ctx, &mut app);

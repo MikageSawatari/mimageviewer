@@ -105,6 +105,7 @@ mod tests {
             job_id: job,
             cancel: Arc::new(AtomicBool::new(false)),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             allow_retained_orphan: false,
             cancel_on_drop: true,

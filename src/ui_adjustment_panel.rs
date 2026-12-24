@@ -76,6 +76,210 @@ const HEADER_H: f32 = 64.0;
 const TAB_ROW_H: f32 = 24.0;
 const SECTION_FONT: f32 = 12.0;
 
+const ADJUST_SLOT_GAP: f32 = 4.0;
+// Keep seven-character names readable; only slot-row buttons use this padding.
+const ADJUST_SLOT_BUTTON_PADDING_X: f32 = 2.0;
+
+fn adjustment_slot_save_button() -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new("💾").size(11.0)).min_size(egui::vec2(22.0, 22.0))
+}
+
+/// Two names, two measured save buttons and three gaps share the content width.
+/// Callers supply at least the two save widths and three gaps (body minimum: 120).
+fn adjustment_slot_name_width(content_width: f32, save_width: f32, gap: f32) -> f32 {
+    ((content_width - 2.0 * save_width - 3.0 * gap).max(0.0) * 0.5).floor_ui()
+}
+
+fn measured_adjustment_slot_save_width(ui: &mut egui::Ui) -> f32 {
+    let mut measure = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("adjustment_slot_save_measure")
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(egui::Layout::left_to_right(egui::Align::Center))
+            .invisible()
+            .sizing_pass(),
+    );
+    measure.spacing_mut().button_padding.x = ADJUST_SLOT_BUTTON_PADDING_X;
+    measure.add(adjustment_slot_save_button()).rect.width()
+}
+
+fn draw_adjustment_slot_row(
+    ui: &mut egui::Ui,
+    content_width: f32,
+    row: usize,
+    slots: &crate::adjustment::PresetSlots,
+    load_enabled: bool,
+) -> [(egui::Response, egui::Response); 2] {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().button_padding.x = ADJUST_SLOT_BUTTON_PADDING_X;
+        ui.spacing_mut().item_spacing.x = ADJUST_SLOT_GAP;
+        let save_width = measured_adjustment_slot_save_width(ui);
+        let name_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
+        std::array::from_fn(|col| {
+            let index = row * 2 + col;
+            let key = crate::adjustment::slot_key_label(index);
+            let name = slots.slots[index].as_ref().map_or_else(
+                || format!("{key}:空"),
+                |slot| format!("{key}:{}", crate::ui_helpers::truncate_name(&slot.name, 7)),
+            );
+            let name_response = ui
+                .add_enabled_ui(load_enabled && slots.slots[index].is_some(), |ui| {
+                    ui.add_sized(
+                        egui::vec2(name_width, 22.0),
+                        egui::Button::new(egui::RichText::new(name).size(10.5)).truncate(),
+                    )
+                })
+                .inner;
+            let save_response = ui.add(adjustment_slot_save_button());
+            (name_response, save_response)
+        })
+    })
+    .inner
+}
+
+#[cfg(test)]
+mod adjustment_slot_width_tests {
+    use super::*;
+
+    #[test]
+    fn adjustment_slot_name_width_fits_row_and_shrinks_below_sixty() {
+        for content in [120.0, 120.3, 258.0, 386.0] {
+            for save in [22.0, 29.0, 31.25] {
+                let name = adjustment_slot_name_width(content, save, ADJUST_SLOT_GAP);
+                assert!(name >= 0.0);
+                assert!(2.0 * name + 2.0 * save + 3.0 * ADJUST_SLOT_GAP <= content);
+                if content == 120.0 {
+                    assert!(name < 60.0);
+                    let old_name = ((content - 2.0 * 22.0 - 3.0 * ADJUST_SLOT_GAP) * 0.5).max(60.0);
+                    assert!(2.0 * old_name + 2.0 * save + 3.0 * ADJUST_SLOT_GAP > content);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjustment_slot_seven_character_names_fit_without_additional_truncation() {
+        let content_width =
+            LEFT_PANEL_WIDTH - BODY_PAD_LEFT - BODY_PAD_RIGHT - BODY_SCROLLBAR_RESERVE;
+        for scale in [1.0, 1.25, 1.5] {
+            for full_name in ["画像補正保存用", "長い日本語の画像補正保存スロット名"]
+            {
+                let short_name = crate::ui_helpers::truncate_name(full_name, 7);
+                assert_eq!(short_name.chars().count(), 7);
+                let slots = crate::adjustment::PresetSlots {
+                    slots: std::array::from_fn(|_| {
+                        Some(PresetSlot {
+                            name: full_name.into(),
+                            params: AdjustParams::default(),
+                        })
+                    }),
+                };
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                ctx.set_pixels_per_point(scale);
+                for _ in 0..3 {
+                    ctx.run_ui(egui::RawInput::default(), |root_ui| {
+                        egui::CentralPanel::default().show(root_ui, |ui| {
+                            let rect = egui::Rect::from_min_size(
+                                egui::pos2(10.0, 10.0), egui::vec2(content_width, 300.0),
+                            );
+                            let mut body = ui.new_child(
+                                egui::UiBuilder::new().max_rect(rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            body.set_width(content_width);
+                            let original_padding = body.spacing().button_padding;
+                            let original_spacing = body.spacing().item_spacing;
+                            let save_width = measured_adjustment_slot_save_width(&mut body);
+                            assert_eq!(body.spacing().button_padding, original_padding);
+                            let expected_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
+                            // Measure every key, including 0, using the same RichText font
+                            // and size as the name button, without egui's truncation.
+                            let required_width = (0..10).map(|index| {
+                                let label = format!("{}:{short_name}", crate::adjustment::slot_key_label(index));
+                                egui::WidgetText::from(egui::RichText::new(label).size(10.5))
+                                    .into_galley(&body, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                                    .size().x
+                            }).fold(0.0, f32::max);
+                            let padding: egui::Margin = egui::vec2(ADJUST_SLOT_BUTTON_PADDING_X, original_padding.y).into();
+                            for row in 0..5 {
+                                for (name, save) in draw_adjustment_slot_row(&mut body, content_width, row, &slots, true) {
+                                    let text_width = name.rect.width() - padding.sum().x;
+                                    assert!((name.rect.width() - expected_width).abs() <= 0.01);
+                                    assert!(required_width <= text_width,
+                                        "scale={scale}, name={full_name}, required={required_width}, available={text_width}, button={:?}", name.rect);
+                                    assert!(save.rect.right() <= rect.right() + 0.01);
+                                }
+                                assert_eq!(body.spacing().button_padding, original_padding);
+                                assert_eq!(body.spacing().item_spacing, original_spacing);
+                            }
+                        });
+                    })
+                    .drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adjustment_slot_rows_stay_inside_content_at_panel_widths_and_scales() {
+        let padding = BODY_PAD_LEFT + BODY_PAD_RIGHT + BODY_SCROLLBAR_RESERVE;
+        // Production uses a fixed 292-point panel; exercise its content floor,
+        // the default width, and a wider caller-supplied panel without changing it.
+        for panel_width in [120.0 + padding, LEFT_PANEL_WIDTH, 420.0] {
+            for scale in [1.0, 1.25, 1.5] {
+                for named in [false, true] {
+                    let ctx = egui::Context::default();
+                    crate::ui_fonts::configure_fonts(&ctx);
+                    ctx.set_pixels_per_point(scale);
+                    let mut slots = crate::adjustment::PresetSlots::default();
+                    if named {
+                        for slot in &mut slots.slots {
+                            *slot = Some(PresetSlot {
+                                name: "長い日本語の画像補正保存スロット名".into(),
+                                params: AdjustParams::default(),
+                            });
+                        }
+                    }
+                    let content_width = (panel_width - padding).max(120.0);
+                    for _ in 0..3 {
+                        ctx.run_ui(egui::RawInput::default(), |root_ui| {
+                            egui::CentralPanel::default().show(root_ui, |ui| {
+                                let rect = egui::Rect::from_min_size(
+                                    egui::pos2(10.0, 10.0),
+                                    egui::vec2(content_width, 300.0),
+                                );
+                                let mut body = ui.new_child(
+                                    egui::UiBuilder::new().max_rect(rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                body.set_width(content_width);
+                                let save_width = measured_adjustment_slot_save_width(&mut body);
+                                let name_width = adjustment_slot_name_width(content_width, save_width, ADJUST_SLOT_GAP);
+                                for row in 0..5 {
+                                    let responses = draw_adjustment_slot_row(&mut body, content_width, row, &slots, true);
+                                    let mut previous_right = rect.left();
+                                    for (name, save) in responses {
+                                        for response in [name, save] {
+                                            assert!(response.rect.left() >= previous_right - 0.01);
+                                            assert!(response.rect.right() <= rect.right() + 0.01,
+                                                "panel={panel_width}, scale={scale}, named={named}, row={row}, rect={:?}, limit={rect:?}", response.rect);
+                                            assert!((response.rect.height() - 22.0).abs() <= 0.01);
+                                            previous_right = response.rect.right();
+                                        }
+                                    }
+                                    assert!(name_width < 60.0 || content_width > 120.0);
+                                }
+                            });
+                        })
+                        .drop_without_applying_deltas();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 左パネルの幅
 // ヘッダーには 画像補正 / 表示トリム / ブックマーク のタブと、画像補正タブ用のツール入口アイコン
 // (消しゴム/補正/隠蔽/切り取り/テキスト/エクスポート) を置く。
@@ -17513,59 +17717,34 @@ impl App {
                                 .color(ui.visuals().text_color()),
                         );
                         ui.add_space(2.0);
-                        let slot_gap = 4.0;
-                        let save_btn_w = 22.0;
-                        let btn_w =
-                            ((content_width - save_btn_w * 2.0 - slot_gap * 3.0) * 0.5).max(60.0);
                         for row in 0..5 {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = slot_gap;
-                                for col in 0..2 {
-                                    let slot_idx = row * 2 + col;
-                                    let key_label = crate::adjustment::slot_key_label(slot_idx);
-                                    let slot_name = if let Some(s) =
-                                        &self.settings.preset_slots.slots[slot_idx]
-                                    {
-                                        format!(
-                                            "{}:{}",
-                                            key_label,
-                                            crate::ui_helpers::truncate_name(&s.name, 7)
-                                        )
-                                    } else {
-                                        format!("{}:空", key_label)
-                                    };
-                                    let has_data =
-                                        self.settings.preset_slots.slots[slot_idx].is_some();
-                                    let name_btn = egui::Button::new(
-                                        egui::RichText::new(&slot_name).size(10.5),
-                                    )
-                                    .min_size(egui::vec2(btn_w, 22.0));
-                                    let name_resp = ui.add_enabled(has_data && !read_only_standard, name_btn);
-                                    if name_resp.clicked() {
-                                        load_from_slot = Some(slot_idx);
-                                    }
-                                    if let Some(s) = &self.settings.preset_slots.slots[slot_idx] {
-                                        name_resp.on_hover_text({
-                                            let apply = [KeyAction::FsAdjustSlot1,KeyAction::FsAdjustSlot2,KeyAction::FsAdjustSlot3,KeyAction::FsAdjustSlot4,KeyAction::FsAdjustSlot5,KeyAction::FsAdjustSlot6,KeyAction::FsAdjustSlot7,KeyAction::FsAdjustSlot8,KeyAction::FsAdjustSlot9,KeyAction::FsAdjustSlot10][slot_idx];
-                                            let standard = [KeyAction::FsAdjustSlotDefault1,KeyAction::FsAdjustSlotDefault2,KeyAction::FsAdjustSlotDefault3,KeyAction::FsAdjustSlotDefault4,KeyAction::FsAdjustSlotDefault5,KeyAction::FsAdjustSlotDefault6,KeyAction::FsAdjustSlotDefault7,KeyAction::FsAdjustSlotDefault8,KeyAction::FsAdjustSlotDefault9,KeyAction::FsAdjustSlotDefault10][slot_idx];
-                                            let first = self.keymap.ui_action_parenthesis_label(&format!("{} をこのページに適用", s.name), apply);
-                                            let second = self.keymap.ui_chord_label(standard).map(|key| format!("\n標準設定へ読み込む: {key}")).unwrap_or_default();
-                                            format!("{first}{second}")
-                                        });
-                                    }
-                                    let save_btn =
-                                        egui::Button::new(egui::RichText::new("💾").size(11.0))
-                                            .min_size(egui::vec2(save_btn_w, 22.0));
-                                    let save_resp = ui.add(save_btn);
-                                    if save_resp.clicked() {
-                                        save_to_slot = Some(slot_idx);
-                                    }
-                                    save_resp.on_hover_text(format!(
-                                        "現在の設定をスロット{}に保存",
-                                        key_label
-                                    ));
+                            let responses = draw_adjustment_slot_row(
+                                ui, content_width, row, &self.settings.preset_slots,
+                                !read_only_standard,
+                            );
+                            for (col, (name_resp, save_resp)) in responses.into_iter().enumerate() {
+                                let slot_idx = row * 2 + col;
+                                let key_label = crate::adjustment::slot_key_label(slot_idx);
+                                if name_resp.clicked() {
+                                    load_from_slot = Some(slot_idx);
                                 }
-                            });
+                                if let Some(s) = &self.settings.preset_slots.slots[slot_idx] {
+                                    name_resp.on_hover_text({
+                                        let apply = [KeyAction::FsAdjustSlot1,KeyAction::FsAdjustSlot2,KeyAction::FsAdjustSlot3,KeyAction::FsAdjustSlot4,KeyAction::FsAdjustSlot5,KeyAction::FsAdjustSlot6,KeyAction::FsAdjustSlot7,KeyAction::FsAdjustSlot8,KeyAction::FsAdjustSlot9,KeyAction::FsAdjustSlot10][slot_idx];
+                                        let standard = [KeyAction::FsAdjustSlotDefault1,KeyAction::FsAdjustSlotDefault2,KeyAction::FsAdjustSlotDefault3,KeyAction::FsAdjustSlotDefault4,KeyAction::FsAdjustSlotDefault5,KeyAction::FsAdjustSlotDefault6,KeyAction::FsAdjustSlotDefault7,KeyAction::FsAdjustSlotDefault8,KeyAction::FsAdjustSlotDefault9,KeyAction::FsAdjustSlotDefault10][slot_idx];
+                                        let first = self.keymap.ui_action_parenthesis_label(&format!("{} をこのページに適用", s.name), apply);
+                                        let second = self.keymap.ui_chord_label(standard).map(|key| format!("\n標準設定へ読み込む: {key}")).unwrap_or_default();
+                                        format!("{first}{second}")
+                                    });
+                                }
+                                if save_resp.clicked() {
+                                    save_to_slot = Some(slot_idx);
+                                }
+                                save_resp.on_hover_text(format!(
+                                    "現在の設定をスロット{}に保存",
+                                    key_label
+                                ));
+                            }
                         }
                         slider_result
                     })

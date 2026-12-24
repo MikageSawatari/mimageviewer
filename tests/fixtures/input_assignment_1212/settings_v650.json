@@ -1,0 +1,77 @@
+{
+  "mouse_buttons_grid": {
+    "back": "grid_parent_folder",
+    "forward": "copy_files",
+    "middle": "toggle_maximize"
+  },
+  "mouse_buttons_image": {
+    "back": "image_home",
+    "forward": "image_end",
+    "middle": "image_zoom_mode"
+  },
+  "mouse_buttons_video": {
+    "back": "video_seek_back_small",
+    "forward": "video_seek_forward_large",
+    "middle": "video_mute"
+  },
+  "mouse_gestures_edit": {
+    "bindings": [
+      {
+        "pattern": [
+          "up"
+        ],
+        "action": "script_slot_20"
+      },
+      {
+        "pattern": [
+          "down"
+        ],
+        "action": "copy_files"
+      },
+      {
+        "pattern": [
+          "up"
+        ],
+        "action": "image_home"
+      }
+    ]
+  },
+  "grid": {
+    "slots": [
+      "copy_files",
+      "open_favorite_20",
+      "open_drive_z",
+      "tree_folder_prev",
+      "none",
+      "script_slot_1",
+      "add_to_book",
+      "grid_column_count_20"
+    ]
+  },
+  "image": {
+    "slots": [
+      "image_zoom_mode",
+      "image_page_overview",
+      "image_home",
+      "image_end",
+      "copy_files",
+      "image_copy_path",
+      "script_slot_20",
+      "open_favorite_1"
+    ]
+  },
+  "video": {
+    "slots": [
+      "video_mute",
+      "video_loop",
+      "video_bookmark",
+      "video_capture",
+      "video_seek_back_small",
+      "none",
+      "script_slot_2",
+      "add_to_collection"
+    ]
+  },
+  "right_drag_edit": "mouse_gesture",
+  "mouse_nav_prompt_done": true
+}

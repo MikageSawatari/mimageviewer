@@ -86,9 +86,9 @@ Source: "..\vendor\egui-wgpu\LICENSE-MIT"; DestDir: "{app}"; DestName: "egui-LIC
 Source: "..\vendor\egui-wgpu\LICENSE-APACHE"; DestDir: "{app}"; DestName: "egui-LICENSE-APACHE.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "MikageSawatari.mImageViewer"
 Name: "{group}\{#MyAppName} をアンインストール"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; AppUserModelID: "MikageSawatari.mImageViewer"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

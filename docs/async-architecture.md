@@ -587,6 +587,12 @@ source 切替・OFF・presentation変更・Dropは receiver/cancel と自分の 
 色・深度・readback buffer は既存 VRAM 会計へ渡す。推論は共有 AI runtime の直列契約を維持する。
 状態・入口・実装レビューと検証結果の正本は [3D 設計 §10](depth-parallax-plan.md#10-実装の段階-codex-への委任単位)。
 
+ランダム再生 (§1.1198) の `SlideshowShuffle` は再生中の viewer context が所有する。
+派生列を既存のナビゲーション・先読みへ共有し、独立した worker / queue / 完了待ちは追加しない。
+次の巡の `ShuffleRound` は既存の移動要求に運び、成立時に現セッションの種を照合して採用する。
+並べ替えた列の利用者停止では、全画面内の未着地ページ移動を既存ownerから取り消す。退役だけでは移動を取り消さず、外側の移動の保持・継続を残す。park / fork / mount の所有契約は
+[設計 §3](slideshow-shuffle-plan.md#3-context-と寿命) に従い、兄弟 context を失効しない。
+
 3Dスライドショーの `DepthNextSlot` も同じcontextの `DepthViewState` が1件だけ所有する。
 現ページの処理と素材照合を済ませてから次の要求を出し、現ページの新しい要求を優先する。
 完了結果は既存LRUへ入れ、同じ送り先・素材key・未取消の要求だけを着地へ引き継ぐ。
@@ -2215,7 +2221,13 @@ live の元画像・final AI・final composite は同じ AI 窓を加えた sour
   keep-set eviction で live 表示対象から外れても、保持 LRU が有効なら最大 1 件だけ
   `retained_final_ai_orphans` に `FinalAiKey + job_id` で移して cancel せず完走させる。
   これは「完了前キャンセルで retained LRU に入らない」問題を避けるための例外で、live
-  `final_ai_cache` には戻さず stable item key 付きの `retained_final_ai_cache` だけへ保存する。
+  `final_ai_cache` には戻さず job の stable item key で保持する（PDF は `retained_pdf_page_cache`）。
+  job は開始時の `RetainedSourceStamp` を entry に渡す。キーには含めず、参照時に両方が既知で
+  異なる場合だけ無視する。片方が不明なら従来どおり使う。現在の既知 stamp の entry は、
+  同じページの異なる既知 stamp の遅い job で置き換えない。追加 I/O は行わず、一覧情報から
+  ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを使う。None・固定 (0, 0) と
+  ブックマーク一覧の作成日時は不明。検索 ZIP 絞り込みとブックマーク一覧だけで閲覧すると、
+  従来どおり古い絵が出る場合がある。更新時刻は秒単位で、一覧を読み直すまでは古い値を使う。
   外部変更や AI 設定変更で retained epoch が進んだ古い結果は store 時に捨てる。
 - **結果回収**: 全ジョブ共有の単一 mpsc (`final_ai_rx`)。`poll_final_ai` が毎フレーム
   drain し、**pending に残っている key** または **retained orphan として追跡中の key** の

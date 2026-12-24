@@ -8816,7 +8816,56 @@ pub(crate) fn actions_can_overlap(first: KeyAction, second: KeyAction) -> bool {
 
 /// One owner for screen identity, labels and simultaneously active scopes.
 /// This describes potential shortcuts, not runtime viewport admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum OperationScreenId {
+    Grid,
+    Image,
+    Video,
+    PageOverview,
+    Erase,
+    Conceal,
+    Crop,
+    SnsSplit,
+    Text,
+    LocalAdjust,
+}
+impl OperationScreenId {
+    pub fn name(self) -> &'static str {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.id == self)
+            .unwrap()
+            .name
+    }
+    pub fn label(self) -> &'static str {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.id == self)
+            .unwrap()
+            .label
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        OPERATION_SCREENS
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.id)
+    }
+    pub fn all() -> impl Iterator<Item = Self> {
+        OPERATION_SCREENS.iter().map(|s| s.id)
+    }
+    pub fn is_edit(self) -> bool {
+        !matches!(
+            self,
+            Self::Grid | Self::Image | Self::Video | Self::PageOverview
+        )
+    }
+    /// Screens without a shipped mouse/ring field of their own (stored in `screens`).
+    pub fn is_added(self) -> bool {
+        !matches!(self, Self::Grid | Self::Image | Self::Video)
+    }
+}
 pub(crate) struct OperationScreen {
+    pub(crate) id: OperationScreenId,
     pub(crate) name: &'static str,
     pub(crate) label: &'static str,
     pub(crate) scopes: &'static [CommandScope],
@@ -8824,51 +8873,61 @@ pub(crate) struct OperationScreen {
 
 pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
+        id: OperationScreenId::Grid,
         name: "grid",
         label: "サムネイル一覧",
         scopes: GRID_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Image,
         name: "image_fullscreen",
         label: "画像フルスクリーン",
         scopes: FS_IMAGE_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Video,
         name: "video_fullscreen",
         label: "動画フルスクリーン",
         scopes: FS_VIDEO_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::PageOverview,
         name: "page_overview",
         label: "ページ一覧",
         scopes: FS_PAGE_OVERVIEW_ACTIVE_SCOPES,
     },
     OperationScreen {
+        id: OperationScreenId::Erase,
         name: "erase",
         label: "消しゴム",
         scopes: &[KeyContext::Erase],
     },
     OperationScreen {
+        id: OperationScreenId::Conceal,
         name: "conceal",
         label: "隠蔽加工",
         scopes: &[KeyContext::Conceal],
     },
     OperationScreen {
+        id: OperationScreenId::Crop,
         name: "crop",
         label: "切り抜き",
         scopes: &[KeyContext::Crop],
     },
     OperationScreen {
+        id: OperationScreenId::SnsSplit,
         name: "sns_split",
         label: "SNS 分割",
         scopes: &[KeyContext::SnsSplit],
     },
     OperationScreen {
+        id: OperationScreenId::Text,
         name: "text",
         label: "テキスト",
         scopes: &[KeyContext::Text],
     },
     OperationScreen {
+        id: OperationScreenId::LocalAdjust,
         name: "local_adjust",
         label: "補正レイヤー",
         scopes: &[KeyContext::LocalAdjust],
@@ -13865,13 +13924,132 @@ mod tests {
         let mut ring_actions = ring_action_enum_names_from_source();
         ring_actions.remove("None");
         ring_actions.remove("Unknown");
-
+        ring_actions.remove("Key");
         assert_eq!(
             ring_actions, classified,
             "Every RingActionId must be classified as KeyAction-backed or intentionally fixed/ring-only"
         );
     }
 
+    #[test]
+    fn input_assignment_1212_destinations_match_key_admission() {
+        use OperationScreenId::*;
+        let exceptions = [
+            (
+                KeyAction::GlobalLocalSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalFavSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalMetadataSearch,
+                Image,
+                false,
+                "検索パネルは一覧が所有",
+            ),
+            (
+                KeyAction::GlobalOpenFolder,
+                Image,
+                false,
+                "フォルダを開く本体は一覧が所有",
+            ),
+            (
+                KeyAction::UndoLastAction,
+                LocalAdjust,
+                true,
+                "補正レイヤーの履歴ハンドラ",
+            ),
+            (KeyAction::UndoLastAction, Video, true, "音楽の履歴のみ"),
+            (
+                KeyAction::VideoPlayPause,
+                Image,
+                true,
+                "アニメーションの再生停止",
+            ),
+            (KeyAction::FsExport, SnsSplit, true, "SNS 分割の通常出力"),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Video,
+                true,
+                "native のヘルプ専用入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Erase,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Conceal,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Crop,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                SnsSplit,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                Text,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+            (
+                KeyAction::HelpShowContextShortcuts,
+                LocalAdjust,
+                true,
+                "編集の専用ヘルプ入口",
+            ),
+        ];
+        let mut used = std::collections::HashSet::new();
+        for &action in KeyAction::all() {
+            if !action.is_user_facing() || action.trigger() != KeyTrigger::Press {
+                continue;
+            }
+            for screen in OPERATION_SCREENS {
+                let baseline = match screen.id {
+                    Video => native_video_shortcut_action(action),
+                    PageOverview => page_overview_action_allowed(action),
+                    _ => screen.scopes.contains(&action.context()),
+                };
+                let actual = crate::assigned_route::action_screens(action).contains(&screen.id);
+                if let Some((_, _, expected, reason)) = exceptions
+                    .iter()
+                    .find(|(a, s, _, _)| *a == action && *s == screen.id)
+                {
+                    assert_ne!(
+                        baseline, *expected,
+                        "obsolete exception: {action:?} {:?}: {reason}",
+                        screen.id
+                    );
+                    assert_eq!(actual, *expected, "{action:?} {:?}: {reason}", screen.id);
+                    assert!(used.insert((action, screen.id)));
+                } else {
+                    assert_eq!(
+                        actual, baseline,
+                        "missing exception: {action:?} {:?}",
+                        screen.id
+                    );
+                }
+            }
+        }
+        assert_eq!(used.len(), exceptions.len());
+    }
     #[test]
     fn all_actions_have_unique_names_and_parse_back() {
         let mut names = std::collections::BTreeSet::new();
