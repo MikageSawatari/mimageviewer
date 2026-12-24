@@ -1,5 +1,19 @@
 # §1.1212 D2 実装の引き継ぎ
 
+## 再レビュー2への試験修正（f5ffea302 の続き）
+
+| 指摘 | 修正 |
+| --- | --- |
+| P1-1 | `d2_action_tests.rs::image_bundle_part` の列挙型を `crate::settings::SpreadMode::LtrCover` と完全修飾 |
+| P2-1 | LtrCover の表紙0・見開き1/2を実際の `resolve_spread_pair` で検査し、物理キー側の `handle_fs_key_input` に `is_spread_double = true` を渡す。メニュー・キー・割り当ての比較は維持 |
+| P3-1 | 既存の FolderPaneState::test_tree／test_seed_listing を使い、実フォルダ tree/branch/leaf を用意。同期後に枝のカーソル・子あり・閉鎖と子の非表示を検査し、5操作それぞれで右矢印を公開の clipboard／keyboard 入口へ通した後、枝の展開・カーソル維持・子の表示と、一覧操作が漏れていないことを検査 |
+
+移動2操作を以前の「ツリーより前でキーを消費して拒否する」配置へ戻すと、handle_keyboard 後も枝が閉じたままなので新しい展開結果の検査を満たせない。残る3操作の先取りも clipboard 入口後のキー残存検査で検出する。これは実コードの順序による確認であり、旧実装への差し戻し・mutation test の実行はしていない。
+
+両試験ファイルの全関数を静的に確認した。`d2_action_tests.rs` の raw／grid／fullscreen／paste／image_bundle／tree／native-menu／hidden-selection の入力 pass はすべて `test_ui::run_1212_pass` を使用し、直接の run_pass／run_ui／begin_pass はない。`d2_tests.rs` は描画 pass を回さない対象・メニュー比較のみ。
+RawInput の指定は focused／screen_rect／events のみで、この版の `vendor/egui/src/data/input/raw_input.rs` と一致。modifiers は Event::Key 内だけ。KeyEdge・BookmarkBrowserRow・JumpToFolderRequest の欄、LocalSearchFilter の変換、所有者・要求型の可視性／cfg、親から取り込む型と明示 import も照合し、SpreadMode 以外の未解決型・無い欄は見つからなかった。新しい FolderPaneState の型は完全修飾し、既存 test-only API の公開範囲を使用する。
+製品コードは変更していない。コンパイル・試験・実機・所要時間の計測は未実施。今回の `cargo fmt` は1回だけ実行して終了0、`git diff --check` も終了0。
+
 agy 第3意見の残件: [確認結果・変更・既存所有者問題の引き継ぎ](input-assignment-1212-d2-agy1.md)。GridPasteEditBundle は★と同じ idx_visible で非可視の対象を拒否する。旧 ImageOpenFolder と更新中の受付は維持。確認画面のコメントと試験の有効行を補正。コンパイル・試験は未実行。
 
 ## 再レビュー1への修正（cd661b388 の続き）

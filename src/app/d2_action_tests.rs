@@ -449,7 +449,7 @@ fn image_bundle_part(part: usize, parts: usize) {
     ) {
         let ctx = egui::Context::default();
         let mut app = crate::ui_fullscreen::assigned_image_action_tests::ready(&ctx, action);
-        app.spread_mode = SpreadMode::Ltr;
+        app.spread_mode = crate::settings::SpreadMode::LtrCover;
         assert_eq!(
             app.resolve_spread_pair(1),
             crate::ui_fullscreen::SpreadPair::Double { left: 1, right: 2 }
@@ -465,7 +465,7 @@ fn image_bundle_part(part: usize, parts: usize) {
             let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
                 crate::test_ui::run_1212_pass(&ctx, raw(entry == 0), |ctx| {
                     if entry == 0 {
-                        app.handle_fs_key_input(ctx, 1, false);
+                        app.handle_fs_key_input(ctx, 1, true);
                     } else {
                         app.apply_ring_action(
                             ctx,
@@ -505,7 +505,31 @@ fn d2_tree_arrow_reaches_tree_checkpoint_before_all_five_grid_assignments() {
         app.fullscreen_idx = None;
         app.native_video_in_window_active = false;
         app.settings.folder_tree_pane_visible = true;
-        app.folder_pane.has_focus = true;
+        let root = app.tmp.path().join("tree");
+        let branch = root.join("branch");
+        let leaf = branch.join("leaf");
+        std::fs::create_dir_all(&leaf).unwrap();
+        app.current_folder = Some(root.clone());
+        *app.folder_pane =
+            crate::folder_pane::FolderPaneState::test_tree(&root, vec![branch.clone()]);
+        app.folder_pane.test_scan_subtree(root.clone());
+        crate::test_ui::run_1212_pass(&ctx, raw(false), |ctx| {
+            app.sync_folder_pane_state(ctx);
+        })
+        .drop_without_applying_deltas();
+        app.folder_pane
+            .test_seed_listing(&root, vec![branch.clone()], true);
+        app.folder_pane
+            .test_seed_listing(&branch, vec![leaf.clone()], false);
+        app.folder_pane.set_cursor(branch.clone());
+        app.folder_pane.set_focus_tree();
+        let rows = app.folder_pane.visible_rows();
+        let before = rows
+            .iter()
+            .find(|row| row.path == branch)
+            .expect("visible expandable branch");
+        assert!(before.has_children_or_unknown && before.is_cursor && !before.expanded);
+        assert!(!rows.iter().any(|row| row.path == leaf));
         app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
             "[Grid]\n{} = Right\n",
             action.ini_name()
@@ -522,6 +546,23 @@ fn d2_tree_arrow_reaches_tree_checkpoint_before_all_five_grid_assignments() {
                     "{action:?}: consumed before tree"
                 );
                 assert!(app.handle_keyboard(ctx).is_none());
+                let rows = app.folder_pane.visible_rows();
+                let after = rows
+                    .iter()
+                    .find(|row| row.path == branch)
+                    .expect("branch retained");
+                assert!(
+                    after.expanded,
+                    "{action:?}: Right was consumed before tree expansion"
+                );
+                assert!(
+                    after.is_cursor,
+                    "{action:?}: expansion keeps the branch cursor"
+                );
+                assert!(
+                    rows.iter().any(|row| row.path == leaf),
+                    "{action:?}: expanded child must be visible"
+                );
             })
             .drop_without_applying_deltas();
         });
