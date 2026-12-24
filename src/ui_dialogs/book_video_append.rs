@@ -17,12 +17,20 @@ fn draw_confirmation(
             ui.set_width((ctx.content_rect().width() - 32.0).clamp(240.0, 420.0));
             ui.heading("動画を本へ追加");
             ui.label("追加先の本:");
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.4)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(egui::Label::new(book_name).wrap());
-                });
+            let body_height = ctx.content_rect().height() * 0.4;
+            // Keep the scroll budget independent of the Modal's previous size.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), body_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(body_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(book_name).wrap());
+                        });
+                },
+            );
             ui.label(format!(
                 "動画 {count} 件、合計 {:.2} GB をコピーします。",
                 bytes as f64 / 1_000_000_000.0
@@ -82,6 +90,59 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_append_confirmation_buttons_stay_stable_from_first_visible_pass() {
+        let names = [
+            "旅行の写真".to_owned(),
+            "本".repeat(255),
+            "長い本の名前".repeat(100),
+        ];
+        for size in [
+            egui::vec2(1093.0, 614.0),
+            egui::vec2(1600.0, 900.0),
+            egui::vec2(2560.0, 1440.0),
+        ] {
+            for name in &names {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let mut first_visible_buttons = None;
+                for pass in 0..8 {
+                    let mut buttons = egui::Rect::NOTHING;
+                    let output = ctx.run_pass(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            time: Some(pass as f64 / 60.0),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            let (_, _, rect) = draw_confirmation(ctx, name, 3, 1_520_000_000);
+                            buttons = rect;
+                        },
+                    );
+                    drop(crate::test_ui::headless_paint_output(output));
+                    // The first pass measures an invisible Area. Every visible
+                    // pass must already have its final position and size.
+                    if pass == 0 {
+                        continue;
+                    }
+                    assert!(
+                        screen.contains_rect(buttons),
+                        "{size:?}, name length {}, pass {pass}: {buttons:?}",
+                        name.chars().count()
+                    );
+                    let expected = *first_visible_buttons.get_or_insert(buttons);
+                    assert_eq!(
+                        buttons,
+                        expected,
+                        "{size:?}, name length {}, pass {pass}",
+                        name.chars().count()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn video_append_opening_enter_cannot_accept_but_next_fresh_enter_can() {
