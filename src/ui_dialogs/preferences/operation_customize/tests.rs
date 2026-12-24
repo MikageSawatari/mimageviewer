@@ -5183,7 +5183,8 @@ fn stage4_many_key_losses_keep_the_small_dialog_footer_visible() {
         .filter(|s| s.ends_with("はキーが無くなります"))
         .count();
     assert!(count >= actions.len());
-    let notice = h.get_by_label(&format!("{} 件の操作のキーが無くなります", count));
+    let notice_text = format!("{} 件の操作のキーが無くなります", count);
+    let notice = h.get_by_label(&notice_text);
     assert!(notice.rect().height() < 40.0);
     assert!(
         h.ctx
