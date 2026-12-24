@@ -10,6 +10,16 @@ use crate::folder_thumb_pins::{
 };
 use crate::thumb_loader::{PinFallback, ReadLocation, ResolveStrategy};
 
+#[cfg(test)]
+std::thread_local! {
+    static VIDEO_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_video_selections_for_test() -> usize {
+    VIDEO_SELECTIONS.with(|count| count.replace(0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BookKind {
     Zip,
@@ -518,6 +528,7 @@ impl CoverResolver<'_> {
             });
         }
         loop {
+            request.books_root = self.env.books_root.clone();
             request.cover_auto_crop_scope = self.env.cover_auto_crop_scope.clone();
             request.set_auto_cover_crop(self.env.cover_auto_crop_scope.identity_for(path));
             if !request.file_type_visibility.is_all_visible()
@@ -566,6 +577,10 @@ impl CoverResolver<'_> {
                 self.env.pin_db.as_deref(),
                 None,
             );
+            #[cfg(test)]
+            if matches!(resolved.location, ReadLocation::Video(_)) {
+                VIDEO_SELECTIONS.with(|count| count.set(count.get() + 1));
+            }
             if matches!(resolved.location, ReadLocation::ChildCached) {
                 let selected = resolved
                     .child_selection
@@ -824,10 +839,22 @@ mod tests {
         ));
         let video = book.join("0001.mp4");
         std::fs::write(&video, b"video fixture").unwrap();
+        let request = LoadRequest {
+            path: book.clone(),
+            books_root: env.books_root.clone(),
+            resolve_override: Some(ResolveStrategy::FolderRepresentative),
+            ..Default::default()
+        };
+        assert!(matches!(
+            crate::thumb_loader::resolve_read_after_cache_miss(&request, None, None).location,
+            ReadLocation::Video(ref path) if path == &video
+        ));
+        take_video_selections_for_test();
         assert!(matches!(
             resolve_book_cover(&book, BookKind::Folder, &env),
             BookCover::Unreadable(BookCoverFailure::ReadFailed)
         ));
+        assert_eq!(take_video_selections_for_test(), 1);
         let location = ReadLocation::Video(video);
         assert!(
             crate::edit_source::caption_rotation_key(&location, env.books_root.as_deref())

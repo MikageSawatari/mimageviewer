@@ -482,6 +482,18 @@ fn prepare_cover(
     result
 }
 
+fn cover_crop_location_hint(location: &crate::thumb_loader::ReadLocation) -> Result<&Path, String> {
+    use crate::thumb_loader::ReadLocation;
+    match location {
+        ReadLocation::File(path) => Ok(path.as_path()),
+        ReadLocation::ArchiveEntry { entry, .. } => Ok(Path::new(entry)),
+        ReadLocation::PdfPage { .. } => Ok(Path::new("page.png")),
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            Err("画像ではないため範囲を指定できません".into())
+        }
+    }
+}
+
 fn prepare_cover_inner(
     container: &BookCoverContainer,
     source: Option<FolderPin>,
@@ -510,14 +522,7 @@ fn prepare_cover_inner(
     if !cover.persistent_source.supports_cover_crop() {
         return Err("この代表画像は範囲を指定できません".into());
     }
-    let hint = match &cover.location {
-        ReadLocation::File(path) => path.as_path(),
-        ReadLocation::ArchiveEntry { entry, .. } => Path::new(entry),
-        ReadLocation::PdfPage { .. } => Path::new("page.png"),
-        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
-            return Err("画像ではないため範囲を指定できません".into());
-        }
-    };
+    let hint = cover_crop_location_hint(&cover.location)?;
     if crate::raw_format::is_raw_path(hint) {
         return Err("RAW 画像は範囲を指定できません".into());
     }

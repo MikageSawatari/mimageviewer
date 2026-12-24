@@ -22,12 +22,28 @@ fn video_only_book_cover_range_preparation_keeps_empty_folder_failure() {
         .err()
         .unwrap();
     std::fs::write(book.join("0001.mp4"), b"video fixture").unwrap();
+    let request = LoadRequest {
+        path: book.clone(),
+        books_root: env.books_root.clone(),
+        resolve_override: Some(crate::thumb_loader::ResolveStrategy::FolderRepresentative),
+        ..Default::default()
+    };
+    let resolved = resolve_read_after_cache_miss(&request, None, None);
+    assert!(
+        matches!(resolved.location, ReadLocation::Video(ref path) if path == &book.join("0001.mp4"))
+    );
+    assert_eq!(
+        cover_crop_location_hint(&resolved.location).unwrap_err(),
+        "画像ではないため範囲を指定できません"
+    );
+    crate::app::book_cover::take_video_selections_for_test();
     assert_eq!(
         prepare_cover(&container, None, &env, 256, &cancel)
             .err()
             .unwrap(),
         empty
     );
+    assert_eq!(crate::app::book_cover::take_video_selections_for_test(), 1);
 }
 
 fn assert_folder_stop(

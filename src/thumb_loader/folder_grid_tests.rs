@@ -126,7 +126,7 @@ fn video_only_book_cover_worker_saves_reuses_and_does_not_save_failure() {
         VIDEO_BOOK_COVER_READER.with(|reader| {
             *reader.borrow_mut() = Some(Box::new(move |_, _| {
                 counted.set(counted.get() + 1);
-                succeeds.then(|| solid(40, 80, [30, 80, 120, 255]))
+                succeeds.then(|| (solid(40, 80, [30, 80, 120, 255]), 0.0))
             }))
         });
         let first = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
@@ -197,7 +197,7 @@ fn video_only_book_cover_new_directory_seconds_replace_cached_selection() {
         VIDEO_BOOK_COVER_READER.with(|reader| {
             *reader.borrow_mut() = Some(Box::new(move |_, _| {
                 counted.set(counted.get() + 1);
-                Some(solid(40, 80, [10, 20, 30, 255]))
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
             }))
         });
         run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
@@ -245,7 +245,9 @@ fn video_only_book_cover_existing_proof_rejects_missing_or_rewritten_winner() {
         );
         let map = std::sync::RwLock::new(std::collections::HashMap::new());
         VIDEO_BOOK_COVER_READER.with(|reader| {
-            *reader.borrow_mut() = Some(Box::new(|_, _| Some(solid(40, 80, [10, 20, 30, 255]))))
+            *reader.borrow_mut() = Some(Box::new(|_, _| {
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
+            }))
         });
         run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
         let key = cache_key_for_request(&request).unwrap();
@@ -299,7 +301,7 @@ fn video_only_book_cover_fixed_source_never_enters_video_reader_and_cancel_disca
     VIDEO_BOOK_COVER_READER.with(|reader| {
         *reader.borrow_mut() = Some(Box::new(move |_, _| {
             set_cancel.store(true, Ordering::Relaxed);
-            Some(solid(40, 80, [1, 2, 3, 255]))
+            Some((solid(40, 80, [1, 2, 3, 255]), 0.0))
         }))
     });
     let mut request = request_for(&folder);
@@ -343,6 +345,115 @@ fn folder_grid_released_single_and_seeded_key_strings_are_pinned() {
             .as_deref(),
         Some("folderthumb:grid4-v1:numeric:d3:book")
     );
+}
+
+#[test]
+fn video_only_book_cover_auto_cache_accounts_for_injected_acquisition_time() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for decode_ms in [0.0, 10_000.0] {
+        let folder = data
+            .path()
+            .join(if decode_ms == 0.0 { "fast" } else { "slow" });
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("1.mp4"), b"video").unwrap();
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                Some((solid(40, 80, [10, 20, 30, 255]), decode_ms))
+            }))
+        });
+        let settings = crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Auto,
+            cache_threshold_ms: 10_000,
+            cache_size_threshold_bytes: u64::MAX,
+            ..Default::default()
+        };
+        let messages = run_worker_with_decision(
+            &mut request,
+            &map,
+            Some(&catalog),
+            64,
+            CacheDecision::from_settings(&settings),
+            None,
+            None,
+        );
+        assert!(messages[0].pixels().is_some());
+        let key = cache_key_for_request(&request).unwrap();
+        assert_eq!(
+            catalog.load_one(&key).unwrap().is_some(),
+            decode_ms >= 10_000.0
+        );
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn video_only_book_cover_single_cache_reuses_and_obeys_current_books_root() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for video in [true, false] {
+        let folder = data.path().join(if video { "video" } else { "image" });
+        std::fs::create_dir(&folder).unwrap();
+        if video {
+            std::fs::write(folder.join("1.MP4"), b"video").unwrap();
+        } else {
+            write_image(&folder.join("1.png"), 40, 80, [10, 20, 30, 255]);
+        }
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        request.set_folder_thumb_layout(crate::settings::FolderThumbLayout::Single, false);
+        request.cache_key_override = folder_thumb_auto_cache_key_for_path(
+            &folder,
+            false,
+            crate::settings::SortOrder::Numeric,
+            request.folder_thumb_depth,
+        );
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = calls.clone();
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                counted.set(counted.get() + 1);
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
+            }))
+        });
+        assert!(!request.folder_grid);
+        let first = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(first[0].pixels().is_some());
+        let key = cache_key_for_request(&request).unwrap();
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        let second = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(matches!(&second[0].payload, ThumbMsgPayload::Pixels(_)));
+        assert_eq!(calls.get(), usize::from(video));
+        request.books_root = Some(data.path().join("other-shelf"));
+        assert_eq!(folder_cached_row_usable(&request, &row, None), !video);
+        // A child's pinned video frame stays usable for an ordinary parent folder.
+        let mut child_pin = row.clone();
+        child_pin
+            .selection_proof
+            .as_mut()
+            .unwrap()
+            .winner
+            .archive_row_key = Some("child pinned frame".into());
+        assert!(folder_cached_row_usable(&request, &child_pin, None));
+        let moved = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert_eq!(moved[0].pixels().is_some(), !video);
+        request.books_root = Some(data.path().to_owned());
+        assert!(folder_cached_row_usable(&request, &row, None));
+        let restored = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(restored[0].pixels().is_some());
+        assert_eq!(calls.get(), usize::from(video));
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
 }
 
 #[test]
@@ -465,8 +576,6 @@ fn run_worker(
     cancel: Option<&Arc<AtomicBool>>,
     pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
 ) -> Vec<ThumbMsg> {
-    let (tx, rx) = mpsc::channel();
-    let done = Arc::new(AtomicUsize::new(0));
     let settings = crate::settings::Settings {
         cache_policy: if cache_enabled {
             crate::settings::CachePolicy::Always
@@ -475,6 +584,28 @@ fn run_worker(
         },
         ..Default::default()
     };
+    run_worker_with_decision(
+        request,
+        map,
+        catalog,
+        display_px,
+        CacheDecision::from_settings(&settings),
+        cancel,
+        pins,
+    )
+}
+
+fn run_worker_with_decision(
+    request: &mut LoadRequest,
+    map: &std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
+    catalog: Option<&Arc<crate::catalog::CatalogDb>>,
+    display_px: u32,
+    decision: CacheDecision,
+    cancel: Option<&Arc<AtomicBool>>,
+    pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+) -> Vec<ThumbMsg> {
+    let (tx, rx) = mpsc::channel();
+    let done = Arc::new(AtomicUsize::new(0));
     process_load_request(
         request,
         map,
@@ -483,7 +614,7 @@ fn run_worker(
         128,
         85,
         display_px,
-        CacheDecision::from_settings(&settings),
+        decision,
         &done,
         &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
         cancel,

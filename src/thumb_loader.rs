@@ -1240,10 +1240,10 @@ pub(crate) enum ReadLocation {
 
 #[cfg(test)]
 thread_local! {
-    static VIDEO_BOOK_COVER_READER: std::cell::RefCell<Option<Box<dyn FnMut(&Path, u32) -> Option<image::DynamicImage>>>> = const { std::cell::RefCell::new(None) };
+    static VIDEO_BOOK_COVER_READER: std::cell::RefCell<Option<Box<dyn FnMut(&Path, u32) -> Option<(image::DynamicImage, f64)>>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn read_video_cover_raster(path: &Path, size: u32) -> Option<image::DynamicImage> {
+fn read_video_cover_raster(path: &Path, size: u32) -> Option<(image::DynamicImage, f64)> {
     #[cfg(test)]
     if let Some(result) = VIDEO_BOOK_COVER_READER.with(|reader| {
         reader
@@ -1253,6 +1253,7 @@ fn read_video_cover_raster(path: &Path, size: u32) -> Option<image::DynamicImage
     }) {
         return result;
     }
+    let started = std::time::Instant::now();
     let (image, _) = crate::video_thumb::get_video_thumbnail_bounded(
         path,
         size.min(i32::MAX as u32) as i32,
@@ -1260,12 +1261,21 @@ fn read_video_cover_raster(path: &Path, size: u32) -> Option<image::DynamicImage
     );
     let image = image?;
     let rgba = image
-        .pixels
+        .pixels()
         .iter()
         .flat_map(|pixel| pixel.to_array())
         .collect();
-    image::RgbaImage::from_raw(image.size[0] as u32, image.size[1] as u32, rgba)
-        .map(image::DynamicImage::ImageRgba8)
+    image::RgbaImage::from_raw(
+        image.resolution()[0] as u32,
+        image.resolution()[1] as u32,
+        rgba,
+    )
+    .map(|raster| {
+        (
+            image::DynamicImage::ImageRgba8(raster),
+            started.elapsed().as_secs_f64() * 1000.0,
+        )
+    })
 }
 
 /// Worker-only source identity. Resolve the default books directory here, never at UI admission.
@@ -2225,7 +2235,10 @@ pub enum LoadRequestSource {
     /// Prepared by the same heavy-I/O request, then finalized by the ordinary
     /// single-raster display/cache lifecycle. Never queued as a second request.
     FolderComposite(folder_grid::CompositeRaster),
-    ReadyRaster(image::DynamicImage),
+    ReadyRaster {
+        image: image::DynamicImage,
+        decode_ms: f64,
+    },
     AudioArtPrune {
         parent: std::path::PathBuf,
         inventory: Arc<std::collections::HashSet<String>>,
@@ -4126,7 +4139,7 @@ fn process_load_request_with_provider(
                 folder_selection_proof,
                 ..
             } => folder_selection_proof.clone(),
-            LoadRequestSource::ReadyRaster(_)
+            LoadRequestSource::ReadyRaster { .. }
             | LoadRequestSource::FolderComposite(_)
             | LoadRequestSource::Original
             | LoadRequestSource::AudioThumbnail(_)
@@ -4799,7 +4812,7 @@ fn process_load_request_with_provider(
 
     let composite_raster = if let ReadLocation::Video(path) = &resolved.location {
         cover = CoverIdentity::Unrotatable;
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             finish_unreadable_cover(
                 req,
                 true,
@@ -4811,7 +4824,7 @@ fn process_load_request_with_provider(
             return;
         }
         let raster = read_video_cover_raster(path, display_px.max(thumb_px));
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             finish_unreadable_cover(
                 req,
                 true,
@@ -4823,7 +4836,7 @@ fn process_load_request_with_provider(
             return;
         }
         match raster {
-            Some(image) => Some(LoadRequestSource::ReadyRaster(image)),
+            Some((image, decode_ms)) => Some(LoadRequestSource::ReadyRaster { image, decode_ms }),
             None => {
                 crate::logger::log(format!(
                     "video-only book cover unavailable: {}",
@@ -4831,7 +4844,7 @@ fn process_load_request_with_provider(
                 ));
                 finish_unreadable_cover(
                     req,
-                    cancel.load(Ordering::Relaxed),
+                    cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)),
                     legacy_fallback,
                     pinned_page_adjustment.as_ref(),
                     tx,
@@ -6251,6 +6264,19 @@ fn folder_cached_row_usable_in_cache_dir_with_pins(
             let valid = entry.folder_provenance == Some(FolderThumbProvenance::AutoSelected)
                 && grid_valid
                 && proof.is_some_and(|proof| {
+                    // A child's pinned video frame carries its row key and may represent
+                    // any ordinary parent; only an automatic book cover has none.
+                    let video_winner = proof.winner.archive_row_key.is_none()
+                        && crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                            .contains(&ext_lower(&proof.winner.path).as_str());
+                    if video_winner
+                        && !crate::books::is_direct_book_folder(
+                            &folder_grid::effective_books_root(req),
+                            &req.path,
+                        )
+                    {
+                        return false;
+                    }
                     let pins_valid = match &proof.pin_store {
                         crate::catalog::PinStoreProof::NotConsulted => true,
                         crate::catalog::PinStoreProof::Observed(CatalogProofState::Present(
@@ -7378,10 +7404,11 @@ pub(crate) fn load_one_cached(
     let mut resolved_password = None;
     let completed_raster = matches!(
         &raw_source,
-        LoadRequestSource::ReadyRaster(_) | LoadRequestSource::FolderComposite(_)
+        LoadRequestSource::ReadyRaster { .. } | LoadRequestSource::FolderComposite(_)
     );
-    let img_result = if let LoadRequestSource::ReadyRaster(image) = raw_source {
+    let img_result = if let LoadRequestSource::ReadyRaster { image, decode_ms } = raw_source {
         decoded_orientation = crate::image_decode::Orientation::Applied;
+        raw_decode_ms = Some(decode_ms);
         Ok(image)
     } else if let LoadRequestSource::FolderComposite(raster) = raw_source {
         decoded_orientation = crate::image_decode::Orientation::Applied;

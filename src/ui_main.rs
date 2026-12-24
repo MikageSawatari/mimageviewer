@@ -13881,7 +13881,9 @@ impl App {
                                                         ui.visuals().weak_text_color(),
                                                     );
                                                 }
-                                                if book_reorder_path_is_video(&entry.path) {
+                                                if texture.is_some()
+                                                    && book_reorder_path_is_video(&entry.path)
+                                                {
                                                     crate::ui_helpers::draw_play_icon(
                                                         ui.painter(),
                                                         image_rect.center(),
@@ -30107,6 +30109,7 @@ mod book_reorder_drag_tests {
         crate::ui_fonts::configure_fonts(&ctx);
         let video = app.tmp.path().join("0001_clip.MP4");
         let image = app.tmp.path().join("0002_still.png");
+        let missing_video = app.tmp.path().join("0003_unavailable.MP4");
         let texture = ctx.load_texture(
             "book-reorder-video-mark-fixture",
             egui::ColorImage::filled([2, 2], egui::Color32::BLUE),
@@ -30122,7 +30125,14 @@ mod book_reorder_drag_tests {
                 path: image.clone(),
                 display_name: "0002_still.png".into(),
             },
+            crate::books::BookPageEntry {
+                path: missing_video.clone(),
+                display_name: "0003_unavailable.MP4".into(),
+            },
         ];
+        state
+            .thumb_failed
+            .insert(crate::search_index_db::normalize_path(&missing_video));
         for path in [&video, &image] {
             state.thumb_textures.insert(
                 crate::search_index_db::normalize_path(path),
@@ -30141,7 +30151,7 @@ mod book_reorder_drag_tests {
                 },
                 |ctx| app.draw_book_reorder(ctx),
             );
-            for index in 0..2usize {
+            for index in 0..3usize {
                 let rect = ctx.data(|data| {
                     data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", index)))
                         .unwrap()
