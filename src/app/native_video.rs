@@ -1091,7 +1091,7 @@ pub(crate) fn take_video_audio_enter_requests_for_test() -> Vec<(usize, VideoAud
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeVideoKeyBlockReason {
+pub(crate) enum NativeVideoKeyBlockReason {
     MusicVstShell,
     NormalizeModal,
     AssignedArrowRepeat,
@@ -1118,7 +1118,7 @@ enum NativeVideoBookPreferredAppliedTo {
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeVideoFixedKeyAction {
+pub(crate) enum NativeVideoFixedKeyAction {
     ExitMusicVstShell,
     ExitVideoAudioVst,
     CloseDetachedSession,
@@ -1179,7 +1179,7 @@ impl NativeVideoFixedKeyAction {
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeVideoKeyOutcome {
+pub(crate) enum NativeVideoKeyOutcome {
     Blocked(NativeVideoKeyBlockReason),
     Action(KeyAction),
     FixedAction(NativeVideoFixedKeyAction),
