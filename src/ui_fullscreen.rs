@@ -49473,6 +49473,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn open_fullscreen_from_fs_navigation_with_contract(
         &mut self,
         ctx: &egui::Context,
@@ -49816,6 +49817,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn open_fullscreen_from_slideshow_navigation(
         &mut self,
         ctx: &egui::Context,
