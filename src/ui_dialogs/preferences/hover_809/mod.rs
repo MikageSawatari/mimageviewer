@@ -145,9 +145,11 @@ impl Fixture {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(env.book_shelf.snapshot.is_some());
+        let mut state = hover_perf::state(false);
+        state.operation_view.keyboard_diagram_open = scene == Scene::Keyboard;
         Self {
             env,
-            state: hover_perf::state(false),
+            state,
             ctx,
             scene,
             size,

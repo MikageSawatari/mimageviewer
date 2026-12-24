@@ -443,89 +443,11 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
         });
 
     if add_pattern && !recorder.pattern.is_empty() {
-        if let operation_customize::GestureDestination::Assign(targets) = &recorder.destination {
-            operation_customize::propose(
-                state,
-                operation_customize::model::Input::Gesture(recorder.pattern.clone()),
-                recorder.action.clone(),
-                targets,
-                false,
-            );
-        } else if let operation_customize::GestureDestination::Screen(screen) =
-            recorder.destination.clone()
-        {
-            if let Some(index) = recorder.replace_index {
-                if state
-                    .settings
-                    .ring_shortcuts
-                    .screens
-                    .get(screen.name())
-                    .and_then(|f| f.gestures.get(index))
-                    .is_none()
-                {
-                    operation_customize::close_edit(state);
-                    return;
-                }
-            }
-            let fields = state
-                .settings
-                .ring_shortcuts
-                .screens
-                .entry(screen.name().into())
-                .or_default();
-            let binding = crate::ring_shortcut::MouseGestureBinding::new(
-                recorder.pattern.clone(),
-                crate::assigned_route::canonical(
-                    recorder.action.clone(),
-                    screen,
-                    crate::assigned_route::AssignmentInput::Gesture,
-                ),
-            );
-            if let Some(index) = recorder.replace_index {
-                if let Some(slot) = fields.gestures.get_mut(index) {
-                    *slot = binding;
-                } else {
-                    operation_customize::close_edit(state);
-                    return;
-                }
-            } else {
-                fields.gestures.push(binding);
-            }
-        } else {
-            let profile = state
-                .settings
-                .ring_shortcuts
-                .mouse_gesture_profile_mut(recorder.context());
-            let binding = crate::ring_shortcut::MouseGestureBinding::new(
-                recorder.pattern.clone(),
-                recorder.action.clone(),
-            );
-            if let Some(idx) = recorder.replace_index {
-                if let Some(slot) = profile.bindings.get_mut(idx) {
-                    *slot = binding;
-                } else {
-                    operation_customize::close_edit(state);
-                    return;
-                }
-            } else {
-                profile.bindings.push(binding);
-            }
-        }
-        state.operation_view.input = if matches!(
-            recorder.destination,
-            operation_customize::GestureDestination::Legacy(RightDragContext::EditMode)
-        ) {
-            operation_customize::model::Input::EditCommon
-        } else {
-            operation_customize::model::Input::Gesture(recorder.pattern.clone())
-        };
-        if state.operation_edit.recorder().is_some() {
-            operation_customize::close_edit(state);
-        }
+        finish_recording(state, recorder);
     } else if open && !close_requested {
         state.operation_edit.set_recorder(Some(recorder));
     } else {
-        if state.operation_edit.recorder().is_some() {
+        if state.operation_edit.proposal().is_none() {
             operation_customize::close_edit(state);
         }
     }
@@ -616,7 +538,7 @@ pub(in crate::ui_dialogs::preferences) fn keyboard_chord_picker(
             ui.checkbox(&mut state.operation_keyboard_shift, "Shift");
             ui.checkbox(&mut state.operation_keyboard_alt, "Alt");
             ui.small(
-                "ホバーで割り当て状況を表示。クリックすると選択中コマンドの空きキー欄へ入ります。",
+                "ホバーで割り当て状況を表示。操作側では選んだキーを追加・置換に使い、入力側ではそのキーの割り当てを表示します。",
             );
         });
         ui.add_space(6.0);
@@ -1166,6 +1088,10 @@ pub(crate) fn command_editor_for_action(
                             state.key_edit().inputs[idx]
                         ));
                     }
+                }
+                if let Err(reason)=parse_chord_for_action(action,state.key_edit().inputs[idx].trim()) {
+                    let message=reason.to_string();
+                    ui.add(egui::Label::new(egui::RichText::new(&message).color(ui.visuals().error_fg_color)).truncate()).on_hover_text(message);
                 }
             });
             if let Some((label, conflict)) = command_slot_message(
@@ -1926,23 +1852,172 @@ fn recording_duplicate_label(
     settings: &RingShortcutSettings,
     recorder: &OperationMouseGestureRecorder,
 ) -> Option<String> {
-    let rows = match &recorder.destination {
-        operation_customize::GestureDestination::Screen(screen) => settings
-            .screens
-            .get(screen.name())
-            .map(|f| f.gestures.as_slice())
-            .unwrap_or_default(),
-        _ => settings
-            .mouse_gesture_profile(recorder.context())
-            .bindings
-            .as_slice(),
+    let destinations: Vec<_> = match &recorder.destination {
+        operation_customize::GestureDestination::Assign(s) => {
+            s.iter().map(|s| (*s, s.label())).collect()
+        }
+        operation_customize::GestureDestination::Screen(s) => {
+            return operation_customize::model::gesture_rows(settings, *s)
+                .iter()
+                .enumerate()
+                .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
+                .map(|(_, b)| {
+                    b.action
+                        .label_for_context(crate::assigned_route::legacy_context(*s))
+                        .to_owned()
+                });
+        }
+        _ => {
+            return settings
+                .mouse_gesture_profile(recorder.context())
+                .bindings
+                .iter()
+                .enumerate()
+                .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
+                .map(|(_, b)| {
+                    b.action
+                        .label_for_context(recorder.context().gesture_action_context())
+                        .to_owned()
+                });
+        }
     };
-    rows.iter()
-        .enumerate()
-        .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-        .map(|(_, b)| {
-            b.action
-                .label_for_context(recorder.context().gesture_action_context())
-                .to_owned()
+    let duplicates: Vec<_> = destinations
+        .into_iter()
+        .filter_map(|(screen, label)| {
+            operation_customize::model::gesture_rows(settings, screen)
+                .iter()
+                .enumerate()
+                .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
+                .map(|(_, b)| {
+                    format!(
+                        "{}: {}",
+                        label,
+                        b.action
+                            .label_for_context(crate::assigned_route::legacy_context(screen))
+                    )
+                })
         })
+        .collect();
+    (!duplicates.is_empty()).then(|| duplicates.join(" / "))
+}
+
+pub(crate) fn finish_recording(
+    state: &mut PreferencesState,
+    recorder: OperationMouseGestureRecorder,
+) {
+    if recorder.replace_index.is_none() && recorder.action == RingActionId::None {
+        operation_customize::close_edit(state);
+        state.operation_edit = operation_customize::OperationEdit::Drawn(recorder);
+        return;
+    }
+
+    if let operation_customize::GestureDestination::Assign(targets) = &recorder.destination {
+        operation_customize::propose(
+            state,
+            operation_customize::model::Input::Gesture(recorder.pattern.clone()),
+            recorder.action.clone(),
+            targets,
+            false,
+        );
+    } else if let operation_customize::GestureDestination::Screen(screen) =
+        recorder.destination.clone()
+    {
+        if let Some(index) = recorder.replace_index {
+            if state
+                .settings
+                .ring_shortcuts
+                .screens
+                .get(screen.name())
+                .and_then(|f| f.gestures.get(index))
+                .is_none()
+            {
+                operation_customize::close_edit(state);
+                return;
+            }
+        }
+        let fields = state
+            .settings
+            .ring_shortcuts
+            .screens
+            .entry(screen.name().into())
+            .or_default();
+        let binding = crate::ring_shortcut::MouseGestureBinding::new(
+            recorder.pattern.clone(),
+            crate::assigned_route::canonical(
+                recorder.action.clone(),
+                screen,
+                crate::assigned_route::AssignmentInput::Gesture,
+            ),
+        );
+        if let Some(index) = recorder.replace_index {
+            if let Some(slot) = fields.gestures.get_mut(index) {
+                *slot = binding;
+            } else {
+                operation_customize::close_edit(state);
+                return;
+            }
+        } else {
+            fields.gestures.push(binding);
+        }
+    } else {
+        let profile = state
+            .settings
+            .ring_shortcuts
+            .mouse_gesture_profile_mut(recorder.context());
+        let binding = crate::ring_shortcut::MouseGestureBinding::new(
+            recorder.pattern.clone(),
+            recorder.action.clone(),
+        );
+        if let Some(idx) = recorder.replace_index {
+            if let Some(slot) = profile.bindings.get_mut(idx) {
+                *slot = binding;
+            } else {
+                operation_customize::close_edit(state);
+                return;
+            }
+        } else {
+            profile.bindings.push(binding);
+        }
+    }
+    if let Some(index) = recorder.replace_index {
+        let key = match &recorder.destination {
+            operation_customize::GestureDestination::Screen(s) => s.name().to_owned(),
+            _ => format!("legacy:{:?}", recorder.context()),
+        };
+        state.operation_view.cache.mutate_rows(
+            &key,
+            operation_customize::cache::RowMutation::Replace(
+                index,
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    recorder.pattern.clone(),
+                    recorder.action.clone(),
+                ),
+            ),
+        );
+    }
+    state.operation_view.input = if matches!(
+        recorder.destination,
+        operation_customize::GestureDestination::Legacy(RightDragContext::EditMode)
+    ) {
+        operation_customize::model::Input::EditCommon
+    } else {
+        operation_customize::model::Input::Gesture(recorder.pattern.clone())
+    };
+    if state.operation_edit.proposal().is_none() {
+        operation_customize::close_edit(state);
+    }
+}
+
+pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    [
+        compact_key_action_label(action),
+        action.description().into(),
+        action.menu_search_alias().into(),
+        key_action_detail_label(action).into(),
+        key_action_context_label(action).into(),
+        operation_keyboard_context_filter_label(Some(action.context())).into(),
+    ]
+    .iter()
+    .any(|s| s.to_lowercase().contains(&query))
 }

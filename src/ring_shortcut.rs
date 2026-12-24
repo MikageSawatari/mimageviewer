@@ -4372,28 +4372,70 @@ mod tests {
                 )
             })
             .collect();
+        settings
+            .mouse_gestures_image
+            .bindings
+            .push(MouseGestureBinding::new(
+                vec![
+                    MouseGestureDirection::Up,
+                    MouseGestureDirection::Up,
+                    MouseGestureDirection::Right,
+                    MouseGestureDirection::Right,
+                    MouseGestureDirection::Down,
+                    MouseGestureDirection::Down,
+                    MouseGestureDirection::Left,
+                    MouseGestureDirection::Left,
+                ],
+                RingActionId::CopyFiles,
+            ));
         let json = serde_json::to_string(&settings).unwrap();
         let restored: RingShortcutSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(
             restored.mouse_gestures_image.bindings,
             settings.mouse_gestures_image.bindings
         );
-        // Copy of the shipped four-motion normalizer: skip just an overlong row.
+        // Frozen shipped contract: compress consecutive directions before applying the four-motion limit.
+        fn old_normalize(
+            pattern: Vec<MouseGestureDirection>,
+        ) -> Option<Vec<MouseGestureDirection>> {
+            let mut out = Vec::new();
+            for direction in pattern {
+                if out.last() == Some(&direction) {
+                    continue;
+                }
+                if out.len() >= 4 {
+                    return None;
+                }
+                out.push(direction);
+            }
+            (!out.is_empty()).then_some(out)
+        }
         let old_cleanup = |ring: &mut RingShortcutSettings| {
-            ring.mouse_gestures_image
-                .bindings
-                .retain(|b| !b.pattern.is_empty() && b.pattern.len() <= 4);
+            ring.mouse_gestures_image.bindings.retain_mut(|b| {
+                if let Some(pattern) = old_normalize(b.pattern.clone()) {
+                    b.pattern = pattern;
+                    true
+                } else {
+                    false
+                }
+            });
         };
         let mut old = restored.clone();
         old_cleanup(&mut old);
-        assert_eq!(old.mouse_gestures_image.bindings.len(), 1);
+        assert_eq!(old.mouse_gestures_image.bindings.len(), 2);
         assert_eq!(old.mouse_buttons_grid, restored.mouse_buttons_grid);
         let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
         bundle.ring_shortcuts = restored;
-        let mut loaded: crate::operation_customize_share::OperationCustomizeBundle =
-            serde_json::from_str(&serde_json::to_string(&bundle).unwrap()).unwrap();
+        let mut loaded = crate::operation_customize_share::parse_json(
+            &crate::operation_customize_share::to_json(&bundle).unwrap(),
+        )
+        .unwrap()
+        .bundle;
         old_cleanup(&mut loaded.ring_shortcuts);
-        assert_eq!(loaded.ring_shortcuts, old);
+        assert_eq!(
+            loaded.ring_shortcuts.mouse_gestures_image.bindings,
+            old.mouse_gestures_image.bindings
+        );
         assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
     }
 

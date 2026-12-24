@@ -2935,20 +2935,7 @@ fn draw_mouse_gesture_guide_row(
             egui::Color32::TRANSPARENT
         },
     );
-    painter.text(
-        egui::pos2(row_rect.min.x + 10.0, row_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &row.label,
-        egui::FontId::proportional(14.5),
-        egui::Color32::from_white_alpha(if selected { 245 } else { 205 }),
-    );
-    painter.text(
-        egui::pos2(row_rect.max.x - 10.0, row_rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        &row.value,
-        egui::FontId::proportional(14.5),
-        egui::Color32::WHITE,
-    );
+    crate::ui_helpers::gesture_guide_row_text(painter, row_rect, &row.label, &row.value, selected);
 }
 
 #[derive(Debug, Default)]

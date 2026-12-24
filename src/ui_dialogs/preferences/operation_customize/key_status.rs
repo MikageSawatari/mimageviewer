@@ -36,12 +36,12 @@ pub(super) fn description(notices: &[Notice]) -> String {
         .join("、")
 }
 pub(super) fn clear_filters(s: &mut PreferencesState) {
-    s.command_filter.clear();
-    s.command_key_filter.clear();
-    s.operation_view.filter_screen = None;
-    s.operation_view.category.clear();
-    s.operation_view.input_filter = 0;
-    s.command_assignment_filter = CommandAssignmentFilter::All;
+    s.operation_view.filters.command_filter.clear();
+    s.operation_view.filters.command_key_filter.clear();
+    s.operation_view.filters.filter_screen = None;
+    s.operation_view.filters.category.clear();
+    s.operation_view.filters.input_filter = 0;
+    s.operation_view.filters.command_assignment_filter = CommandAssignmentFilter::All;
 }
 pub(super) fn open_peer(s: &mut PreferencesState, action: KeyAction) {
     change_tab(s, OperationCustomizeTab::Commands);

@@ -1,5 +1,6 @@
 use super::*;
 use crate::keymap::compact_key_action_label;
+use crate::ring_shortcut::format_mouse_gesture_pattern;
 use controls::OperationOverviewTarget as Target;
 use std::sync::Arc;
 
@@ -255,36 +256,14 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     values
 }
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
+    if !state.operation_view.cache.in_operation_render {
+        state.refresh_operation_revision();
+    }
     // The parent's width is the budget. Child min_rect expansion must not feed
     // back into the editor's measurement key (or the next frame's list height).
     let pixels_per_point = ui.ctx().pixels_per_point();
     let editor_width = (ui.available_width() * pixels_per_point).floor() / pixels_per_point;
-    let before = (
-        state.operation_view.filter_screen,
-        state.operation_view.category.clone(),
-        state.operation_view.input_filter,
-        state.command_filter.clone(),
-        state.command_key_filter.clone(),
-        state.command_assignment_filter,
-    );
     filters(ui, state);
-    if before
-        != (
-            state.operation_view.filter_screen,
-            state.operation_view.category.clone(),
-            state.operation_view.input_filter,
-            state.command_filter.clone(),
-            state.command_key_filter.clone(),
-            state.command_assignment_filter,
-        )
-    {
-        close_edit(state);
-        if before.0 != state.operation_view.filter_screen {
-            if let Some(target) = state.operation_view.selected.clone() {
-                select_targets(state, &target);
-            }
-        }
-    }
     let cache = state.command_keymap();
     let overridden = controls::raw_overridden_actions(&state.settings.keymap);
     if !cache.conflicts.is_empty() {
@@ -295,12 +274,17 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             );
             if ui.button("重なりだけ表示").clicked() {
                 key_status::clear_filters(state);
-                state.operation_view.input_filter = 5;
+                state.operation_view.filters.input_filter = 5;
             }
         });
     }
     let rows = build(state);
-    let query = state.command_filter.trim().to_lowercase();
+    let query = state
+        .operation_view
+        .filters
+        .command_filter
+        .trim()
+        .to_lowercase();
     let visible: Vec<_> = rows
         .iter()
         .filter(|r| {
@@ -308,6 +292,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 groups.iter().any(|g| {
                     state
                         .operation_view
+                        .filters
                         .filter_screen
                         .is_none_or(|s| g.screens.contains(&s))
                 })
@@ -315,16 +300,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             let assigned = !r.keys.is_empty() || has(&r.mouse) || has(&r.gestures) || has(&r.ring);
             (r.label.to_lowercase().contains(&query)
                 || match &r.target {
-                    Target::Key(k) => {
-                        k.description().to_lowercase().contains(&query)
-                            || k.menu_search_alias().to_lowercase().contains(&query)
-                            || controls::key_action_detail_label(*k)
-                                .to_lowercase()
-                                .contains(&query)
-                            || k.context().description().to_lowercase().contains(&query)
-                            || operation_keyboard_context_filter_label(Some(k.context()))
-                                .contains(&query)
-                    }
+                    Target::Key(k) => controls::command_matches_query(*k, &query),
                     Target::Ring { context, action } => {
                         context.label().to_lowercase().contains(&query)
                             || controls::ring_action_detail_label(action, *context)
@@ -332,16 +308,28 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                                 .contains(&query)
                     }
                 })
-                && (state.operation_view.category.is_empty()
-                    || state.operation_view.category == r.category)
-                && (state.command_key_filter.trim().is_empty()
+                && (state.operation_view.filters.category.is_empty()
+                    || state.operation_view.filters.category == r.category)
+                && (state
+                    .operation_view
+                    .filters
+                    .command_key_filter
+                    .trim()
+                    .is_empty()
                     || r.keys.iter().any(|k| {
-                        k.to_lowercase()
-                            .contains(&state.command_key_filter.trim().to_lowercase())
+                        k.to_lowercase().contains(
+                            &state
+                                .operation_view
+                                .filters
+                                .command_key_filter
+                                .trim()
+                                .to_lowercase(),
+                        )
                     }))
-                && (state.command_assignment_filter != CommandAssignmentFilter::Assigned
+                && (state.operation_view.filters.command_assignment_filter
+                    != CommandAssignmentFilter::Assigned
                     || assigned)
-                && match state.operation_view.input_filter {
+                && match state.operation_view.filters.input_filter {
                     1 => !r.keys.is_empty(),
                     2 => has(&r.mouse),
                     3 => has(&r.gestures),
@@ -352,6 +340,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 }
                 && state
                     .operation_view
+                    .filters
                     .filter_screen
                     .is_none_or(|s| match &r.target {
                         Target::Key(k) => {
@@ -478,9 +467,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                 }
             );
             let keys = r.keys.join(" / ");
-            let mouse = group_values(&r.mouse, state.operation_view.filter_screen);
-            let gestures = group_values(&r.gestures, state.operation_view.filter_screen);
-            let ring = group_values(&r.ring, state.operation_view.filter_screen);
+            let mouse = group_values(&r.mouse, state.operation_view.filters.filter_screen);
+            let gestures = group_values(&r.gestures, state.operation_view.filters.filter_screen);
+            let ring = group_values(&r.ring, state.operation_view.filters.filter_screen);
             let response = table_row(
                 ui,
                 ("operation", format!("{:?}", r.target)),
@@ -491,6 +480,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
                     Cell::new(&r.label, 0.26).suffix(
                         state
                             .operation_view
+                            .filters
                             .filter_screen
                             .is_none()
                             .then_some(context),
@@ -612,6 +602,13 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
             let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
             geometry.height =
                 ((output.content_size.y + chrome) * pixels_per_point).ceil() / pixels_per_point;
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("operation_editor_outer_height"),
+                    geometry.height,
+                )
+            });
             state.operation_view.editor_height = Some(geometry);
             ui.ctx().request_repaint();
         }
@@ -641,7 +638,7 @@ pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
             })
         })
         .collect();
-    state.operation_view.targets = if let Some(s) = state.operation_view.filter_screen {
+    state.operation_view.targets = if let Some(s) = state.operation_view.filters.filter_screen {
         available.into_iter().filter(|v| *v == s).collect()
     } else {
         let primary: Vec<_> = available
@@ -667,16 +664,22 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             - 8.0)
             .max(40.0);
         let r = filter_slot(ui, search_width, |ui| {
-            crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |e| {
-                e.desired_width(search_width).hint_text("操作の名前で検索")
-            })
+            crate::ime_focus::add_singleline(
+                ui,
+                &mut state.operation_view.filters.command_filter,
+                None,
+                |e| e.desired_width(search_width).hint_text("操作の名前で検索"),
+            )
         })
         .inner;
         access(&r, "操作を検索");
         let r = filter_slot(ui, key_width, |ui| {
-            crate::ime_focus::add_singleline(ui, &mut state.command_key_filter, None, |e| {
-                e.desired_width(key_width).hint_text("キーで絞り込む")
-            })
+            crate::ime_focus::add_singleline(
+                ui,
+                &mut state.operation_view.filters.command_key_filter,
+                None,
+                |e| e.desired_width(key_width).hint_text("キーで絞り込む"),
+            )
         })
         .inner;
         access(&r, "キーで絞り込む");
@@ -684,8 +687,8 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             .inner
             .clicked()
         {
-            state.command_filter.clear();
-            state.command_key_filter.clear();
+            state.operation_view.filters.command_filter.clear();
+            state.operation_view.filters.command_key_filter.clear();
         }
     });
     ui.horizontal_top(|ui| {
@@ -726,15 +729,20 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
                     "画面: {}",
                     state
                         .operation_view
+                        .filters
                         .filter_screen
                         .map(|s| s.label())
                         .unwrap_or("すべて")
                 ))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut state.operation_view.filter_screen, None, "すべて");
+                    ui.selectable_value(
+                        &mut state.operation_view.filters.filter_screen,
+                        None,
+                        "すべて",
+                    );
                     for s in model::display_screens(state) {
                         ui.selectable_value(
-                            &mut state.operation_view.filter_screen,
+                            &mut state.operation_view.filters.filter_screen,
                             Some(s),
                             s.label(),
                         );
@@ -743,31 +751,36 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
         })
         .inner;
         access(&c.response, "画面で絞り込む");
-        candidates::category_filter(ui, &mut state.operation_view.category, "operation_category");
+        candidates::category_filter(
+            ui,
+            &mut state.operation_view.filters.category,
+            "operation_category",
+        );
         let c = filter_slot(ui, iw, |ui| {
             egui::ComboBox::from_id_salt("assignment_input_filter")
                 .width(iw)
                 .truncate()
                 .selected_text(format!(
                     "入力: {}",
-                    names[state.operation_view.input_filter]
+                    names[state.operation_view.filters.input_filter]
                 ))
                 .show_ui(ui, |ui| {
                     for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut state.operation_view.input_filter, i, *n);
+                        ui.selectable_value(&mut state.operation_view.filters.input_filter, i, *n);
                     }
                 })
         })
         .inner;
         access(&c.response, "入力の種類で絞り込む");
-        let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
+        let mut assigned = state.operation_view.filters.command_assignment_filter
+            == CommandAssignmentFilter::Assigned;
         if filter_slot(ui, aw, |ui| {
             ui.checkbox(&mut assigned, "割り当てのあるものだけ")
         })
         .inner
         .changed()
         {
-            state.command_assignment_filter = if assigned {
+            state.operation_view.filters.command_assignment_filter = if assigned {
                 CommandAssignmentFilter::Assigned
             } else {
                 CommandAssignmentFilter::All
@@ -990,7 +1003,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                             targets
                                 .first()
                                 .copied()
-                                .or(state.operation_view.filter_screen)
+                                .or(state.operation_view.filters.filter_screen)
                                 .unwrap_or(Screen::Image),
                             kind,
                             state.assignment_screens,
@@ -1296,14 +1309,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target, bloc
                         .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
                     if let Some(chord) = state.key_edit().source {
                         if ui.button("選んだキーを追加").clicked() {
-                            let mut chords = cache.keymap.effective_chords(*k);
-                            if chords.len() < 3 && !chords.contains(&chord) {
-                                chords.push(chord);
-                                match model::write_keys(&mut state.settings.keymap, *k, chords) {
-                                    Ok(()) => close_edit(state),
-                                    Err(e) => state.command_edit_error = Some(e),
-                                }
-                            }
+                            edit::append_diagram_chord(state, *k, chord);
                         }
                     }
                 }

@@ -19,6 +19,7 @@ pub(crate) enum OperationEdit {
     InputCapture,
     Assignment(OperationAssignmentEditor),
     Recording(OperationMouseGestureRecorder),
+    Drawn(OperationMouseGestureRecorder),
     Confirmation(model::Proposal),
 }
 impl OperationEdit {
@@ -134,19 +135,46 @@ impl PreferencesState {
         k
     }
     pub(crate) fn set_operation_assignment(&mut self, editor: Option<OperationAssignmentEditor>) {
-        close_edit(self);
-        match editor {
+        let screen = match &editor {
             Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::Key(a),
+                target: OperationAssignmentTarget::ScreenGesture { screen, .. },
                 ..
-            }) => open_key_edit(self, a),
+            }) => Some(*screen),
             Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::Chord(c),
+                target: OperationAssignmentTarget::MouseGesture { context, .. },
                 ..
-            }) => self.operation_view.key_input = c.display_name(),
-            Some(a) => self.operation_edit = OperationEdit::Assignment(a),
-            None => {}
-        }
+            }) if *context != RightDragContext::EditMode => {
+                Some(route::screen_for_context(context.gesture_action_context()))
+            }
+            _ => self.operation_view.input_screen,
+        };
+        let input = match &editor {
+            Some(OperationAssignmentEditor {
+                target: OperationAssignmentTarget::MouseGesture { context, index },
+                ..
+            }) => {
+                if *context == RightDragContext::EditMode {
+                    Input::EditCommon
+                } else {
+                    self.settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile(*context)
+                        .bindings
+                        .get(*index)
+                        .map(|b| Input::Gesture(b.pattern.clone()))
+                        .unwrap_or_else(|| self.operation_view.input.clone())
+                }
+            }
+            Some(OperationAssignmentEditor {
+                target: OperationAssignmentTarget::ScreenGesture { screen, index },
+                ..
+            }) => model::gesture_rows(&self.settings.ring_shortcuts, *screen)
+                .get(*index)
+                .map(|b| Input::Gesture(b.pattern.clone()))
+                .unwrap_or_else(|| self.operation_view.input.clone()),
+            _ => self.operation_view.input.clone(),
+        };
+        switch_candidate_target(self, input, screen, editor);
     }
 }
 
@@ -155,7 +183,7 @@ pub(crate) fn capture(ctx: &egui::Context, state: &mut PreferencesState, blocked
     if blocked || !state.operation_edit.capturing() {
         return;
     }
-    if ctx.wants_keyboard_input() {
+    if ctx.egui_wants_keyboard_input() {
         match &mut state.operation_edit {
             OperationEdit::Keys(k) => k.capture = None,
             OperationEdit::InputCapture => close_edit(state),
@@ -189,6 +217,90 @@ pub(crate) fn capture(ctx: &egui::Context, state: &mut PreferencesState, blocked
                 state.command_edit_error = Some(error);
             }
             _ => {}
+        }
+    }
+}
+
+pub(crate) fn switch_candidate_target(
+    state: &mut PreferencesState,
+    input: Input,
+    screen: Option<Screen>,
+    editor: Option<OperationAssignmentEditor>,
+) {
+    close_edit(state);
+    state.operation_view.input = input;
+    state.operation_view.input_screen = screen;
+    match editor {
+        Some(OperationAssignmentEditor {
+            target: OperationAssignmentTarget::Key(action),
+            ..
+        }) => open_key_edit(state, action),
+        Some(editor) => state.operation_edit = OperationEdit::Assignment(editor),
+        None => {}
+    }
+}
+
+pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyAction, chord: Chord) {
+    let mut chords =
+        match controls::parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) {
+            Ok(v) => v,
+            Err(error) => {
+                state.command_edit_error = Some(error);
+                return;
+            }
+        };
+    if !chords.contains(&chord) {
+        if chords.len() == 3 {
+            state.command_edit_error = Some(format!(
+                "{}のキーは3個までです。置換する欄を選んでください",
+                crate::keymap::compact_key_action_label(action)
+            ));
+            return;
+        }
+        chords.push(chord);
+    }
+    state.key_edit_mut().inputs =
+        std::array::from_fn(|i| chords.get(i).map(|c| c.display_name()).unwrap_or_default());
+    if let Err(error) = model::write_keys(&mut state.settings.keymap, action, chords) {
+        state.command_edit_error = Some(error);
+        return;
+    }
+    close_edit(state);
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Filters {
+    pub filter_screen: Option<Screen>,
+    pub category: String,
+    pub input_filter: usize,
+    pub command_filter: String,
+    pub command_key_filter: String,
+    pub command_assignment_filter: CommandAssignmentFilter,
+    pub candidate_search: String,
+    pub candidate_key_search: String,
+    pub candidate_category: String,
+    pub candidate_context: Option<crate::keymap::KeyContext>,
+}
+impl Filters {
+    pub fn read(s: &PreferencesState) -> Self {
+        s.operation_view.filters.clone()
+    }
+    pub fn finish(self, s: &mut PreferencesState, previous_key: Option<KeyAction>) {
+        if self != s.operation_view.filters {
+            let drawn = matches!(s.operation_edit, OperationEdit::Drawn(_));
+            let opened_new_owner = s
+                .operation_edit
+                .key_action()
+                .is_some_and(|a| Some(a) != previous_key);
+            let screen_changed = self.filter_screen != s.operation_view.filters.filter_screen;
+            if (!drawn && !opened_new_owner) || screen_changed {
+                close_edit(s);
+            }
+            if screen_changed {
+                if let Some(target) = s.operation_view.selected.clone() {
+                    by_operation::select_targets(s, &target);
+                }
+            }
         }
     }
 }

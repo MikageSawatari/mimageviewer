@@ -11567,27 +11567,13 @@ mod tests {
         state
     }
 
-    fn command_assignment_filter_non_key_targets()
-    -> [(RingActionId, super::OperationOverviewTarget); 2] {
-        [
-            (
-                RingActionId::OpenCollection1,
-                super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1),
-            ),
-            (
-                RingActionId::QuitApplication,
-                super::OperationOverviewTarget::Ring {
-                    context: RingShortcutContext::Grid,
-                    action: RingActionId::QuitApplication,
-                },
-            ),
-        ]
-    }
-
     #[test]
     fn hover811_keyboard_tooltip_cache_matches_original_and_invalidates_each_dependency() {
         let mut state = hover811_state(true);
-        let snapshot = state.command_keymap();
+        let snapshot = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         let keys: Vec<_> = super::keyboard_picker_main_rows()
             .into_iter()
             .chain(super::keyboard_picker_navigation_rows())
@@ -11638,14 +11624,20 @@ mod tests {
         operation_customize::open_key_edit(&mut state, KeyAction::GridCopyFiles);
         state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
         apply_command_editor(&mut state, KeyAction::GridCopyFiles);
-        let changed = state.command_keymap();
+        let changed = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
         let text = super::cached_keyboard_chord_tooltip(&mut state, &changed, chord);
         assert!(text.text().contains(KeyAction::GridCopyFiles.description()));
         assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
         assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
         state.settings.keymap.overrides.clear();
-        let reset = state.command_keymap();
+        let reset = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         let text = super::cached_keyboard_chord_tooltip(&mut state, &reset, chord);
         assert_eq!(
             text.text(),
@@ -11656,7 +11648,10 @@ mod tests {
     #[test]
     fn hover811_keyboard_tooltip_rebuilds_once_for_each_owner_input_and_keeps_lazy_subset() {
         let mut state = hover811_state(false);
-        let snapshot = state.command_keymap();
+        let snapshot = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         let chord = Chord::key(KeyName::F1);
         super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
         for input in 0..4 {
@@ -11684,7 +11679,10 @@ mod tests {
     #[test]
     fn hover811_cached_keyboard_tooltip_uses_original_label_layout_format() {
         let mut state = hover811_state(false);
-        let snapshot = state.command_keymap();
+        let snapshot = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         let chord = Chord::key(KeyName::F1);
         let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, None);
         let cached = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
@@ -11779,18 +11777,30 @@ mod tests {
     fn hover808_cache_reuses_unchanged_and_tracks_assignment_reset_and_direct_edits() {
         use std::sync::Arc;
         let mut state = zoom_key_editor_state();
-        let initial = state.command_keymap();
+        let initial = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         for _ in 0..5 {
-            assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
+            assert!(Arc::ptr_eq(&initial, &{
+                state.refresh_operation_revision();
+                state.command_keymap()
+            }));
         }
         state.operation_keyboard_ctrl = true;
-        state.command_filter = "different display filter".into();
-        assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
+        state.operation_view.filters.command_filter = "different display filter".into();
+        assert!(Arc::ptr_eq(&initial, &{
+            state.refresh_operation_revision();
+            state.command_keymap()
+        }));
 
         fn assert_fresh_parity(
             state: &mut PreferencesState,
         ) -> Arc<super::super::CommandKeymapCache> {
-            let cache = state.command_keymap();
+            let cache = {
+                state.refresh_operation_revision();
+                state.command_keymap()
+            };
             let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
             for &action in KeyAction::all() {
                 assert_eq!(
@@ -11800,7 +11810,10 @@ mod tests {
             }
             assert_eq!(cache.keymap.warnings(), fresh.warnings());
             assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
-            assert!(Arc::ptr_eq(&cache, &state.command_keymap()));
+            assert!(Arc::ptr_eq(&cache, &{
+                state.refresh_operation_revision();
+                state.command_keymap()
+            }));
             cache
         }
         let action = KeyAction::GridCopyFiles;
@@ -11847,7 +11860,10 @@ mod tests {
     fn hover808_keyboard_tooltip_is_lazy_without_hover_and_accesskit_keeps_descriptions() {
         let ctx = egui::Context::default();
         let mut state = zoom_key_editor_state();
-        let keymap = state.command_keymap();
+        let keymap = {
+            state.refresh_operation_revision();
+            state.command_keymap()
+        };
         for accessible in [false, true] {
             if accessible {
                 ctx.enable_accesskit();
@@ -11972,41 +11988,6 @@ mod tests {
             }
             assert!(shown, "tooltip was not displayed (AccessKit {accessible})");
         }
-    }
-
-    fn command_chord_layout_state() -> PreferencesState {
-        let mut state = zoom_key_editor_state();
-        state.command_filter = "コピー".into();
-        state.command_key_filter = "Ctrl+".into();
-        state.operation_assignment_keyboard_context = Some(crate::keymap::KeyContext::Grid);
-        for &action in KeyAction::all() {
-            state.settings.keymap.set_override_chords(action, vec![]);
-        }
-        for (action, labels) in command_chord_layout_bindings() {
-            let chords = labels
-                .iter()
-                .map(|label| {
-                    crate::keymap::parse_chord_for_action(action, label)
-                        .unwrap()
-                        .unwrap()
-                })
-                .collect();
-            state.settings.keymap.set_override_chords(action, chords);
-        }
-        state
-    }
-
-    fn command_chord_layout_bindings() -> [(KeyAction, Vec<&'static str>); 2] {
-        [
-            (
-                KeyAction::GridCopyFiles,
-                vec!["Ctrl+Alt+NumpadSubtract", "Ctrl+Alt+-"],
-            ),
-            (
-                KeyAction::GridCopyPath,
-                vec!["Ctrl+Shift+PageUp", "Alt+Home", "Ctrl+Shift+F24"],
-            ),
-        ]
     }
 
     #[test]
@@ -12134,7 +12115,7 @@ mod tests {
             0,
             0,
         );
-        state.operation_view.filter_screen = Some(crate::keymap::OperationScreenId::Image);
+        state.operation_view.filters.filter_screen = Some(crate::keymap::OperationScreenId::Image);
 
         let action = KeyAction::GridOpenPreferences;
         open_operation_assignment_editor(
@@ -12144,7 +12125,7 @@ mod tests {
         );
 
         assert_eq!(
-            state.operation_view.filter_screen,
+            state.operation_view.filters.filter_screen,
             Some(crate::keymap::OperationScreenId::Image)
         );
         assert_eq!(
@@ -12157,7 +12138,7 @@ mod tests {
         assert_eq!(state.command_edit_error, None);
         close_assignment_editors(&mut state);
         assert_eq!(
-            state.operation_view.filter_screen,
+            state.operation_view.filters.filter_screen,
             Some(crate::keymap::OperationScreenId::Image)
         );
         assert_eq!(state.operation_assignment_keyboard_context, None);

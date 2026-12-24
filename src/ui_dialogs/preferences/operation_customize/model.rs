@@ -142,7 +142,7 @@ pub fn remove_gesture_rows(
     }
     super::close_edit(state);
     if proposal.changes.is_empty() {
-        proposal.apply(&mut state.settings.ring_shortcuts);
+        proposal.apply_to_draft(state);
     } else {
         state.operation_edit.set_proposal(Some(proposal));
     }
@@ -327,7 +327,7 @@ pub fn write(
                 if let Some(action) = value {
                     if let Some(b) = fields.gestures.iter_mut().find(|b| b.pattern == *p) {
                         b.action = action;
-                    } else {
+                    } else if action != RingActionId::None {
                         fields.gestures.push(MouseGestureBinding {
                             pattern: p.clone(),
                             action,
@@ -345,10 +345,12 @@ pub fn write(
     } else {
         let context = route::legacy_context(screen);
         if let Input::Gesture(pattern) = input {
-            if value.is_none() || value == Some(RingActionId::None) {
-                let rows = gesture_rows_mut(settings, screen);
-                if let Some(index) = rows.iter().position(|b| b.pattern == *pattern) {
-                    rows.remove(index);
+            if value == Some(RingActionId::None) || value.is_none() {
+                if let Some(row) = gesture_rows_mut(settings, screen)
+                    .iter_mut()
+                    .find(|b| b.pattern == *pattern)
+                {
+                    row.action = RingActionId::None;
                 }
                 return;
             }
@@ -393,12 +395,14 @@ pub struct Change {
 #[derive(Clone, Copy, Debug)]
 pub enum UnchangedReason {
     Same,
+    NoRegisteredRow,
     Unavailable(route::Unavailable),
 }
 impl UnchangedReason {
     pub fn full(self) -> String {
         match self {
             Self::Same => "同じ操作です".into(),
+            Self::NoRegisteredRow => "この画面には登録した行がありません".into(),
             Self::Unavailable(r) => r.message(),
         }
     }
@@ -406,6 +410,7 @@ impl UnchangedReason {
         use route::Unavailable::*;
         match self {
             Self::Same => "同じ操作です",
+            Self::NoRegisteredRow => "登録した行がありません",
             Self::Unavailable(Hold | KeyOnly | Unconnected) => "キーだけで使えます",
             Self::Unavailable(WrongScreen(_)) => "この画面では使えません",
             Self::Unavailable(EditingSafety | Editing | NotForEditing) => "編集中は使えません",
@@ -446,6 +451,17 @@ impl Proposal {
         };
         for &screen in targets {
             let after = route::canonical(action.clone(), screen, p.input.kind());
+            if after == RingActionId::None {
+                if let Input::Gesture(pattern) = &p.input {
+                    if !gesture_rows(settings, screen)
+                        .iter()
+                        .any(|b| b.pattern == *pattern)
+                    {
+                        p.unchanged.push((screen, UnchangedReason::NoRegisteredRow));
+                        continue;
+                    }
+                }
+            }
             let admission = route::assigned_route(&after, screen, p.input.kind(), opened);
             if let Err(reason) = admission.selectable {
                 p.unchanged
@@ -477,6 +493,26 @@ impl Proposal {
     }
     pub fn needs_confirmation(&self) -> bool {
         self.grouped || self.changes.iter().any(|c| c.before != RingActionId::None)
+    }
+
+    pub fn apply_to_draft(self, state: &mut super::PreferencesState) {
+        for (screen, index, _) in self.removals.iter().rev() {
+            let key = if screen.is_added() {
+                screen.name().into()
+            } else {
+                format!(
+                    "legacy:{:?}",
+                    super::controls::right_drag_context_for_ring_context(route::legacy_context(
+                        *screen
+                    ))
+                )
+            };
+            state
+                .operation_view
+                .cache
+                .mutate_rows(&key, super::cache::RowMutation::Remove(*index));
+        }
+        self.apply(&mut state.settings.ring_shortcuts);
     }
     pub fn apply(self, settings: &mut RingShortcutSettings) {
         for (screen, index, binding) in self.removals.iter().rev() {
@@ -584,6 +620,20 @@ pub fn reset_screen(settings: &mut RingShortcutSettings, screen: Screen, kind: A
 /// an explicit None so its fallback does not start running instead.
 pub fn remove(settings: &mut RingShortcutSettings, screen: Screen, input: &Input) {
     if let Input::Gesture(pattern) = input {
+        if screen.is_added() {
+            // The inherited chip's cross disables that inherited input in this
+            // screen; this is distinct from selecting None for a registered row.
+            let rows = gesture_rows_mut(settings, screen);
+            if let Some(index) = rows.iter().position(|b| b.pattern == *pattern) {
+                rows.remove(index);
+            } else {
+                rows.push(MouseGestureBinding::new(
+                    pattern.clone(),
+                    RingActionId::None,
+                ));
+            }
+            return;
+        }
         if !screen.is_added() {
             let ctx = match route::legacy_context(screen) {
                 RingShortcutContext::Grid => RightDragContext::Grid,

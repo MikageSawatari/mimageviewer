@@ -101,7 +101,7 @@ impl OperationCustomizeSnapshot {
                 )));
             }
             "conflict" => {
-                state.operation_view.input_filter = 5;
+                state.operation_view.filters.input_filter = 5;
                 state
                     .settings
                     .keymap
@@ -113,8 +113,8 @@ impl OperationCustomizeSnapshot {
             }
             "operation_video_dark" => {
                 state.operation_tab = OperationCustomizeTab::Commands;
-                state.operation_view.filter_screen = Some(Screen::Video);
-                state.operation_view.category = "再生".into();
+                state.operation_view.filters.filter_screen = Some(Screen::Video);
+                state.operation_view.filters.category = "再生".into();
                 state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
                     KeyAction::VideoPlayPause,
                 ));
@@ -237,9 +237,9 @@ impl OperationCustomizeSnapshot {
             }
         }
         if matches!(scene, "unassigned" | "many" | "replace") {
-            state.operation_view.filter_screen = Some(Screen::Grid);
-            state.operation_view.category = "ファイル".into();
-            state.command_filter =
+            state.operation_view.filters.filter_screen = Some(Screen::Grid);
+            state.operation_view.filters.category = "ファイル".into();
+            state.operation_view.filters.command_filter =
                 crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
         }
         if scene == "many" {

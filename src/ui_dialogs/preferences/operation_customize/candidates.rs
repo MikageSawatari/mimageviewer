@@ -145,7 +145,7 @@ fn draw_target(
         let response = filter_slot(ui, 190.0, |ui| {
             crate::ime_focus::add_singleline(
                 ui,
-                &mut state.operation_view.candidate_search,
+                &mut state.operation_view.filters.candidate_search,
                 None,
                 |edit| edit.desired_width(190.0).hint_text("操作の名前で検索"),
             )
@@ -154,7 +154,7 @@ fn draw_target(
         access(&response, "割り当て候補を検索");
         category_filter(
             ui,
-            &mut state.operation_view.candidate_category,
+            &mut state.operation_view.filters.candidate_category,
             "assignment_candidate_category",
         );
     });
@@ -193,8 +193,13 @@ fn draw_target(
         selected = Some(Some(RingActionId::None));
     }
     let keymap = state.command_keymap();
-    let query = state.operation_view.candidate_search.trim().to_lowercase();
-    let category_query = &state.operation_view.candidate_category;
+    let query = state
+        .operation_view
+        .filters
+        .candidate_search
+        .trim()
+        .to_lowercase();
+    let category_query = &state.operation_view.filters.candidate_category;
     let edit_common = *input == Input::EditCommon;
     let cached = state.operation_view.candidates.as_ref().filter(|c| {
         c.screen == screen
@@ -273,8 +278,8 @@ fn draw_target(
         .iter()
         .filter(|(a, r)| {
             *a != RingActionId::None
-                && r.is_ok()
-                && target.allows(a, input, state.assignment_screens)
+                && ((r.is_ok() && target.allows(a, input, state.assignment_screens))
+                    || !query.is_empty())
                 && matches(a)
         })
         .collect();
@@ -282,7 +287,11 @@ fn draw_target(
     virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
         for index in range {
             let (action, result) = available[index];
-            let condition = result.as_ref().unwrap();
+            let reason = result.as_ref().err().map(|r| r.message());
+            let condition = result
+                .as_ref()
+                .map(|s| s.as_str())
+                .unwrap_or_else(|_| reason.as_deref().unwrap_or_default());
             let label = action.label_for_context(route::legacy_context(screen));
             let label = if current == Some(action) {
                 format!("今の設定: {label}")
@@ -292,25 +301,31 @@ fn draw_target(
             let keys = row_owner::key(action, screen)
                 .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                 .unwrap_or_default();
-            let response = candidate_row(
-                ui,
-                action.as_str(),
-                current == Some(action),
-                &assignment_name(
-                    screen,
-                    grouped,
-                    action.label_for_context(route::legacy_context(screen)),
-                ),
-                if grouped || condition.is_empty() {
-                    None
-                } else {
-                    Some(condition.as_str())
-                },
-                &label,
-                category(action, screen),
-                &keys,
-            );
-            let clicked = response.clicked();
+            let selectable =
+                result.is_ok() && target.allows(action, input, state.assignment_screens);
+            let response = ui
+                .add_enabled_ui(selectable, |ui| {
+                    candidate_row(
+                        ui,
+                        action.as_str(),
+                        current == Some(action),
+                        &assignment_name(
+                            screen,
+                            grouped,
+                            action.label_for_context(route::legacy_context(screen)),
+                        ),
+                        if (grouped && result.is_ok()) || condition.is_empty() {
+                            None
+                        } else {
+                            Some(condition)
+                        },
+                        &label,
+                        category(action, screen),
+                        &keys,
+                    )
+                })
+                .inner;
+            let clicked = response.clicked() && selectable;
             let hover = if grouped {
                 model::PRIMARY
                     .iter()
@@ -358,7 +373,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         let response = filter_slot(ui, 190.0, |ui| {
             crate::ime_focus::add_singleline(
                 ui,
-                &mut state.operation_view.candidate_search,
+                &mut state.operation_view.filters.candidate_search,
                 None,
                 |e| e.desired_width(190.0).hint_text("操作の名前で検索"),
             )
@@ -367,33 +382,33 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         access(&response, "キーに追加する操作を検索");
         let key = crate::ime_focus::add_singleline(
             ui,
-            &mut state.operation_view.candidate_key_search,
+            &mut state.operation_view.filters.candidate_key_search,
             None,
             |e| e.desired_width(145.0).hint_text("今のキーで検索"),
         );
         access(&key, "候補を今のキーで検索");
         if ui.button("候補の検索をクリア").clicked() {
-            state.operation_view.candidate_search.clear();
-            state.operation_view.candidate_key_search.clear();
-            state.operation_view.candidate_category.clear();
+            state.operation_view.filters.candidate_search.clear();
+            state.operation_view.filters.candidate_key_search.clear();
+            state.operation_view.filters.candidate_category.clear();
         }
 
         category_filter(
             ui,
-            &mut state.operation_view.candidate_category,
+            &mut state.operation_view.filters.candidate_category,
             "key_candidate_category",
         );
         let combo = egui::ComboBox::from_id_salt("key_candidate_context")
             .selected_text(format!(
                 "場所: {}",
                 operation_keyboard_context_filter_label(
-                    state.operation_assignment_keyboard_context
+                    state.operation_view.filters.candidate_context
                 )
             ))
             .show_ui(ui, |ui| {
                 for c in controls::key_assignment_context_filters() {
                     ui.selectable_value(
-                        &mut state.operation_assignment_keyboard_context,
+                        &mut state.operation_view.filters.candidate_context,
                         c,
                         operation_keyboard_context_filter_label(c),
                     );
@@ -405,34 +420,40 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         });
     });
     let cache = state.command_keymap();
-    let query = state.operation_view.candidate_search.trim().to_lowercase();
+    let query = state
+        .operation_view
+        .filters
+        .candidate_search
+        .trim()
+        .to_lowercase();
     let actions: Vec<_> = KeyAction::all()
         .iter()
         .copied()
         .filter(|a| {
             a.is_user_facing()
-                && (state.operation_view.candidate_key_search.trim().is_empty()
+                && (state
+                    .operation_view
+                    .filters
+                    .candidate_key_search
+                    .trim()
+                    .is_empty()
                     || cache.keymap.chord_labels(*a).iter().any(|k| {
                         k.to_lowercase().contains(
                             &state
                                 .operation_view
+                                .filters
                                 .candidate_key_search
                                 .trim()
                                 .to_lowercase(),
                         )
                     }))
                 && operation_keyboard_context_filter_matches(
-                    state.operation_assignment_keyboard_context,
+                    state.operation_view.filters.candidate_context,
                     a.context(),
                 )
-                && (state.operation_view.candidate_category.is_empty()
-                    || a.assignment_category() == state.operation_view.candidate_category)
-                && (crate::keymap::compact_key_action_label(*a)
-                    .to_lowercase()
-                    .contains(&query)
-                    || a.description().to_lowercase().contains(&query)
-                    || a.menu_search_alias().to_lowercase().contains(&query)
-                    || operation_keyboard_context_filter_label(Some(a.context())).contains(&query))
+                && (state.operation_view.filters.candidate_category.is_empty()
+                    || a.assignment_category() == state.operation_view.filters.candidate_category)
+                && controls::command_matches_query(*a, &query)
         })
         .collect();
     let mut selected = None;

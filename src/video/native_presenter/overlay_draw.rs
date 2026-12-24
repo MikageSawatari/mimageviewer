@@ -4323,21 +4323,12 @@ fn draw_native_ring_picker_overlay_layout(
                             egui::Color32::TRANSPARENT
                         };
                         ui.painter().rect_filled(row_rect, 5.0, fill);
-                        let label_pos = egui::pos2(row_rect.min.x + 10.0, row_rect.center().y);
-                        let value_pos = egui::pos2(row_rect.max.x - 10.0, row_rect.center().y);
-                        ui.painter().text(
-                            label_pos,
-                            egui::Align2::LEFT_CENTER,
-                            truncate_overlay_text(&row.label, 16),
-                            egui::FontId::proportional(14.5),
-                            egui::Color32::from_white_alpha(if selected { 245 } else { 205 }),
-                        );
-                        ui.painter().text(
-                            value_pos,
-                            egui::Align2::RIGHT_CENTER,
-                            truncate_overlay_text(&row.value, 32),
-                            egui::FontId::proportional(14.5),
-                            egui::Color32::WHITE,
+                        crate::ui_helpers::gesture_guide_row_text(
+                            ui.painter(),
+                            row_rect,
+                            &row.label,
+                            &row.value,
+                            selected,
                         );
                     }
                     if let (Some(first), Some(last)) = (first_row_rect, last_row_rect) {

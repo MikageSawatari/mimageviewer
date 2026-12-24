@@ -1,5 +1,6 @@
 use super::*;
 use crate::keymap::{Chord, KeyName, Keymap};
+use crate::ring_shortcut::format_mouse_gesture_pattern;
 use crate::ring_shortcut::{MouseGestureBinding, MouseGestureDirection as D, RingShortcutSettings};
 use snapshots::ALL_SCREENS;
 
@@ -32,8 +33,8 @@ fn d2_menu_names_find_existing_and_unified_command_rows() {
         for view in 0..3 {
             let mut s = state();
             s.assignment_screens = ALL_SCREENS;
-            s.command_filter = alias.into();
-            s.operation_view.candidate_search = alias.into();
+            s.operation_view.filters.command_filter = alias.into();
+            s.operation_view.filters.candidate_search = alias.into();
             s.operation_view.key_input = "F24".into();
             let mut h = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
@@ -109,7 +110,7 @@ fn d2_eight_new_actions_have_catalog_candidates_categories_and_one_owner() {
             &input,
             Some(RingActionId::Key(key)),
         );
-        let rows = by_operation::build(&mut s);
+        let rows = build_current(&mut s);
         let owned: Vec<_> = rows
             .iter()
             .filter(|r| {
@@ -124,7 +125,7 @@ fn d2_eight_new_actions_have_catalog_candidates_categories_and_one_owner() {
         let action = route::canonical(RingActionId::Key(key), screen, input.kind());
         assert_eq!(candidates::category(&action, screen), category);
         assert_eq!(row_owner::target(&action, screen), owned[0].target);
-        s.operation_view.candidate_search = key.description().into();
+        s.operation_view.filters.candidate_search = key.description().into();
         let mut h = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1400.0, 1000.0))
@@ -166,7 +167,10 @@ mod arrow_owner_1212_notice_tests {
                     .keymap
                     .set_override_chords(key, vec![Chord::key(KeyName::Right)]);
             }
-            let cache = s.command_keymap();
+            let cache = {
+                s.refresh_operation_revision();
+                s.command_keymap()
+            };
             let (message, conflict) =
                 controls::command_slot_message(&cache.conflicts, action, "Right").unwrap();
             assert_eq!(conflict, warning);
@@ -257,7 +261,10 @@ fn conflict_wording_and_details_use_screen_terms_without_duplicate_prefixes() {
             .keymap
             .set_override_chords(a, vec![Chord::key(KeyName::F13)]);
     }
-    let cache = s.command_keymap();
+    let cache = {
+        s.refresh_operation_revision();
+        s.command_keymap()
+    };
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(900.0, 300.0))
@@ -291,7 +298,10 @@ fn keyboard_overlap_summary_keeps_five_operation_rows_and_fixed_peer_name() {
         .with_size(egui::vec2(650.0, 400.0))
         .build_ui_state(
             |ui, (s, chord): &mut (PreferencesState, Chord)| {
-                let cache = s.command_keymap();
+                let cache = {
+                    s.refresh_operation_revision();
+                    s.command_keymap()
+                };
                 by_input::key_assignments(ui, s, &cache.keymap, &cache.conflicts, *chord);
             },
             (s, chord),
@@ -416,6 +426,7 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
             s.operation_view.targets = vec![Screen::Grid];
         }
         h.run();
+        h.run_steps(3);
         let sample = || {
             h.ctx
                 .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
@@ -430,7 +441,19 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
             .ctx
             .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
             .unwrap();
-        let full_height = (content * scale).ceil() / scale;
+        let full_height = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::new("operation_editor_outer_height")))
+            .unwrap();
+        let (_, viewport, measure) = h
+            .ctx
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .unwrap();
+        assert!(!measure, "measurement must settle");
+        assert!(list >= 64.0);
+        if available >= full_height + 64.0 + 8.0 {
+            assert!(content <= viewport + 0.5, "unnecessary editor scroll");
+        }
         assert!(reserve <= full_height, "{size:?}: {content}, {reserve}");
         if reserve < full_height {
             assert_eq!(settled, 64.0); // Only the two-row minimum can constrain the editor.
@@ -612,6 +635,34 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
     );
     h.get_by_label("追加").click();
     h.run();
+    let draft = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(matches!(&draft.operation_edit,OperationEdit::Drawn(r) if r.pattern.len()==8));
+    assert!(
+        !draft
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_image
+            .bindings
+            .iter()
+            .any(|b| b.pattern.len() == 8)
+    );
+    let label = candidates::assignment_name(
+        Screen::Image,
+        false,
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+    );
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .filters
+        .candidate_search = RingActionId::CopyFiles
+        .label_for_context(RingShortcutContext::ImageFullscreen)
+        .into();
+    h.run();
+    h.get_by_label(&label).click();
+    h.run();
     assert!(
         h.state()
             .operation_customize_state
@@ -622,7 +673,7 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
             .mouse_gestures_image
             .bindings
             .iter()
-            .any(|b| b.pattern.len() == 8)
+            .any(|b| b.pattern.len() == 8 && b.action == RingActionId::CopyFiles)
     );
 }
 
@@ -744,7 +795,8 @@ fn stage3_long_key_is_available_in_real_five_columns_and_editor() {
     let key = "Ctrl+Shift+Alt+PageDown";
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
         s.settings.keymap.set_override_chords(
             KeyAction::GridCopyFiles,
             vec![
@@ -765,7 +817,8 @@ fn stage3_long_key_is_available_in_real_five_columns_and_editor() {
         .next()
         .unwrap()
         .hover();
-    h.run_steps(20);
+    h.run_steps(40);
+    h.get_by_label(key);
     // Hover and editor are the complete-value paths when a chip is truncated.
     h.get_by_label("キーを追加").click();
     h.run();
@@ -798,7 +851,7 @@ fn stage2_f_screen_restore_keeps_other_screens_and_edit_common() {
                 &mut s.settings.ring_shortcuts,
                 Screen::Image,
                 &input,
-                Some(RingActionId::CopyPath),
+                Some(RingActionId::ImageCopyPath),
             );
             (
                 s.settings.ring_shortcuts.mouse_buttons_grid.clone(),
@@ -923,7 +976,7 @@ fn stage2_h_key_candidate_filter_and_clear_use_actual_controls() {
         change_tab(s, OperationCustomizeTab::Input);
         s.operation_view.input = Input::Keyboard;
         s.operation_view.key_input = "F24".into();
-        s.operation_view.candidate_key_search = "NoSuchKey".into();
+        s.operation_view.filters.candidate_key_search = "NoSuchKey".into();
     }
     h.run();
     assert!(
@@ -950,7 +1003,7 @@ fn stage2_i_unavailable_saved_assignment_can_be_removed() {
         s.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::CopyFiles;
         let t = row_owner::target(&RingActionId::CopyFiles, Screen::Video);
         s.operation_view.selected = Some(t.clone());
-        s.operation_view.filter_screen = Some(Screen::Video);
+        s.operation_view.filters.filter_screen = Some(Screen::Video);
         by_operation::select_targets(s, &t);
     }
     h.run();
@@ -1014,7 +1067,7 @@ fn stage2_k_gesture_identity_survives_reorder_and_count_changes() {
         s.operation_view.input = Input::EditCommon;
         s.settings.ring_shortcuts.mouse_gestures_edit.bindings = vec![
             MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles),
-            MouseGestureBinding::new(vec![D::Down], RingActionId::CopyPath),
+            MouseGestureBinding::new(vec![D::Down], RingActionId::ImageCopyPath),
         ];
     }
     h.run();
@@ -1101,9 +1154,9 @@ fn stage2_i_screen_and_input_filters_use_the_same_assignment() {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
         s.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ScriptSlot1;
         s.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::None;
-        s.operation_view.filter_screen = Some(Screen::Grid);
-        s.operation_view.input_filter = 2;
-        s.command_filter = name.clone();
+        s.operation_view.filters.filter_screen = Some(Screen::Grid);
+        s.operation_view.filters.input_filter = 2;
+        s.operation_view.filters.command_filter = name.clone();
     }
     h.run();
     assert!(
@@ -1163,7 +1216,8 @@ fn stage1_actual_key_editor_close_apply_and_restore_end_the_owner() {
                 action,
                 vec![crate::keymap::Chord::key(crate::keymap::KeyName::F13)],
             );
-            s.command_filter = crate::keymap::compact_key_action_label(action);
+            s.operation_view.filters.command_filter =
+                crate::keymap::compact_key_action_label(action);
         }
         h.run();
         h.get_by_label(&format!(
@@ -1219,7 +1273,7 @@ fn stage1_actual_input_replacement_capture_keeps_the_slot_and_stops_on_text_focu
         change_tab(s, OperationCustomizeTab::Input);
         s.operation_view.input = Input::Keyboard;
         s.operation_view.key_input = "F24".into();
-        s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+        s.operation_view.filters.candidate_search = crate::keymap::compact_key_action_label(action);
         s.settings.keymap.set_override_chords(
             action,
             [
@@ -1275,7 +1329,7 @@ fn stage1_actual_input_replacement_capture_keeps_the_slot_and_stops_on_text_focu
 
 #[test]
 fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = actual_dialog!();
     let pattern = vec![MouseGestureDirection::Up];
     {
@@ -1298,9 +1352,14 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
         .as_mut()
         .unwrap()
         .operation_view
+        .filters
         .candidate_search = "ミュート".into();
     h.run();
-    assert!(h.query_by_label("画像に割り当てる: ミュート").is_none());
+    assert!(
+        h.get_by_label("画像に割り当てる: ミュート")
+            .accesskit_node()
+            .is_disabled()
+    );
     let s = h.state_mut().operation_customize_state.as_mut().unwrap();
     // Exercise the same boundary again even if a stale candidate was retained.
     model::write_candidate(
@@ -1324,10 +1383,11 @@ fn stage1_actual_gesture_cross_removes_one_row_after_showing_its_successor() {
     use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
     let pattern = vec![MouseGestureDirection::Up];
-    let successor = MouseGestureBinding::new(pattern.clone(), RingActionId::CopyPath);
+    let successor = MouseGestureBinding::new(pattern.clone(), RingActionId::ImageCopyPath);
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::FsCopyFiles);
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::FsCopyFiles);
         s.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![
             MouseGestureBinding::new(pattern.clone(), RingActionId::CopyFiles),
             successor.clone(),
@@ -1360,7 +1420,7 @@ fn stage1_actual_gesture_cross_removes_one_row_after_showing_its_successor() {
     );
     h.get_by_label(&format!(
         "この形では次から〈{}〉が働きます",
-        RingActionId::CopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
     ));
     h.get_by_label("入れ替える").click();
     h.run();
@@ -1422,7 +1482,8 @@ fn stage1_actual_modifier_hold_has_no_diagram_addition() {
     let mut h = actual_dialog!();
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::FsLoupeHold);
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::FsLoupeHold);
         s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
             KeyAction::FsLoupeHold,
         ));
@@ -1689,20 +1750,20 @@ fn real_dialog_conflict_banner_filter_and_peer_navigation() {
                 .keymap
                 .set_override_chords(action, vec![Chord::key(KeyName::F13)]);
         }
-        s.command_filter = "見つからない検索".into();
-        s.command_key_filter = "F24".into();
-        s.operation_view.category = "補正".into();
+        s.operation_view.filters.command_filter = "見つからない検索".into();
+        s.operation_view.filters.command_key_filter = "F24".into();
+        s.operation_view.filters.category = "補正".into();
     }
     h.run();
     h.get_by_label("キーの重なりが 1 件あります");
     h.get_by_label("重なりだけ表示").click();
     h.run();
     let s = h.state().operation_customize_state.as_ref().unwrap();
-    assert_eq!(s.operation_view.input_filter, 5);
-    assert!(s.command_filter.is_empty());
-    assert!(s.command_key_filter.is_empty());
-    assert!(s.operation_view.category.is_empty());
-    assert!(s.operation_view.filter_screen.is_none());
+    assert_eq!(s.operation_view.filters.input_filter, 5);
+    assert!(s.operation_view.filters.command_filter.is_empty());
+    assert!(s.operation_view.filters.command_key_filter.is_empty());
+    assert!(s.operation_view.filters.category.is_empty());
+    assert!(s.operation_view.filters.filter_screen.is_none());
     let name = format!(
         "操作を選ぶ: 一覧 / {}",
         crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
@@ -1724,7 +1785,7 @@ fn real_dialog_conflict_banner_filter_and_peer_navigation() {
             KeyAction::GridCopyPath
         ))
     );
-    assert_eq!(s.operation_view.input_filter, 0);
+    assert_eq!(s.operation_view.filters.input_filter, 0);
     let prefix = format!(
         "操作を選ぶ: 一覧 / {}",
         crate::keymap::compact_key_action_label(KeyAction::GridCopyPath)
@@ -1815,10 +1876,10 @@ fn real_dialog_key_candidates_report_assigned_replace_and_free() {
         s.operation_tab = OperationCustomizeTab::Input;
         s.operation_view.input = Input::Keyboard;
         s.operation_view.key_input = chord.display_name();
-        s.operation_assignment_keyboard_context = Some(crate::keymap::KeyContext::Grid);
-        s.command_assignment_filter = CommandAssignmentFilter::Assigned;
-        s.command_filter = "候補に影響しない検索".into();
-        s.command_key_filter = "F24".into();
+        s.operation_view.filters.candidate_context = Some(crate::keymap::KeyContext::Grid);
+        s.operation_view.filters.command_assignment_filter = CommandAssignmentFilter::Assigned;
+        s.operation_view.filters.command_filter = "候補に影響しない検索".into();
+        s.operation_view.filters.command_key_filter = "F24".into();
         s.settings.keymap.set_override_chords(
             KeyAction::GridCopyFiles,
             vec![chord, Chord::key(KeyName::F14), Chord::key(KeyName::F15)],
@@ -1842,7 +1903,8 @@ fn real_dialog_key_candidates_report_assigned_replace_and_free() {
     ] {
         {
             let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-            s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+            s.operation_view.filters.candidate_search =
+                crate::keymap::compact_key_action_label(action);
             s.set_operation_assignment(None);
         }
         h.run();
@@ -1903,8 +1965,9 @@ fn current_script_slots_select_exact_context_through_real_candidates() {
                 s.operation_tab = OperationCustomizeTab::Input;
                 s.operation_view.input = Input::Keyboard;
                 s.operation_view.key_input = "F13".into();
-                s.operation_assignment_keyboard_context = None;
-                s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+                s.operation_view.filters.candidate_context = None;
+                s.operation_view.filters.candidate_search =
+                    crate::keymap::compact_key_action_label(action);
                 s.settings
                     .keymap
                     .overrides
@@ -1977,6 +2040,8 @@ fn current_page_overview_row_keeps_toggle_name_description_and_search_aliases() 
             .operation_customize_state
             .as_mut()
             .unwrap()
+            .operation_view
+            .filters
             .command_filter = query.into();
         h.run();
         let name = format!(
@@ -2042,8 +2107,9 @@ fn real_dialog_assigned_checkbox_and_key_search_are_read_only() {
         s.settings
             .keymap
             .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F13)]);
-        s.operation_view.filter_screen = Some(Screen::Grid);
-        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+        s.operation_view.filters.filter_screen = Some(Screen::Grid);
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
     }
     h.run();
     let before = serde_json::to_value(
@@ -2064,8 +2130,9 @@ fn real_dialog_assigned_checkbox_and_key_search_are_read_only() {
     assert!(h.query_by_label(&prefix).is_none());
     {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyPath);
-        s.command_key_filter = "F13".into();
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::GridCopyPath);
+        s.operation_view.filters.command_key_filter = "F13".into();
     }
     h.run();
     let prefix = format!(
@@ -2077,6 +2144,8 @@ fn real_dialog_assigned_checkbox_and_key_search_are_read_only() {
         .operation_customize_state
         .as_mut()
         .unwrap()
+        .operation_view
+        .filters
         .command_key_filter = "F24".into();
     h.run();
     assert!(h.query_by_label(&prefix).is_none());
@@ -2120,7 +2189,7 @@ fn current_input_sources_remain_visible_when_ring_pad_or_gesture_mode_is_disable
             s.settings
                 .ring_shortcuts
                 .set_right_drag_mode(RightDragContext::Grid, mode);
-            let rows = by_operation::build(&mut s);
+            let rows = build_current(&mut s);
             let row = rows
                 .iter()
                 .find(|r| {
@@ -2143,7 +2212,7 @@ fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
     let started = std::time::Instant::now();
     let mut s = state();
     s.assignment_screens = ALL_SCREENS;
-    let initial = by_operation::build(&mut s);
+    let initial = build_current(&mut s);
     let mut cases = Vec::new();
     for &action in KeyAction::all().iter().filter(|a| a.is_user_facing()) {
         assert!(
@@ -2231,7 +2300,7 @@ fn current_catalog_projects_every_native_key_binding_and_all_input_sources() {
         }
         let before = s.settings.ring_shortcuts.clone();
         let build_started = std::time::Instant::now();
-        let rows = by_operation::build(&mut s);
+        let rows = build_current(&mut s);
         slowest = slowest.max(build_started.elapsed());
         for (target, screen, input, _) in batch {
             let row = rows.iter().find(|r| r.target == target).unwrap();
@@ -2440,7 +2509,7 @@ fn current_native_alias_contracts_keep_contexts_and_shared_descriptions() {
         s.settings.ring_shortcuts.profile_mut(context).slots[0] = RingActionId::ScriptSlot1;
         s.settings.ring_shortcuts.profile_mut(context).slots[1] = RingActionId::OpenCollection1;
     }
-    let rows = by_operation::build(&mut s);
+    let rows = build_current(&mut s);
     for (key, ring) in [
         (KeyAction::ScriptSlot1, RingActionId::ScriptSlot1),
         (
@@ -2462,8 +2531,8 @@ fn current_catalog_order_and_cache_follow_assignments_without_losing_old_snapsho
     use std::sync::Arc;
     let mut s = state();
     s.assignment_screens = ALL_SCREENS;
-    let a = by_operation::build(&mut s);
-    assert!(Arc::ptr_eq(&a, &by_operation::build(&mut s)));
+    let a = build_current(&mut s);
+    assert!(Arc::ptr_eq(&a, &build_current(&mut s)));
     let order: Vec<_> = a
         .iter()
         .filter_map(|r| {
@@ -2485,7 +2554,7 @@ fn current_catalog_order_and_cache_follow_assignments_without_losing_old_snapsho
     s.settings
         .keymap
         .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F24)]);
-    let b = by_operation::build(&mut s);
+    let b = build_current(&mut s);
     assert!(!Arc::ptr_eq(&a, &b));
     assert_eq!(
         b.iter()
@@ -2512,18 +2581,18 @@ fn current_catalog_order_and_cache_follow_assignments_without_losing_old_snapsho
         &Input::Button(MouseButtonSlot::Back),
         Some(RingActionId::MinimizeWindow),
     );
-    let c = by_operation::build(&mut s);
+    let c = build_current(&mut s);
     assert!(!Arc::ptr_eq(&b, &c));
     s.settings.gamepad_enabled = !s.settings.gamepad_enabled;
-    let d = by_operation::build(&mut s);
+    let d = build_current(&mut s);
     assert!(Arc::ptr_eq(&c, &d));
-    s.command_filter = "コピー".into();
-    s.command_key_filter = "F24".into();
-    s.operation_view.filter_screen = Some(Screen::Grid);
-    s.command_assignment_filter = CommandAssignmentFilter::Assigned;
-    assert!(Arc::ptr_eq(&d, &by_operation::build(&mut s)));
+    s.operation_view.filters.command_filter = "コピー".into();
+    s.operation_view.filters.command_key_filter = "F24".into();
+    s.operation_view.filters.filter_screen = Some(Screen::Grid);
+    s.operation_view.filters.command_assignment_filter = CommandAssignmentFilter::Assigned;
+    assert!(Arc::ptr_eq(&d, &build_current(&mut s)));
     s.settings.keymap.overrides.clear();
-    let reset = by_operation::build(&mut s);
+    let reset = build_current(&mut s);
     assert!(!Arc::ptr_eq(&d, &reset));
     let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
     assert_eq!(
@@ -2581,7 +2650,7 @@ fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens
         s.operation_tab = OperationCustomizeTab::Input;
         s.assignment_screens = ALL_SCREENS;
         s.operation_view.input = Input::Ring(RingDirection::Up);
-        s.operation_view.candidate_search = "最小化".into();
+        s.operation_view.filters.candidate_search = "最小化".into();
         for &screen in model::PRIMARY {
             let action = if case == 2 {
                 RingActionId::None
@@ -2765,9 +2834,8 @@ fn all_unchanged_reasons_fit_confirmation_column_at_default_width() {
         |ui| confirmation(ui, &mut s),
     );
     let labels: Vec<_> = s
-        .operation_view
-        .pending
-        .as_ref()
+        .operation_edit
+        .proposal()
         .unwrap()
         .unchanged
         .iter()
@@ -2795,7 +2863,8 @@ fn pending_back_assignment(s: &mut PreferencesState) {
         KeyAction::GridCopyFiles,
     ));
     s.operation_view.targets = vec![Screen::Grid];
-    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    s.operation_view.filters.command_filter =
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
     s.operation_edit.set_proposal(Some(model::Proposal::new(
         &s.settings.ring_shortcuts,
         Input::Button(MouseButtonSlot::Back),
@@ -2888,8 +2957,8 @@ fn cancel_pending_assignment_closes_clean_draft_and_preserves_dirty_draft_until_
                     .operation_customize_state
                     .as_ref()
                     .unwrap()
-                    .operation_view
-                    .pending
+                    .operation_edit
+                    .proposal()
                     .is_some()
             );
             h.key_press(egui::Key::Escape);
@@ -2901,8 +2970,8 @@ fn cancel_pending_assignment_closes_clean_draft_and_preserves_dirty_draft_until_
                     .operation_customize_state
                     .as_ref()
                     .unwrap()
-                    .operation_view
-                    .pending
+                    .operation_edit
+                    .proposal()
                     .is_some()
             );
             assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
@@ -2955,9 +3024,10 @@ fn escape_does_not_cancel_pending_assignment_behind_restore_or_capture() {
                 .operation_customize_state
                 .as_ref()
                 .unwrap()
-                .operation_view
-                .pending
+                .operation_edit
+                .proposal()
                 .is_some()
+                == (owner == "restore")
         );
         assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), live);
     }
@@ -3003,7 +3073,7 @@ fn held_operation_keeps_all_input_rows_with_reasons() {
     s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
         KeyAction::FsZoomMode,
     ));
-    s.operation_view.filter_screen = Some(Screen::Image);
+    s.operation_view.filters.filter_screen = Some(Screen::Image);
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 1000.0))
@@ -3018,42 +3088,52 @@ fn held_operation_keeps_all_input_rows_with_reasons() {
 
 #[test]
 fn tab_buttons_keep_each_view_destination_and_cancel_transient_inputs() {
-    use egui_kittest::kittest::Queryable;
-    let mut s = state();
-    s.operation_view.filter_screen = Some(Screen::Grid);
-    s.operation_view.input_screen = Some(Screen::Video);
-    s.command_key_filter = "一覧の検索".into();
-    s.operation_view.key_input = "入力側のキー".into();
-    let mut h = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .build_ui_state(|ui, s| tabs(ui, s), s);
-    h.run();
-    {
-        let s = h.state_mut();
-        s.operation_edit = OperationEdit::InputCapture;
-        by_input::record(s, RingActionId::CopyFiles, None);
-        s.operation_edit.recorder_mut().unwrap().recording = true;
-        propose(
-            s,
-            Input::Button(MouseButtonSlot::Back),
-            RingActionId::CopyFiles,
-            &[Screen::Grid],
-            false,
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for owner in 0..3 {
+        let mut h = actual_dialog!();
+        {
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_view.filters.filter_screen = Some(Screen::Grid);
+            s.operation_view.input_screen = Some(Screen::Video);
+            s.operation_view.filters.command_key_filter = "一覧の検索".into();
+            s.operation_view.key_input = "入力側のキー".into();
+            match owner {
+                0 => s.operation_edit = OperationEdit::InputCapture,
+                1 => pending_back_assignment(s),
+                _ => by_input::record(s, RingActionId::CopyFiles, None),
+            };
+        }
+        h.run();
+        if owner == 2 {
+            assert!(
+                h.get_by_label("入力から決める")
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            h.get_by_label("閉じる").click();
+            h.run();
+        }
+        h.get_by_label("入力から決める").click();
+        h.run();
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(s.operation_view.filters.filter_screen, Some(Screen::Grid));
+        assert_eq!(s.operation_view.input_screen, Some(Screen::Video));
+        assert_eq!(s.operation_view.filters.command_key_filter, "一覧の検索");
+        assert_eq!(s.operation_view.key_input, "入力側のキー");
+        assert!(matches!(s.operation_edit, OperationEdit::Idle));
+        h.get_by_label("操作から探す").click();
+        h.run();
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .filters
+                .filter_screen,
+            Some(Screen::Grid)
         );
     }
-    h.get_by_label("入力から決める").click();
-    h.run();
-    let s = h.state();
-    assert_eq!(s.operation_view.filter_screen, Some(Screen::Grid));
-    assert_eq!(s.operation_view.input_screen, Some(Screen::Video));
-    assert_eq!(s.command_key_filter, "一覧の検索");
-    assert_eq!(s.operation_view.key_input, "入力側のキー");
-    assert!(!s.operation_edit.capturing());
-    assert!(s.operation_edit.recorder().is_none());
-    assert!(s.operation_edit.proposal().is_none());
-    h.get_by_label("操作から探す").click();
-    h.run();
-    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
 }
 
 #[test]
@@ -3132,14 +3212,15 @@ fn gesture_cross_deletes_legacy_row_but_keeps_inherited_none() {
         KeyAction::GridCopyFiles,
     ));
     s.operation_view.targets = vec![Screen::Grid];
-    s.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    s.operation_view.filters.command_filter =
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 900.0))
         .build_ui_state(|ui, s| by_operation::draw(ui, s, true), s);
     h.run();
     let label = format!(
-        "{}の割り当てを外す: 一覧",
+        "一覧のジェスチャ1を外す: {}",
         crate::ring_shortcut::format_mouse_gesture_pattern(&p)
     );
     h.get_by_label(&label).scroll_to_me();
@@ -3284,7 +3365,14 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(1400.0, 1600.0))
-        .build_ui_state(|ui, s| draw(ui, s, true), s);
+        .build_ui_state(
+            |ui, s| {
+                let blocked = s.operation_edit.recorder().is_some();
+                ui.add_enabled_ui(!blocked, |ui| draw(ui, s, true));
+                controls::draw_mouse_gesture_recorder_dialog(ui.ctx(), s);
+            },
+            s,
+        );
     h.run();
     for name in [
         "右ドラッグのリングショートカットガイドを表示する",
@@ -3342,6 +3430,19 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
             .mouse_gestures_edit
             .bindings
             .len(),
+        2
+    );
+    h.get_by_label("閉じる").click();
+    h.run();
+    h.get_by_label(&name).click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings
+            .len(),
         1
     );
 }
@@ -3370,9 +3471,8 @@ fn proposal_does_not_edit_until_accepted_and_cancel_preserves_every_field() {
     );
     let image = s.settings.ring_shortcuts.mouse_buttons_image.clone();
     let video = s.settings.ring_shortcuts.mouse_buttons_video.clone();
-    s.operation_view
-        .pending
-        .take()
+    s.operation_edit
+        .take_proposal()
         .unwrap()
         .apply(&mut s.settings.ring_shortcuts);
     assert_eq!(
@@ -3629,8 +3729,8 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_view
-            .pending
+            .operation_edit
+            .proposal()
             .is_some()
     );
     h.get_by_label("入れ替える").click();
@@ -3679,9 +3779,9 @@ fn filter_combo_galleys_are_complete_and_controls_are_centered() {
     for width in [900.0_f32, 1093.0, 960.0] {
         let mut s = state();
         s.assignment_screens = ALL_SCREENS;
-        s.operation_view.category = "本とコレクション".into();
-        s.operation_view.filter_screen = Some(Screen::LocalAdjust);
-        s.operation_view.input_filter = 3;
+        s.operation_view.filters.category = "本とコレクション".into();
+        s.operation_view.filters.filter_screen = Some(Screen::LocalAdjust);
+        s.operation_view.filters.input_filter = 3;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
         let input = egui::RawInput {
@@ -3847,8 +3947,8 @@ fn pending_input_assignment_disables_ok_without_discarding_draft() {
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_view
-            .pending
+            .operation_edit
+            .proposal()
             .is_some()
     );
     h.get_by_label("やめる").click();
@@ -3859,8 +3959,8 @@ fn pending_input_assignment_disables_ok_without_discarding_draft() {
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_view
-            .pending
+            .operation_edit
+            .proposal()
             .is_none()
     );
 }
@@ -4068,12 +4168,12 @@ fn confirmation_heading_change_and_actions_are_visible_at_both_sizes() {
 fn clear_empties_only_the_search_texts() {
     use egui_kittest::kittest::Queryable;
     let mut s = state();
-    s.command_filter = "コピー".into();
-    s.command_key_filter = "Ctrl".into();
-    s.operation_view.filter_screen = Some(Screen::Grid);
-    s.operation_view.category = "ファイル".into();
-    s.operation_view.input_filter = 2;
-    s.command_assignment_filter = CommandAssignmentFilter::Assigned;
+    s.operation_view.filters.command_filter = "コピー".into();
+    s.operation_view.filters.command_key_filter = "Ctrl".into();
+    s.operation_view.filters.filter_screen = Some(Screen::Grid);
+    s.operation_view.filters.category = "ファイル".into();
+    s.operation_view.filters.input_filter = 2;
+    s.operation_view.filters.command_assignment_filter = CommandAssignmentFilter::Assigned;
     let mut h = crate::test_ui::builder()
         .with_context_setup(crate::ui_fonts::configure_fonts)
         .with_size(egui::vec2(900.0, 200.0))
@@ -4086,12 +4186,24 @@ fn clear_empties_only_the_search_texts() {
     );
     h.get_by_label("クリア").click();
     h.run();
-    assert!(h.state().command_filter.is_empty());
-    assert!(h.state().command_key_filter.is_empty());
-    assert_eq!(h.state().operation_view.filter_screen, Some(Screen::Grid));
-    assert_eq!(h.state().operation_view.category, "ファイル");
-    assert_eq!(h.state().operation_view.input_filter, 2);
-    assert!(h.state().command_assignment_filter == CommandAssignmentFilter::Assigned);
+    assert!(h.state().operation_view.filters.command_filter.is_empty());
+    assert!(
+        h.state()
+            .operation_view
+            .filters
+            .command_key_filter
+            .is_empty()
+    );
+    assert_eq!(
+        h.state().operation_view.filters.filter_screen,
+        Some(Screen::Grid)
+    );
+    assert_eq!(h.state().operation_view.filters.category, "ファイル");
+    assert_eq!(h.state().operation_view.filters.input_filter, 2);
+    assert!(
+        h.state().operation_view.filters.command_assignment_filter
+            == CommandAssignmentFilter::Assigned
+    );
 }
 
 #[test]
@@ -4149,7 +4261,7 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
     let mut h = actual_dialog!();
     let name = {
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        let rows = by_operation::build(s);
+        let rows = build_current(s);
         let row = rows.last().unwrap();
         let context = match &row.target {
             controls::OperationOverviewTarget::Key(k) => k.context().description(),
@@ -4187,11 +4299,11 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
             match transition {
                 0 => s.operation_view.selected = None,
                 1 => {
-                    let rows = by_operation::build(s);
+                    let rows = build_current(s);
                     s.operation_view.selected = Some(rows.last().unwrap().target.clone());
                     s.operation_view.reveal_selected = true;
                 }
-                _ => s.command_filter = "コピー".into(),
+                _ => s.operation_view.filters.command_filter = "コピー".into(),
             }
         }
         h.run(); // The unchanged four-step budget must cover every transition.
@@ -4215,7 +4327,7 @@ fn hidden_selection_consumes_reveal_and_leaves_the_list_scrollable() {
         let target = controls::OperationOverviewTarget::Key(KeyAction::GlobalOpenFolder);
         by_operation::select_targets(s, &target);
         s.operation_view.selected = Some(target);
-        s.command_filter = "スクリプト".into();
+        s.operation_view.filters.command_filter = "スクリプト".into();
         s.operation_view.reveal_selected = true;
     }
     h.run_steps(1);
@@ -4296,8 +4408,8 @@ fn zoom_candidates_keep_all_six_actual_contexts_and_tooltips() {
         );
     for action in actions {
         let s = h.state_mut();
-        s.operation_assignment_keyboard_context = Some(action.context());
-        s.operation_view.candidate_search = crate::keymap::compact_key_action_label(action);
+        s.operation_view.filters.candidate_context = Some(action.context());
+        s.operation_view.filters.candidate_search = crate::keymap::compact_key_action_label(action);
         s.operation_view.key_input.clear();
         h.run();
         h.get_by_label(&format!(
@@ -4309,7 +4421,7 @@ fn zoom_candidates_keep_all_six_actual_contexts_and_tooltips() {
         let tooltip = controls::keyboard_chord_tooltip(&map, Chord::ctrl(KeyName::Space), None);
         assert!(tooltip.contains(action.context().description()));
         assert!(
-            by_operation::build(h.state_mut())
+            build_current(h.state_mut())
                 .iter()
                 .any(|r| r.target == controls::OperationOverviewTarget::Key(action))
         );
@@ -4345,8 +4457,8 @@ fn current_filters_combine_each_context_name_with_case_insensitive_key_text() {
     for action in actions {
         for text in ["f11", "numpad9", "F12"] {
             let s = h.state_mut();
-            s.command_filter = action.context().description().into();
-            s.command_key_filter = text.into();
+            s.operation_view.filters.command_filter = action.context().description().into();
+            s.operation_view.filters.command_key_filter = text.into();
             s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(action));
             s.operation_view.reveal_selected = true;
             h.run();
@@ -4436,7 +4548,7 @@ fn persisted_catalog_contract(kind: route::AssignmentInput) {
             let json = serde_json::to_string(&s.settings.ring_shortcuts).unwrap();
             s.settings.ring_shortcuts = serde_json::from_str(&json).unwrap();
             s.settings.ring_shortcuts.sanitize_with_screens(ALL_SCREENS);
-            let rows = by_operation::build(&mut s);
+            let rows = build_current(&mut s);
             for (input, action) in cases {
                 let found: Vec<_> = rows
                     .iter()
@@ -4452,6 +4564,15 @@ fn persisted_catalog_contract(kind: route::AssignmentInput) {
                     })
                     .collect();
                 assert_eq!(found.len(), 1, "{screen:?}: {action:?}");
+                let expected_owner = independent_owner(&action, screen);
+                assert_eq!(found[0].target, expected_owner, "{screen:?} {action:?}");
+                assert!(row_owner::accepts(
+                    &found[0].target,
+                    screen,
+                    kind,
+                    ALL_SCREENS
+                ));
+
                 let target = match &found[0].target {
                     controls::OperationOverviewTarget::Key(k) => RingActionId::Key(*k),
                     controls::OperationOverviewTarget::Ring { action, .. } => action.clone(),
@@ -4493,7 +4614,7 @@ fn shared_collection_and_copy_assignments_have_only_their_semantic_owner() {
             Some(RingActionId::OpenCollection1),
         );
     }
-    let rows = by_operation::build(&mut s);
+    let rows = build_current(&mut s);
     let owners: Vec<_> = rows
         .iter()
         .filter(|r| r.mouse.iter().any(|g| g.input == input))
@@ -4512,7 +4633,7 @@ fn shared_collection_and_copy_assignments_have_only_their_semantic_owner() {
             Some(RingActionId::CopyFiles),
         );
     }
-    let rows = by_operation::build(&mut s);
+    let rows = build_current(&mut s);
     for screen in model::PRIMARY {
         let owners: Vec<_> = rows
             .iter()
@@ -4595,7 +4716,8 @@ fn hover808_page_render_refreshes_cache_on_next_frame() {
     use std::sync::Arc;
     let ctx = egui::Context::default();
     let mut draft = state();
-    draft.command_filter = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    draft.operation_view.filters.command_filter =
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
     fn frame(ctx: &egui::Context, draft: &mut PreferencesState, time: f64) {
         let output = ctx.run_ui(
             egui::RawInput {
@@ -4681,5 +4803,499 @@ fn hover808_page_render_refreshes_cache_on_next_frame() {
             .unwrap()
             .conflicts
             .is_empty()
+    );
+}
+
+fn build_current(state: &mut PreferencesState) -> std::sync::Arc<Vec<by_operation::Row>> {
+    state.refresh_operation_revision();
+    by_operation::build(state)
+}
+
+fn independent_owner(action: &RingActionId, screen: Screen) -> controls::OperationOverviewTarget {
+    use controls::OperationOverviewTarget as Target;
+    if let RingActionId::Key(key) = action {
+        return Target::Key(*key);
+    }
+    if let Some(key) = action
+        .script_slot_key_action()
+        .or_else(|| action.saved_group_key_action())
+    {
+        return Target::Key(key);
+    }
+    let release = KeyAction::all().iter().copied().find(|k| {
+        !(*k == KeyAction::FsZoomMode && *action == RingActionId::ImageZoomMode)
+            && crate::ring_shortcut::ring_bindings_for_key_action(*k)
+                .iter()
+                .any(|(c, a)| route::screen_for_context(*c) == screen && a == action)
+    });
+    release
+        .or_else(|| route::row_key(action, screen))
+        .map(Target::Key)
+        .unwrap_or_else(|| Target::Ring {
+            context: route::legacy_context(screen),
+            action: action.clone(),
+        })
+}
+
+#[test]
+fn stage4_none_keeps_the_first_duplicate_and_never_appends_an_empty_binding() {
+    for screen in [Screen::Grid, Screen::Image, Screen::Video, Screen::Crop] {
+        let mut s = state();
+        let input = Input::Gesture(vec![D::Up]);
+        *model::gesture_rows_mut(&mut s.settings.ring_shortcuts, screen) = vec![
+            MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow),
+            MouseGestureBinding::new(vec![D::Up], RingActionId::QuitApplication),
+        ];
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            screen,
+            &input,
+            Some(RingActionId::None),
+        );
+        let rows = model::gesture_rows(&s.settings.ring_shortcuts, screen);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].action, RingActionId::None);
+        assert_eq!(rows[1].action, RingActionId::QuitApplication);
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            screen,
+            &Input::Gesture(vec![D::Left]),
+            Some(RingActionId::None),
+        );
+        assert_eq!(
+            model::gesture_rows(&s.settings.ring_shortcuts, screen).len(),
+            2
+        );
+    }
+}
+#[test]
+fn stage4_diagram_append_uses_the_buffer_and_preserves_invalid_text() {
+    let mut s = state();
+    open_key_edit(&mut s, KeyAction::GridCopyFiles);
+    s.key_edit_mut().inputs = ["F14".into(), "".into(), "".into()];
+    edit::append_diagram_chord(&mut s, KeyAction::GridCopyFiles, Chord::key(KeyName::F15));
+    assert_eq!(
+        Keymap::from_settings(&s.settings.keymap).chord_labels(KeyAction::GridCopyFiles),
+        vec!["F14", "F15"]
+    );
+    open_key_edit(&mut s, KeyAction::GridCopyFiles);
+    s.key_edit_mut().inputs[0] = "not a chord".into();
+    let before = s.settings.keymap.clone();
+    edit::append_diagram_chord(&mut s, KeyAction::GridCopyFiles, Chord::key(KeyName::F16));
+    assert_eq!(s.settings.keymap, before);
+    assert_eq!(s.key_edit().inputs[0], "not a chord");
+    assert!(s.command_edit_error.is_some());
+}
+
+#[test]
+fn stage4_grouped_none_preview_matches_the_preserved_first_rows() {
+    let mut s = state();
+    let input = Input::Gesture(vec![D::Up]);
+    for &screen in model::PRIMARY {
+        *model::gesture_rows_mut(&mut s.settings.ring_shortcuts, screen) = vec![
+            MouseGestureBinding::new(vec![D::Up], RingActionId::CopyFiles),
+            MouseGestureBinding::new(vec![D::Up], RingActionId::QuitApplication),
+        ];
+    }
+    let proposal = model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        input.clone(),
+        RingActionId::None,
+        model::PRIMARY,
+        s.assignment_screens,
+        true,
+    );
+    assert!(proposal.needs_confirmation());
+    assert_eq!(proposal.changes.len(), 3);
+    assert!(
+        proposal
+            .changes
+            .iter()
+            .all(|c| c.after == RingActionId::None)
+    );
+    proposal.apply_to_draft(&mut s);
+    for &screen in model::PRIMARY {
+        let rows = model::gesture_rows(&s.settings.ring_shortcuts, screen);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].action, RingActionId::None);
+        assert_eq!(
+            model::resolved(
+                &s.settings.ring_shortcuts,
+                screen,
+                &input,
+                s.assignment_screens
+            )
+            .action,
+            RingActionId::None
+        );
+    }
+    let untouched = model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        Input::Gesture(vec![D::Left]),
+        RingActionId::None,
+        model::PRIMARY,
+        s.assignment_screens,
+        true,
+    );
+    assert!(untouched.changes.is_empty());
+    assert_eq!(untouched.unchanged.len(), 3);
+}
+#[test]
+fn stage4_identical_duplicate_removal_keeps_the_survivors_identity() {
+    let mut s = state();
+    s.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+        vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None); 2];
+    let (_, ids) = s.operation_gestures("legacy:EditMode".into(), |r| {
+        r.mouse_gestures_edit.bindings.clone()
+    });
+    let survivor = ids[1];
+    s.settings
+        .ring_shortcuts
+        .mouse_gestures_edit
+        .bindings
+        .remove(0);
+    s.operation_view
+        .cache
+        .mutate_rows("legacy:EditMode", cache::RowMutation::Remove(0));
+    s.refresh_operation_revision();
+    let (_, ids) = s.operation_gestures("legacy:EditMode".into(), |r| {
+        r.mouse_gestures_edit.bindings.clone()
+    });
+    assert_eq!(ids[0], survivor);
+}
+#[test]
+fn stage4_retained_non_candidates_survive_unrelated_edit_ok_and_reload() {
+    let mut actions = Vec::new();
+    for &context in RingShortcutContext::all() {
+        actions.extend(RingActionId::available_for_context(context));
+    }
+    actions.extend(KeyAction::all().iter().copied().map(RingActionId::Key));
+    let mut checked = 0;
+    let mut retained_non_candidates = 0;
+    for &screen in model::PRIMARY {
+        for input in [
+            Input::Button(MouseButtonSlot::Back),
+            Input::Ring(RingDirection::Up),
+            Input::Gesture(vec![D::Up, D::Right]),
+        ] {
+            for action in &actions {
+                let mut ring = RingShortcutSettings::default();
+                model::write(&mut ring, screen, &input, Some(action.clone()));
+                ring.sanitize();
+                let retained = model::resolved(&ring, screen, &input, &[]).action;
+                if retained == RingActionId::None {
+                    continue;
+                }
+                checked += 1;
+                if candidates::inventory(screen, input.kind(), &[])
+                    .iter()
+                    .any(|(a, r)| *a == retained && r.is_ok())
+                {
+                    continue;
+                }
+                retained_non_candidates += 1;
+                let mut app = crate::app::setup_app_for_test();
+                app.settings.ring_shortcuts = ring;
+                let before =
+                    model::resolved(&app.settings.ring_shortcuts, screen, &input, &[]).action;
+                let mut draft = super::super::tests::preferences_state_for_test(&app.settings);
+                draft.settings.gamepad_enabled = !draft.settings.gamepad_enabled;
+                app.apply_operation_customize_state(Box::new(draft));
+                let db = crate::settings_db::SettingsDb::open(app.tmp.path()).unwrap();
+                let loaded = db.load_into_settings().unwrap();
+                assert_eq!(
+                    model::resolved(&loaded.ring_shortcuts, screen, &input, &[]).action,
+                    before
+                );
+            }
+        }
+    }
+    assert!(
+        checked > 0,
+        "the full retained-action domain must be exercised"
+    );
+    assert_eq!(
+        retained_non_candidates, 0,
+        "shipped primary-screen normalization and selectable candidates must agree"
+    );
+}
+
+#[test]
+fn stage4_actual_registered_to_grouped_candidate_switch_clears_the_owner() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        s.operation_view.input = Input::Gesture(vec![D::Up]);
+        s.operation_view.input_screen = Some(Screen::Image);
+        s.operation_view.expanded_gestures = true;
+        s.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
+            vec![D::Up],
+            RingActionId::ImageSlideshow,
+        )];
+        s.operation_view.filters.candidate_search = RingActionId::CopyFiles
+            .label_for_context(RingShortcutContext::ImageFullscreen)
+            .into();
+    }
+    h.run();
+    h.get_by_label("操作を選ぶ").scroll_to_me();
+    h.run();
+    h.get_by_label("操作を選ぶ").click();
+    h.run();
+    assert!(matches!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit,
+        OperationEdit::Assignment(_)
+    ));
+    h.get_by_label("同じ形に同じ操作を入れる").scroll_to_me();
+    h.run();
+    h.get_by_label("同じ形に同じ操作を入れる").click();
+    h.run();
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit
+            .assignment()
+            .is_none()
+    );
+    let name = candidates::assignment_name(
+        Screen::Image,
+        true,
+        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+    );
+    h.get_by_label(&name).scroll_to_me();
+    h.run();
+    h.get_by_label(&name).click();
+    h.run();
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit
+            .proposal()
+            .unwrap()
+            .grouped
+    );
+}
+#[test]
+fn stage4_actual_candidate_search_closes_key_buffer_without_writing() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let before = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.key_input = "F24".into();
+        open_key_edit(s, KeyAction::GridCopyFiles);
+        s.key_edit_mut().inputs[0] = "F14".into();
+        s.settings.keymap.clone()
+    };
+    h.run();
+    h.get_by_label("キーに追加する操作を検索").click();
+    h.event(egui::Event::Text("別の検索".into()));
+    h.run();
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(!s.operation_edit.key_open());
+    assert_eq!(s.settings.keymap, before);
+}
+#[test]
+fn stage4_unassigned_recording_is_discarded_on_destination_change() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let before = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        by_input::record(s, RingActionId::None, None);
+        s.operation_edit.recorder_mut().unwrap().pattern = vec![D::Left, D::Up];
+        s.settings.ring_shortcuts.clone()
+    };
+    h.run();
+    h.get_by_label("追加").click();
+    h.run();
+    assert!(matches!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit,
+        OperationEdit::Drawn(_)
+    ));
+    h.get_by_label("入力を選ぶ: 進むボタン").click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        before
+    );
+}
+
+#[test]
+fn stage4_many_key_losses_keep_the_small_dialog_footer_visible() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    let actions: Vec<_> = KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|a| a.is_user_facing() && a.trigger() == crate::keymap::KeyTrigger::Press)
+        .take(48)
+        .collect();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.key_input = "F24".into();
+        for &a in &actions {
+            s.settings
+                .keymap
+                .set_override_chords(a, vec![Chord::key(KeyName::F24)]);
+        }
+    }
+    h.run();
+    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.run_steps(3);
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    let map = Keymap::from_settings(&s.settings.keymap);
+    for &a in &actions {
+        assert!(map.effective_chords(a).is_empty());
+    }
+    let count = s
+        .command_edit_error
+        .as_ref()
+        .unwrap()
+        .lines()
+        .filter(|s| s.ends_with("はキーが無くなります"))
+        .count();
+    assert!(count >= actions.len());
+    let notice = h.get_by_label(&format!("{} 件の操作のキーが無くなります", count));
+    assert!(notice.rect().height() < 40.0);
+    assert!(
+        h.ctx
+            .content_rect()
+            .contains_rect(h.get_by_label("  OK  ").rect())
+    );
+}
+
+#[test]
+fn stage4_key_candidate_search_includes_the_individual_edit_mode_and_details() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.filters.candidate_search = " 消しゴムモード ".into();
+    }
+    h.run();
+    assert!(
+        h.query_all_by_label_contains("キーに追加: 消しゴムモード /")
+            .next()
+            .is_some()
+    );
+}
+#[test]
+fn stage4_multi_destination_duplicate_notice_names_every_matching_screen() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        for screen in [Screen::Grid, Screen::Video] {
+            *model::gesture_rows_mut(&mut s.settings.ring_shortcuts, screen) =
+                vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None)];
+        }
+        by_input::record(s, RingActionId::CopyFiles, None);
+        let recorder = s.operation_edit.recorder_mut().unwrap();
+        recorder.pattern = vec![D::Up];
+        recorder.destination = GestureDestination::Assign(vec![Screen::Grid, Screen::Video]);
+    }
+    h.run();
+    h.get_by_label("同じジェスチャが既にあります: 一覧: なし / 動画・音声: なし");
+}
+
+#[test]
+fn stage4_actual_recorder_blocks_parent_delete_and_keeps_duplicate_identity() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = actual_dialog!();
+    let survivor = {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        change_tab(s, OperationCustomizeTab::Input);
+        s.operation_view.input = Input::EditCommon;
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+            vec![MouseGestureBinding::new(vec![D::Up], RingActionId::None); 2];
+        s.operation_gestures("legacy:EditMode".into(), |r| {
+            r.mouse_gestures_edit.bindings.clone()
+        })
+        .1[1]
+    };
+    h.run();
+    h.get_all_by_label("描き直し").next().unwrap().click();
+    h.run();
+    let name = "編集画面のジェスチャ1を削除: ↑";
+    let disabled = h.get_by_label(name);
+    assert!(disabled.accesskit_node().is_disabled());
+    let pos = disabled.rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run();
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_edit
+            .bindings
+            .len(),
+        2
+    );
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit
+            .recorder()
+            .is_some()
+    );
+    h.get_by_label("閉じる").click();
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    assert_eq!(
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings.len(),
+        1
+    );
+    assert_eq!(
+        s.operation_gestures("legacy:EditMode".into(), |r| r
+            .mouse_gestures_edit
+            .bindings
+            .clone())
+            .1[0],
+        survivor
     );
 }

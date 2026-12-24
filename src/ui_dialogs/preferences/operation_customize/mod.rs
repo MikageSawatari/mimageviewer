@@ -35,22 +35,17 @@ impl OperationCustomizeTab {
 }
 #[derive(Default)]
 pub(crate) struct View {
+    pub filters: edit::Filters,
     pub cache: cache::DraftCache,
-    pub candidate_key_search: String,
     pub keyboard_diagram_open: bool,
     pub input: Input,
-    pub filter_screen: Option<Screen>,
     pub input_screen: Option<Screen>,
     pub key_input: String,
     pub reveal_selected: bool,
     pub reset_confirm: bool,
-    pub category: String,
-    pub candidate_search: String,
-    pub candidate_category: String,
     pub selected: Option<controls::OperationOverviewTarget>,
     pub editor_height: Option<by_operation::EditorHeight>,
     pub targets: Vec<Screen>,
-    pub input_filter: usize,
     pub rows: Option<by_operation::Rows>,
     pub candidates: Option<candidates::Cache>,
     pub share_requested: bool,
@@ -79,13 +74,24 @@ pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
+    state.refresh_operation_revision();
+    state.operation_view.cache.in_operation_render = true;
+    let filters = edit::Filters::read(state);
+    let previous_key = state.operation_edit.key_action();
     if matches!(&state.operation_edit, OperationEdit::Keys(k) if k.original != state.settings.keymap)
     {
         close_edit(state);
     }
     if !state.operation_edit.key_open() {
         if let Some(error) = &state.command_edit_error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            egui::ScrollArea::vertical()
+                .id_salt("operation_reset_details")
+                .max_height(96.0)
+                .show(ui, |ui| {
+                    for line in error.lines() {
+                        ui.label(line);
+                    }
+                });
         }
     }
     match state.operation_tab {
@@ -101,7 +107,9 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
                 .show(ui, |ui| behavior::draw(ui, state));
         }
     }
+    filters.finish(state, previous_key);
     edit::capture(ui.ctx(), state, blocked);
+    state.operation_view.cache.in_operation_render = false;
 }
 
 pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -204,7 +212,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .clicked()
         {
             if let Some(p) = state.operation_edit.take_proposal() {
-                p.apply(&mut state.settings.ring_shortcuts);
+                p.apply_to_draft(state);
             }
         }
         if ui.button("やめる").clicked() {
@@ -232,7 +240,7 @@ fn propose(
     if p.needs_confirmation() {
         state.operation_edit.set_proposal(Some(p));
     } else {
-        p.apply(&mut state.settings.ring_shortcuts);
+        p.apply_to_draft(state);
     }
 }
 fn access(response: &egui::Response, label: impl Into<String>) {
@@ -525,7 +533,10 @@ fn table_row(
                 .iter()
                 .map(|c| match c.kind {
                     CellKind::Keys(keys) | CellKind::WarningKeys(keys, _) => keys.join(" / "),
-                    _ => c.text.to_owned(),
+                    _ => c
+                        .suffix
+                        .map(|suffix| format!("{} / {}", c.text, suffix))
+                        .unwrap_or_else(|| c.text.to_owned()),
                 })
                 .collect::<Vec<_>>()
                 .join(" / "),

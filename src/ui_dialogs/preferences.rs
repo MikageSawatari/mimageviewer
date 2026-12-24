@@ -1070,7 +1070,6 @@ pub(crate) enum OperationAssignmentTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OperationAssignmentTarget {
     Key(crate::keymap::KeyAction),
-    Chord(crate::keymap::Chord),
     ScreenGesture {
         screen: crate::keymap::OperationScreenId,
         index: usize,
@@ -1630,9 +1629,6 @@ pub(crate) struct PreferencesState {
     pub exif_add_tag_input: String,
     command_keymap_cache: Option<Arc<CommandKeymapCache>>,
     keyboard_tooltip_cache: Option<pages::KeyboardTooltipCache>,
-    pub command_filter: String,
-    pub command_key_filter: String,
-    pub command_assignment_filter: CommandAssignmentFilter,
     pub command_edit_error: Option<String>,
     pub command_edit_notice: Option<String>,
     pub operation_tab: OperationCustomizeTab,
@@ -1837,6 +1833,9 @@ fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
+        if !self.operation_view.cache.in_operation_render {
+            self.refresh_operation_revision();
+        }
         let revision = self.operation_revision();
         if let Some(cache) = &self.command_keymap_cache
             && cache.revision == revision
@@ -2257,9 +2256,6 @@ impl PreferencesState {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             exif_add_tag_input: String::new(),
-            command_filter: String::new(),
-            command_key_filter: String::new(),
-            command_assignment_filter: CommandAssignmentFilter::All,
             command_keymap_cache: None,
             keyboard_tooltip_cache: None,
             command_edit_error: None,
@@ -4960,10 +4956,7 @@ impl App {
     ) {
         let old_keymap_settings = self.settings.keymap.clone();
         let old_ring_shortcuts = self.settings.ring_shortcuts.clone();
-        // A read-only OK must not normalize an unchanged stored group.
-        if bundle.ring_shortcuts != old_ring_shortcuts {
-            bundle.ring_shortcuts.sanitize_with_screens(opened);
-        }
+        bundle.ring_shortcuts.sanitize_with_screens(opened);
         bundle.apply_to(&mut self.settings);
 
         if old_keymap_settings != self.settings.keymap {
@@ -5513,6 +5506,8 @@ mod tests {
             .operation_customize_state
             .as_mut()
             .unwrap()
+            .operation_view
+            .filters
             .command_filter = crate::keymap::compact_key_action_label(action);
         h.run();
         let row = format!(
@@ -15162,7 +15157,15 @@ fn draw_operation_customize_footer(
     state: &PreferencesState,
 ) -> (bool, bool, bool) {
     if let Some(message) = &state.command_edit_error {
-        ui.label(message);
+        let losses = message
+            .lines()
+            .filter(|s| s.ends_with("はキーが無くなります"))
+            .count();
+        if losses > 0 {
+            ui.label(format!("{} 件の操作のキーが無くなります", losses));
+        } else if message.lines().count() > losses {
+            ui.label("キーの変更について本文の通知を確認してください");
+        }
     }
     let capture_waiting = state.operation_edit.capturing();
     #[cfg(test)]

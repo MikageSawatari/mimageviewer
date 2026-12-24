@@ -307,10 +307,12 @@ fn operations_every_slot_restores_public_values_and_null_resets_to_its_default()
 
 #[test]
 fn operations_gesture_notation_round_trips_and_refuses_normalization() {
-    for pattern in ["U", "DR", "URDL", "LRLR"] {
+    for pattern in [
+        "U", "DR", "URDL", "LRLR", "UDLRU", "URURUR", "URDLURD", "URDLURDL",
+    ] {
         assert_eq!(pattern_name(&parse_pattern(pattern).unwrap()), pattern);
     }
-    for pattern in ["", "UU", "DRRR", "UDLRU", "dr", "D R", "↓→"] {
+    for pattern in ["", "UU", "DRRR", "UDLRUDLRU", "dr", "D R", "↓→"] {
         assert!(parse_pattern(pattern).is_none(), "{pattern}");
     }
     let before = OperationCustomizeBundle::defaults();

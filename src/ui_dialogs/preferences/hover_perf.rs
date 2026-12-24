@@ -283,6 +283,7 @@ pub(super) fn state(overrides: bool) -> PreferencesState {
         }
     }
     let mut state = super::tests::preferences_state_for_test(&settings);
+    state.operation_view.keyboard_diagram_open = true;
     state.operation_tab = OperationCustomizeTab::Input;
     state.operation_view.input = operation_customize::model::Input::Keyboard;
     assert!(state.operation_assignment_keyboard_context.is_none());
@@ -495,45 +496,23 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
         "samples": samples})
 }
 
-fn command_edit_rects(ctx: &egui::Context, shapes: &[ClippedShape]) -> Vec<egui::Rect> {
-    fn collect(shape: &Shape, clip: egui::Rect, texts: &mut Vec<egui::Rect>) {
-        match shape {
-            Shape::Text(text) if text.galley.text() == "編集" => {
-                let rect = text.visual_bounding_rect().intersect(clip);
-                if rect.is_positive() {
-                    texts.push(rect);
-                }
-            }
-            Shape::Vec(children) => {
-                for child in children {
-                    collect(child, clip, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for shape in shapes {
-        collect(&shape.shape, shape.clip_rect, &mut texts);
-    }
-    let interactive = ctx.interactive_rects_last_pass();
-    let mut rects: Vec<_> = texts
+fn command_edit_rects(ctx: &egui::Context, _shapes: &[ClippedShape]) -> Vec<egui::Rect> {
+    let (viewport, _) = ctx
+        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .unwrap();
+    let rows: Vec<_> = ctx
+        .interactive_rects_last_pass()
         .into_iter()
-        .filter_map(|text| {
-            interactive
-                .iter()
-                .copied()
-                .filter(|r| r.contains(text.center()) && r.width() < 80.0 && r.height() < 40.0)
-                .min_by(|a, b| a.area().total_cmp(&b.area()))
-                .map(|r| r.intersect(text.expand(12.0)))
+        .filter(|r| {
+            r.width() > viewport.width() * 0.8 && r.height() < 40.0 && viewport.contains(r.center())
         })
+        .map(|r| r.intersect(viewport))
         .collect();
-    rects.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
     assert!(
-        rects.len() >= 4,
-        "Commands must show several actual edit buttons"
+        rows.len() >= 4,
+        "Commands must expose several full operation rows"
     );
-    rects
+    rows
 }
 
 fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
@@ -670,7 +649,10 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
         !matches!(&state.operation_edit, operation_customize::OperationEdit::Keys(k) if k.inputs.iter().any(|s| !s.is_empty()))
     );
     assert!(state.command_edit_error.is_none() && state.command_edit_notice.is_none());
-    assert!(state.command_filter.is_empty() && state.command_key_filter.is_empty());
+    assert!(
+        state.operation_view.filters.command_filter.is_empty()
+            && state.operation_view.filters.command_key_filter.is_empty()
+    );
     assert!(state.search_query.is_empty());
     if scrolling {
         assert_eq!(scrolled_frames, MEASURED);
