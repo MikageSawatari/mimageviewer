@@ -402,6 +402,7 @@ fn assigned_video_body_inventory_is_checked_before_runtime_owner_rejection() {
                                     VideoKeyActionSurface::EguiVideo
                                 },
                                 &mut FsKeyAction::default(),
+                                false,
                             );
                         },
                     )
@@ -432,7 +433,8 @@ fn assigned_video_body_inventory_is_checked_before_runtime_owner_rejection() {
             1,
             KeyAction::FsZoomIn,
             VideoKeyActionSurface::EguiVideo,
-            &mut FsKeyAction::default()
+            &mut FsKeyAction::default(),
+            false,
         ),
         super::assigned_image_action::ImageActionResult::Unknown
     );

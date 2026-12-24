@@ -419,3 +419,203 @@ fn assigned_image_closed_parked_window_discards_its_recognized_command() {
     assert!(app.detached_window_manager.activation_intent(841).is_none());
     assert_eq!(app.fs_zoom, 1.0);
 }
+
+// The command is recognized while parked, then drained by the root pass after mount.
+crate::test_parts::in_parts!(assigned_parked_pointer_target_owner_parts => assigned_parked_pointer_commands_use_target_owner [p0 p1 p2 p3 p4 p5 p6 p7]);
+fn assigned_parked_pointer_commands_use_target_owner(part: usize, parts: usize) {
+    use crate::assigned_route::AssignmentOrigin;
+    use crate::keymap::OperationScreenId as Screen;
+    let cases = (0..10)
+        .flat_map(|kind| {
+            (0..2).flat_map(move |ring| {
+                (0..3).flat_map(move |block| {
+                    let variants = if kind == 0 || kind == 2 {
+                        3
+                    } else if matches!(kind, 4 | 8 | 9) {
+                        2
+                    } else {
+                        1
+                    };
+                    (0..variants).map(move |variant| (kind, ring, block, variant))
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    for (kind, ring, block, variant) in crate::test_parts::rows_of(cases, part, parts) {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().to_path_buf();
+        configure(&mut app, root.join("main.png"));
+        app.push_window_context_for_test(&ctx, 851, |owner| {
+            configure(owner, root.join("target.png"));
+            owner.settings.video_in_window_mode = true;
+            if kind == 1 || kind == 2 {
+                owner.items[0] = if kind == 1 {
+                    GridItem::Video(root.join("target.mp4"))
+                } else {
+                    GridItem::Audio(root.join("target.flac"))
+                };
+                owner.rebuild_page_identities_for_test();
+            }
+            match kind {
+                4 => owner.erase_mode = true,
+                5 => owner.conceal_mode = true,
+                6 => owner.export_crop_mode = true,
+                7 => {
+                    owner.sns_split = Some(crate::sns_split::SnsSplitLayout::centered_max(
+                        crate::sns_split::SnsTarget::X,
+                        2,
+                        [8, 8],
+                    ))
+                }
+                8 => owner.text_mode = true,
+                9 => owner.local_adjust_mode = true,
+                _ => {}
+            }
+        });
+        app.push_window_context_for_test(&ctx, 852, |owner| {
+            configure(owner, root.join("sibling.png"))
+        });
+        for id in [851, 852] {
+            app.transition_detached_window_state(id, DetachedWindowState::Parked, "p2-owner");
+        }
+        let screen = match kind {
+            1 | 2 => Screen::Video,
+            3 => Screen::PageOverview,
+            4 => Screen::Erase,
+            5 => Screen::Conceal,
+            6 => Screen::Crop,
+            7 => Screen::SnsSplit,
+            8 => Screen::Text,
+            9 => Screen::LocalAdjust,
+            _ => Screen::Image,
+        };
+        let origin = if screen.is_added() {
+            AssignmentOrigin::Own(screen)
+        } else {
+            AssignmentOrigin::Legacy(screen)
+        };
+        let context = if kind >= 4 {
+            RightDragContext::EditMode
+        } else if kind == 1 || kind == 2 {
+            RightDragContext::VideoFullscreen
+        } else {
+            RightDragContext::ImageFullscreen
+        };
+        let key = match (kind, variant) {
+            (4, 1) => KeyAction::EraseUndo,
+            (8, 1) => KeyAction::TextUndo,
+            (9, 1) => KeyAction::LaToolBucket,
+            (_, 1) => KeyAction::ViewCvdSimToggle,
+            (_, 2) => KeyAction::UndoLastAction,
+            _ => KeyAction::HelpShowContextShortcuts,
+        };
+        let command = if ring == 1 {
+            RightDragCommand::RingShortcut {
+                origin,
+                context: context.gesture_action_context(),
+                action: RingActionId::Key(key),
+                direction: RingDirection::Up,
+                source: "parked-mouse-ring",
+            }
+        } else {
+            RightDragCommand::MouseGesture {
+                origin,
+                context,
+                action: RingActionId::Key(key),
+                pattern_label: "Up".into(),
+                show_result_toast: false,
+            }
+        };
+        if kind == 3 {
+            // Prepare the owning session while its parked snapshot is still present.
+            app.begin_active_detached_session(851, crate::app::DetachedSource::Image);
+            app.with_window_viewer_context(851, |owner| {
+                owner.viewer_presentation = crate::app::ViewerPresentation::DetachedWindow;
+                assert!(owner.open_page_overview(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)),
+                    Default::default()
+                ));
+            })
+            .unwrap();
+            app.transition_detached_window_state(851, DetachedWindowState::Parked, "p2-owner");
+        }
+        assert!(app.queue_recognized_detached_right_drag_command(851, command, "p2-owner"));
+        assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+        let target = app
+            .with_active_viewer_context(|owner| owner.fullscreen_viewport_id())
+            .unwrap();
+        assert_ne!(target, egui::ViewportId::ROOT);
+        let mut target_input = raw(vec![]);
+        target_input.viewport_id = target;
+        target_input.viewports.insert(
+            target,
+            egui::ViewportInfo {
+                parent: Some(egui::ViewportId::ROOT),
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        crate::test_ui::run_1212_pass(&ctx, target_input.clone(), |ctx| {
+            if block == 1 {
+                ctx.root_ui(|ui| {
+                    let mut text = String::from("target");
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+            } else if block == 2 {
+                egui::Popup::open_id(ctx, egui::Id::unique("parked-target-popup"));
+            }
+        })
+        .drop_without_applying_deltas();
+        let mut root_input = target_input;
+        root_input.viewport_id = egui::ViewportId::ROOT;
+        let repaints = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = repaints.clone();
+        ctx.set_repaint_observer(move |info| {
+            observed.lock().unwrap().push(info.viewport_id);
+        });
+        crate::test_ui::run_1212_pass(&ctx, root_input, |ctx| {
+            ctx.root_ui(|ui| {
+                let mut text = String::from("main search");
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+            assert!(ctx.text_edit_focused());
+            repaints.lock().unwrap().clear();
+            app.with_active_viewer_context(|owner| {
+                assert_eq!(
+                    owner.execute_pending_right_drag_command_in_mounted_context(ctx),
+                    !(ring == 1 && screen.is_edit())
+                );
+                // Editing rings remain unavailable, independently of their input owner.
+                let allowed = block == 0 && !(ring == 1 && screen.is_edit());
+                assert_eq!(
+                    owner.show_context_shortcuts_help,
+                    allowed && variant == 0,
+                    "kind={kind} ring={ring} block={block}"
+                );
+                if variant == 1 && kind < 4 {
+                    assert_eq!(owner.cvd_sim.enabled, allowed);
+                }
+                if kind == 9 && variant == 1 && allowed {
+                    assert_eq!(
+                        owner.local_adjust_mask_tool,
+                        crate::app::LocalAdjustMaskTool::Bucket
+                    );
+                }
+                if allowed {
+                    assert!(repaints.lock().unwrap().contains(&target));
+                }
+                assert!(!owner.execute_pending_right_drag_command_in_mounted_context(ctx));
+            })
+            .unwrap();
+            assert_eq!(app.fs_zoom, 1.0);
+            assert_eq!(app.fullscreen_idx, Some(0));
+            app.with_window_viewer_context(852, |owner| {
+                assert_eq!(owner.fullscreen_idx, Some(0));
+                assert_eq!(owner.fs_zoom, 1.0);
+            })
+            .unwrap();
+        })
+        .drop_without_applying_deltas();
+    }
+}

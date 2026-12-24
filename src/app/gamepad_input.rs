@@ -9334,6 +9334,13 @@ impl App {
             return MouseButtonDispatchResult::default();
         }
         if let crate::assigned_route::AssignmentOrigin::Own(screen) = origin {
+            if !Self::origin_action_allowed(
+                origin,
+                &action,
+                crate::assigned_route::AssignmentInput::MouseButton,
+            ) {
+                return MouseButtonDispatchResult::default();
+            }
             let mut result = MouseButtonDispatchResult::default();
             let dispatched = action.clone();
             let (navigation, executed) = self.apply_own_assigned_input(

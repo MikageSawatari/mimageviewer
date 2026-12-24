@@ -815,17 +815,12 @@ impl App {
         }
         !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
     }
-    pub(crate) fn assigned_pad_target(
+    pub(crate) fn assigned_remote_target(
         &self,
         ctx: &egui::Context,
         press: AssignedPress,
     ) -> Option<egui::ViewportId> {
-        if press.source != "gamepad-ring"
-            || matches!(
-                press.surface,
-                AssignedSurface::Grid | AssignedSurface::Edit(_)
-            )
-        {
+        if press.surface == AssignedSurface::Grid {
             return None;
         }
         let target = if matches!(
@@ -838,7 +833,7 @@ impl App {
         };
         (target != ctx.viewport_id()).then_some(target)
     }
-    pub(crate) fn assigned_pad_owner_allowed(
+    pub(crate) fn assigned_remote_owner_allowed(
         &self,
         ctx: &egui::Context,
         target: egui::ViewportId,
@@ -856,8 +851,8 @@ impl App {
         press: AssignedPress,
         phase: super::gamepad_input::RingScriptPhase,
     ) -> AssignedOutcome {
-        let target = self.assigned_pad_target(ctx, press);
-        if target.is_some_and(|viewport| !self.assigned_pad_owner_allowed(ctx, viewport)) {
+        let target = self.assigned_remote_target(ctx, press);
+        if target.is_some_and(|viewport| !self.assigned_remote_owner_allowed(ctx, viewport)) {
             return AssignedOutcome::Rejected("target viewport owner");
         }
         let result = self.run_assigned_action_inner(ctx, press, phase);
@@ -891,7 +886,7 @@ impl App {
                         close_results: ViewerCloseResults::default(),
                     };
                 }
-                if !(if self.assigned_pad_target(ctx, press).is_some() {
+                if !(if self.assigned_remote_target(ctx, press).is_some() {
                     self.page_overview.session().is_some()
                         && (!press.repeat
                             || matches!(

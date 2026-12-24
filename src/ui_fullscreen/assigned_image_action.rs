@@ -326,13 +326,13 @@ impl App {
             idx,
             press.action,
             press.surface,
-            self.assigned_pad_target(ctx, press).is_some(),
+            self.assigned_remote_target(ctx, press).is_some(),
         ) || (video
             && !self.assigned_egui_video_owner_allowed(
                 ctx,
                 idx,
                 press.action,
-                self.assigned_pad_target(ctx, press).is_some(),
+                self.assigned_remote_target(ctx, press).is_some(),
             ))
         {
             return AssignedOutcome::Rejected("keyboard owner");
@@ -369,6 +369,7 @@ impl App {
                     VideoKeyActionSurface::EguiVideo
                 },
                 &mut action,
+                self.assigned_remote_target(ctx, press).is_some(),
             )
         } else if matches!(
             press.action,
@@ -398,9 +399,13 @@ impl App {
             ImageActionResult::Executed
         } else {
             match self.apply_fullscreen_shared_key_action(ctx, idx, press.action, &mut action) {
-                ImageActionResult::Unknown => {
-                    self.apply_assigned_image_key_body(ctx, idx, press.action, &mut action)
-                }
+                ImageActionResult::Unknown => self.apply_assigned_image_key_body(
+                    ctx,
+                    idx,
+                    press.action,
+                    &mut action,
+                    self.assigned_remote_target(ctx, press).is_some(),
+                ),
                 result => result,
             }
         };
@@ -455,9 +460,9 @@ impl App {
         idx: usize,
         key: KeyAction,
         surface: crate::app::assigned_action::AssignedSurface,
-        remote_pad: bool,
+        remote_target: bool,
     ) -> bool {
-        if remote_pad {
+        if remote_target {
             if self.assigned_edit_screen().is_some()
                 || self.page_overview.session().is_some()
                 || self.capture_region_selection.is_some()
@@ -484,7 +489,7 @@ impl App {
                 return false;
             }
         }
-        self.image_action_context_allowed(ctx, idx, key, surface, remote_pad)
+        self.image_action_context_allowed(ctx, idx, key, surface, remote_target)
     }
     pub(super) fn image_action_context_allowed(
         &mut self,
@@ -492,7 +497,7 @@ impl App {
         idx: usize,
         key: KeyAction,
         surface: crate::app::assigned_action::AssignedSurface,
-        remote_pad: bool,
+        remote_target: bool,
     ) -> bool {
         use KeyAction::*;
         if matches!(
@@ -528,13 +533,13 @@ impl App {
         if (key == FsDisplayMirrorToggle
             || (key == VideoPlayPause
                 && surface != crate::app::assigned_action::AssignedSurface::EguiVideo))
-            && !remote_pad
+            && !remote_target
             && ctx.egui_wants_keyboard_input()
         {
             return false;
         }
         #[cfg(windows)]
-        let normalize_nav = if remote_pad {
+        let normalize_nav = if remote_target {
             self.fs_music_view_active(idx)
                 && self.music_normalize_modal_active(idx)
                 && !self.music_bookmark_modal_open()
@@ -546,7 +551,7 @@ impl App {
         let normalize_nav = false;
         if image_action_is_navigation(key)
             && !normalize_nav
-            && if remote_pad {
+            && if remote_target {
                 self.fs_context_menu_idx.is_some()
                     || self.spread_popup_open
                     || self.fit_popup_open
@@ -565,6 +570,7 @@ impl App {
         fs_idx: usize,
         key: KeyAction,
         action: &mut FsKeyAction,
+        remote_target: bool,
     ) -> ImageActionResult {
         use KeyAction::*;
         let double = matches!(
@@ -639,7 +645,7 @@ impl App {
             ToggleAlwaysOnTop => self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer),
             ViewCvdSimToggle | ViewCvdSimCycle | ViewCvdSimProtan | ViewCvdSimDeutan
             | ViewCvdSimTritan | ViewCvdSimAchromat => {
-                return (self.cvd_sim_shortcuts_allowed(ctx)
+                return ((remote_target || self.cvd_sim_shortcuts_allowed(ctx))
                     && self.execute_cvd_sim_action(ctx, key))
                 .into();
             }
@@ -650,7 +656,7 @@ impl App {
                 self.execute_saved_position_clear(key, crate::app::ActionSurface::Viewer);
             }
             UndoLastAction => {
-                if self.edit_history_key_permit(ctx).is_none() {
+                if !remote_target && self.edit_history_key_permit(ctx).is_none() {
                     return ImageActionResult::Rejected;
                 }
                 self.execute_meta_history_action(ctx, true, false);

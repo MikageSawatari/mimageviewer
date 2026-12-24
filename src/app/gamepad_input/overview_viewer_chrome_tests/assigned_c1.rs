@@ -1235,7 +1235,7 @@ fn assigned_pad_live_text_focus_changes_and_retirement_need_no_owner_record() {
             });
         })
         .drop_without_applying_deltas();
-        assert!(!app.assigned_pad_owner_allowed(ctx, target));
+        assert!(!app.assigned_remote_owner_allowed(ctx, target));
         let target_input = viewer_input(app, vec![]);
         crate::test_ui::run_1212_pass(&ctx, target_input, |ctx| {
             crate::keyboard_input::cache_keyboard_owner(
@@ -1249,13 +1249,13 @@ fn assigned_pad_live_text_focus_changes_and_retirement_need_no_owner_record() {
             });
         })
         .drop_without_applying_deltas();
-        assert!(app.assigned_pad_owner_allowed(ctx, target));
+        assert!(app.assigned_remote_owner_allowed(ctx, target));
         let _ = ctx.retire_viewport(target);
         crate::test_ui::run_1212_pass(&ctx, Default::default(), |_| {})
             .drop_without_applying_deltas();
         assert!(ctx.memory(|memory| memory.focused_in(target)).is_none());
         let target_input = viewer_input(app, vec![]);
         crate::test_ui::run_1212_pass(&ctx, target_input, |_| {}).drop_without_applying_deltas();
-        assert!(app.assigned_pad_owner_allowed(ctx, target));
+        assert!(app.assigned_remote_owner_allowed(ctx, target));
     });
 }
