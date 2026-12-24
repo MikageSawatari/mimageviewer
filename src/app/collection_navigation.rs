@@ -6338,6 +6338,7 @@ mod tests {
                     true,
                     crate::folder_tree::FolderTreeOptions::default(),
                     false,
+                    None,
                     &cancel,
                     CollectionId::new(),
                     1,
