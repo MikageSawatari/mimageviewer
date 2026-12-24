@@ -1080,7 +1080,8 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 別の viewer が前面になって待機 (still / ParkedLive) に入るときは、ほかの viewer の一時パネルと同じ所で選択を閉じる。native の選択欄は待機中の poll が毎回消すため、状態だけを残さない。別の窓で開き直すときも、旧い所有者の overlay を消してから置き換える。legacy main から別 context へ資源を分離する場合は、旧 viewer の所有権終了として選択を閉じ、旧 native overlay も消す。新しい番号への付け替えはしない。
 - context ID は既存 allocate_id の next_serial.checked_add で単調増加し、retire 後も再利用しない。再起動時は選択状態を保存しない。
 - note_input_surface は従来のリング・他ピッカー・toast の表示先を保つため従来どおり呼ぶ。選択画面の所有判定には使わない。
-- 検証は最後の cargo fmt のみ。追加・変更試験は未実行、追加の独立レビューは受けていない。
+- 最初の直し (`be61a8be5`) は Codex の実装 (スティック中立の条件だけ Claude)。レビューの指摘 3 件の直し (`92dce8597`: メニューの除外・開き直し時の overlay 消去・待機時の終了) は、製品コードも Codex ではなく Claude が書いた。確認は別会話の gpt-6.1-sol。
+- コンパイル・試験は未実行。
 
 ### 実装の記録 — D3 (コンパイル・試験待ち)
 
