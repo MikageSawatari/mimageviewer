@@ -1464,6 +1464,17 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 A2 割り当てた一覧の操作を、キーと同じ受付で動かす (構造的変更に合意、テスト・実機は未確認)
+
+正本: [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) §5.2・§5.4、「実装の記録 — A2」。
+マウスのボタン・ジェスチャ・リング・パッドに割り当てた `Key(..)` を、一覧の画面で実行する入口 `run_assigned_action` を足した。
+detached に関わるのは受付だけで、使うのは今ある述語と本体だけ: `viewer_session_blocks_main_window()`・`viewer_mutation_modal_active()`・
+`detached_viewer_editing_blocks_grid_input()`・`toggle_detached_viewer_mode()`。閉じる結果は `ViewerCloseResults` のまま。
+前面の判定、待ち時間、再試行、repaint、窓の状態、配送先、持ち越しは足していない。入力が配送まで届く条件も変えていない。
+入力ごとに違っていた受付を、キーの受付の正本に揃える変更で、症状パッチではない。設計担当 (ClaudeCode) と Astra の独立レビューが、
+構造的な変更であることに合意した (2026-12-24、`ff9f36fa9` の差分に対する AGREE)。
+新しい割り当ては `NEW_ASSIGNMENT_SCREENS` が空の間は設定に残らないので、途中の版で利用者に見える動きは変わらない。
+
 ### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (構造的修正に合意、テスト・実機確認済み。パスワードの窓の実機は未確認)
 
 範囲は殻の Esc の判定（後述）と、`App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、

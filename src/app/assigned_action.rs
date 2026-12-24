@@ -509,7 +509,15 @@ impl App {
                 self.toggle_stack_mode();
             }
             ManualOrder => {
+                let rejected = self
+                    .listing_sort_capabilities()
+                    .manual_order_disabled_reason
+                    .is_some();
                 self.select_folder_sort(FolderSortChoice::Manual);
+                return Some(ScriptRunResult::Grid {
+                    nav: None,
+                    rejected,
+                });
             }
             Convert => {
                 self.start_batch_convert_to_pdf();
@@ -630,20 +638,21 @@ impl App {
 
 impl App {
     fn grid_action_owner_allowed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        if self.any_dialog_open()
+            || self.shortcuts_blocked_by_text_input(ctx)
+            || self.ime_input_active(ctx)
+            || ctx.text_edit_focused()
+            || crate::keyboard_input::popup_owns_keyboard(ctx)
+        {
+            return false;
+        }
         if action == KeyAction::UndoLastAction {
-            return !self.any_dialog_open()
-                && !self.ime_input_active(ctx)
-                && self.edit_history_key_permit(ctx).is_some();
+            return self.edit_history_key_permit(ctx).is_some();
         }
         if action == KeyAction::GlobalEverythingSearch {
             return self.everything_shortcut_owner_allowed(ctx);
         }
-        !self.any_dialog_open()
-            && !self.shortcuts_blocked_by_text_input(ctx)
-            && !self.ime_input_active(ctx)
-            && !ctx.text_edit_focused()
-            && !crate::keyboard_input::popup_owns_keyboard(ctx)
-            && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+        !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
     }
     pub(crate) fn run_assigned_action(
         &mut self,
@@ -733,9 +742,10 @@ impl App {
             return AssignedOutcome::Rejected("saved position admission");
         }
         if let GridBody::Search(kind) = body {
-            if self
-                .search_shortcut_availability(kind, main_viewer_blocked)
-                .is_err()
+            if kind != crate::ui_pinned_search::PinnedSearchKind::Everything
+                && self
+                    .search_shortcut_availability(kind, main_viewer_blocked)
+                    .is_err()
             {
                 return AssignedOutcome::Rejected("search unavailable");
             }

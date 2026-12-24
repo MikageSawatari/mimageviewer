@@ -470,7 +470,7 @@
 - [対象表](input-assignment-1212-a2-actions.md): F12を含む150操作。既存関数118、切り出し32。`assigned_grid_inventory_uses_screen_canonical_results` で実際の画面別 canonical の結果と照合する。
 - 全選択・フォルダ入力・カーソル/ページ移動・回転・補正スロット/解除・削除対象解決・名前による検索・外部ツール番号・Undo をキー側と共有。スクリプト許可表はスクリプト入口へ移した。
 - キーの問い合わせ順・consume/pressed・no-repeat・条件・早期 return を維持。ページ移動の割り当てでは Shift 範囲選択なし。フォルダ移動の本体と指定の分岐は変更しない。
-- `GridAdmission` に連打・更新待ち・ツリーフォーカスの小さい操作別判定を集約。Undoは専用permit、Everythingは専用owner/受付/拒否通知を共有。文字/IME/モーダル/ポップアップの禁止を維持。
+- `GridAdmission` に連打・更新待ち・ツリーフォーカスの小さい操作別判定を集約。全操作共通の文字/IME/モーダル/ポップアップ禁止を先に判定し、UndoはFocusedUiを許す専用permit、Everythingは専用owner/受付/拒否通知を共有。Everythingのキー側の評価順は元のROOT→利用可否→所有者を維持。
 - Grid は Connected。`NEW_ASSIGNMENT_SCREENS` は空。画像・動画は未接続のまま。設定画面 B と detached の述語・配送先は変更しない。
 - 続き: 実行時は `assigned_route::runtime_action_allowed` で Key の execution=Ok/Connected を判定。既存 ID は元の入力別判定を維持。候補・保存用の `is_valid_for_*` と sanitize は変更せず、閉じた設定の読み込み→配送で Key が残らないことを検査する。
 - 追加試験: `assigned_grid_table_has_no_unknown_execution_body`、`assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs`、`assigned_grid_text_ime_modal_ownership_rejects_only_key_actions`。
@@ -480,8 +480,8 @@
 - `assigned_grid_after_delivery_admission_matches_handlers` は150操作×通常/Browser repeat/StackRefresh/ツリーフォーカスの配送後受付を比較。同一Contextで初回pass後に連打を作りegui確定値を検査。全効果・実 HWND・全更新 owner の検証ではない。
 - `assigned_grid_main_viewer_admission_matches_key_phase_including_f12`、`assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_keys`、`assigned_runtime_legacy_checks_are_unchanged` を追加。案内は既存 `label_for_context` の操作名を使用。
 - A1 P3: 画面別ジェスチャはオブジェクト行だけ読む。`input_assignment_1212_screen_gesture_array_row_does_not_shadow` を隣接追加し、旧来の配列行の読み取りは維持。
-- レビュー1対応: F12/資料ボードは連打不可、空表示のOpenSelectedとDetachedViewerEditingを拒否。既存の成否をRejectedへ返す。場所/保存グループの実行分岐は従来側へ統合。
-- `assigned_grid_real_entry_boundaries_preserve_delivery_rules` はroot keyboard・マウス/Browser/中クリック・一覧の右ドラッグ開始・パッド物理入力/通常配送を通す。代表効果は対象ID/パス/要求を比較し、★/補正はチェック2・3を検査。Undo FocusedUiとEverything通知の回帰も追加。
+- レビュー対応: F12/資料ボードは連打不可、空表示のOpenSelectedとDetachedViewerEditingを拒否。既存の成否をRejectedへ返す。手動順はdisabled reasonと変更なしを区別。場所/保存グループの実行分岐は従来側へ統合。
+- `assigned_grid_real_entry_boundaries_preserve_delivery_rules` はroot keyboard・マウス/Browser/中クリック・一覧の右ドラッグ開始・パッド物理入力/通常配送を通す。コピーは解決済みtarget、外部ツールは実列挙後のlocatorsを記録。空表示は項目/選択を残し、外部プレーヤーは選択済み動画の本体拒否を検査。比較のモーダルはApp状態と所有者を揃え、所有者残留は別試験にする。
 - 指示により check/test/build/nextest・実機確認・独立レビューは未実施。試験成功を示す記録ではない。
 
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)

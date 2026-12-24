@@ -12,6 +12,10 @@ are prepared by an initial pass in the same Context and checked after egui norma
 Separate entry tests preserve tree-focused Back/Forward and refresh-time Middle suppression.
 Representative effects inspect IDs, resolved paths, ratings/preset values for selected or
 checked indices 2 and 3, deletion targets, cut requests, reload and external-tool requests.
+Copy records use the resolved context-menu target; external records are captured after
+the production enumerator resolves locators, before any external launch.
+Modal parity fixtures set both App state and ownership. Retained modal ownership and
+late popups are tested separately, including Undo and Everything.
 Desktop HWND/IME/hardware checks and test execution remain pending.
 
 | KeyAction ini name | Body family | Shared body |

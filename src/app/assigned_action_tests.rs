@@ -123,11 +123,14 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
             app.handle_clipboard_shortcuts(&ctx);
             app.handle_delete_key(&ctx);
         }
+        if action == KeyAction::ExternalToolPicker {
+            app.finish_assigned_external_preparation_for_test();
+        }
     });
-    let mut checked: Vec<_> = app.checked.iter().copied().collect();
-    checked.sort_unstable();
+    let mut checked_indices: Vec<_> = app.checked.iter().copied().collect();
+    checked_indices.sort_unstable();
     effects.push(format!(
-        "selection={:?};checked={checked:?};cols={};details={:?}",
+        "selection={:?};checked={checked_indices:?};cols={};details={:?}",
         app.selected, app.settings.grid_cols, app.settings.grid_view_mode
     ));
     effects.push(format!(
@@ -206,8 +209,40 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
     if action == KeyAction::GridReload {
         assert!(effects.iter().any(|e| e == "reload:Some(\"grid\")"));
     }
-    if action == KeyAction::ExternalToolPicker {
-        assert!(effects.iter().any(|e| e.starts_with("external:picker:")));
+    if action == KeyAction::ExternalToolPicker && (checked || selected) {
+        let record = effects
+            .iter()
+            .find(|e| e.starts_with("external:picker:"))
+            .expect("resolved external targets");
+        let indices: Vec<usize> = if checked { vec![2, 3] } else { vec![1] };
+        let expected: Vec<_> = indices
+            .into_iter()
+            .map(|index| {
+                (
+                    Some(index),
+                    crate::external_tool::LaunchTarget::ImagePage(
+                        folder.join(format!("{index}.png")),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            record,
+            &format!("external:picker:GridItems:targets={expected:?}")
+        );
+    }
+    if action == KeyAction::GridCopyFiles && (checked || selected) {
+        let record = effects
+            .iter()
+            .find(|e| e.starts_with("copy:CopyFiles:"))
+            .expect("resolved copy target");
+        let expected = if checked {
+            vec![folder.join("3.png"), folder.join("2.png")]
+        } else {
+            vec![folder.join("1.png")]
+        };
+        assert!(record.contains(&format!("shell={:?}", Some(&expected))));
+        assert!(record.contains(&format!("real={expected:?}")));
     }
     if action == KeyAction::GridDelete && (checked || selected) {
         let expected: Vec<_> = if checked {
@@ -220,7 +255,12 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
             .iter()
             .map(|t| t.path().to_path_buf())
             .collect();
-        assert_eq!(actual, expected.into_iter().collect());
+        assert_eq!(
+            actual,
+            expected
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
     }
     if action == KeyAction::GridDelete && (checked || selected) {
         assert!(app.show_delete_confirm);
@@ -232,7 +272,12 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
         assert!(effects.iter().any(|e| e.starts_with("shell:Cut:")));
     }
     ctx.end_pass().drop_without_applying_deltas();
+    let fixture_prefix = format!("{:?}", app.tmp.path());
+    let fixture_prefix = fixture_prefix.trim_matches('"');
     effects
+        .into_iter()
+        .map(|effect| effect.replace(fixture_prefix, "<fixture>"))
+        .collect()
 }
 
 #[test]
@@ -657,7 +702,10 @@ fn assigned_grid_after_delivery_admission_matches_handlers() {
                         widget_id: egui::Id::new("ime"),
                         phase: TextInputPhase::ImeComposing,
                     }),
-                    6 => Some(KeyboardOwner::Modal),
+                    6 => {
+                        app.show_preferences = true;
+                        Some(KeyboardOwner::Modal)
+                    }
                     7 => Some(KeyboardOwner::MainPopup {
                         viewport: ctx.viewport_id(),
                     }),
@@ -1069,4 +1117,89 @@ fn assigned_grid_everything_refusal_preserves_notice_and_owner_gate() {
         notice
     };
     assert_eq!(run(false), run(true));
+}
+
+#[test]
+fn assigned_grid_retained_modal_owner_blocks_undo_and_everything() {
+    let app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    ctx.begin_pass(Default::default());
+    assert!(!app.any_dialog_open());
+    crate::keyboard_input::cache_keyboard_owner(&ctx, KeyboardOwner::Modal);
+    for action in grid_keys() {
+        assert!(!app.grid_action_owner_allowed(&ctx, action));
+    }
+    owner(&ctx);
+    egui::Popup::open_id(&ctx, egui::Id::new("late-popup"));
+    assert!(crate::keyboard_input::popup_owns_keyboard(&ctx));
+    for action in grid_keys() {
+        assert!(!app.grid_action_owner_allowed(&ctx, action));
+    }
+    ctx.end_pass().drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_grid_empty_projection_and_external_player_refusal_propagate() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    ctx.begin_pass(Default::default());
+    owner(&ctx);
+    app.items = vec![GridItem::Image(app.tmp.path().join("hidden.png"))];
+    app.selected = Some(0);
+    app.visible_indices.clear();
+    assert!(app.current_grid_order().is_empty());
+    let press = |action| AssignedPress {
+        screen: Screen::Grid,
+        action,
+        operation_id: None,
+        repeat: false,
+        source: "refusal",
+    };
+    assert!(matches!(
+        app.run_assigned_action(
+            &ctx,
+            press(KeyAction::GridOpenSelected),
+            gamepad_input::RingScriptPhase::DrawOwned
+        ),
+        AssignedOutcome::Rejected("empty grid")
+    ));
+    app.items = vec![GridItem::Video(app.tmp.path().join("missing.mp4"))];
+    app.visible_indices = vec![0];
+    app.items_are_reading_history_view = true;
+    assert_eq!(
+        app.execute_grid_open_selected(&ctx, true).admission,
+        ActionAdmission::Rejected
+    );
+    assert!(matches!(
+        app.execute_grid_assigned_body(&ctx, KeyAction::GridOpenExternalPlayer, "refusal"),
+        Some(ScriptRunResult::Grid { rejected: true, .. })
+    ));
+    assert!(matches!(
+        app.run_assigned_action(
+            &ctx,
+            press(KeyAction::GridOpenExternalPlayer),
+            gamepad_input::RingScriptPhase::DrawOwned
+        ),
+        AssignedOutcome::Rejected("action admission")
+    ));
+    ctx.end_pass().drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_grid_manual_order_unavailable_is_rejected() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    assert!(
+        app.listing_sort_capabilities()
+            .manual_order_disabled_reason
+            .is_some()
+    );
+    assert!(matches!(
+        app.execute_grid_assigned_body(
+            &ctx,
+            KeyAction::GridEnterFolderManualOrder,
+            "manual-refusal"
+        ),
+        Some(ScriptRunResult::Grid { rejected: true, .. })
+    ));
 }
