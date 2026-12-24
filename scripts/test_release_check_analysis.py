@@ -441,6 +441,22 @@ class PerfTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(result["metrics"]["gap_categories"], {"unexplained": 1})
 
+    def test_startup_first_frame_accepts_one_rounded_ms_after_frame_begin(self):
+        # Sub-PC perf-cached 2026-12-24: frame.begin .806 / startup.first_frame .807.
+        for first_frame, expected in ((.806, "known-startup-first-frame"), (.807, "known-startup-first-frame"),
+                                      (.808, "unexplained")):
+            with self.subTest(first_frame=first_frame):
+                events = self.startup_overlay_gap(.17)
+                for event in events:
+                    if event.get("cat") in ("frame", "ui", "startup"):
+                        for field in ("t", "prev_update_start_t", "prev_update_end_t"):
+                            if event.get(field) is not None:
+                                event[field] = round(event[field] - 4.194, 7)
+                next(e for e in events if e.get("kind") == "first_frame")["t"] = first_frame
+                result = perf(events)
+                self.assertEqual(result["verdict"], "FAIL" if expected == "unexplained" else "PASS_WITH_WARNINGS")
+                self.assertEqual(result["metrics"]["gap_categories"], {expected: 1})
+
     def startup_precision_gap(self):
         events = self.startup_overlay_gap(.112)
         for event in events:

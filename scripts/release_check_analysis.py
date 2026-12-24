@@ -719,7 +719,8 @@ def analyze_perf_smoke(events: list[dict], *, expected_pid: int | None = None,
                 and gap["start_t"] - .001 <= tail["t"] <= update["end_t"] + .001
                 and first_operation_t is not None and gap["end_t"] < first_operation_t
                 and len(startup_first_frames) == 1
-                and abs(startup_first_frames[0]["t"] - gap["start_t"]) <= .001
+                # Both are 1ms-rounded; .807 - .806 is slightly over .001 in binary floats.
+                and abs(startup_first_frames[0]["t"] - gap["start_t"]) <= .001 + 1e-9
                 and (init_span := interval(init, "ms")) is not None
                 and update["start_t"] - .001 <= init_span[0] <= update["end_t"]
                 and init_pending)
