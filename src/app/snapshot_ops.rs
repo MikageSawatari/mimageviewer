@@ -2974,8 +2974,11 @@ impl App {
                     )
                 })
             });
-        let open_idx =
-            self.slideshow_folder_entry_candidate(open_idx, resume_slideshow, target.is_some());
+        let open_idx = self.slideshow_folder_entry_candidate_with_notice(
+            open_idx,
+            resume_slideshow,
+            target.is_some(),
+        );
         if let Some(idx) = open_idx {
             self.open_fullscreen(idx, history_trigger);
             if resume_slideshow {
@@ -3974,7 +3977,7 @@ mod tests {
     }
 
     #[test]
-    fn random_snapshot_repeated_advance_visits_all_three_next_folder_pages() {
+    fn slideshow_random_snapshot_repeated_advance_visits_all_three_next_folder_pages() {
         let mut app = test_app_with_items(Vec::new());
         let root = app.tmp.path().join("random-snapshot");
         let child = root.join("D");
@@ -4048,10 +4051,18 @@ mod tests {
         landed_child_pages.sort();
         assert_eq!(landed_child_pages, child_pages);
         assert_eq!(app.current_folder.as_ref(), Some(&child));
+        assert_eq!(
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(message, _)| message
+                    == "表示できる画像が無いため、スライドショーを停止しました")
+                .count(),
+            0
+        );
     }
 
     #[test]
-    fn snapshot_video_only_child_stops_random_but_list_opens_video() {
+    fn slideshow_snapshot_video_only_child_stops_random_but_list_opens_video() {
         use crate::settings::SlideshowOrder;
         for order in [SlideshowOrder::Random, SlideshowOrder::List] {
             let mut app = test_app_with_items(Vec::new());
@@ -4077,11 +4088,23 @@ mod tests {
             app.advance_slideshow(&ctx, 0);
             app.finish_snapshot_entry_scan_for_test();
             assert_eq!(app.current_folder.as_ref(), Some(&child));
+            assert_eq!(
+                app.feedback_toasts_for_test
+                    .iter()
+                    .filter(|(message, _)| message
+                        == "表示できる画像が無いため、スライドショーを停止しました")
+                    .count(),
+                usize::from(order == SlideshowOrder::Random)
+            );
             if order == SlideshowOrder::Random {
                 assert!(!app.slideshow_playing);
                 assert_eq!(app.fullscreen_idx, None);
                 assert!(!app.fs_nav_is_locked());
                 assert!(app.fs_holdover_tex.is_none());
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some("表示できる画像が無いため、スライドショーを停止しました")
+                );
             } else {
                 assert!(app.fullscreen_idx.is_some_and(
                     |idx| matches!(&app.items[idx], GridItem::Video(path) if path == &video)
@@ -4377,6 +4400,42 @@ mod tests {
             assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
             pool.take().complete(2);
         }
+    }
+
+    #[test]
+    fn slideshow_snapshot_pdf_enumeration_wait_does_not_report_empty_folder() {
+        let mut app = test_app_with_items(Vec::new());
+        let pdf = app.tmp.path().join("slideshow-pending.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        let pool = crate::pdf_loader::TestPdfEnumeratePool::new(&pdf);
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.settings.auto_fullscreen_zip_pdf = false;
+        let outcome = app.snapshot_load_and_open_with_scan(
+            pdf.clone(),
+            true,
+            None,
+            crate::app::HistoryTrigger::AutoAdvance,
+            None,
+            None,
+            Some(super::super::OpenPathKind::File),
+        );
+        assert_eq!(outcome, SnapshotEntryOpen::HandedOff);
+        assert_eq!(app.pdf_enumerate_pending.as_deref().unwrap().0, pdf);
+        assert!(
+            app.fs_nav_after_pdf_enumerate
+                .as_ref()
+                .unwrap()
+                .resume_slideshow
+        );
+        assert_eq!(
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(message, _)| message
+                    == "表示できる画像が無いため、スライドショーを停止しました")
+                .count(),
+            0
+        );
+        pool.take().complete(2);
     }
 
     #[test]

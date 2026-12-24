@@ -364,6 +364,27 @@ impl App {
         shuffle.derived = Some(derived);
         self.adopt_slideshow_sequence_change(&previous, previous_mode);
     }
+    pub(crate) fn slideshow_folder_entry_candidate_with_notice(
+        &mut self,
+        fallback: Option<usize>,
+        resume_slideshow: bool,
+        explicit_leaf: bool,
+    ) -> Option<usize> {
+        let candidate =
+            self.slideshow_folder_entry_candidate(fallback, resume_slideshow, explicit_leaf);
+        if candidate.is_none()
+            && resume_slideshow
+            && !explicit_leaf
+            && self.settings.slideshow_order == crate::settings::SlideshowOrder::Random
+            && self.slideshow_random_eligible()
+        {
+            self.show_feedback_toast(
+                "表示できる画像が無いため、スライドショーを停止しました".into(),
+            );
+        }
+        candidate
+    }
+
     pub(crate) fn slideshow_folder_entry_candidate(
         &self,
         fallback: Option<usize>,

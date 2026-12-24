@@ -47683,31 +47683,63 @@ impl App {
             }
         }
         let restored_position = new_idx.is_some();
+        let mut resolved_folder_entry = true;
         if new_idx.is_none() {
             new_idx = if current_archive_book {
                 self.first_visible_archive_book_page()
             } else {
                 match self.composed_book_layout() {
                     Some(layout) => layout.visible_pages.first().map(|page| page.item_index),
-                    None => match self.find_fullscreen_nav_target_filtered(
-                        include_video,
-                        ArchiveBookEntry::Activation,
-                    ) {
-                        Some(FullscreenNavTarget::Page(idx)) => Some(idx),
-                        _ => None,
-                    },
+                    None => {
+                        // A failed or pending container open is not proof that the folder
+                        // has no images. Only an exhausted plain listing is terminal here.
+                        let has_container = self.visible_indices.iter().any(|&idx| {
+                            matches!(
+                                self.items.get(idx),
+                                Some(
+                                    GridItem::ZipFile(_)
+                                        | GridItem::PdfFile(_)
+                                        | GridItem::ConvertibleArchive { .. }
+                                        | GridItem::ZipDir { .. }
+                                )
+                            )
+                        });
+                        match self.find_fullscreen_nav_target_filtered(
+                            include_video,
+                            ArchiveBookEntry::Activation,
+                        ) {
+                            Some(FullscreenNavTarget::Page(idx)) => Some(idx),
+                            None => {
+                                resolved_folder_entry = !has_container
+                                    && self.pdf_enumerate_pending.is_none()
+                                    && self.zip_enumerate_pending.is_none()
+                                    && !self.sidecar_restore_blocks_projected_context()
+                                    && !self.book_deferred_open_wait_active()
+                                    && !self.staged_smart_child_preflight_from_visible_scope();
+                                None
+                            }
+                            _ => {
+                                resolved_folder_entry = false;
+                                None
+                            }
+                        }
+                    }
                 }
             };
         }
         if !restored_position
+            && resolved_folder_entry
             && !deferred.position.is_last()
             && matches!(
                 deferred.target,
                 DeferredFsTarget::First(_) | DeferredFsTarget::RootGridOpen(_)
             )
         {
-            new_idx =
-                self.slideshow_folder_entry_candidate(new_idx, deferred.resume_slideshow, false);
+            new_idx = self.slideshow_folder_entry_candidate_with_notice(
+                new_idx,
+                deferred.resume_slideshow,
+                false,
+            );
         }
         if deferred.position.is_last() {
             new_idx = new_idx.and_then(|entry_idx| {
@@ -69634,8 +69666,11 @@ impl App {
             self.complete_deferred_book_composition_open(deferred);
             return "done";
         }
-        let target_idx =
-            self.slideshow_folder_entry_candidate(target_idx, resume_slideshow, position.is_last());
+        let target_idx = self.slideshow_folder_entry_candidate_with_notice(
+            target_idx,
+            resume_slideshow,
+            position.is_last(),
+        );
         if let Some(new_idx) = target_idx {
             self.move_grid_cursor(Some(new_idx), crate::app::GridCursorIntent::Automatic);
             self.grid_scroll.set_reveal_requested(true);
@@ -121249,6 +121284,92 @@ mod depth_slideshow_folder_tests {
                 "the accepted folder result did not finish its existing display continuation"
             );
             std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn slideshow_next_folder_result_empty_landing_notifies_random_once_after_cleanup() {
+        use crate::settings::SlideshowOrder;
+        for order in [SlideshowOrder::Random, SlideshowOrder::List] {
+            for contents in ["video", "filtered", "image"] {
+                let ctx = egui::Context::default();
+                let mut app = setup_app_for_test();
+                let source = app.tmp.path().join("slideshow-notice-source");
+                let destination = app.tmp.path().join("slideshow-notice-destination");
+                std::fs::create_dir_all(&source).unwrap();
+                std::fs::create_dir_all(&destination).unwrap();
+                let source_page = source.join("page.png");
+                image::RgbImage::new(2, 3).save(&source_page).unwrap();
+                if contents == "video" {
+                    std::fs::write(destination.join("clip.mp4"), []).unwrap();
+                } else {
+                    image::RgbImage::new(2, 3)
+                        .save(destination.join("page.png"))
+                        .unwrap();
+                }
+                app.current_folder = Some(source);
+                app.items = vec![GridItem::Image(source_page)];
+                app.visible_indices = vec![0];
+                app.fullscreen_idx = Some(0);
+                app.settings.detached_viewer_open_images_in_window = false;
+                app.settings.page_turn_animation_enabled = false;
+                app.settings.slideshow_order = order;
+                if contents == "filtered" {
+                    app.settings.rating_filter = [false; 6];
+                }
+                app.capture_fs_nav_holdover(0);
+                app.retire_slideshow_playback();
+                app.feedback_toasts_for_test.clear();
+                let result = FolderNavResult {
+                    resolution: FolderNavResolution::Resolved(
+                        app.capture_folder_nav_request_owner(),
+                    ),
+                    target: Some(FolderNavTarget {
+                        route: FolderNavRoute::FullFeature(destination.clone()),
+                        smart_kind: None,
+                        scanned: FolderNavScanResult::Ready(
+                            scan_directory_with_settings(&destination, &app.settings).unwrap(),
+                        ),
+                    }),
+                    // The accepted worker found this destination; its current visible rows
+                    // are resolved again at landing, including a now-empty filter.
+                    hit_image_folder: true,
+                    forward: true,
+                    mode: FolderNavMode::SlideshowNext,
+                    queued_steps: 0,
+                };
+                app.apply_folder_nav_result(&ctx, result);
+                if contents == "image" {
+                    settle_reopen(&mut app, &ctx);
+                } else {
+                    app.finish_page_identity_preparation_for_test();
+                }
+                assert_eq!(app.current_folder.as_ref(), Some(&destination));
+                assert_eq!(
+                    app.feedback_toasts_for_test
+                        .iter()
+                        .filter(|(message, _)| message
+                            == "表示できる画像が無いため、スライドショーを停止しました")
+                        .count(),
+                    usize::from(order == SlideshowOrder::Random && contents != "image"),
+                    "order={order:?}, contents={contents}"
+                );
+                if contents == "image" {
+                    assert!(app.fullscreen_idx.is_some());
+                    assert!(app.slideshow_playing);
+                } else {
+                    assert!(!app.slideshow_playing);
+                    assert_eq!(app.fullscreen_idx, None);
+                    assert!(!app.fs_nav_is_locked());
+                    assert!(app.fs_holdover_tex.is_none());
+                    if order == SlideshowOrder::Random {
+                        assert_eq!(
+                            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                            Some("表示できる画像が無いため、スライドショーを停止しました")
+                        );
+                    }
+                }
+            }
         }
     }
 

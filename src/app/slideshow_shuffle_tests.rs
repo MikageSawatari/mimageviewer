@@ -887,3 +887,106 @@ fn slideshow_shuffle_deferred_open_uses_selected_idx_before_old_fullscreen_chang
         assert_eq!(displayed, vec![0, 1, 2, 3, 4]);
     }
 }
+
+#[test]
+fn slideshow_deferred_empty_folder_notice_uses_completed_landing_and_survives_cleanup() {
+    for (order, resume, visible_image) in [
+        (SlideshowOrder::Random, true, false),
+        (SlideshowOrder::List, true, false),
+        (SlideshowOrder::Random, false, false),
+        (SlideshowOrder::Random, true, true),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = ready_pages(&ctx, 1);
+        let folder = app.tmp.path().join("deferred-notice");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("page.png");
+        image::RgbImage::new(2, 3).save(&path).unwrap();
+        app.items = vec![GridItem::Image(path)];
+        app.current_folder = Some(folder.clone());
+        app.visible_indices = if visible_image { vec![0] } else { Vec::new() };
+        app.settings.grid_view_mode = crate::settings::GridViewMode::Thumbnail;
+        app.bump_items_generation();
+        app.page_identity_index =
+            Arc::new(super::file_type_resume::PreparedPageIdentityIndex::prepare(
+                &app.items,
+                Some(&folder),
+                Default::default(),
+            ));
+        app.settings.detached_viewer_open_images_in_window = false;
+        app.settings.slideshow_order = order;
+        // Enumeration has replaced the content; its navigation owner still awaits a landing.
+        app.capture_fs_nav_holdover(0);
+        app.fullscreen_idx = None;
+        app.feedback_toasts_for_test.clear();
+        app.complete_deferred_book_composition_open(DeferredFsReopen {
+            viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+            history_trigger: HistoryTrigger::AutoAdvance,
+            resume_slideshow: resume,
+            target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+            position: BookOpenPosition::First,
+            from_explicit_open: false,
+            preserve_after_password_prompt: false,
+        });
+        assert_eq!(
+            app.feedback_toasts_for_test
+                .iter()
+                .filter(|(message, _)| message
+                    == "表示できる画像が無いため、スライドショーを停止しました")
+                .count(),
+            usize::from(order == SlideshowOrder::Random && resume && !visible_image)
+        );
+        if visible_image {
+            assert!(app.fullscreen_idx.is_some());
+            assert!(app.slideshow_playing);
+        } else {
+            assert!(!app.slideshow_playing);
+            assert_eq!(app.fullscreen_idx, None);
+            assert!(!app.fs_nav_is_locked());
+            assert!(app.fs_holdover_tex.is_none());
+            if order == SlideshowOrder::Random && resume {
+                assert_eq!(
+                    app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+                    Some("表示できる画像が無いため、スライドショーを停止しました")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn slideshow_deferred_waiting_projection_emits_no_empty_folder_notice() {
+    use super::book_composition_runtime::{ProjectionOrigin, ViewerBookComposition};
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 1);
+    let folder = app.tmp.path().join("waiting-projection");
+    let (_sender, receiver) = std::sync::mpsc::channel();
+    app.book_composition = ViewerBookComposition::Preparing {
+        scope: crate::book_scope::BookScopeKey::folder(&folder).unwrap(),
+        receiver,
+        origin: Box::new(ProjectionOrigin::Fresh),
+    };
+    app.visible_indices.clear();
+    app.settings.slideshow_order = SlideshowOrder::Random;
+    app.feedback_toasts_for_test.clear();
+    app.complete_deferred_book_composition_open(DeferredFsReopen {
+        viewer_adoption: ViewerOpenAdoption::ContextContinuation,
+        history_trigger: HistoryTrigger::AutoAdvance,
+        resume_slideshow: true,
+        target: DeferredFsTarget::First(ArchiveBookEntry::Activation),
+        position: BookOpenPosition::First,
+        from_explicit_open: false,
+        preserve_after_password_prompt: false,
+    });
+    assert!(app.book_composition.is_pending());
+    assert!(app.book_deferred_open_wait_active());
+    assert_eq!(
+        app.feedback_toasts_for_test
+            .iter()
+            .filter(
+                |(message, _)| message == "表示できる画像が無いため、スライドショーを停止しました"
+            )
+            .count(),
+        0
+    );
+}
