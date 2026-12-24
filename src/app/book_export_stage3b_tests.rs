@@ -11,6 +11,16 @@ fn shelf() -> AppTestEnvForTest {
     app
 }
 
+/// The shared Append route may keep its receiver for one more background step.
+fn drain(app: &mut App, ctx: &egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.book_op_pending.is_some() {
+        app.poll_book_op_pending(ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn flipbook_book_owner_rejects_removed_and_competing_targets_before_encode() {
     let mut app = shelf();
@@ -70,8 +80,7 @@ fn flipbook_book_owner_applies_final_number_index_refresh_and_single_notice_with
     assert!(app.flipbook.is_none());
     app.loop_anim_index_stale = false;
     let ctx = egui::Context::default();
-    app.poll_book_op_pending(&ctx);
-    assert!(app.book_op_pending.is_none());
+    drain(&mut app, &ctx);
     assert!(app.book_append_undo_receipt.is_none());
     assert!(app.loop_anim_index_stale);
     assert!(app.external_rescan_pending.is_none());
@@ -140,12 +149,7 @@ fn flipbook_book_owner_delivers_before_normal_append_presence_preparation() {
         panic!("applied delivery was delayed until the Append terminal");
     };
     assert_eq!(summary.unwrap().output, output);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while app.book_op_pending.is_some() {
-        app.poll_book_op_pending(&ctx);
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    drain(&mut app, &ctx);
     assert!(app.book_append_undo_receipt.is_none());
     app.fs_feedback_toast = None;
     app.poll_book_op_pending(&ctx);
