@@ -115,43 +115,66 @@ fn loop_anim_export_fixed_destinations_survive_end_scroll_move_loading_and_refus
 }
 
 #[test]
-fn loop_anim_export_enabling_replacement_after_scrolling_shows_the_target_and_warning() {
+fn loop_anim_export_replacement_toggles_after_scrolling_show_the_top_without_moving_the_checkbox() {
     const REPLACE: &str = "元のファイルを置き換える";
-    let mut h = harness_at_scale(
-        egui::vec2(1093.0, 614.0) / 2.0,
-        ExportFormat::Gif,
-        true,
-        2.0,
-    );
-    if h.state().dialog.replacement_path().is_some() {
-        h.get_by_label(REPLACE).click();
-        h.run_steps(12);
-    }
-    assert!(h.state().dialog.replacement_path().is_none());
-    let before = loop_body(&h);
-    h.hover_at(before.inner.center());
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -5000.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(60);
-    loop_body(&h).assert_scrolled_to_end(before, h.ctx.pixels_per_point());
-    h.get_by_label(REPLACE).click();
-    h.run_steps(12);
-    let target = h
-        .state()
-        .dialog
-        .replacement_path()
-        .unwrap()
-        .display()
-        .to_string();
-    let visible = loop_body(&h).inner.expand(0.5);
-    for label in [target.as_str(), "元に戻せません"] {
-        let rect = h.get_by_label(label).rect();
-        assert!(visible.contains_rect(rect), "{label}: {rect:?} {visible:?}");
+    for scale in [1.0, 2.0] {
+        let mut h = harness_at_scale(
+            egui::vec2(1093.0, 614.0) / scale,
+            ExportFormat::Gif,
+            true,
+            scale,
+        );
+        let tolerance = 1.0 / h.ctx.pixels_per_point();
+        let checkbox = h.get_by_label(REPLACE).rect();
+        let window_top = loop_window(&h).top();
+        let mut replacing = h.state().dialog.replacement_path().is_some();
+        // Both directions, each starting from the end of the previous details.
+        for _ in 0..4 {
+            let before = loop_body(&h);
+            h.hover_at(before.inner.center());
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            });
+            h.run_steps(60);
+            let overflows = before.content.y > before.inner.height() + tolerance;
+            assert!(
+                scale == 1.0 || overflows,
+                "the small window must scroll: {before:?}"
+            );
+            if overflows {
+                loop_body(&h).assert_scrolled_to_end(before, h.ctx.pixels_per_point());
+            }
+            click(&mut h, checkbox.center());
+            h.run_steps(12);
+            replacing = !replacing;
+            let target = h
+                .state()
+                .dialog
+                .replacement_path()
+                .map(|path| path.display().to_string());
+            assert_eq!(target.is_some(), replacing);
+            let body = loop_body(&h);
+            assert_eq!(body.offset.y, 0.0, "replacing={replacing} at scale={scale}");
+            let after = h.get_by_label(REPLACE).rect();
+            assert!(
+                (after.min - checkbox.min).abs().max_elem() <= tolerance,
+                "checkbox moved: {checkbox:?} -> {after:?}"
+            );
+            assert!((loop_window(&h).top() - window_top).abs() <= tolerance);
+            if let Some(target) = target {
+                for label in [target.as_str(), "元に戻せません"] {
+                    let rect = h.get_by_label(label).rect();
+                    assert!(
+                        body.inner.expand(0.5).contains_rect(rect),
+                        "{label}: {rect:?} {body:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
