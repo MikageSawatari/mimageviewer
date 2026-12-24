@@ -2200,7 +2200,23 @@ pub(super) fn cases() -> Vec<Case> {
             structured::order_menu_choices(case);
         }
     }
-    partition::cases(result)
+    let mut result = partition::cases(result);
+    for case in &mut result {
+        if case.name == "preferences_spread_mode_part2" {
+            // pages.rs:14242 disables both singleton controls once animation
+            // is enabled. Apply this order after partitioning so owners stay
+            // unchanged; styles become newly enabled after the final gate.
+            dependency_order(
+                case,
+                &[
+                    "見開き先頭の単ページを片側に配置",
+                    "見開き末尾の単ページを片側に配置",
+                ],
+                &["ページめくりアニメーション"],
+            );
+        }
+    }
+    result
 }
 pub(super) const PAGE_COVERAGE: &[(&str, &str)] = &[
     ("General", "preferences_general"),
@@ -2259,6 +2275,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "preferences_exif_image_part2",
             "preferences_exif_gps_part2",
             "preferences_context_menu_layout_part5",
+            "preferences_context_menu_layout_small",
             "preferences_context_scenario",
             "preferences_context_separators_containers",
             "preferences_context_separators_stack",

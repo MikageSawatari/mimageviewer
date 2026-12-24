@@ -176,4 +176,28 @@ fn dialog_stability_selftest_split_origin_and_position_bound() {
     assert!(!execution::representative_errors(&part, &declaration).is_empty());
     declaration.max_positions = Some(3);
     assert!(execution::representative_errors(&part, &declaration).is_empty());
+
+    let source = cases_preferences::cases()
+        .into_iter()
+        .find(|case| case.name == "preferences_context_menu_layout")
+        .unwrap();
+    let mut screens = execution::split(source.clone());
+    assert_eq!(screens.len(), 2);
+    execution::validate(&mut screens);
+    assert!(
+        screens
+            .iter()
+            .all(|case| case.declaration_errors.is_empty())
+    );
+    for (small, case) in [false, true].into_iter().zip(&screens) {
+        let work = case.execution.unwrap();
+        assert_eq!(work.small, small);
+        assert_eq!(work.stage, execution::Stage::Complete);
+        assert_eq!(case.position_owner, source.position_owner);
+        assert_eq!(case.position_checks, source.position_checks);
+        assert_eq!(case.position_budget, source.position_budget);
+    }
+    screens.pop();
+    execution::validate(&mut screens);
+    assert!(!screens[0].declaration_errors.is_empty());
 }

@@ -59,6 +59,44 @@ const fn command_list_width(case: &'static str) -> Exception {
 
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    // pages.rs:12036-12043 uses a natural-width DragValue before the unit.
+    // Percent uses one decimal (80.0), pixels zero (80); DragValue's text Button
+    // (vendor/egui/src/widgets/drag_value.rs:524-529,611-625) becomes narrower.
+    // The unbounded preferences branch and decimal switch originated in
+    // 4b8fe1c07 (4.5.0, 2026-10-09); db47fecb95 extracted the shared helper.
+    // The exact 1.03125 amount is witnessed by 355bc33b0, not an old-version run.
+    Exception {
+        kind: FindingKind::Compare,
+        case: "preferences_spread_mode",
+        rule: "3",
+        component: "ComboBox:幅 / 単位#0",
+        screen: None,
+        limit: Limit {
+            position: 1.03125,
+            size: 0.0,
+        },
+        amount: "メイン PC の出力 (355bc33b0 の235件): both screens [-1.03125,0,0,0], first frame 366, 24 affected frames",
+        operation: "select px / return ％",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        opening_growth: None,
+        reason: "pages.rs:12036-12043 changes the preceding natural-width numeric field from 80.0 to 80; its text-sized DragValue Button shifts the separate unit combo. Layout introduced in 4b8fe1c07 (v4.5.0, 2026-10-09), extracted by db47fecb95.",
+    },
+    Exception {
+        kind: FindingKind::Compare,
+        case: "preferences_spread_mode",
+        rule: "3",
+        component: "ComboBox:高さ / 単位#0",
+        screen: None,
+        limit: Limit {
+            position: 1.03125,
+            size: 0.0,
+        },
+        amount: "メイン PC の出力 (355bc33b0 の235件): both screens [-1.03125,0,0,0], first frame 546, 24 affected frames",
+        operation: "select px / return ％",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        opening_growth: None,
+        reason: "pages.rs:12036-12043 changes the preceding natural-width numeric field from 80.0 to 80; its text-sized DragValue Button shifts the separate unit combo. Layout introduced in 4b8fe1c07 (v4.5.0, 2026-10-09), extracted by db47fecb95.",
+    },
     // Hovering the selected palette button shrinks it by 2pt, so every later row and the window move.
     annotation_hover("window", 0.0, 1.0),
     annotation_hover("GenericContainer:#0", 0.0, 1.0),

@@ -1,7 +1,8 @@
-//! Explicit screen and work ownership for the two expensive operation pages.
+//! Explicit screen and work ownership for expensive pages.
 use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
+    Complete,
     Idle,
     Hover,
     Survey,
@@ -12,6 +13,13 @@ pub(super) struct Execution {
     pub owner: &'static str,
     pub small: bool,
     pub stage: Stage,
+}
+fn stages(owner: &str) -> &'static [Stage] {
+    if owner == "preferences_context_menu_layout" {
+        &[Stage::Complete]
+    } else {
+        &[Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions]
+    }
 }
 pub(super) fn split(case: Case) -> Vec<Case> {
     let names: &[&'static str] = match case.name {
@@ -35,6 +43,10 @@ pub(super) fn split(case: Case) -> Vec<Case> {
             "operation_customize_keyboard_small_survey",
             "operation_customize_keyboard_small_actions",
         ],
+        "preferences_context_menu_layout" => &[
+            "preferences_context_menu_layout",
+            "preferences_context_menu_layout_small",
+        ],
         _ => return vec![case],
     };
     names
@@ -42,15 +54,16 @@ pub(super) fn split(case: Case) -> Vec<Case> {
         .enumerate()
         .map(|(index, &name)| {
             let mut part = case.clone();
-            let stage = [Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions][index % 4];
+            let stages = stages(case.name);
+            let stage = stages[index % stages.len()];
             part.name = name;
             part.execution = Some(Execution {
                 owner: case.name,
-                small: index >= 4,
+                small: index >= stages.len(),
                 stage,
             });
             part.position_owner = Some(case.name);
-            part.position_checks = matches!(stage, Stage::Idle | Stage::Hover);
+            part.position_checks = matches!(stage, Stage::Complete | Stage::Idle | Stage::Hover);
             part
         })
         .collect()
@@ -94,7 +107,9 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("work partitions require a declared position bound".into());
         }
-        if case.position_checks != matches!(part.stage, Stage::Idle | Stage::Hover) {
+        if case.position_checks
+            != matches!(part.stage, Stage::Complete | Stage::Idle | Stage::Hover)
+        {
             case.declaration_errors
                 .push("work stage has inconsistent position checks".into());
         }
@@ -106,8 +121,13 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("work partitions changed the choice declarations".into());
         }
+        let expected_stages = stages(part.owner);
+        if !expected_stages.contains(&part.stage) {
+            case.declaration_errors
+                .push("unexpected work stage for owner".into());
+        }
         for small in [false, true] {
-            for stage in [Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions] {
+            for &stage in expected_stages {
                 let count = parts
                     .iter()
                     .filter(|p| p.owner == part.owner && p.small == small && p.stage == stage)

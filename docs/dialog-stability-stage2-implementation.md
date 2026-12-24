@@ -1,5 +1,36 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## 355bc33b0のメインPC出力後（修正後は未実行）
+
+出どころはメイン PC の出力（355bc33b0、235件中232成功・3失敗）。前回の5件は成功。
+幅/高さの単位Comboはpages.rs:12036～12043で隣のDragValueが80.0から80へ短くなるため、両画面でdx -1.03125。
+vendor/egui/src/widgets/drag_value.rs:524～529/611～625の文字に合わせた自然幅による移動で、各ComboをKNOWNへ個別登録（位置1.03125、寸法0）。
+git blame/logでは構造の導入が4b8fe1c07（v4.5.0、2026-10-09）、共通helper抽出がdb47fecb95。過去版で同じ変位を実測したという意味ではない。
+part2～4は単位操作を先頭ケースへ委譲しており、他設定ページに同helper呼出しは無い。共通HUD側は数値欄64pt固定。
+
+singleton2項目はpages.rs:14242でアニメーションON時に無効になる。分割後のpart2で既存dependency_orderを使い、子2項目→親の順にした。
+89f5b821bでは40cost境界で親がpart1、子がpart2だった。749c2a241の先頭操作移動・比例分配で同じpartに入り、親ON先行へ変わった。
+「指定サイズ」はpages.rs:12001～12009/settings.rs:11983～11992の最後1モード保護で無効になっていた。
+「ページ全体」CheckBoxの担当だけpart4からpart3へ移し、part4で必ず1モード残す。操作の全multisetを分割前後で照合し、既存part3bの照合も維持。
+この指定サイズの失敗はサブ PC の出力t1249hにも残っており、それ以前に本当に押せて成功していたとは確認できない。
+
+context_menu_layoutは既存Executionで画面だけ分割し、元名は大画面、追加のpreferences_context_menu_layout_smallは小画面の全処理を担当する。
+Stage::Completeで各画面の元の操作順・全samples・静止60コマ・ホバー・送り・位置上限3/中央3部品をそのまま残す。
+execution::validateは両画面の担当各1件と全choice宣言一致を検査する。通常の兄弟partはこの画面別担当を1つの元ownerとして参照する。
+dialog_stability_selftest_split_origin_and_position_boundを拡張し、画面・全作業・位置担当/上限の維持と片画面欠落の拒否を確認するコードを足した（未実行）。
+
+| ケース（preferences_省略） | 今回の秒 | 分割後の見込み秒（実測ではない） |
+| --- | ---: | ---: |
+| context_menu_layout | wall 75.354（両画面） | 大画面 約38 |
+| context_menu_layout_small | 上行から分担 | 小画面 約39 |
+| spread_mode | timing合計47.073（wall 47.324） | 変更せず |
+| spread_mode_part2 | timing合計46.829（wall 47.234） | 変更せず |
+
+成功したcontextの画面別timingは今回のログに無く、75.354秒を旧t1249hの画面別時間比で配分し切り上げた見込み。負荷・描画内容の差を保証するものではない。
+ログに残ったtimingでほかに45秒超は表のspread2件のみ。55秒超と記録されたのはcontextだけで、成功ケースの全timingは残っていない。分割後45秒以内、押下成功、コンパイルは未確認。
+設計書へ、続けてポインタを動かす検査では遅延tooltipを開かない限界を1行追記した。
+cargo・テスト・fmt・commit・製品起動は未実施。製品コード、scripts/.configは変更していない。
+
 ## 113c357aaのメインPC出力後（修正後は未実行）
 
 target/ds/sample.logは262件中257成功・5失敗。ソース文字列117出現は114種類で、新理由は無かった。

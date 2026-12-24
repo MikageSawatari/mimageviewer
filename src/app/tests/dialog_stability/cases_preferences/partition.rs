@@ -120,6 +120,11 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 if case.name == "preferences_spread_mode" {
                     group = (weight * names.len() / total_cost.max(1)).min(names.len() - 1);
                     weight += cost;
+                    // pages.rs:12001/settings.rs:11983 keep the last fit mode
+                    // selected. Leave Page selected while part4 checks its peers.
+                    if choice.role == Role::CheckBox && choice.text == "ページ全体" {
+                        return 2;
+                    }
                 } else {
                     if cost != 0 && weight + cost > 40 {
                         group += 1;
@@ -146,6 +151,7 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 *owner = names.len() - 1;
             }
         }
+        let first_part = result.len();
         for (index, &name) in names.iter().enumerate() {
             let choices = case
                 .choices
@@ -221,6 +227,20 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 },
                 representative: case.representative,
             });
+        }
+        let expected = action_signature(&case.choices);
+        let mut actual: Vec<_> = result[first_part..]
+            .iter()
+            .flat_map(|part| action_signature(&part.choices))
+            .collect();
+        actual.sort();
+        if actual != expected {
+            for part in &mut result[first_part..] {
+                part.declaration_errors.push(format!(
+                    "partition lost or duplicated an action: {} (expected {expected:?}, actual {actual:?})",
+                    case.name
+                ));
+            }
         }
     }
     let mut split = Vec::new();
@@ -344,6 +364,7 @@ tests! {
     dialog_stability_preferences_context_menu_layout_part3 => "preferences_context_menu_layout_part3",
     dialog_stability_preferences_context_menu_layout_part4 => "preferences_context_menu_layout_part4",
     dialog_stability_preferences_context_menu_layout_part5 => "preferences_context_menu_layout_part5",
+    dialog_stability_preferences_context_menu_layout_small => "preferences_context_menu_layout_small",
     dialog_stability_preferences_exif_shooting_part2 => "preferences_exif_shooting_part2",
     dialog_stability_preferences_exif_shooting_part3 => "preferences_exif_shooting_part3",
     dialog_stability_preferences_exif_image_part2 => "preferences_exif_image_part2",

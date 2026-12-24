@@ -237,6 +237,8 @@ fn cases() -> Vec<Case> {
     }
     let owners: Vec<_> = registered
         .iter()
+        // Execution validation checks each screen/stage; siblings use its owner.
+        .filter(|case| case.execution.is_none_or(|part| case.name == part.owner))
         .map(|case| (case.name, case.position_owner, case.position_checks))
         .collect();
     for case in &mut registered {
@@ -1856,10 +1858,12 @@ impl Harness {
                 }
             }
         }
-        if case
-            .execution
-            .is_none_or(|part| part.stage == execution::Stage::Actions)
-        {
+        if case.execution.is_none_or(|part| {
+            matches!(
+                part.stage,
+                execution::Stage::Complete | execution::Stage::Actions
+            )
+        }) {
             self.choices(case, report);
             self.scroll_remaining(case, report);
             self.phases(case, report);
@@ -2028,10 +2032,12 @@ fn run(name: &str) {
         coverage
             .samples
             .extend(harness.combo_selected.iter().cloned());
-        if case
-            .execution
-            .is_none_or(|part| part.stage == execution::Stage::Actions)
-        {
+        if case.execution.is_none_or(|part| {
+            matches!(
+                part.stage,
+                execution::Stage::Complete | execution::Stage::Actions
+            )
+        }) {
             for (screen_name, name, _) in &case.screen_exceptions {
                 if *screen_name == screen.label() && coverage.pressed.contains(name) {
                     report.issue(
