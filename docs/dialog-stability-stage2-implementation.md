@@ -1,5 +1,12 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## サブPC実測99baf743f後の画面分割追加（未実行）
+
+並列10・全件成功の実測で、menu_tools 73.6秒、context_separators_containers 71.2秒、surfaces_part2 62.1秒、first_part2 60.3秒、surfaces 59.8秒、menu_books 58.9秒、menu_collections 58.6秒だった7件をStage::Completeで画面別に分割した（preferences_は省略）。
+各_small wrapper、COVERAGE、CONTENT_FILES、既存の分割自己テストの対象一覧を追加。リリース前の既存cases_preferences::*指定が追加分も含む。7件に該当するKNOWNは無いため追加・転記は不要。
+位置担当・フラグ・上限と押下・全samples・phaseを複製するだけで、メニューの上限なし検査も維持する。Completeには作業別分割の位置上限設定を新しく強制せず、元のSome/Noneを自己テストで照合する。
+execution.rsはownerをnamesの先頭とする単一GROUPS表へ統合し、splitとvalidateが同じ名前・stagesを参照する。実行・コンパイル・分割後の時間は未確認。cargo・テスト・fmt・commitは実施していない。
+
 ## review3の残り2件（未実行）
 
 subfolder_expansion.rs:203～206は固定プリセットからCustomDaysへ切替時に30へ戻す。初期45日では保てないため、日付ComboのCustomDays期待値へSpinButton「日付:」の出現を加え、固定30日の選択では不在も確認する。vendor/eguiのDragValueはWidgetInfo::drag_valueでSpinButtonを作り、製品:231～243の入力はCustomDaysだけに描かれる。

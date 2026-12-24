@@ -14,22 +14,10 @@ pub(super) struct Execution {
     pub small: bool,
     pub stage: Stage,
 }
-fn stages(owner: &str) -> &'static [Stage] {
-    if matches!(
-        owner,
-        "preferences_context_menu_layout"
-            | "preferences_spread_mode"
-            | "preferences_spread_mode_part2"
-            | "preferences_context_menu_layout_part3"
-    ) {
-        &[Stage::Complete]
-    } else {
-        &[Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions]
-    }
-}
-pub(super) fn split(case: Case) -> Vec<Case> {
-    let names: &[&'static str] = match case.name {
-        "operation_customize_commands" => &[
+// The first name owns each screen/work group.
+const GROUPS: &[(&[&str], &[Stage])] = &[
+    (
+        &[
             "operation_customize_commands",
             "operation_customize_commands_large_hover",
             "operation_customize_commands_large_survey",
@@ -39,7 +27,10 @@ pub(super) fn split(case: Case) -> Vec<Case> {
             "operation_customize_commands_small_survey",
             "operation_customize_commands_small_actions",
         ],
-        "operation_customize_keyboard" => &[
+        &[Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions],
+    ),
+    (
+        &[
             "operation_customize_keyboard",
             "operation_customize_keyboard_large_hover",
             "operation_customize_keyboard_large_survey",
@@ -49,27 +40,89 @@ pub(super) fn split(case: Case) -> Vec<Case> {
             "operation_customize_keyboard_small_survey",
             "operation_customize_keyboard_small_actions",
         ],
-        "preferences_context_menu_layout" => &[
+        &[Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions],
+    ),
+    (
+        &[
             "preferences_context_menu_layout",
             "preferences_context_menu_layout_small",
         ],
-        "preferences_spread_mode" => &["preferences_spread_mode", "preferences_spread_mode_small"],
-        "preferences_spread_mode_part2" => &[
+        &[Stage::Complete],
+    ),
+    (
+        &["preferences_spread_mode", "preferences_spread_mode_small"],
+        &[Stage::Complete],
+    ),
+    (
+        &[
             "preferences_spread_mode_part2",
             "preferences_spread_mode_part2_small",
         ],
-        "preferences_context_menu_layout_part3" => &[
+        &[Stage::Complete],
+    ),
+    (
+        &[
             "preferences_context_menu_layout_part3",
             "preferences_context_menu_layout_part3_small",
         ],
-        _ => return vec![case],
+        &[Stage::Complete],
+    ),
+    (
+        &["preferences_menu_tools", "preferences_menu_tools_small"],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "preferences_context_separators_containers",
+            "preferences_context_separators_containers_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "preferences_context_separators_surfaces_part2",
+            "preferences_context_separators_surfaces_part2_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "preferences_context_separators_first_part2",
+            "preferences_context_separators_first_part2_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "preferences_context_separators_surfaces",
+            "preferences_context_separators_surfaces_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &["preferences_menu_books", "preferences_menu_books_small"],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "preferences_menu_collections",
+            "preferences_menu_collections_small",
+        ],
+        &[Stage::Complete],
+    ),
+];
+fn group(owner: &str) -> Option<(&'static [&'static str], &'static [Stage])> {
+    GROUPS.iter().copied().find(|(names, _)| names[0] == owner)
+}
+pub(super) fn split(case: Case) -> Vec<Case> {
+    let Some((names, stages)) = group(case.name) else {
+        return vec![case];
     };
     names
         .iter()
         .enumerate()
         .map(|(index, &name)| {
             let mut part = case.clone();
-            let stages = stages(case.name);
             let stage = stages[index % stages.len()];
             part.name = name;
             part.execution = Some(Execution {
@@ -126,9 +179,10 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("work partitions require max_positions in 1..=3".into());
         }
+        // Complete preserves the source budget, including unbounded pages.
         if case.position_budget.is_none()
             && case.representative.is_none()
-            && (part.stage != Stage::Complete || case.position_checks)
+            && part.stage != Stage::Complete
         {
             case.declaration_errors
                 .push("work partitions require a declared position bound".into());
@@ -155,7 +209,11 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("screen partitions changed position ownership".into());
         }
-        let expected_stages = stages(part.owner);
+        let Some((_, expected_stages)) = group(part.owner) else {
+            case.declaration_errors
+                .push(format!("unknown work owner {}", part.owner));
+            continue;
+        };
         if !expected_stages.contains(&part.stage) {
             case.declaration_errors
                 .push("unexpected work stage for owner".into());

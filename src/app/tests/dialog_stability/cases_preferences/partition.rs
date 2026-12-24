@@ -355,6 +355,14 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
 }
 macro_rules! tests { ($($test:ident => $name:literal),* $(,)?) => { $(#[test] fn $test() { super::super::run($name); })* }; }
 tests! {
+    dialog_stability_preferences_menu_tools_small => "preferences_menu_tools_small",
+    dialog_stability_preferences_context_separators_containers_small => "preferences_context_separators_containers_small",
+    dialog_stability_preferences_context_separators_surfaces_part2_small => "preferences_context_separators_surfaces_part2_small",
+    dialog_stability_preferences_context_separators_first_part2_small => "preferences_context_separators_first_part2_small",
+    dialog_stability_preferences_context_separators_surfaces_small => "preferences_context_separators_surfaces_small",
+    dialog_stability_preferences_menu_books_small => "preferences_menu_books_small",
+    dialog_stability_preferences_menu_collections_small => "preferences_menu_collections_small",
+
     dialog_stability_preferences_thumbnail_part2 => "preferences_thumbnail_part2",
     dialog_stability_preferences_thumbnail_part3 => "preferences_thumbnail_part3",
     dialog_stability_preferences_thumbnail_part4 => "preferences_thumbnail_part4",

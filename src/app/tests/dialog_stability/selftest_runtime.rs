@@ -280,29 +280,54 @@ fn dialog_stability_selftest_split_origin_and_position_bound() {
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| entry.screen == Some(screen)));
     }
+    let source_cases = cases_preferences::cases();
     for (name, owner, checks) in [
         (
             "preferences_context_menu_layout",
-            "preferences_context_menu_layout",
+            Some("preferences_context_menu_layout"),
             true,
         ),
-        ("preferences_spread_mode", "preferences_spread_mode", true),
+        (
+            "preferences_spread_mode",
+            Some("preferences_spread_mode"),
+            true,
+        ),
         (
             "preferences_spread_mode_part2",
-            "preferences_spread_mode",
+            Some("preferences_spread_mode"),
             false,
         ),
         (
             "preferences_context_menu_layout_part3",
-            "preferences_context_menu_layout",
+            Some("preferences_context_menu_layout"),
             false,
         ),
+        ("preferences_menu_tools", None, true),
+        (
+            "preferences_context_separators_containers",
+            Some("preferences_context_menu_layout"),
+            false,
+        ),
+        (
+            "preferences_context_separators_surfaces_part2",
+            Some("preferences_context_menu_layout"),
+            false,
+        ),
+        (
+            "preferences_context_separators_first_part2",
+            Some("preferences_context_menu_layout"),
+            false,
+        ),
+        (
+            "preferences_context_separators_surfaces",
+            Some("preferences_context_menu_layout"),
+            false,
+        ),
+        ("preferences_menu_books", None, true),
+        ("preferences_menu_collections", None, true),
     ] {
-        let source = cases_preferences::cases()
-            .into_iter()
-            .find(|case| case.name == name)
-            .unwrap();
-        assert_eq!(source.position_owner, Some(owner));
+        let source = source_cases.iter().find(|case| case.name == name).unwrap();
+        assert_eq!(source.position_owner, owner);
         assert_eq!(source.position_checks, checks);
         let mut screens = execution::split(source.clone());
         assert_eq!(screens.len(), 2);
