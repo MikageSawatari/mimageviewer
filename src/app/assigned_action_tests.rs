@@ -80,6 +80,12 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
         vec![Some((8, 6)); 30],
     );
     app.selected = selected.then_some(1);
+    let mut preset = crate::adjustment::AdjustParams::default();
+    preset.brightness = 35.0;
+    app.settings.preset_slots.slots[0] = Some(crate::adjustment::PresetSlot {
+        name: "A2".into(),
+        params: preset,
+    });
     if checked {
         app.checked.extend([2, 3]);
     }
@@ -102,6 +108,7 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
         ..Default::default()
     });
     owner(&ctx);
+    let detached_before = app.settings.detached_viewer_enabled;
     let (_, mut effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
         if let Some(route) = route {
             let action = canonical(
@@ -109,7 +116,7 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
                 Screen::Grid,
                 AssignmentInput::Ring,
             );
-            app.assigned_grid_input_for_test(&ctx, action, route, false);
+            app.assigned_grid_after_delivery_for_test(&ctx, action, route, false);
         } else {
             app.input_main_grid_shortcuts(&ctx, false);
             app.handle_keyboard(&ctx);
@@ -153,6 +160,77 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
             .map(|t| t.path().file_name())
             .collect::<Vec<_>>()
     ));
+    effects.push(format!("detached={}", app.settings.detached_viewer_enabled));
+    if action == KeyAction::ToggleDetachedViewerMode {
+        assert_ne!(app.settings.detached_viewer_enabled, detached_before);
+    }
+    if action == KeyAction::HelpShowContextShortcuts {
+        assert!(app.show_context_shortcuts_help);
+    }
+    if action == KeyAction::GridColumnCount3 {
+        assert_eq!(app.settings.grid_cols, 3);
+    }
+    if action == KeyAction::GridDeselect {
+        assert!(app.checked.is_empty());
+    }
+    if action == KeyAction::GridSelectAll {
+        assert_eq!(app.checked.len(), 30);
+    }
+    if action == KeyAction::GlobalLocalSearch {
+        assert!(app.show_search_bar);
+    }
+    if action == KeyAction::GridManageBooks {
+        assert!(app.show_book_manager);
+    }
+    for idx in [1, 2, 3] {
+        let rating = app.get_rating(idx);
+        let brightness = app.effective_params(idx).brightness;
+        effects.push(format!(
+            "target={idx};name={:?};rating={rating};brightness={brightness}",
+            app.items[idx]
+                .drag_source_path()
+                .and_then(|p| p.file_name())
+        ));
+        let targeted = if checked {
+            idx == 2 || idx == 3
+        } else {
+            selected && idx == 1
+        };
+        if action == KeyAction::RatingItem3 {
+            assert_eq!(rating, if targeted { 3 } else { 0 });
+        }
+        if action == KeyAction::GridAdjustSlot1 && targeted {
+            assert_eq!(brightness, 35.0);
+        }
+    }
+    if action == KeyAction::GridReload {
+        assert!(effects.iter().any(|e| e == "reload:Some(\"grid\")"));
+    }
+    if action == KeyAction::ExternalToolPicker {
+        assert!(effects.iter().any(|e| e.starts_with("external:picker:")));
+    }
+    if action == KeyAction::GridDelete && (checked || selected) {
+        let expected: Vec<_> = if checked {
+            vec![folder.join("2.png"), folder.join("3.png")]
+        } else {
+            vec![folder.join("1.png")]
+        };
+        let actual: std::collections::BTreeSet<_> = app
+            .delete_targets
+            .iter()
+            .map(|t| t.path().to_path_buf())
+            .collect();
+        assert_eq!(actual, expected.into_iter().collect());
+    }
+    if action == KeyAction::GridDelete && (checked || selected) {
+        assert!(app.show_delete_confirm);
+    }
+    if action == KeyAction::GridRename && selected && !checked {
+        assert!(app.show_rename_dialog);
+    }
+    if action == KeyAction::GridCutFiles && (checked || selected) {
+        assert!(effects.iter().any(|e| e.starts_with("shell:Cut:")));
+    }
     ctx.end_pass().drop_without_applying_deltas();
     effects
 }
@@ -160,6 +238,7 @@ fn effect(action: KeyAction, route: Option<usize>, checked: bool, selected: bool
 #[test]
 fn assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs() {
     for action in [
+        KeyAction::ToggleDetachedViewerMode,
         KeyAction::GridPageNext,
         KeyAction::GridPagePrev,
         KeyAction::GridSelectAll,
@@ -494,9 +573,9 @@ fn assigned_grid_bookmark_delete_resolves_the_same_targets() {
 }
 
 #[test]
-fn assigned_grid_all_actions_admission_matches_handlers_through_six_inputs() {
+fn assigned_grid_after_delivery_admission_matches_handlers() {
     for action in grid_keys() {
-        for state in 0..4 {
+        for state in 0..8 {
             let mut app = crate::app::setup_app_for_test();
             app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
             app.visible_indices = vec![0];
@@ -527,6 +606,35 @@ fn assigned_grid_all_actions_admission_matches_handlers_through_six_inputs() {
             let repeat = state == 1;
             let mut expected = Vec::new();
             for route in 0..7 {
+                if repeat && route > 2 {
+                    continue;
+                } // Browser Back/Forward only.
+                if route == 0 && repeat {
+                    ctx.begin_pass(egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::F13,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    });
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
+                if !repeat {
+                    ctx.begin_pass(egui::RawInput {
+                        events: vec![egui::Event::Key {
+                            key: egui::Key::F13,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    });
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
                 ctx.begin_pass(egui::RawInput {
                     events: vec![egui::Event::Key {
                         key: egui::Key::F13,
@@ -537,7 +645,27 @@ fn assigned_grid_all_actions_admission_matches_handlers_through_six_inputs() {
                     }],
                     ..Default::default()
                 });
+                assert!(ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, repeat: actual, .. } if *actual == repeat))));
                 owner(&ctx);
+                let special_owner = match state {
+                    4 => Some(KeyboardOwner::FocusedUi {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::new("button"),
+                    }),
+                    5 => Some(KeyboardOwner::TextInput {
+                        viewport: ctx.viewport_id(),
+                        widget_id: egui::Id::new("ime"),
+                        phase: TextInputPhase::ImeComposing,
+                    }),
+                    6 => Some(KeyboardOwner::Modal),
+                    7 => Some(KeyboardOwner::MainPopup {
+                        viewport: ctx.viewport_id(),
+                    }),
+                    _ => None,
+                };
+                if let Some(owner) = special_owner {
+                    crate::keyboard_input::cache_keyboard_owner(&ctx, owner);
+                }
                 let (_, effects) =
                     crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
                         if route == 0 {
@@ -546,7 +674,7 @@ fn assigned_grid_all_actions_admission_matches_handlers_through_six_inputs() {
                             app.handle_clipboard_shortcuts(&ctx);
                             app.handle_delete_key(&ctx);
                         } else {
-                            app.assigned_grid_input_for_test(
+                            app.assigned_grid_after_delivery_for_test(
                                 &ctx,
                                 RingActionId::Key(action),
                                 route - 1,
@@ -632,7 +760,7 @@ fn assigned_grid_main_viewer_admission_matches_key_phase_including_f12() {
             for route in [0, 1, 2, 3, 5] {
                 let (_, got) =
                     crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
-                        app.assigned_grid_input_for_test(
+                        app.assigned_grid_after_delivery_for_test(
                             &ctx,
                             RingActionId::Key(action),
                             route,
@@ -686,4 +814,259 @@ fn assigned_runtime_legacy_checks_are_unchanged() {
             }
         }
     }
+}
+
+#[test]
+fn assigned_grid_inventory_uses_screen_canonical_results() {
+    let expected: std::collections::BTreeSet<_> =
+        grid_keys().map(|k| k.ini_name().to_string()).collect();
+    let documented: std::collections::BTreeSet<_> =
+        include_str!("../../docs/input-assignment-1212-a2-actions.md")
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("| `")
+                    .and_then(|v| v.split('`').next())
+                    .map(str::to_owned)
+            })
+            .collect();
+    assert_eq!(expected.len(), 150);
+    assert_eq!(expected, documented);
+}
+
+#[test]
+fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
+    use crate::ring_shortcut::*;
+    for action in [KeyAction::GlobalOpenFolder, KeyAction::GridDeselect] {
+        for state in 0..4 {
+            for route in 0..9 {
+                // key, mouse back/forward, Browser back/forward, middle, ring, gesture, pad
+                let mut app = crate::app::setup_app_for_test();
+                let _foreground = crate::test_native_focus::scoped(1, 1, true);
+                let key_action = RingActionId::Key(action);
+                app.items = vec![GridItem::Image(app.tmp.path().join("page.png"))];
+                app.visible_indices = vec![0];
+                app.selected = Some(0);
+                if state == 1 {
+                    app.settings.folder_tree_pane_visible = true;
+                    app.folder_pane.has_focus = true;
+                }
+                if state == 2 {
+                    let view = std::sync::Arc::new(crate::filename_stack::StackView::build(
+                        Default::default(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        app.settings.stack_separator,
+                        app.settings.sort_order,
+                    ));
+                    app.stack_view = Some(std::sync::Arc::clone(&view));
+                    app.stack_return_state =
+                        Some(crate::filename_stack_ui::StackReturnState::Refreshing { view });
+                }
+                if state == 3 {
+                    app.fullscreen_idx = Some(0);
+                    app.viewer_presentation = ViewerPresentation::DetachedWindow;
+                }
+                app.settings.ring_shortcuts.mouse_buttons_grid = MouseButtonProfile {
+                    back: key_action.clone(),
+                    forward: key_action.clone(),
+                    middle: key_action.clone(),
+                };
+                app.settings.ring_shortcuts.grid.slots[RingDirection::Up.slot_index()] =
+                    key_action.clone();
+                app.settings.ring_shortcuts.right_drag_grid = Some(if route == 7 {
+                    RightDragMode::MouseGesture
+                } else {
+                    RightDragMode::RingShortcut
+                });
+                app.settings.ring_shortcuts.mouse_gestures_grid.bindings =
+                    vec![MouseGestureBinding::new(
+                        vec![MouseGestureDirection::Up],
+                        key_action,
+                    )];
+                app.keymap = Keymap::from_ini_str(&format!(
+                    "[{:?}]\n{} = F13\n",
+                    action.context(),
+                    action.ini_name()
+                ));
+                let ctx = egui::Context::default();
+                let mut observed = Vec::new();
+                for phase in 0..2 {
+                    let pressed = phase == 0;
+                    let mut events = Vec::new();
+                    if route == 0 {
+                        events.push(egui::Event::Key {
+                            key: egui::Key::F13,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                    if matches!(route, 1 | 2 | 5) {
+                        events.push(egui::Event::PointerButton {
+                            pos: egui::pos2(100.0, 100.0),
+                            button: if route == 1 {
+                                egui::PointerButton::Extra1
+                            } else if route == 2 {
+                                egui::PointerButton::Extra2
+                            } else {
+                                egui::PointerButton::Middle
+                            },
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                    ctx.begin_pass(egui::RawInput {
+                        events,
+                        ..Default::default()
+                    });
+                    owner(&ctx);
+                    #[cfg(windows)]
+                    if pressed && matches!(route, 3 | 4) {
+                        crate::inject_browser_keydown_for_test(route == 4, false);
+                    }
+                    let (_, effects) =
+                        crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
+                            if route < 6 {
+                                let _ = app.input_root_keyboard(&ctx);
+                                let blocked = app.viewer_session_blocks_main_window()
+                                    || app.viewer_mutation_modal_active();
+                                app.input_main_grid_shortcuts(&ctx, blocked);
+                            } else if route < 8 {
+                                app.assigned_grid_pointer_entry_for_test(&ctx, pressed);
+                            } else {
+                                app.assigned_grid_pad_entry_for_test(&ctx, pressed);
+                            }
+                        });
+                    observed.extend(effects);
+                    ctx.end_pass().drop_without_applying_deltas();
+                }
+                let absent = (state == 2 && action == KeyAction::GridDeselect)
+                    || (state == 1 && matches!(route, 1 | 2 | 3 | 4))
+                    || (state == 2 && matches!(route, 5 | 6 | 7));
+                #[cfg(not(windows))]
+                if matches!(route, 3 | 4) {
+                    continue;
+                }
+                if absent {
+                    assert!(observed.is_empty(), "state={state} route={route}");
+                } else {
+                    assert!(
+                        observed.iter().any(|v| v == &format!("admit:{action:?}")),
+                        "state={state} route={route}: {observed:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn assigned_grid_undo_focused_ui_and_rejected_bodies() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    ctx.begin_pass(Default::default());
+    crate::keyboard_input::cache_keyboard_owner(
+        &ctx,
+        KeyboardOwner::FocusedUi {
+            viewport: ctx.viewport_id(),
+            widget_id: egui::Id::new("button"),
+        },
+    );
+    assert!(app.edit_history_key_permit(&ctx).is_some());
+    let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture_admissions(|| {
+        app.run_assigned_action(
+            &ctx,
+            AssignedPress {
+                screen: Screen::Grid,
+                action: KeyAction::UndoLastAction,
+                operation_id: None,
+                repeat: false,
+                source: "focused-undo",
+            },
+            gamepad_input::RingScriptPhase::DrawOwned,
+        )
+    });
+    assert_eq!(effects, ["admit:UndoLastAction"]);
+    owner(&ctx);
+    for action in [
+        KeyAction::GridOpenSelected,
+        KeyAction::GridOpenExternalPlayer,
+        KeyAction::GridRefBoardPlaceImage,
+        KeyAction::GridSearchNameLocal,
+        KeyAction::GridUseNamePart,
+    ] {
+        assert!(
+            matches!(
+                app.run_assigned_action(
+                    &ctx,
+                    AssignedPress {
+                        screen: Screen::Grid,
+                        action,
+                        operation_id: None,
+                        repeat: false,
+                        source: "rejected"
+                    },
+                    gamepad_input::RingScriptPhase::DrawOwned
+                ),
+                AssignedOutcome::Rejected(_)
+            ),
+            "{action:?}"
+        );
+    }
+    for action in grid_keys() {
+        assert!(!grid_key_action_allowed_during_refresh(
+            action,
+            crate::filename_stack_ui::GridItemInputBlock::DetachedViewerEditing
+        ));
+    }
+    ctx.end_pass().drop_without_applying_deltas();
+}
+
+#[test]
+fn assigned_grid_everything_refusal_preserves_notice_and_owner_gate() {
+    let run = |assigned: bool| {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        app.fullscreen_idx = Some(0);
+        app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        app.keymap = Keymap::from_ini_str(&format!(
+            "[{:?}]\nGlobalEverythingSearch = F13\n",
+            KeyAction::GlobalEverythingSearch.context()
+        ));
+        ctx.begin_pass(egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F13,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        owner(&ctx);
+        if assigned {
+            app.assigned_grid_after_delivery_for_test(
+                &ctx,
+                RingActionId::Key(KeyAction::GlobalEverythingSearch),
+                0,
+                false,
+            );
+        } else {
+            assert!(app.notify_everything_search_shortcut_refusal(&ctx));
+        }
+        let notice = app
+            .fs_feedback_toast
+            .as_ref()
+            .expect("refusal notice")
+            .0
+            .clone();
+        assert!(!app.global_search.active);
+        crate::keyboard_input::cache_keyboard_owner(&ctx, KeyboardOwner::Unclaimed);
+        assert!(!app.everything_shortcut_owner_allowed(&ctx));
+        ctx.end_pass().drop_without_applying_deltas();
+        notice
+    };
+    assert_eq!(run(false), run(true));
 }

@@ -1,25 +1,20 @@
 # A2 grid Key action inventory
 
-Source: `action_screens` Grid arms minus explicit `canonical` legacy-ID arms (2026-12-24).
-All 149 rows are user-facing Press actions. Runtime coverage is independently enumerated by
-`assigned_grid_table_has_no_unknown_execution_body`, using the actual `canonical` function for all inputs.
-This source expansion was generated without building or executing Rust.
+Source of truth: `grid_keys()` enumerates `action_screens` and the actual per-screen
+`canonical` result (not the existence of a canonical match arm).
+`assigned_grid_inventory_uses_screen_canonical_results` compares this table with that
+runtime enumeration, including the total of 150 user-facing Grid Press operations.
+The test is written but has not been executed here.
 
-Runtime: `assigned_route::runtime_action_allowed` checks Key execution + Connected,
-without consulting NEW_ASSIGNMENT_SCREENS; legacy validity methods remain unchanged.
-The settings/shared readers still remove Key values for closed screens.
+Runtime uses `runtime_action_allowed` unchanged. The six-input exhaustive comparison
+is an after-delivery admission test, not a proof of physical ingress. Browser repeats
+are prepared by an initial pass in the same Context and checked after egui normalization.
+Separate entry tests preserve tree-focused Back/Forward and refresh-time Middle suppression.
+Representative effects inspect IDs, resolved paths, ratings/preset values for selected or
+checked indices 2 and 3, deletion targets, cut requests, reload and external-tool requests.
+Desktop HWND/IME/hardware checks and test execution remain pending.
 
-Coverage added (not executed): all table actions through Back/Forward/Middle,
-mouse ring recognition, pad X-direction release and gesture recognition. Admission-only
-handler comparisons cover ordinary input, Browser repeat, StackRefresh and tree focus;
-effects are compared separately for representative operations, with checked/no-checked
-and selected/no-selection cases. DirectNavigationScan/ViewOrderRefreshScan conditional
-stack/manual-order admission uses the same predicate as the keyboard.
-F12/main-viewer blocking has a separate key-phase versus producer comparison.
-The admission capture stops before bodies: it does not prove every operation's effect,
-real HWND focus, desktop input, or every asynchronous refresh owner combination.
-
-| KeyAction | Body family | Shared body |
+| KeyAction ini name | Body family | Shared body |
 | --- | --- | --- |
 | `GlobalLocalSearch` | `Search` | existing function |
 | `GlobalFavSearch` | `Search` | existing function |
@@ -115,9 +110,9 @@ real HWND focus, desktop input, or every asynchronous refresh owner combination.
 | `GridRotateCcw` | `Rotate` | extracted |
 | `GridComparePin` | `Compare` | existing function |
 | `GridExportSelection` | `Export` | existing function |
-| `GridCombineSelection` | `Combine` | existing function |
-| `GridFlipbook` | `Flipbook` | existing function |
-| `GridCombineReopen` | `CombineReopen` | existing function |
+| `grid_combine_selection` | `Combine` | existing function |
+| `grid_flipbook` | `Flipbook` | existing function |
+| `grid_combine_reopen` | `CombineReopen` | existing function |
 | `GridAdjustSlot1` | `Adjust` | extracted |
 | `GridAdjustSlot2` | `Adjust` | extracted |
 | `GridAdjustSlot3` | `Adjust` | extracted |
@@ -170,3 +165,4 @@ real HWND focus, desktop input, or every asynchronous refresh owner combination.
 | `RatingBookPreferredStepDown` | `Existing` | existing function |
 | `UndoLastAction` | `Undo` | extracted |
 | `HelpShowContextShortcuts` | `Help` | existing function |
+| `ToggleDetachedViewerMode` | `DetachedMode` | existing function |

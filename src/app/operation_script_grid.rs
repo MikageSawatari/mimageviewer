@@ -99,16 +99,13 @@ impl App {
         if self.execute_grid_view_key_action(action) {
             return result(None, false);
         }
-        if action.book_slot_number().is_some()
-            || action.collection_slot_number().is_some()
-            || matches!(action, KeyAction::GridBookPrev | KeyAction::GridBookNext)
-        {
+        if super::SAVED_GROUP_ACTIONS.contains(&action) {
             return match self.try_apply_saved_group_key_action(ctx, action) {
                 Ok(nav) => result(nav, false),
                 Err(()) => result(None, true),
             };
         }
-        if action.favorite_slot_number().is_some() {
+        if super::LOCATION_NAVIGATION_ACTIONS.contains(&action) {
             let nav = self.apply_location_navigation_key_action(ctx, action, source);
             let rejected = nav.is_none();
             return result(nav, rejected);

@@ -141,6 +141,9 @@
 
 ### 5.2 案 F の形
 
+- **入口の配送可否**は従来のマウス・リング・ジェスチャ・パッドの規則を維持し、既存 ID と同じにする。配送へ届いた後の操作別受付だけをキーと揃える。
+  ツリーにフォーカスがある間の戻る・進む、一覧の更新待ち中のホイールクリックは配送されず、キーと違ってよい。入口試験でこの差を固定する。
+
 - 新しい module `src/app/assigned_action.rs` に入口を 1 つ置く:
   `run_assigned_action(ctx, press, phase) -> AssignedOutcome`。`press` は操作・入力の識別 (`Option<ViewerOperationId>`、無い入口がある)・repeat。
 - 呼ぶのは、今 `RingActionId` を実行している所だけ (マウスのボタン・リング・ジェスチャ・パッドの X+方向)。既存の ID の実行経路は変えず、
@@ -464,19 +467,21 @@
 ### 実装の記録 — A2
 
 - `app/assigned_action.rs` の `run_assigned_action` に一覧の `Key(..)` を接続。操作・画面・識別・repeat・source・phase を同じ呼出し内で受け、移動先と `ViewerCloseResults`、拒否理由を返す。
-- [機械的に展開した対象表](input-assignment-1212-a2-actions.md): 149 操作。既存関数を呼ぶもの117、本体を切り出したもの32。網羅検査は実際の `action_screens` × `canonical` から作る。
+- [対象表](input-assignment-1212-a2-actions.md): F12を含む150操作。既存関数118、切り出し32。`assigned_grid_inventory_uses_screen_canonical_results` で実際の画面別 canonical の結果と照合する。
 - 全選択・フォルダ入力・カーソル/ページ移動・回転・補正スロット/解除・削除対象解決・名前による検索・外部ツール番号・Undo をキー側と共有。スクリプト許可表はスクリプト入口へ移した。
 - キーの問い合わせ順・consume/pressed・no-repeat・条件・早期 return を維持。ページ移動の割り当てでは Shift 範囲選択なし。フォルダ移動の本体と指定の分岐は変更しない。
-- 文字入力/IME/モーダル/ポップアップは既存の入力所有権述語を使用。更新待ちは操作別の分類と、stack/manual-order の共有述語で判定する。
+- `GridAdmission` に連打・更新待ち・ツリーフォーカスの小さい操作別判定を集約。Undoは専用permit、Everythingは専用owner/受付/拒否通知を共有。文字/IME/モーダル/ポップアップの禁止を維持。
 - Grid は Connected。`NEW_ASSIGNMENT_SCREENS` は空。画像・動画は未接続のまま。設定画面 B と detached の述語・配送先は変更しない。
 - 続き: 実行時は `assigned_route::runtime_action_allowed` で Key の execution=Ok/Connected を判定。既存 ID は元の入力別判定を維持。候補・保存用の `is_valid_for_*` と sanitize は変更せず、閉じた設定の読み込み→配送で Key が残らないことを検査する。
 - 追加試験: `assigned_grid_table_has_no_unknown_execution_body`、`assigned_grid_key_handler_parity_for_selection_files_search_and_dialogs`、`assigned_grid_text_ime_modal_ownership_rejects_only_key_actions`。
 - 追加試験: `assigned_grid_browser_repeat_matches_key_no_repeat_policy`、`assigned_grid_refresh_conditional_admission_matches_keyboard`、`assigned_grid_closed_reader_removes_key_before_dispatch`。
 - 追加試験: `assigned_grid_help_opens_and_noncanonical_script_is_rejected`、`assigned_grid_refresh_handler_matches_ring_execution`、`assigned_grid_bookmark_delete_resolves_the_same_targets`、`assigned_grid_collection_delete_resolves_the_same_targets`。全画面を開く表の検査は Grid=Connected を厳密に期待する形へ更新し、空の定数の互換検査は変更していない。
 - `main_viewer_blocked` は入口で常に偽とは保証できず、キーと同じ viewer-session/mutation-modal 述語を追加。F12 はこの既存述語の DetachedWindow 判定に従い、新しい前面窓判定は加えない。App の実行本体と割り当て入口は2つの impl に整理。
-- `assigned_grid_all_actions_admission_matches_handlers_through_six_inputs` は149操作×通常/repeat/StackRefresh/ツリーフォーカスの受付を比較。試験専用の捕捉でキー照合後/割り当て本体前に止める。代表効果試験は6入力の認識→配送へ拡張。全効果・実 HWND・全更新 owner の検証ではない。
+- `assigned_grid_after_delivery_admission_matches_handlers` は150操作×通常/Browser repeat/StackRefresh/ツリーフォーカスの配送後受付を比較。同一Contextで初回pass後に連打を作りegui確定値を検査。全効果・実 HWND・全更新 owner の検証ではない。
 - `assigned_grid_main_viewer_admission_matches_key_phase_including_f12`、`assigned_grid_runtime_admission_keeps_other_screens_disconnected_and_names_keys`、`assigned_runtime_legacy_checks_are_unchanged` を追加。案内は既存 `label_for_context` の操作名を使用。
 - A1 P3: 画面別ジェスチャはオブジェクト行だけ読む。`input_assignment_1212_screen_gesture_array_row_does_not_shadow` を隣接追加し、旧来の配列行の読み取りは維持。
+- レビュー1対応: F12/資料ボードは連打不可、空表示のOpenSelectedとDetachedViewerEditingを拒否。既存の成否をRejectedへ返す。場所/保存グループの実行分岐は従来側へ統合。
+- `assigned_grid_real_entry_boundaries_preserve_delivery_rules` はroot keyboard・マウス/Browser/中クリック・一覧の右ドラッグ開始・パッド物理入力/通常配送を通す。代表効果は対象ID/パス/要求を比較し、★/補正はチェック2・3を検査。Undo FocusedUiとEverything通知の回帰も追加。
 - 指示により check/test/build/nextest・実機確認・独立レビューは未実施。試験成功を示す記録ではない。
 
 ## 15. 矢印に割り当てた操作を固定の矢印より優先する (単位 D1)

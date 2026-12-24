@@ -43482,3 +43482,18 @@ mod panel_slider_g_tests {
         );
     }
 }
+
+#[cfg(test)]
+impl crate::app::App {
+    pub(crate) fn assigned_grid_pointer_entry_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        start: bool,
+    ) {
+        if start {
+            self.start_grid_secondary_press(ctx, egui::pos2(200.0, 200.0), None);
+        } else {
+            self.update_grid_mouse_ring_flick_at(ctx, egui::pos2(200.0, 80.0), false, true);
+        }
+    }
+}

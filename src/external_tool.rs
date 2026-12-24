@@ -2898,6 +2898,36 @@ impl crate::app::App {
         descriptor: ExternalTargetDescriptor,
         purpose: ExternalPreparationPurpose,
     ) {
+        #[cfg(test)]
+        {
+            let purpose_label = match &purpose {
+                ExternalPreparationPurpose::ForPicker(kind) => format!("picker:{kind:?}"),
+                ExternalPreparationPurpose::ForTool(_) => "tool".to_owned(),
+            };
+            let indices: Vec<_> = if self.checked.is_empty() {
+                self.selected.into_iter().collect()
+            } else {
+                let mut v: Vec<_> = self.checked.iter().copied().collect();
+                v.sort_unstable();
+                v
+            };
+            if crate::ui_fullscreen::root_key_effect_probe::record(format!(
+                "external:{purpose_label}:source={:?}:targets={:?}",
+                descriptor.source,
+                indices
+                    .iter()
+                    .map(|&idx| (
+                        idx,
+                        self.items
+                            .get(idx)
+                            .and_then(|item| item.drag_source_path())
+                            .and_then(|p| p.file_name())
+                    ))
+                    .collect::<Vec<_>>()
+            )) {
+                return;
+            }
+        }
         self.retire_external_operation();
         self.external_tool_modal_viewport = viewport;
         let snapshots = self.external_request_snapshots();

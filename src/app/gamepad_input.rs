@@ -17829,7 +17829,7 @@ mod section1463_input_close_tests {
 #[cfg(test)]
 impl App {
     /// Exercise the real producer/recognizer and dispatcher without desktop input.
-    pub(crate) fn assigned_grid_input_for_test(
+    pub(crate) fn assigned_grid_after_delivery_for_test(
         &mut self,
         ctx: &egui::Context,
         action: RingActionId,
@@ -17930,5 +17930,27 @@ impl App {
                 true,
             );
         }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn assigned_grid_pad_entry_for_test(&mut self, ctx: &egui::Context, press: bool) {
+        use crate::gamepad::PadEvent;
+        self.note_input_surface(super::ActionSurface::MainWindow);
+        if press {
+            self.gamepad
+                .push_for_test(PadEvent::ButtonPressed(PadButton::West));
+            self.gamepad
+                .push_for_test(PadEvent::ButtonPressed(PadButton::DPadUp));
+        } else {
+            self.gamepad
+                .push_for_test(PadEvent::ButtonReleased(PadButton::DPadUp));
+            self.gamepad
+                .push_for_test(PadEvent::ButtonReleased(PadButton::West));
+        }
+        let batch = self.sample_gamepad_input_with_logic_for_test(ctx);
+        // Only desktop foreground ownership is supplied by the headless fixture.
+        self.dispatch_gamepad_batch(ctx, batch);
     }
 }

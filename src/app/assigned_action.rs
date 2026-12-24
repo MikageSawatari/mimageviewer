@@ -23,8 +23,6 @@ pub(crate) enum AssignedOutcome {
 #[derive(Clone, Copy, Debug)]
 enum GridBody {
     Existing,
-    Location,
-    Saved,
     ExternalSlot,
     Search(crate::ui_pinned_search::PinnedSearchKind),
     NameSearch(crate::ui_pinned_search::PinnedSearchKind),
@@ -59,6 +57,7 @@ enum GridBody {
     Conceal(usize),
     DeleteErase,
     DeleteConceal,
+    DetachedMode,
     AlwaysOnTop,
     Cvd,
     ClearPosition,
@@ -71,10 +70,10 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
     use GridBody::*;
     use KeyAction::*;
     if LOCATION_NAVIGATION_ACTIONS.contains(&action) {
-        return Some(Location);
+        return Some(Existing);
     }
     if SAVED_GROUP_ACTIONS.contains(&action) {
-        return Some(Saved);
+        return Some(Existing);
     }
     if action.external_tool_slot_number().is_some() {
         return Some(ExternalSlot);
@@ -137,6 +136,7 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
         GridApplyConceal2 => Conceal(2),
         GridDeleteEraseMask => DeleteErase,
         GridDeleteConcealMask => DeleteConceal,
+        ToggleDetachedViewerMode => DetachedMode,
         ToggleAlwaysOnTop => AlwaysOnTop,
         ViewCvdSimToggle | ViewCvdSimCycle | ViewCvdSimProtan | ViewCvdSimDeutan
         | ViewCvdSimTritan | ViewCvdSimAchromat => Cvd,
@@ -147,55 +147,99 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
     })
 }
 
-/// The refresh handler's conditional stack/manual-order admission is shared with assignments.
+/// Call-local operation admission. Physical key ordering/consumption stays in handlers.
+struct GridAdmission {
+    repeats: bool,
+    refresh: bool,
+    tree_focus: bool,
+}
+fn grid_admission(action: KeyAction) -> GridAdmission {
+    use GridBody::*;
+    let body = grid_body(action);
+    let location = LOCATION_NAVIGATION_ACTIONS.contains(&action);
+    let saved = SAVED_GROUP_ACTIONS.contains(&action);
+    GridAdmission {
+        repeats: !saved
+            && !matches!(
+                body,
+                Some(
+                    ExternalSlot
+                        | ExternalPicker
+                        | ContainerPicker
+                        | Help
+                        | HelpAsk
+                        | ManualOrder
+                        | NameSearch(_)
+                        | NamePart
+                        | AlwaysOnTop
+                        | DetachedMode
+                        | RefBoard
+                        | Cvd
+                        | ClearPosition
+                        | Search(crate::ui_pinned_search::PinnedSearchKind::Everything)
+                )
+            ),
+        refresh: location
+            || saved
+            || matches!(
+                body,
+                Some(
+                    Search(_)
+                        | OpenFolder
+                        | TagView
+                        | AlwaysOnTop
+                        | DetachedMode
+                        | Cvd
+                        | ClearPosition
+                        | Pane
+                        | Help
+                        | HelpAsk
+                        | Reload
+                        | Convert
+                )
+            ),
+        tree_focus: matches!(
+            body,
+            Some(
+                Search(_)
+                    | OpenFolder
+                    | Deselect
+                    | TagApply
+                    | TagView
+                    | AlwaysOnTop
+                    | DetachedMode
+                    | Cvd
+                    | ClearPosition
+                    | Pane
+                    | Export
+                    | Combine
+                    | Flipbook
+                    | CombineReopen
+                    | Cut
+                    | Delete
+                    | RefBoard
+            )
+        ),
+    }
+}
 pub(crate) fn grid_key_action_allowed_during_refresh(
     action: KeyAction,
     block: crate::filename_stack_ui::GridItemInputBlock,
 ) -> bool {
     use crate::filename_stack_ui::GridItemInputBlock::*;
-    use KeyAction::*;
-    if matches!(action, GridToggleStackMode | GridEnterFolderManualOrder) {
+    if block == DetachedViewerEditing {
+        return false;
+    }
+    if matches!(
+        action,
+        KeyAction::GridToggleStackMode | KeyAction::GridEnterFolderManualOrder
+    ) {
         return !matches!(block, DirectNavigationScan | ViewOrderRefreshScan);
     }
-    matches!(
-        grid_body(action),
-        Some(
-            GridBody::Location
-                | GridBody::Saved
-                | GridBody::Search(_)
-                | GridBody::OpenFolder
-                | GridBody::TagView
-                | GridBody::AlwaysOnTop
-                | GridBody::Cvd
-                | GridBody::ClearPosition
-                | GridBody::Pane
-                | GridBody::Help
-                | GridBody::HelpAsk
-                | GridBody::Reload
-                | GridBody::Convert
-        )
-    )
+    grid_admission(action).refresh
 }
-
 fn grid_action_rejects_repeat(action: KeyAction) -> bool {
-    matches!(
-        grid_body(action),
-        Some(
-            GridBody::Saved
-                | GridBody::ExternalSlot
-                | GridBody::ExternalPicker
-                | GridBody::ContainerPicker
-                | GridBody::Help
-                | GridBody::HelpAsk
-                | GridBody::ManualOrder
-                | GridBody::NameSearch(_)
-                | GridBody::NamePart
-                | GridBody::AlwaysOnTop
-                | GridBody::Cvd
-                | GridBody::ClearPosition
-                | GridBody::Search(crate::ui_pinned_search::PinnedSearchKind::Everything)
-        )
-    )
+    !grid_admission(action).repeats
 }
 
 impl App {
@@ -346,7 +390,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         action: KeyAction,
-        source: &'static str,
+        _source: &'static str,
     ) -> Option<ScriptRunResult> {
         use GridBody::*;
         let body = grid_body(action)?;
@@ -356,23 +400,6 @@ impl App {
         let mut nav = None;
         match body {
             Existing => unreachable!(),
-            Location => {
-                nav = self.apply_location_navigation_key_action(ctx, action, source);
-                let rejected = nav.is_none();
-                return Some(ScriptRunResult::Grid { nav, rejected });
-            }
-            Saved => {
-                return Some(match self.try_apply_saved_group_key_action(ctx, action) {
-                    Ok(nav) => ScriptRunResult::Grid {
-                        nav,
-                        rejected: false,
-                    },
-                    Err(()) => ScriptRunResult::Grid {
-                        nav: None,
-                        rejected: true,
-                    },
-                });
-            }
             ExternalSlot => {
                 self.execute_grid_external_slot_action(ctx, action);
             }
@@ -385,7 +412,18 @@ impl App {
                     .and_then(|idx| self.items.get(idx))
                     .and_then(|item| self.grid_item_search_name(ctx, item))
                 {
+                    if query.is_empty() {
+                        return Some(ScriptRunResult::Grid {
+                            nav: None,
+                            rejected: true,
+                        });
+                    }
                     self.execute_grid_name_search(ctx, kind, query);
+                } else {
+                    return Some(ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    });
                 }
             }
             NamePart => {
@@ -394,7 +432,18 @@ impl App {
                     .and_then(|idx| self.items.get(idx))
                     .and_then(|item| self.grid_item_search_name(ctx, item))
                 {
+                    if query.is_empty() {
+                        return Some(ScriptRunResult::Grid {
+                            nav: None,
+                            rejected: true,
+                        });
+                    }
                     self.execute_grid_name_part(ctx, &query);
+                } else {
+                    return Some(ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    });
                 }
             }
             OpenFolder => {
@@ -427,7 +476,10 @@ impl App {
                 self.open_help_ask(ctx);
             }
             RefBoard => {
-                self.execute_copy_key_action(ctx, action);
+                return Some(ScriptRunResult::Grid {
+                    nav: None,
+                    rejected: !self.execute_copy_key_action(ctx, action),
+                });
             }
             Page(forward) => {
                 self.move_grid_cursor(self.selected, GridCursorIntent::ExplicitKeep);
@@ -502,6 +554,7 @@ impl App {
             DeleteConceal => {
                 self.delete_conceal_masks_from_selection();
             }
+            DetachedMode => self.toggle_detached_viewer_mode(),
             AlwaysOnTop => {
                 self.toggle_always_on_top(ctx, ActionSurface::MainWindow);
             }
@@ -512,22 +565,33 @@ impl App {
                 self.execute_saved_position_clear(action, ActionSurface::MainWindow);
             }
             Undo => {
-                if self.edit_history_key_permit(ctx).is_some() {
-                    self.execute_meta_history_action(ctx, true, false);
+                if self.edit_history_key_permit(ctx).is_none() {
+                    return Some(ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    });
                 }
+                self.execute_meta_history_action(ctx, true, false);
             }
             ExternalPlayer => {
-                if self
+                if !self
                     .selected
                     .and_then(|idx| self.items.get(idx))
                     .is_some_and(|item| matches!(item, GridItem::Video(_)))
                 {
-                    if let std::ops::ControlFlow::Break(next) =
-                        self.execute_grid_open_selected_with_flow(ctx, true).flow
-                    {
-                        nav = next;
-                    }
+                    return Some(ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    });
                 }
+                let opened = self.execute_grid_open_selected_with_flow(ctx, true);
+                if let std::ops::ControlFlow::Break(next) = opened.flow {
+                    nav = next;
+                }
+                return Some(ScriptRunResult::Grid {
+                    nav,
+                    rejected: opened.admission == ActionAdmission::Rejected,
+                });
             }
         }
         Some(ScriptRunResult::Grid {
@@ -565,6 +629,22 @@ impl App {
 }
 
 impl App {
+    fn grid_action_owner_allowed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        if action == KeyAction::UndoLastAction {
+            return !self.any_dialog_open()
+                && !self.ime_input_active(ctx)
+                && self.edit_history_key_permit(ctx).is_some();
+        }
+        if action == KeyAction::GlobalEverythingSearch {
+            return self.everything_shortcut_owner_allowed(ctx);
+        }
+        !self.any_dialog_open()
+            && !self.shortcuts_blocked_by_text_input(ctx)
+            && !self.ime_input_active(ctx)
+            && !ctx.text_edit_focused()
+            && !crate::keyboard_input::popup_owns_keyboard(ctx)
+            && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+    }
     pub(crate) fn run_assigned_action(
         &mut self,
         ctx: &egui::Context,
@@ -595,47 +675,27 @@ impl App {
         let Some(body) = grid_body(action) else {
             return AssignedOutcome::Rejected("unknown action");
         };
-        if self.any_dialog_open()
-            || self.shortcuts_blocked_by_text_input(ctx)
-            || self.ime_input_active(ctx)
-            || ctx.text_edit_focused()
-            || crate::keyboard_input::popup_owns_keyboard(ctx)
-            || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
-        {
+        if !self.grid_action_owner_allowed(ctx, action) {
             return AssignedOutcome::Rejected("keyboard owner");
-        }
-        if main_viewer_blocked {
-            return AssignedOutcome::Rejected("main viewer blocked");
         }
         if repeat && grid_action_rejects_repeat(action) {
             return AssignedOutcome::Rejected("repeat");
+        }
+        if action == KeyAction::GlobalEverythingSearch
+            && !self.everything_resolved_shortcut_allowed(ctx)
+        {
+            self.notify_everything_resolved_refusal(ctx);
+            return AssignedOutcome::Rejected("search unavailable");
+        }
+        if main_viewer_blocked {
+            return AssignedOutcome::Rejected("main viewer blocked");
         }
         if let Some(block) = self.grid_item_input_block() {
             if !grid_key_action_allowed_during_refresh(action, block) {
                 return AssignedOutcome::Rejected("grid refresh");
             }
         }
-        if self.folder_pane_blocks_grid_keyboard()
-            && !matches!(
-                body,
-                GridBody::Search(_)
-                    | GridBody::OpenFolder
-                    | GridBody::Deselect
-                    | GridBody::TagApply
-                    | GridBody::TagView
-                    | GridBody::AlwaysOnTop
-                    | GridBody::Cvd
-                    | GridBody::ClearPosition
-                    | GridBody::Pane
-                    | GridBody::Export
-                    | GridBody::Combine
-                    | GridBody::Flipbook
-                    | GridBody::CombineReopen
-                    | GridBody::Cut
-                    | GridBody::Delete
-                    | GridBody::RefBoard
-            )
-        {
+        if self.folder_pane_blocks_grid_keyboard() && !grid_admission(action).tree_focus {
             return AssignedOutcome::Rejected("folder pane");
         }
         if matches!(
@@ -645,18 +705,20 @@ impl App {
         {
             return AssignedOutcome::Rejected("fullscreen");
         }
-        if matches!(
-            body,
-            GridBody::Rotate(_)
-                | GridBody::Compare
-                | GridBody::Adjust(_)
-                | GridBody::ClearAdjust
-                | GridBody::Erase(_)
-                | GridBody::Conceal(_)
-                | GridBody::DeleteErase
-                | GridBody::DeleteConceal
-                | GridBody::ExternalPlayer
-        ) && self.current_grid_order().is_empty()
+        if (action == KeyAction::GridOpenSelected
+            || matches!(
+                body,
+                GridBody::Rotate(_)
+                    | GridBody::Compare
+                    | GridBody::Adjust(_)
+                    | GridBody::ClearAdjust
+                    | GridBody::Erase(_)
+                    | GridBody::Conceal(_)
+                    | GridBody::DeleteErase
+                    | GridBody::DeleteConceal
+                    | GridBody::ExternalPlayer
+            ))
+            && self.current_grid_order().is_empty()
         {
             return AssignedOutcome::Rejected("empty grid");
         }

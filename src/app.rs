@@ -70924,8 +70924,12 @@ impl App {
         }
         #[cfg(test)]
         if crate::ui_fullscreen::root_key_effect_probe::record(format!(
-            "shell:{verb:?}:{}",
-            paths.len()
+            "shell:{verb:?}:{}:{:?}",
+            paths.len(),
+            paths
+                .iter()
+                .map(|p| p.file_name())
+                .collect::<std::collections::BTreeSet<_>>()
         )) {
             return;
         }
