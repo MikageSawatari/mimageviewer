@@ -2571,3 +2571,38 @@ fn import_prewrite_cancel_and_errors_preserve_unrelated_pending_fresh_f12_shift(
         owner.shutdown_and_join();
     }
 }
+
+#[test]
+fn random_playback_adopts_delayed_book_shift_and_reveals_it_after_stop() {
+    let mut env = setup_app();
+    let root = env.tmp.path().join("books/random-restore");
+    let data = env.tmp.path().join("random-restore-data");
+    install_book(&mut env, &root);
+    env.projection_recipe = book_materialization::ProjectionRecipe::Book(
+        book_materialization::BookScope::ImageFolder(root.clone()),
+    );
+    env.settings.remember_spread_shift_per_book = true;
+    let (service, owner) = runtime(&mut env, &data);
+    let scope = BookScopeKey::folder(&root).unwrap();
+    service
+        .set_shift(
+            scope.clone(),
+            SpreadShiftPageRef::RelativePath("1.png".into()),
+            ShiftOperation {
+                context_id: env.spread_shift_context_id(),
+                items_generation: env.items_generation,
+                operation_sequence: 1,
+            },
+        )
+        .unwrap();
+    let mut restore = env.begin_book_shift_restore(19).unwrap();
+    env.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+    env.fullscreen_idx = Some(0);
+    env.begin_slideshow_playback(0);
+    finish_restore(&mut env, &mut restore);
+    assert_eq!(env.spread_shift.anchor_idx(), Some(1));
+    assert_eq!(env.spread_shift_anchor_idx(), None);
+    env.retire_slideshow_playback();
+    assert_eq!(env.spread_shift_anchor_idx(), Some(1));
+    owner.shutdown_and_join();
+}

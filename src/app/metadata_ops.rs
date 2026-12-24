@@ -3610,6 +3610,88 @@ mod tests {
     }
 
     #[test]
+    fn compiled_folder_page_cache_rejects_old_none_and_root_changes_then_reuses_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let shelf = temp.path().join("shelf");
+        let book = shelf.join("Book");
+        std::fs::create_dir_all(&book).unwrap();
+        for name in ["0001.png", "0001.mp4", "notes.mp3", "archive.zip"] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        std::fs::create_dir(book.join("chapter")).unwrap();
+        let target = archive_details_target(&book, GridItem::Folder(book.clone()));
+        let cache_dir = temp.path().join("cache");
+        let mut settings = crate::settings::Settings {
+            book_root: Some(temp.path().join("elsewhere")),
+            ..Default::default()
+        };
+        let old = crate::app::folder_scan::image_folder_page_count_options(&settings);
+        let catalog = crate::catalog::CatalogDb::open(&cache_dir, &shelf).unwrap();
+        catalog
+            .set_container_page_meta(
+                "Book",
+                crate::catalog::ContainerPageKind::Folder,
+                target.source_mtime(),
+                target.source_size(),
+                old.fingerprint,
+                None,
+            )
+            .unwrap();
+        drop(catalog);
+        let io_sem = crate::io_semaphore::GlobalIoSemaphore::new(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut catalogs = ContainerCatalogCache::new(8, &cache_dir);
+        for (root, expected) in [
+            (shelf.clone(), Some(2)),
+            (temp.path().join("elsewhere"), None),
+            (shelf.clone(), Some(2)),
+        ] {
+            settings.book_root = Some(root);
+            let options = crate::app::folder_scan::image_folder_page_count_options(&settings);
+            let config = DetailsPageCountConfig {
+                pool_revision: options.pool_revision,
+                fingerprint: options.fingerprint,
+                image_folder_options: Some(options),
+                pdf_passwords: crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+            };
+            let mut trace = DetailsPageCountTrace::default();
+            assert_eq!(
+                load_details_page_count_traced(
+                    &target,
+                    &cache_dir,
+                    &mut catalogs,
+                    &io_sem,
+                    &cancel,
+                    &config,
+                    &mut trace
+                ),
+                Ok(expected)
+            );
+            assert!(
+                !trace.cache_hit,
+                "the source stamp is unchanged, but root policy changed"
+            );
+            let mut trace = DetailsPageCountTrace::default();
+            assert_eq!(
+                load_details_page_count_traced(
+                    &target,
+                    &cache_dir,
+                    &mut catalogs,
+                    &io_sem,
+                    &cancel,
+                    &config,
+                    &mut trace
+                ),
+                Ok(expected)
+            );
+            assert!(
+                trace.cache_hit,
+                "unchanged policy reuses both known and unavailable counts"
+            );
+        }
+    }
+
+    #[test]
     fn page_count_revision_change_during_enumeration_never_writes_catalog() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("book.pdf");

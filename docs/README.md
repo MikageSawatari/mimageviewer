@@ -8,6 +8,7 @@
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
+| [slideshow-shuffle-plan.md](slideshow-shuffle-plan.md) | §1.1198 スライドショーの一覧順 / ランダム。静止画の派生列、context 所有、巡の成立時の採用、設定・本の除外・手動送り・先読み・Collection の契約 |
 | [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) | 音響調整の保存しない一時オフ、ローカル pump の reset と FX 操作 |
 | [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
 | [reference-board-975-plan.md](reference-board-975-plan.md) | §1.975 資料ボード。画像をフレームレスの窓でデスクトップに置き、ワークスペースとして保存・切り替える。他アプリ (PureRef・Snipaste・PixPin ほか) の調査、専用スレッドのネイティブ窓 (egui viewport・detached とは別)、取り込み時の複製の保存 (`ref_board.db`)、非破壊の切り抜き、配置 / 固定モード、利用者への質問。設計段階・未実装 |
@@ -121,6 +122,7 @@
 | [dependency-update-20260912.md](dependency-update-20260912.md) | PDFium 8044更新とFFmpeg現行維持の理由、ライセンス、非対話試験、確認buildの内包照合 |
 | [dependency-update-20261028.md](dependency-update-20261028.md) | 依存物更新 段A/B/C。Rust・通常crate・PDFium 8125・LibRaw 0.22.3、ort rc.15 / ORT DirectML 1.24.4、tantivy 0.27.0の版・資産照合・旧索引互換・検証と保留事項 |
 | [dependency-update-20261110.md](dependency-update-20261110.md) | §1.754 PDFium 8138 更新。取得手順・資産と DLL の hash、8125 との差 (ヘッダ・ライセンス同一)、上流の変更点、検証の範囲 |
+| [dependency-update-20261224.md](dependency-update-20261224.md) | §1.1270 PDFium 8230 と通常 crate の更新 (v6.7)。資産の hash、Rust 標準ライブラリの表記のまとめ方、公開済みの指摘の確認、未確認の項目 |
 | [msstore-startup-hang-vcrt-investigation-20260915.md](msstore-startup-hang-vcrt-investigation-20260915.md) | §1.241 VC++ ランタイムの無い Windows で起動が終わらない (Store 審査却下) の原因。onnxruntime.dll の依存、ort の失敗経路のデッドロック、Sandbox での陽性対照と修正候補 |
 | [section241-ort-vcrt-startup-fix-plan.md](section241-ort-vcrt-startup-fix-plan.md) | §1.241 の修正設計と検収記録。upstream ort backport、process 共通 AI runtime owner、app-local Microsoft VC runtime、TensorRT typed failure、全 PE 配布 gate |
 | [sidecar-first-visit-investigation-20260912.md](sidecar-first-visit-investigation-20260912.md) | §1.226 初訪問の旧XMPタグ読み取り待ちの調査と自動取り込み廃止。現在のタグDB・一般XMP・サイドカー復元を維持する境界 |
@@ -134,6 +136,8 @@
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
+| [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
+| [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |
 | [pdf-page-count-cache-plan.md](pdf-page-count-cache-plan.md) | PDF ページ数キャッシュ、worker 境界、失敗時の扱いを触るとき |
 | [preset-and-adjustment.md](preset-and-adjustment.md) | 補正・プリセット・AI キャッシュを触るとき。**無効化ルールの早見表** |
@@ -237,6 +241,7 @@
 | [comic-lab-sample-text.md](comic-lab-sample-text.md) | comic ラボの縦書き・約物・IME・装飾を再現確認する標準サンプル文 |
 | [music-lab-validation-checklist.md](music-lab-validation-checklist.md) | `tools/music_lab` / `crates/music-core` の実機検証チェックリスト。長尺ロード、自動再生、timeline 部分描画、spectrum analyzer、音切れ計測、本体統合時の置き換え境界を整理 |
 | [compile-book-plan.md](compile-book-plan.md) | **v1.7.0 初期実装済み / 操作感調整前**。「製本」機能 = 複数の本/フォルダからページだけを集めて任意順に並べた束を作る。NeeView の参照型プレイリストと違いコピー型スナップショット (元削除に強い)。確定事項: 束=番号付き画像だけの純フォルダ (マーカー/サイドカー無し)・ページ順はゼロ埋め4桁連番ファイル名が正本 (Explorer/zip で順序自明)、1冊上限9999ページ、編集中はメモリ順序・専用モード退出時に遅延リネームフラッシュ (1000ページ最悪0.6秒実測)、置き場所は全ビルド `Pictures\mimageviewer\books` 既定・設定可 (portable も Pictures、capture既定は不変)、本の識別=場所ベース (ルート直下フォルダ)、**本フォルダは索引対象外+お気に入り登録対象外+ソート番号順固定** (大量リネーム時の索引チャーン回避、中はCtrl+F/ツールバーでin-memory絞り込み)、**本ページは焼き込み済み画像を正本にしつつ mIV 内部DBのタグ/★/補正/消しゴム/補正レイヤー/隠蔽/注釈/切り取りは後段で許可** (外部サイドカー無し、グローバル/お気に入り補正は継承しない、回転は抑制)、**並べ替えは専用モード** (小サムネ+ホバー拡大、shell ドラッグアウト回避)。複製は無加工コピー最優先 (グリッド追加では無補正なら通常画像/ZIP 内画像を再エンコードしない。PDF/動画/焼き込みのみエンコード)。追加トリガはグリッド(カーソル/選択)・画像・動画フレーム・クリップボード画像を追加先の本へ。既存 export/capture/コピー/グリッド流用。**追補 (2026-06-19, §11, 設計のみ): クイック追加=本のピン留め (`show_shortcut` 流用)・重複 skip+トースト（未実装の旧案。現行は再追加） / 登録済みバッジ (`book_membership_db`, パスベース provenance) / ツールバー本棚の折りたたみ・プルダウン表示。** |
+| [book-video-pages-1200-plan.md](book-video-pages-1200-plan.md) | **段階 1 実装済み (実機未確認)、段階 3 はこれから**。§1.1200 本棚の本に動画も置けるようにする。動画を画像と同じ番号付きのページにする案、「ページ = 画像」を前提にした所の一覧、前の版との互換、段階の分け方 |
 | [toolbar-customization-plan.md](toolbar-customization-plan.md) | **実装済み (v2.0.0)**。ツールバーのセクション統一モデル + カスタマイズ refactor。全セクション (お気に入り/タグ/本棚/列/比率/ソート…) を 1 コンポーネントに揃え、**項目 左クリック=副作用なし (開く/ビュー) / 右クリック=副作用あり (追加/付与)**、表示形式 (展開/折りたたみ/プルダウン) を一般化、セクションの表示ON/OFF・順序 (ドラッグ並べ替え)・設定を**右クリック/⚙ に集約**して環境設定のツールバーページを撤去。順序はデータ駆動 (`ToolbarSectionId` の永続 Vec、`details_column_order` と同型)。詳細ヘッダー右クリックの idiom 流用。**①②整理機能より先行**。一度に完成形を目指す |
 | [version-highlights-plan.md](version-highlights-plan.md) | 更新後の「重要な変更点」をオフラインの埋め込みデータから累積表示する仕組み。§1.232では `whats_new_acknowledged_version` から未読を選び、利用者が閉じたときだけ保存する。起動時に欠落項目を移行・保存。3モードのビューア表示中は、初回設定・マウス移行案内・ネットワーク通知とともに描画とモーダル判定を保留する。ヘルプ再表示は現行版以下の最新 entry。選択純関数・状態遷移・実DB・snapshot・`--whatsnew-from` で検証。無効化設定なし |
 | [filename-stack-plan.md](filename-stack-plan.md) | **実装済み (v2.0.0)**。ファイル名 prefix (末尾の区切り文字の前、既定 `_`) でフォルダ内画像を仮想スタックに畳む表示モード。pixiv/danbooru の「1 投稿=複数ファイル」を 1 サムネにまとめる。全グループを仮想スタック化 (単独=1 ページ) し、Ctrl+↑↓=スタック間 / ↑↓=スタック内のフルスクリーン二段ナビ。`ZipDir`/`SearchContainer` 仮想アイテム・Ctrl+G ドリル・`materialize` 見開きリセット・`start_loading_items` を流用、非破壊。②製本のピン本へスタック単位コピーと連携 |

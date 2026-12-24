@@ -1,5 +1,7 @@
 //! Child modal for animation settings; filesystem and folder-picker work belongs to App/workers.
-use crate::anim_export_ui::{self, Destination, FieldIds, Naming, SourceNaming};
+use crate::anim_export_ui::{
+    self, BookDestinationChoices, Destination, FieldIds, Naming, SourceNaming,
+};
 use crate::export_batch::OverwritePolicy;
 use crate::loop_anim::{model::*, timing};
 use eframe::egui;
@@ -11,9 +13,93 @@ mod tests;
 #[derive(Clone, Debug)]
 pub(super) struct Submission {
     pub options: LoopAnimExportOptions,
-    pub naming: Naming,
+    pub output: crate::loop_anim::export::LoopAnimOutput,
     pub source: SourceNaming,
-    pub replace_origin: Option<PathBuf>,
+}
+
+#[cfg(test)]
+mod book_destination_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn loop_export_book_selection_and_removed_target_control_submission() {
+        let doc = LoopAnimDoc::new(
+            LoopAnimSource {
+                source: crate::image_combine::CombineSourceRef::File {
+                    path: PathBuf::from("C:/images/source.png"),
+                },
+                composition_identity: None,
+                annotation_space: None,
+            },
+            SourceBasis {
+                composed_size: [1280, 720],
+                composed_hash: 7,
+            },
+            [1280, 720],
+            [20, 30, 40],
+        );
+        let mut dialog = Dialog::new(
+            &doc,
+            LoopAnimExportOptions::for_document(&doc, ExportFormat::Mp4, AspectRatio::Source),
+            PathBuf::from("C:/images/source.png"),
+            None,
+            PathBuf::from("C:/books"),
+        );
+        dialog.set_book_choices(BookDestinationChoices {
+            names: Ok(vec!["追加先の本".into()]),
+            selected: Some("追加先の本".into()),
+        });
+        let mut h = crate::test_ui::builder()
+            .with_size(egui::vec2(1093.0, 614.0))
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(
+                |ui, state: &mut (Dialog, Vec<Action>)| {
+                    if let Some(action) =
+                        state
+                            .0
+                            .draw(ui.ctx(), &crate::keymap::Keymap::default(), None)
+                    {
+                        state.1.push(action);
+                    }
+                },
+                (dialog, Vec::new()),
+            );
+        h.run_steps(5);
+        assert_eq!(h.state().0.naming.destination, Destination::default());
+        h.get_by_label("本").click();
+        h.run_steps(3);
+        assert!(h.state().0.validation_error(None).is_none());
+        for label in ["書き出す", "キャンセル"] {
+            let node = h.get_by_label(label);
+            assert!(
+                h.ctx.content_rect().contains_rect(node.rect()),
+                "book control outside viewport: {label}"
+            );
+        }
+        assert!(h.query_by_label("同じ名前があるとき").is_none());
+        h.state_mut().0.set_book_choices(BookDestinationChoices {
+            names: Ok(Vec::new()),
+            selected: None,
+        });
+        h.run_steps(3);
+        h.get_by_label("選んだ本が見つかりません。別の本を選んでください");
+        assert!(h.get_by_label("書き出す").accesskit_node().is_disabled());
+        assert!(h.state().1.is_empty());
+        h.state_mut().0.set_book_choices(BookDestinationChoices {
+            names: Ok(vec!["追加先の本".into()]),
+            selected: None,
+        });
+        h.run_steps(3);
+        assert!(!h.get_by_label("書き出す").accesskit_node().is_disabled());
+        h.get_by_label("書き出す").click();
+        h.run_steps(3);
+        assert!(h.state().1.iter().any(|action| matches!(
+            action,
+            Action::Submit(Submission { output: crate::loop_anim::export::LoopAnimOutput::New { naming: Naming { destination: Destination::Book { name }, .. } }, .. })
+                if name == "追加先の本"
+        )));
+    }
 }
 
 pub(super) enum Action {
@@ -37,8 +123,11 @@ pub(super) struct Dialog {
     doc: LoopAnimDoc,
     options: LoopAnimExportOptions,
     naming: Naming,
+    /// Destination just before Book was chosen, for this dialog's lifetime.
+    book_return: Destination,
     source: SourceNaming,
     books_root: PathBuf,
+    book_choices: BookDestinationChoices,
     origin: Origin,
     error: Option<String>,
     template_open: crate::ime_focus::TextInputDialogState,
@@ -86,8 +175,10 @@ impl Dialog {
                 template: "<filename>_loop".into(),
                 overwrite: OverwritePolicy::Rename,
             },
+            book_return: Destination::default(),
             source: SourceNaming::from_path(source_path),
             books_root,
+            book_choices: BookDestinationChoices::default(),
             origin: reopened.map_or(Origin::New, |(path, format)| Origin::Reopened {
                 path,
                 format,
@@ -113,11 +204,29 @@ impl Dialog {
         self.source = source;
     }
 
+    pub(super) fn set_book_choices(&mut self, choices: BookDestinationChoices) {
+        if let Destination::Book { name } = &mut self.naming.destination {
+            if name.is_empty() {
+                *name = choices.initial_name();
+            }
+        }
+        self.book_choices = choices;
+    }
+
     pub(super) fn directory(&self) -> PathBuf {
         self.replacement_path()
             .and_then(Path::parent)
             .map(Path::to_owned)
-            .unwrap_or_else(|| self.naming.destination.directory(&self.source))
+            .or_else(|| self.naming.destination.directory(&self.source))
+            // This is only the folder picker's starting location. Books have
+            // no ordinary output directory and are published by the append owner.
+            .unwrap_or_else(|| {
+                self.source
+                    .visible_source_path
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .to_owned()
+            })
     }
 
     pub(super) fn set_folder(&mut self, selected: Option<PathBuf>) {
@@ -175,19 +284,24 @@ impl Dialog {
         (limits::MAX_MP4_SECONDS / period).floor().max(1.0) as u32
     }
 
-    fn validation_error(&self) -> Option<String> {
+    fn validation_error(&self, book_refusal: Option<&'static str>) -> Option<String> {
         if let Err(error) = self.options.validate(&self.doc) {
             return Some(error.to_string());
         }
         if let Some(path) = self.replacement_path() {
             let parent = path.parent().unwrap_or(Path::new(""));
             if crate::books::is_bookshelf_destination(parent, &self.books_root) {
-                return Some("本棚の中には書き出せません".into());
+                return Some("本の中のファイルは置き換えられません。チェックを外すと、新しいページとして本に追加できます".into());
             }
             None
         } else {
             self.naming
-                .validation_error(&self.source, &self.books_root)
+                .validation_error(&self.source, &self.books_root, Some(&self.book_choices))
+                .or_else(|| {
+                    matches!(self.naming.destination, Destination::Book { .. })
+                        .then_some(book_refusal)
+                        .flatten()
+                })
                 .map(str::to_owned)
         }
     }
@@ -195,9 +309,15 @@ impl Dialog {
     fn submission(&self) -> Submission {
         Submission {
             options: self.options.clone(),
-            naming: self.naming.clone(),
+            output: self.replacement_path().map_or_else(
+                || crate::loop_anim::export::LoopAnimOutput::New {
+                    naming: self.naming.clone(),
+                },
+                |path| crate::loop_anim::export::LoopAnimOutput::ReplaceOrigin {
+                    path: path.to_owned(),
+                },
+            ),
             source: self.source.clone(),
-            replace_origin: self.replacement_path().map(Path::to_owned),
         }
     }
 
@@ -205,6 +325,7 @@ impl Dialog {
         &mut self,
         ctx: &egui::Context,
         _keymap: &crate::keymap::Keymap,
+        book_refusal: Option<&'static str>,
     ) -> Option<Action> {
         // Freeze editor/popup ownership before drawing. Escape can clear a
         // widget's focus during this pass; that must not cancel its parent.
@@ -221,9 +342,11 @@ impl Dialog {
         let id = egui::Id::unique("loop_anim_export_dialog");
         let layer = egui::LayerId::new(egui::Order::Foreground, id);
         ctx.memory_mut(|memory| memory.set_modal_layer(layer));
-        if !egui::Popup::is_any_open(ctx) {
-            ctx.move_to_top(layer);
-        }
+        crate::ui_helpers::maintain_window_above_background_panels(
+            ctx,
+            layer,
+            &[super::modal_layer().id],
+        );
         let mut action = None;
         let mut open = true;
         egui::Window::new("ループアニメーションの書き出し")
@@ -231,8 +354,8 @@ impl Dialog {
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(true)
-            .default_pos(screen.min + egui::vec2(60.0, 40.0))
-            .default_size(egui::vec2(540.0, 620.0).min(max_size))
+            .default_pos(anim_export_ui::window_default_pos(screen, bounds))
+            .default_size(anim_export_ui::WINDOW_SIZE.min(max_size))
             .min_size(egui::vec2(360.0, 200.0).min(max_size))
             .max_size(max_size)
             .constrain_to(bounds)
@@ -246,23 +369,34 @@ impl Dialog {
                         (ui.visuals().window_fill(), ui.visuals().text_color()),
                     )
                 });
-                let footer_height = self.measure_footer(ui, "before", enter);
+                let settings_top = ui.cursor().top();
+                let destination_changed = self.draw_selector(ui);
+                let footer_height = self.measure_footer(ui, "before", enter, book_refusal);
                 let frame_bottom = egui::Frame::window(ui.style()).total_margin().bottom;
+                let minimum = ui.cursor().top() - settings_top
+                    + footer_height
+                    + ui.spacing().interact_size.y
+                    + ui.spacing().item_spacing.y;
+                ui.set_min_height(minimum.min(bounds.bottom() - frame_bottom - settings_top));
                 let body_height = (ui.available_height() - footer_height)
                     .min(bounds.bottom() - frame_bottom - ui.cursor().top() - footer_height)
                     .max(1.0);
                 ui.spacing_mut().scroll.floating_allocated_width =
                     ui.spacing().scroll.bar_inner_margin + ui.spacing().scroll.bar_width;
-                let body = egui::ScrollArea::vertical()
+                let mut body_area = egui::ScrollArea::vertical()
                     .id_salt("loop_anim_export_body")
                     .max_height(body_height)
                     .min_scrolled_height(0.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if self.draw_settings(ui) {
-                            action = Some(Action::ChooseFolder);
-                        }
-                    });
+                    .auto_shrink([false, true]);
+                if destination_changed {
+                    // The file being replaced and its warning are the first rows.
+                    body_area = body_area.vertical_scroll_offset(0.0);
+                }
+                let body = body_area.show(ui, |ui| {
+                    if self.draw_settings(ui) {
+                        action = Some(Action::ChooseFolder);
+                    }
+                });
                 #[cfg(test)]
                 ctx.data_mut(|data| {
                     data.insert_temp(
@@ -272,14 +406,20 @@ impl Dialog {
                 });
                 #[cfg(not(test))]
                 let _ = body;
-                let updated_footer = self.measure_footer(ui, "after", enter);
+                let updated_footer = self.measure_footer(ui, "after", enter, book_refusal);
                 if (updated_footer - footer_height).abs() > 0.5 / ctx.pixels_per_point() {
                     ctx.request_discard("loop animation export footer changed");
+                    // Keep the discarded pass from growing Window/Resize with
+                    // the old body budget and the newly enlarged footer.
+                    if ctx.will_discard() {
+                        return;
+                    }
                 }
-                if let Some(chosen) = self.draw_footer(ui, enter) {
+                if let Some(chosen) = self.draw_footer(ui, enter, book_refusal) {
                     action = Some(chosen);
                 }
             });
+        crate::ui_helpers::own_window_popup(ctx, layer);
         if !open || escape {
             action = Some(Action::Cancel);
         }
@@ -294,22 +434,45 @@ impl Dialog {
         action
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) -> bool {
+    /// Returns whether the destination kind or the replacement mode changed.
+    fn draw_selector(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
         if let Origin::Reopened { replace, .. } = &mut self.origin {
             if ui.checkbox(replace, "元のファイルを置き換える").changed() {
                 self.naming.overwrite = OverwritePolicy::Rename;
                 self.enforce_origin();
                 self.fit_dimensions();
+                changed = true;
             }
         }
+        if self.replacement_path().is_some() {
+            ui.strong("出力先とファイル名");
+            return changed;
+        }
+        let previous = self.naming.destination.clone();
+        changed |= anim_export_ui::draw_naming_selector(
+            ui,
+            &mut self.naming.destination,
+            Some(&self.book_choices),
+        );
+        if matches!(previous, Destination::Book { .. }) {
+            self.naming
+                .destination
+                .restore_book_return(&self.book_return);
+        } else if matches!(self.naming.destination, Destination::Book { .. }) {
+            self.book_return = previous;
+        }
+        changed
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let replacing = self.replacement_path().is_some();
         let choose_folder = if let Some(path) = self.replacement_path() {
-            ui.strong("出力先とファイル名");
             ui.add(egui::Label::new(path.display().to_string()).wrap());
             ui.colored_label(ui.visuals().warn_fg_color, "元に戻せません");
             false
         } else {
-            anim_export_ui::draw_naming(
+            anim_export_ui::draw_naming_details(
                 ui,
                 &mut self.naming,
                 &self.source,
@@ -321,6 +484,7 @@ impl Dialog {
                         .with(encoding_format(self.options.format).extension()),
                     template_open: Some(&mut self.template_open),
                 },
+                Some(&self.book_choices),
             )
         };
         ui.separator();
@@ -409,7 +573,13 @@ impl Dialog {
         choose_folder
     }
 
-    fn measure_footer(&self, ui: &mut egui::Ui, phase: &str, enter: bool) -> f32 {
+    fn measure_footer(
+        &self,
+        ui: &mut egui::Ui,
+        phase: &str,
+        enter: bool,
+        book_refusal: Option<&'static str>,
+    ) -> f32 {
         let mut measure = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("loop_anim_export_footer_measure", phase))
@@ -420,14 +590,19 @@ impl Dialog {
                 .layout(egui::Layout::top_down(egui::Align::Min))
                 .invisible(),
         );
-        let _ = self.draw_footer(&mut measure, enter);
+        let _ = self.draw_footer(&mut measure, enter, book_refusal);
         measure.min_size().y + ui.spacing().item_spacing.y
     }
 
-    fn draw_footer(&self, ui: &mut egui::Ui, enter: bool) -> Option<Action> {
-        let error = self.validation_error();
+    fn draw_footer(
+        &self,
+        ui: &mut egui::Ui,
+        enter: bool,
+        book_refusal: Option<&'static str>,
+    ) -> Option<Action> {
+        let error = self.validation_error(book_refusal);
         if let Some(message) = error.as_deref().or(self.error.as_deref()) {
-            ui.colored_label(ui.visuals().error_fg_color, message);
+            anim_export_ui::draw_footer_error(ui, message);
         }
         ui.separator();
         let mut action = None;

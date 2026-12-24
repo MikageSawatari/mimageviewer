@@ -7787,7 +7787,7 @@ impl App {
         let RatingPickerTermination::Release(intent) = terminal else {
             // This boundary is already mounted and its request owner may be
             // temporarily local to poll. Do not mount, rebuild, or navigate here.
-            self.restore_picker_post_filter_preview(&mut picker, true);
+            self.restore_picker_post_filter_preview(&mut picker, true, true);
             self.commit_live_picker_undo_with_origin(
                 items,
                 container,
@@ -7809,7 +7809,7 @@ impl App {
         .flatten();
         let mut records = Some((items, container));
         let applied = self.with_owner_viewer_context(owner, |app| {
-            app.restore_picker_post_filter_preview(&mut picker, true);
+            app.restore_picker_post_filter_preview(&mut picker, true, true);
             let (items, container) = records.take().unwrap();
             app.commit_live_picker_undo_with_origin(items, container, picker.rating_origin.clone());
             if let Some(ctx) = ctx {
@@ -7824,7 +7824,7 @@ impl App {
             }
         });
         if applied.is_none() {
-            self.restore_picker_post_filter_preview(&mut picker, false);
+            self.restore_picker_post_filter_preview(&mut picker, false, true);
             let (items, container) = records.take().unwrap();
             // A retired owner still has durable stable-key writes. Keep their
             // Undo record without dispatching any reader work to a sibling.
@@ -8087,7 +8087,7 @@ impl App {
             app.apply_ring_picker_state_in_owner(ctx, pending.take().unwrap())
         });
         if let Some(mut picker) = pending {
-            self.restore_picker_post_filter_preview(&mut picker, false);
+            self.restore_picker_post_filter_preview(&mut picker, false, true);
         }
         applied.flatten()
     }
@@ -8104,7 +8104,15 @@ impl App {
         let hud_cleared = (picker.context == RingShortcutContext::VideoFullscreen)
             .then(|| self.clear_native_video_picker_overlay(ctx))
             .flatten();
-        self.restore_picker_post_filter_preview(&mut picker, true);
+        let finish_post_filter = picker
+            .post_filter_preview_base
+            .as_ref()
+            .is_some_and(|base| {
+                self.items
+                    .get(base.fs_idx)
+                    .is_some_and(|item| item.perf_key() == base.item_key)
+            });
+        self.restore_picker_post_filter_preview(&mut picker, true, false);
         match picker.context {
             RingShortcutContext::Grid
                 if self.grid_item_input_allowed()
@@ -8124,6 +8132,9 @@ impl App {
                     self.apply_video_picker_state(ctx, fs_idx, picker);
                 }
             }
+        }
+        if finish_post_filter {
+            self.finish_standard_adjustment_composites();
         }
         hud_cleared
     }
@@ -8406,6 +8417,7 @@ impl App {
         &mut self,
         picker: &mut RingPickerState,
         owner_available: bool,
+        finish: bool,
     ) {
         use crate::ring_shortcut::RingPickerPostFilterLayer as Layer;
         let Some(base) = picker.post_filter_preview_base.take() else {
@@ -8445,7 +8457,8 @@ impl App {
             }
             Layer::Global(before) => {
                 self.settings.global_preset = before;
-                // Another picker row/settings action may already have saved the preview.
+                // Another picker row/settings action may already have saved the preview,
+                // so an unchanged value still has to be written back.
                 self.settings.save();
             }
             Layer::Page(_) | Layer::Favorite(_, _) => {}
@@ -8454,6 +8467,9 @@ impl App {
             let restored = self.effective_params(base.fs_idx).clone();
             if old != restored {
                 self.clear_caches_for_param_change(base.fs_idx, &old, &restored);
+            }
+            if finish {
+                self.finish_standard_adjustment_composites();
             }
         }
     }
@@ -9236,6 +9252,13 @@ impl App {
         }
 
         match action {
+            RingActionId::Key(action) => {
+                crate::logger::log(format!(
+                    "Unconnected assigned action: {}",
+                    action.ini_name()
+                ));
+                None
+            }
             RingActionId::None | RingActionId::Unknown(_) => None,
             // Script slots are routed above, before ordinary ring action dispatch.
             RingActionId::ScriptSlot1

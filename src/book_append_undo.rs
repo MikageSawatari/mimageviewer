@@ -64,11 +64,11 @@ pub(crate) struct BookAppendMetadataCopySummary {
     pub captions_changed: bool,
     pub errors: Vec<String>,
     pub database_elapsed: std::time::Duration,
+    pub store_mutations: crate::rename_key_migration::StoreMutationEffects,
 }
 
 impl AppendMetadataStores {
-    /// Test-only discovery for disposable fixtures without an App store snapshot.
-    #[cfg(test)]
+    /// Worker-side discovery without an App store snapshot.
     pub(crate) fn existing_at(data_dir: &Path) -> Self {
         Self {
             adjustment: data_dir.join("adjustment.db").is_file(),
@@ -88,6 +88,7 @@ impl AppendMetadataStores {
 /// destination. Metadata commits precede creation of the discoverable image.
 /// There is no later metadata initializer that can overwrite a user's edit.
 pub(crate) struct AppendMetadataWriter {
+    loop_recipes: crate::loop_anim::store::RecipeCopyWriter,
     adjustment: Option<crate::adjustment_db::AdjustmentDb>,
     local_adjust: Option<crate::local_adjust_db::LocalAdjustDb>,
     crop: Option<crate::export_crop::CropDb>,
@@ -120,6 +121,8 @@ impl AppendMetadataWriter {
             };
         }
         let mut writer = Self {
+            loop_recipes: crate::loop_anim::store::RecipeCopyWriter::open_existing(data_dir)
+                .map_err(|error| metadata_initialization_error("loop_animation", error))?,
             adjustment: open_store!(
                 stores.adjustment,
                 "adjustment",
@@ -238,6 +241,28 @@ impl AppendMetadataWriter {
                     .map_err(|error| metadata_initialization_error("tags", error))?;
             }
             self.report.tags.push(to);
+        }
+        self.report.database_elapsed += started.elapsed();
+        Ok(())
+    }
+
+    pub(crate) fn prepare_recipe_destination(
+        &mut self,
+        destination: &Path,
+        raw_source: Option<&Path>,
+    ) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        let changed = self
+            .loop_recipes
+            .prepare_destination(destination, raw_source)
+            .map_err(|error| metadata_initialization_error("loop_animation", error))?;
+        for descriptor in crate::rename_key_migration::STORES
+            .iter()
+            .filter(|store| store.file == "loop_animation.db" && store.table == "loop_anim_recipes")
+        {
+            self.report
+                .store_mutations
+                .record_rows_changed(descriptor, changed);
         }
         self.report.database_elapsed += started.elapsed();
         Ok(())
@@ -560,11 +585,17 @@ fn undo_append_with(
         .cloned()
         .map(crate::delete_worker::DeleteSourceScope::Exact)
         .collect::<Vec<_>>();
-    let report = if succeeded_scopes.is_empty() {
+    let mut report = if succeeded_scopes.is_empty() {
         Default::default()
     } else {
         purge(&succeeded_scopes, &guard)
     };
+    report
+        .errors
+        .extend(crate::books::invalidate_removed_book_video_paths(
+            data_dir,
+            &recycled.succeeded,
+        ));
     Ok(BookAppendUndoResult {
         book_name: receipt.files.book_name,
         folder: receipt.files.folder,
@@ -760,6 +791,97 @@ mod tests {
         receipt.files.created.pop();
         receipt.files.created[0].path = fixture.source.clone();
         assert!(receipt.files.verify_current().is_err());
+    }
+
+    #[test]
+    fn append_undo_purges_copied_loop_recipe_and_reports_index_invalidation() {
+        use crate::loop_anim::store;
+        let fixture = Fixture::new();
+        let data = fixture.tmp.path().join("data");
+        let recipe = store::test_recipe(store::test_doc(&fixture.source));
+        store::save_recipe(&data, &fixture.source, &recipe).unwrap();
+        let receipt = fixture.receipt(1);
+        let destination = receipt.files.created[0].path.clone();
+        let mut writer = AppendMetadataWriter::open_at(&data, Default::default()).unwrap();
+        writer
+            .prepare_recipe_destination(&destination, Some(&fixture.source))
+            .unwrap();
+        assert!(writer.finish().store_mutations.loop_anim_index_stale());
+        assert_eq!(
+            store::read_recipe(&data, &destination).unwrap(),
+            Some(recipe.clone())
+        );
+        let result = undo_append_with(
+            &data,
+            receipt,
+            |paths| {
+                for path in paths {
+                    fs::remove_file(path).unwrap();
+                }
+                crate::delete_worker::DeleteChunkOutcome {
+                    succeeded: paths.to_vec(),
+                    failed: Vec::new(),
+                    shell_aborted: false,
+                    retryable: false,
+                }
+            },
+            |scopes, guard| {
+                crate::rename_key_migration::purge_removed_scopes_guarded_at(
+                    &data,
+                    scopes,
+                    &[],
+                    guard,
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(result.succeeded, [destination.clone()]);
+        assert!(result.purge_errors.is_empty(), "{:?}", result.purge_errors);
+        assert!(result.store_mutations.loop_anim_index_stale());
+        assert!(store::read_recipe(&data, &destination).unwrap().is_none());
+        assert_eq!(
+            store::read_recipe(&data, &fixture.source).unwrap(),
+            Some(recipe)
+        );
+    }
+
+    #[test]
+    fn recipe_destination_without_raw_source_clears_stale_recipe_only() {
+        use crate::loop_anim::store;
+        let fixture = Fixture::new();
+        let data = fixture.tmp.path().join("data");
+        let destination = fixture.folder.join("rendered.gif");
+        let doc = store::test_doc(&fixture.source);
+        store::save_recipe(&data, &destination, &store::test_recipe(doc.clone())).unwrap();
+        let draft_key = crate::adjustment_db::normalize_path(&fixture.source);
+        store::save_draft(&data, &draft_key, &doc).unwrap();
+        let mut writer = AppendMetadataWriter::open_at(&data, Default::default()).unwrap();
+        writer
+            .prepare_recipe_destination(&destination, None)
+            .unwrap();
+        assert!(writer.finish().store_mutations.loop_anim_index_stale());
+        assert!(store::read_recipe(&data, &destination).unwrap().is_none());
+        assert_eq!(
+            store::read_draft(&data, &draft_key, doc.source.clone()).unwrap(),
+            Some(doc)
+        );
+        let mut writer = AppendMetadataWriter::open_at(&data, Default::default()).unwrap();
+        writer
+            .prepare_recipe_destination(&destination, None)
+            .unwrap();
+        assert!(!writer.finish().store_mutations.loop_anim_index_stale());
+    }
+
+    #[test]
+    fn recipe_destination_without_existing_store_does_not_create_database() {
+        let fixture = Fixture::new();
+        let data = fixture.tmp.path().join("data");
+        let mut writer = AppendMetadataWriter::open_at(&data, Default::default()).unwrap();
+        writer
+            .prepare_recipe_destination(&fixture.folder.join("page.mp4"), Some(&fixture.source))
+            .unwrap();
+        assert!(!writer.finish().store_mutations.loop_anim_index_stale());
+        assert!(!data.join("loop_animation.db").exists());
     }
 
     #[test]

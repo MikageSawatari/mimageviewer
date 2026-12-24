@@ -206,6 +206,7 @@ pub mod bake_stage;
 pub(crate) mod book_append_undo;
 pub mod book_bookmarks;
 pub mod book_composition;
+pub(crate) mod book_export;
 mod book_fs_journal;
 pub mod book_order;
 pub mod book_resume_db;
@@ -319,8 +320,8 @@ mod ui_flipbook;
 mod ui_loop_anim;
 #[doc(hidden)]
 pub use ui_flipbook::{
-    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,
-    draw_flipbook_snapshot_fixture,
+    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_book_snapshot_fixture,
+    draw_flipbook_export_snapshot_fixture, draw_flipbook_snapshot_fixture,
 };
 mod image_folder_zip;
 mod image_folder_zip_job;
@@ -470,6 +471,7 @@ pub mod post_operation_selection;
 // (`clashing_extern_declarations` 対策)。
 mod agent_ipc;
 mod agent_registration;
+pub mod assigned_route;
 mod browser_integration;
 mod browser_view_policy;
 pub(crate) mod page_edit_write_epoch;
@@ -3224,3 +3226,5 @@ pub use ui_dialogs::image_combine::draw_image_combine_transparent_snapshot_fixtu
 pub mod dev_tool_paths;
 
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
+
+pub(crate) mod slideshow_shuffle;

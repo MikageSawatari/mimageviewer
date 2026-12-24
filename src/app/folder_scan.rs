@@ -2,11 +2,47 @@ use std::path::PathBuf;
 
 use crate::grid_item::GridItem;
 
+/// Filename conventions are meaningful in ordinary folders only. Compiled book
+/// pages keep their identity even when their names resemble video companions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderFilenamePolicy {
+    compiled: bool,
+}
+
+impl FolderFilenamePolicy {
+    pub(crate) fn for_path(path: &std::path::Path, settings: &crate::settings::Settings) -> Self {
+        Self::with_root(path, &settings.books_root_path())
+    }
+
+    pub(crate) fn with_root(path: &std::path::Path, root: &std::path::Path) -> Self {
+        Self {
+            compiled: crate::books::is_direct_book_folder(root, path),
+        }
+    }
+
+    pub(crate) fn skip_image_if_video_exists(&self, settings: &crate::settings::Settings) -> bool {
+        !self.compiled && settings.skip_image_if_video_exists
+    }
+
+    pub(crate) fn video_sidecar_images(&self, settings: &crate::settings::Settings) -> bool {
+        self.skip_image_if_video_exists(settings) && settings.video_thumb_use_sidecar_image
+    }
+
+    pub(crate) fn is_compiled(&self) -> bool {
+        self.compiled
+    }
+
+    pub(crate) fn allow_upscale_derivatives(&self) -> bool {
+        !self.compiled
+    }
+}
+
 /// Memory-only snapshot shared by pane scans and startup resolution workers.
 /// Susie recognition remains live while scanning, so startup adoption must also
 /// compare its revision before/after scanning and against this snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FolderScanPolicy {
+    books_root: Option<PathBuf>,
     include_convertible_archives: bool,
     include_epub: bool,
     show_hidden_files: bool,
@@ -42,6 +78,7 @@ impl FolderScanPolicy {
         duration_cache_dir: PathBuf,
     ) -> Self {
         Self {
+            books_root: settings.book_root.clone(),
             include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
             include_epub: !settings.epub_file_handling_ignores_epub(),
             show_hidden_files: settings.show_hidden_files,
@@ -65,12 +102,19 @@ impl FolderScanPolicy {
                 "folder scan cancelled",
             ));
         }
-        let mut scan = scan_directory_with_visibility_cancel(
+        let mut scan = scan_directory_with_filename_policy_cancel(
             path,
             self.include_convertible_archives,
             self.include_epub,
             self.show_hidden_files,
             &self.file_type_visibility,
+            FolderFilenamePolicy::with_root(
+                path,
+                &self
+                    .books_root
+                    .clone()
+                    .unwrap_or_else(crate::books::default_books_root),
+            ),
             cancel,
         )?;
         collect_folder_listing_metadata_facts(
@@ -194,6 +238,54 @@ mod folder_scan_policy_tests {
             );
         }
         assert!(policy.scan(&root, None).unwrap().page_count_facts.is_none());
+    }
+
+    #[test]
+    fn compiled_scan_projects_visibility_before_image_book_eligibility() {
+        let shelf = tempfile::tempdir().unwrap();
+        let book = shelf.path().join("Book");
+        std::fs::create_dir(&book).unwrap();
+        std::fs::write(book.join("page.png"), b"image").unwrap();
+        std::fs::write(book.join("clip.mp4"), b"video").unwrap();
+        let mut settings = crate::settings::Settings {
+            book_root: Some(shelf.path().to_path_buf()),
+            ..Default::default()
+        };
+        for images_visible in [true, false] {
+            settings.file_type_visibility.excluded_extensions.clear();
+            if !images_visible {
+                settings
+                    .file_type_visibility
+                    .excluded_extensions
+                    .insert("png".into());
+            }
+            let scan = scan_directory_with_filename_policy_cancel(
+                &book,
+                true,
+                true,
+                false,
+                &settings.file_type_visibility,
+                FolderFilenamePolicy::for_path(&book, &settings),
+                None,
+            )
+            .unwrap();
+            assert_eq!(scan.all_media.len(), if images_visible { 2 } else { 1 });
+            assert_eq!(
+                crate::books::folder_is_image_book(
+                    true,
+                    !scan.folders.is_empty(),
+                    scan.all_media.iter().map(|entry| match entry.kind {
+                        ScanMediaKind::Image =>
+                            crate::file_type_visibility::FileTypeCategory::Image,
+                        ScanMediaKind::Video =>
+                            crate::file_type_visibility::FileTypeCategory::Video,
+                        ScanMediaKind::Audio =>
+                            crate::file_type_visibility::FileTypeCategory::Audio,
+                    })
+                ),
+                images_visible
+            );
+        }
     }
 
     #[test]
@@ -721,7 +813,13 @@ mod omitted_entries_tests {
         );
         listing.omitted.assert_consistent();
         assert!(listing.omitted.entries.is_empty());
-        assert_eq!(listing.items, [GridItem::Image(book.join("page.png"))]);
+        assert_eq!(
+            listing.items,
+            [
+                GridItem::Image(book.join("page.png")),
+                GridItem::Video(book.join("video.mp4"))
+            ]
+        );
     }
 }
 
@@ -1365,6 +1463,7 @@ pub(crate) fn discover_aggregate_video_sidecars_while(
     if !settings.skip_image_if_video_exists || !settings.video_thumb_use_sidecar_image {
         return Some(AggregateVideoSidecars::default());
     }
+    let books_root = settings.books_root_path();
     let requested = videos
         .iter()
         .map(|path| crate::path_key::normalize_keep_drive(path))
@@ -1389,6 +1488,10 @@ pub(crate) fn discover_aggregate_video_sidecars_while(
             return None;
         }
         if let Some(parent) = video.parent() {
+            if !FolderFilenamePolicy::with_root(parent, &books_root).video_sidecar_images(settings)
+            {
+                continue;
+            }
             let key = crate::path_key::normalize_keep_drive(parent);
             if parent_keys.insert(key) {
                 parents.push(parent.to_path_buf());
@@ -1405,7 +1508,15 @@ pub(crate) fn discover_aggregate_video_sidecars_while(
         if !keep_running() {
             return None;
         }
-        let scan = match scan_directory_with_settings(&parent, settings) {
+        let scan = match scan_directory_with_filename_policy_cancel(
+            &parent,
+            !settings.archive_file_handling_ignores_convertible(),
+            !settings.epub_file_handling_ignores_epub(),
+            settings.show_hidden_files,
+            &settings.file_type_visibility,
+            FolderFilenamePolicy::with_root(&parent, &books_root),
+            None,
+        ) {
             Ok(scan) => scan,
             Err(error) => {
                 result.scan_errors.push((parent, error.to_string()));
@@ -1432,6 +1543,7 @@ pub(crate) use super::book_materialization::{
 
 #[derive(Clone, Debug)]
 pub(crate) struct ImageFolderPageCountOptions {
+    pub(crate) books_root: Option<PathBuf>,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     pub(crate) include_convertible_archives: bool,
     pub(crate) include_epub: bool,
@@ -1459,6 +1571,7 @@ pub(crate) fn image_folder_page_count_options_with_identity(
     // Even when auto-open is disabled, image-only child folders should expose
     // the same background-loaded page count as ZIP and PDF containers.
     ImageFolderPageCountOptions {
+        books_root: settings.book_root.clone(),
         file_type_visibility: settings.file_type_visibility.clone(),
         include_convertible_archives: !settings.archive_file_handling_ignores_convertible(),
         include_epub: !settings.epub_file_handling_ignores_epub(),
@@ -1512,7 +1625,17 @@ fn image_page_recognition_fingerprint_with_extensions(
             hash = hash.wrapping_mul(0x100000001b3);
         }
     };
-    mix(b"image-folder-page-count-v2\0");
+    mix(b"image-folder-page-count-v3-compiled-video\0");
+    // Raw configured root is sufficient to invalidate memory and catalog facts
+    // when location recognition changes; do not resolve the default on the UI.
+    match &settings.book_root {
+        None => mix(&[0]),
+        Some(root) => {
+            mix(&[1]);
+            mix(root.as_os_str().as_encoded_bytes());
+            mix(&[0]);
+        }
+    }
     mix(&settings.file_type_visibility.fingerprint().to_le_bytes());
     mix(&[u8::from(settings.skip_image_if_video_exists)]);
     mix(&[settings.same_name_folder_book as u8]);
@@ -1529,6 +1652,11 @@ fn image_page_recognition_fingerprint_with_extensions(
     // New native formats must invalidate cached counts even if priorities already contain them.
     mix(b"native-image-extensions\0");
     for extension in native_extensions {
+        mix(extension.as_bytes());
+        mix(&[0]);
+    }
+    mix(b"native-video-extensions\0");
+    for extension in crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS {
         mix(extension.as_bytes());
         mix(&[0]);
     }
@@ -1568,8 +1696,15 @@ pub(crate) fn image_folder_page_count_with_cancel(
     // ページ数取得では走査失敗を空フォルダとして cache できないため Result を維持する。
     // 取得済み ReadDir をそのまま共通分類へ渡し、同じディレクトリを二度開かない。
     let entries = std::fs::read_dir(path)?;
+    let books_root = options
+        .books_root
+        .clone()
+        .unwrap_or_else(crate::books::default_books_root);
+    let filename_policy = FolderFilenamePolicy::with_root(path, &books_root);
+    let compiled = filename_policy.compiled;
     let mut scan = scan_directory_entries(
         entries,
+        filename_policy,
         options.include_convertible_archives,
         options.include_epub,
         options.show_hidden_files,
@@ -1577,7 +1712,10 @@ pub(crate) fn image_folder_page_count_with_cancel(
         cancel,
     )?;
     project_scanned_directory(&mut scan, &options.file_type_visibility);
-    if !is_image_only_book_contents(!scan.folders.is_empty(), &scan.all_media) {
+    if compiled {
+        scan.all_media
+            .retain(|entry| matches!(entry.kind, ScanMediaKind::Image | ScanMediaKind::Video));
+    } else if !is_image_only_book_contents(!scan.folders.is_empty(), &scan.all_media) {
         return Ok(None);
     }
     if options.skip_duplicate_images {
@@ -1664,12 +1802,13 @@ pub(crate) fn scan_directory_with_settings_cancel(
             "folder scan cancelled",
         ));
     }
-    scan_directory_with_visibility_cancel(
+    scan_directory_with_filename_policy_cancel(
         path,
         !settings.archive_file_handling_ignores_convertible(),
         !settings.epub_file_handling_ignores_epub(),
         settings.show_hidden_files,
         &settings.file_type_visibility,
+        FolderFilenamePolicy::for_path(path, settings),
         cancel,
     )
 }
@@ -1742,6 +1881,7 @@ fn scanned_media_sidecars(
     sidecars
 }
 
+#[cfg(test)]
 pub(crate) fn scan_directory_with_visibility_cancel(
     path: &std::path::Path,
     include_convertible_archives: bool,
@@ -1750,10 +1890,31 @@ pub(crate) fn scan_directory_with_visibility_cancel(
     policy: &crate::file_type_visibility::FileTypeVisibility,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::io::Result<ScannedDir> {
+    scan_directory_with_filename_policy_cancel(
+        path,
+        include_convertible_archives,
+        include_epub,
+        show_hidden_files,
+        policy,
+        FolderFilenamePolicy { compiled: false },
+        cancel,
+    )
+}
+
+pub(crate) fn scan_directory_with_filename_policy_cancel(
+    path: &std::path::Path,
+    include_convertible_archives: bool,
+    include_epub: bool,
+    show_hidden_files: bool,
+    policy: &crate::file_type_visibility::FileTypeVisibility,
+    filename_policy: FolderFilenamePolicy,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> std::io::Result<ScannedDir> {
     #[cfg(test)]
     CALLER_SCAN_COUNT.with(|count| count.set(count.get() + 1));
     scan_directory_entries(
         std::fs::read_dir(path)?,
+        filename_policy,
         include_convertible_archives,
         include_epub,
         show_hidden_files,
@@ -1789,6 +1950,7 @@ pub(crate) fn scan_directory_with_convertible_archives_cancel(
     let entries = std::fs::read_dir(path)?;
     scan_directory_entries(
         entries,
+        FolderFilenamePolicy { compiled: false },
         include_convertible_archives,
         include_epub,
         show_hidden_files,
@@ -1799,6 +1961,7 @@ pub(crate) fn scan_directory_with_convertible_archives_cancel(
 
 fn scan_directory_entries<I>(
     entries: I,
+    filename_policy: FolderFilenamePolicy,
     include_convertible_archives: bool,
     include_epub: bool,
     show_hidden_files: bool,
@@ -1972,8 +2135,11 @@ where
             }
         }
     }
-    let auxiliary_media =
-        AuxiliaryMediaCandidates::capture(&all_media, policy, &entry_file_names_ci);
+    let auxiliary_media = if filename_policy.allow_upscale_derivatives() {
+        AuxiliaryMediaCandidates::capture(&all_media, policy, &entry_file_names_ci)
+    } else {
+        AuxiliaryMediaCandidates::default()
+    };
     let mut scan = ScannedDir {
         folder_order_inventory,
         folder_order_input: Default::default(),
@@ -1988,7 +2154,9 @@ where
         auxiliary_media,
     };
     project_scanned_directory(&mut scan, policy);
-    filter_upscaled_video_pairs_fast(&mut scan.all_media, &entry_file_names_ci);
+    if filename_policy.allow_upscale_derivatives() {
+        filter_upscaled_video_pairs_fast(&mut scan.all_media, &entry_file_names_ci);
+    }
     Ok(scan)
 }
 
@@ -2941,7 +3109,7 @@ mod page_count_tests {
     use super::*;
 
     #[test]
-    fn page_facet_1036_recognition_fingerprint_preserves_legacy_cache_values() {
+    fn compiled_page_count_recognition_rejects_legacy_cache_values() {
         // Preserve the pre-snapshot byte stream independently of the production mixing helper.
         fn legacy_fingerprint(
             settings: &crate::settings::Settings,
@@ -3000,15 +3168,13 @@ mod page_count_tests {
                     let expected = legacy_fingerprint(settings, native, &pool_extensions);
                     let mut published = pool_extensions;
                     published.sort();
-                    assert_eq!(
-                        image_page_recognition_fingerprint_with_extensions(
-                            settings, native, &published
-                        ),
-                        expected
+                    let current = image_page_recognition_fingerprint_with_extensions(
+                        settings, native, &published,
                     );
+                    assert_ne!(current, expected);
                     let options =
-                        image_folder_page_count_options_with_identity(settings, expected, 7);
-                    assert_eq!(options.fingerprint, expected);
+                        image_folder_page_count_options_with_identity(settings, current, 7);
+                    assert_eq!(options.fingerprint, current);
                     assert_eq!(options.pool_revision, 7);
                     assert_eq!(options.file_type_visibility, settings.file_type_visibility);
                     assert_eq!(options.image_ext_priority, settings.image_ext_priority);
@@ -3069,6 +3235,7 @@ mod page_count_tests {
 
     fn options(skip_duplicate_images: bool) -> ImageFolderPageCountOptions {
         ImageFolderPageCountOptions {
+            books_root: Some(PathBuf::from("unused-bookshelf")),
             file_type_visibility: Default::default(),
             include_convertible_archives: true,
             include_epub: true,
@@ -3107,6 +3274,7 @@ mod page_count_tests {
         });
         let result = scan_directory_entries(
             entries,
+            FolderFilenamePolicy { compiled: false },
             true,
             true,
             true,
@@ -3166,6 +3334,98 @@ mod page_count_tests {
         assert_eq!(
             image_folder_page_count(temp.path(), &options(false)).unwrap(),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn compiled_page_counts_keep_all_image_video_pages_and_match_listing() {
+        let shelf = tempfile::tempdir().unwrap();
+        let book = shelf.path().join("Book");
+        std::fs::create_dir(&book).unwrap();
+        std::fs::create_dir(book.join("chapter")).unwrap();
+        for name in [
+            "0001.jpg",
+            "0001.png",
+            "0001.mp4",
+            "0001.miv.mkv",
+            "0001.miv.json",
+            "audio.mp3",
+            "archive.zip",
+        ] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let mut settings = crate::settings::Settings {
+            book_root: Some(shelf.path().to_path_buf()),
+            skip_image_if_video_exists: true,
+            video_thumb_use_sidecar_image: true,
+            ..Default::default()
+        };
+        for duplicate_images in [false, true] {
+            settings.skip_duplicate_images = duplicate_images;
+            let options = image_folder_page_count_options(&settings);
+            let listing = materialize_local_folder_listing(
+                &book,
+                scan_directory_with_settings(&book, &settings).unwrap(),
+                &settings,
+                crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+            );
+            let count = image_folder_page_count(&book, &options).unwrap();
+            assert_eq!(count, Some(if duplicate_images { 3 } else { 4 }));
+            assert_eq!(count, Some(listing.items.len() as u32));
+            assert!(listing.video_thumb_overrides.is_empty());
+        }
+        settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("mkv".into());
+        assert_eq!(
+            image_folder_page_count(&book, &image_folder_page_count_options(&settings)).unwrap(),
+            Some(2)
+        );
+        settings.book_root = Some(shelf.path().join("elsewhere"));
+        assert_eq!(
+            image_folder_page_count(&book, &image_folder_page_count_options(&settings)).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn compiled_video_only_and_empty_books_have_page_counts() {
+        let shelf = tempfile::tempdir().unwrap();
+        let book = shelf.path().join("Book");
+        std::fs::create_dir(&book).unwrap();
+        let settings = crate::settings::Settings {
+            book_root: Some(shelf.path().to_path_buf()),
+            ..Default::default()
+        };
+        let options = image_folder_page_count_options(&settings);
+        assert_eq!(image_folder_page_count(&book, &options).unwrap(), Some(0));
+        std::fs::write(book.join("clip.mp4"), b"video").unwrap();
+        assert_eq!(image_folder_page_count(&book, &options).unwrap(), Some(1));
+    }
+
+    #[test]
+    fn compiled_location_changes_fingerprint_and_scan_snapshot() {
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(PathBuf::from("shelf-a"));
+        let first = image_folder_page_count_options(&settings);
+        let policy = FolderScanPolicy::capture(&settings, false, None, PathBuf::from("cache"));
+        settings.book_root = Some(PathBuf::from("shelf-b"));
+        let second = image_folder_page_count_options(&settings);
+        assert_ne!(first.fingerprint, second.fingerprint);
+        assert_ne!(first.books_root, second.books_root);
+        assert_ne!(
+            policy,
+            FolderScanPolicy::capture(&settings, false, None, PathBuf::from("cache"))
+        );
+        assert_eq!(
+            second.fingerprint,
+            image_folder_page_count_options(&settings).fingerprint
+        );
+        settings.book_root = None;
+        assert_ne!(
+            second.fingerprint,
+            image_folder_page_count_options(&settings).fingerprint
         );
     }
 
@@ -3661,11 +3921,18 @@ mod page_count_tests {
             )),
         ];
 
-        let error =
-            match scan_directory_entries(entries, true, true, false, &Default::default(), None) {
-                Ok(_) => panic!("a partial directory snapshot must not be published"),
-                Err(error) => error,
-            };
+        let error = match scan_directory_entries(
+            entries,
+            FolderFilenamePolicy { compiled: false },
+            true,
+            true,
+            false,
+            &Default::default(),
+            None,
+        ) {
+            Ok(_) => panic!("a partial directory snapshot must not be published"),
+            Err(error) => error,
+        };
 
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
     }
@@ -4191,6 +4458,7 @@ mod page_count_tests {
         assert!(
             scan_directory_entries(
                 vec![Ok(entry), Err(interrupted)],
+                FolderFilenamePolicy { compiled: false },
                 true,
                 true,
                 false,
@@ -5586,5 +5854,43 @@ mod folder_manual_order_tests {
             temp.path(),
             &listing.items
         ));
+    }
+}
+
+#[cfg(test)]
+mod book_delete_staging_tests {
+    use super::*;
+
+    #[test]
+    fn book_delete_staging_stays_out_of_listing_inventory_and_rescans() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let nested = root.join("nested");
+        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        let similar = ".miv-book-delete-holiday";
+        std::fs::create_dir_all(root.join(staging)).unwrap();
+        std::fs::create_dir_all(root.join(similar)).unwrap();
+        std::fs::create_dir_all(nested.join(staging)).unwrap();
+        let settings = crate::settings::Settings {
+            book_root: None,
+            show_hidden_files: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let scan = scan_directory_with_settings(&root, &settings).unwrap();
+            assert_eq!(scan.folders.len(), 2);
+            assert!(
+                scan.folder_order_inventory
+                    .contains(&crate::folder_order::folder_key(&root.join(staging)))
+            );
+            assert!(
+                scan.folder_order_inventory
+                    .contains(&crate::folder_order::folder_key(&root.join(similar)))
+            );
+        }
+        let scan = scan_directory_with_settings(&nested, &settings).unwrap();
+        assert!(scan.folders.is_empty());
+        let policy = FolderScanPolicy::capture(&settings, false, None, temp.path().into());
+        assert_eq!(policy.scan(&root, None).unwrap().folders.len(), 2);
     }
 }

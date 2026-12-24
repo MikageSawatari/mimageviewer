@@ -1900,14 +1900,42 @@ export function viewerSeekRelativeDragValue({
   }), count);
 }
 
+// Each video occupies one tick; a spread (or a split-image half) occupies one.
+export function viewerSeekPositions(groups, bookPageNumbers = null) {
+  if (!bookPageNumbers) return { positions: groups.map((_, index) => index), total: groups.length };
+  const { entries, total } = bookPageNumbers;
+  return {
+    positions: groups.map((group, index) => {
+      const imageIndex = Math.min(...group);
+      return index + entries[imageIndex] - 1 - imageIndex;
+    }),
+    total: groups.length + total - entries.length,
+  };
+}
+
+export function viewerSeekNearestGroup(position, { positions }) {
+  let nearest = -1;
+  let distance = Infinity;
+  positions.forEach((value, index) => {
+    const next = Math.abs(value - position);
+    if (next < distance) {
+      nearest = index;
+      distance = next;
+    }
+  });
+  return nearest;
+}
+
 export function viewerSeekState({
   groupPageIndexes,
   currentGroupIndex,
   pageCount,
+  bookPageNumbers = null,
   rtl = false,
 }) {
   const groups = Array.isArray(groupPageIndexes) ? groupPageIndexes : [];
-  const total = Math.max(0, Math.floor(Number(pageCount) || 0));
+  const imageTotal = Math.max(0, Math.floor(Number(pageCount) || 0));
+  const total = bookPageNumbers?.total ?? imageTotal;
   if (!groups.length) {
     return {
       visible: false,
@@ -1923,23 +1951,25 @@ export function viewerSeekState({
     0,
     Math.min(groups.length - 1, Math.floor(Number(currentGroupIndex) || 0))
   );
+  const track = bookPageNumbers ? viewerSeekPositions(groups, bookPageNumbers) : null;
   const pages = [...new Set((groups[groupIndex] ?? [])
     .map((value) => Math.floor(Number(value)))
-    .filter((value) => Number.isInteger(value) && value >= 0 && value < total))]
+    .filter((value) => Number.isInteger(value) && value >= 0 && value < imageTotal))]
+    .map((index) => bookPageNumbers?.entries?.[index] ?? index + 1)
     .sort((left, right) => left - right);
   const consecutive = pages.every(
     (page, index) => index === 0 || page === pages[index - 1] + 1
   );
   const pageLabel = pages.length === 1
-    ? String(pages[0] + 1)
+    ? String(pages[0])
     : pages.length > 1 && consecutive
-      ? `${pages[0] + 1}-${pages[pages.length - 1] + 1}`
-      : pages.map((page) => page + 1).join(",");
+      ? `${pages[0]}-${pages[pages.length - 1]}`
+      : pages.join(",");
   return {
-    visible: total > 1,
+    visible: imageTotal > 1,
     min: 0,
-    max: groups.length - 1,
-    value: groupIndex,
+    max: track ? track.total - 1 : groups.length - 1,
+    value: track ? track.positions[groupIndex] : groupIndex,
     groupIndex,
     direction: rtl ? ReadingDirection.RTL : ReadingDirection.LTR,
     label: `${pageLabel || groupIndex + 1} / ${total}`,

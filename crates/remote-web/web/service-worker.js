@@ -1,4 +1,4 @@
-const OFFLINE_CACHE = "miv-remote-offline-v1";
+const OFFLINE_CACHE = "miv-remote-offline-v2";
 const OFFLINE_URL = "/offline.html";
 const OFFLINE_CACHE_PREFIX = "miv-remote-offline-";
 

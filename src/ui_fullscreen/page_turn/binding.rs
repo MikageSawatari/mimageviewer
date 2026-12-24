@@ -160,7 +160,7 @@ impl PageTurnUnitBinding {
     pub(super) fn matches_layout(&self, app: &App) -> bool {
         self.destination == app.page_turn_destination()
             && self.items == app.items_generation
-            && self.mode == app.spread_mode
+            && self.mode == app.viewer_unit_mode()
             && self.reading_flow == app.reading_flow
             && self.reading_rtl == app.input_advances_right_to_left()
             && self.slice == app.fullscreen_page_slice
@@ -379,7 +379,7 @@ impl App {
     /// Only the inverse unit index and first/last endpoints are read here; no book scan or producer.
     pub(super) fn page_turn_resolved_layout(&self, anchor: usize) -> Option<PageTurnLayoutBinding> {
         let cache = &self.spread_display_units_cache;
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return Some(PageTurnLayoutBinding {
                 anchor,
                 pages: vec![anchor],
@@ -400,10 +400,10 @@ impl App {
             let final_cover = self.final_cover_spread_enabled_for_current_book();
             let placement = self.spread_singleton_display_endpoint_settings();
             let alone = self.page_alone_enabled_for_current_book();
-            let needs_complete = (self.spread_mode.has_cover() && final_cover)
+            let needs_complete = (self.viewer_unit_mode().has_cover() && final_cover)
                 || placement.first
                 || placement.last
-                || (self.spread_mode.has_cover() && (alone.after_cover || alone.last));
+                || (self.viewer_unit_mode().has_cover() && (alone.after_cover || alone.last));
             let eligible = needs_complete
                 && self.spread_complete_book_context_eligible()
                 && cache.complete_page_permutation?;
@@ -420,7 +420,7 @@ impl App {
                 pages: unit.pages.clone(),
                 formation: unit.formation,
                 composition,
-                automatic_front_cover: self.spread_mode.has_cover() && position == 0,
+                automatic_front_cover: self.viewer_unit_mode().has_cover() && position == 0,
             })
         } else {
             // This is the normal facet-outside singleton, not a cache-miss equality fallback.
@@ -429,7 +429,7 @@ impl App {
             let composition = resolve_spread_display_composition(
                 std::slice::from_ref(&unit),
                 0,
-                self.spread_mode,
+                self.viewer_unit_mode(),
                 false,
                 self.spread_singleton_display_endpoint_settings(),
                 false,
@@ -449,7 +449,9 @@ impl App {
         anchor: usize,
     ) -> Option<PageTurnUnitBinding> {
         let layout = self.page_turn_resolved_layout(anchor)?;
-        let occurrences = layout.composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = layout
+            .composition
+            .pages_in_screen_order(self.viewer_unit_mode());
         let content = occurrences
             .iter()
             .map(|page| self.page_turn_content(page.idx))
@@ -461,7 +463,7 @@ impl App {
         Some(PageTurnUnitBinding {
             destination: self.page_turn_destination(),
             items: self.items_generation,
-            mode: self.spread_mode,
+            mode: self.viewer_unit_mode(),
             reading_flow: self.reading_flow,
             reading_rtl: self.input_advances_right_to_left(),
             slice: self.fullscreen_page_slice,

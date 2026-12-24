@@ -458,6 +458,55 @@ pub(crate) fn layout_cell_overlays(
     show_type_icon: bool,
     _is_cut: bool,
 ) -> ThumbnailOverlayLayout {
+    layout_cell_overlays_with_settings(
+        painter,
+        rect,
+        edit_badges,
+        rating,
+        item,
+        thumb,
+        tags,
+        bookmark_time,
+        bookmark_title,
+        is_drive_list,
+        video_indicator,
+        audio_indicator,
+        is_checked,
+        filter_match_count,
+        media_duration,
+        page_count,
+        book_resume_meter,
+        name_style,
+        show_type_icon,
+        _is_cut,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_cell_overlays_with_settings(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    edit_badges: EditBadgeFlags,
+    rating: u8,
+    item: &GridItem,
+    thumb: &ThumbnailState,
+    tags: &[String],
+    bookmark_time: Option<&str>,
+    bookmark_title: Option<&str>,
+    is_drive_list: bool,
+    video_indicator: VideoThumbnailIndicator,
+    audio_indicator: AudioThumbnailIndicator,
+    is_checked: bool,
+    filter_match_count: Option<u32>,
+    media_duration: Option<&str>,
+    page_count: Option<&str>,
+    book_resume_meter: bool,
+    name_style: crate::thumb_overlay_layout::ThumbnailNameStyle,
+    show_type_icon: bool,
+    _is_cut: bool,
+    settings: Option<&crate::settings::Settings>,
+) -> ThumbnailOverlayLayout {
     let inner = rect.shrink(4.0);
     let item_name = match item {
         GridItem::Folder(path) if is_drive_list => {
@@ -509,7 +558,11 @@ pub(crate) fn layout_cell_overlays(
     let bottom_container = bottom_kind
         .zip(bottom_label)
         .map(|(kind, label)| BottomContainerInput { kind, label });
-    let upscaled_video = matches!(item, GridItem::Video(path) if is_miv_upscaled_derivative(path));
+    let upscaled_video = matches!(item, GridItem::Video(path)
+        if is_miv_upscaled_derivative(path)
+            && !settings.is_some_and(|settings| crate::books::is_compiled_book_page(
+                crate::books::books_root_for_display(settings), path,
+                crate::file_type_visibility::FileTypeCategory::Video)));
 
     layout_thumbnail_overlays(
         ThumbnailOverlayLayoutInput {
@@ -1396,6 +1449,55 @@ fn preview_progress_geometry(
 mod video_preview_paint_tests {
     use super::*;
     use crate::rotation_db::Rotation;
+
+    #[test]
+    fn compiled_video_filename_badge_rechecks_live_bookshelf_override_each_frame() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("custom-books");
+        let mut settings = crate::settings::Settings::default();
+        let ctx = egui::Context::default();
+        for frame in 0..3 {
+            settings.book_root = Some(if frame == 2 {
+                temp.path().join("another-books")
+            } else {
+                root.clone()
+            });
+            let output = ctx.run_pass(Default::default(), |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                for (path, expected) in [
+                    (root.join("one/page.miv.mkv"), frame == 2),
+                    (temp.path().join("page.miv.mkv"), true),
+                ] {
+                    let item = GridItem::Video(path);
+                    let layout = layout_cell_overlays_with_settings(
+                        &painter,
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 240.0)),
+                        EditBadgeFlags::default(),
+                        0,
+                        &item,
+                        &ThumbnailState::Pending,
+                        &[],
+                        None,
+                        None,
+                        false,
+                        VideoThumbnailIndicator::default(),
+                        AudioThumbnailIndicator::default(),
+                        false,
+                        None,
+                        None,
+                        None,
+                        false,
+                        Default::default(),
+                        false,
+                        false,
+                        Some(&settings),
+                    );
+                    assert_eq!(layout.top_left.upscaled_video.is_some(), expected);
+                }
+            });
+            drop(crate::test_ui::headless_paint_output(output));
+        }
+    }
 
     #[test]
     fn video_preview_progress_is_bounded_and_omitted_for_unknown_duration() {

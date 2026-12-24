@@ -17,6 +17,7 @@ Google の Antigravity CLI (`agy`、Gemini 4 Neon など) を、Codex と並ぶ�
   認証情報のファイル (`~/.gemini/google_accounts.json` など) は開かない・送らない。
 - モデル: `agy models` で一覧。`gemini-4-neon-{low,medium,high,xhigh}`、`gemini-4-carbon-*`、
   `gemini-4-hydrogen-*`、Claude Opus / Sonnet 5.5 などが出る (2026-12-04)。
+  レビュー・調査に使うのは `gemini-4-neon-high`。`gemini-4-carbon-*` は試さない (2026-12-24 利用者決定。枠が Neon と共通で、消費が大きいため)。
 - MCP: `agy mcp list` は「No MCP servers configured」(2026-12-04)。Codex と同じく、利用者の
   普段の mIV ライブラリへつなぐ `mimageviewer` MCP を agy に登録しない。
 

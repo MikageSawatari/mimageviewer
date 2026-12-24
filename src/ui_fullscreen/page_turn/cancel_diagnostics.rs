@@ -149,7 +149,7 @@ impl App {
                 incoming.destination == self.page_turn_destination()
             );
             diff!("items", incoming.items == self.items_generation);
-            diff!("mode", incoming.mode == self.spread_mode);
+            diff!("mode", incoming.mode == self.viewer_unit_mode());
             diff!("slice", incoming.slice == self.fullscreen_page_slice);
             let current_layout = self.page_turn_resolved_layout(incoming.binding.layout.anchor);
             diff!(

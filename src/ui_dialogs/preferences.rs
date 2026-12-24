@@ -3919,6 +3919,7 @@ impl App {
             let old_thumb_container_icon_kinds = self.settings.thumb_container_icon_kinds;
             let old_rating_sort_unrated_position = self.settings.rating_sort_unrated_position;
             let old_show_hidden_files = self.settings.show_hidden_files;
+            let old_books_root = self.settings.books_root_path();
             let file_type_visibility_changed =
                 self.settings.file_type_visibility != state.settings.file_type_visibility;
             let folder_thumb_layout_changed =
@@ -4018,6 +4019,7 @@ impl App {
             prepare_preferences_state_settings_for_commit(&mut state, &mut self.settings);
             let cover_auto_crop_changed = cover_auto_crop_changed(&self.settings, &state.settings);
             self.install_preferences_settings(state.settings);
+            self.refresh_slideshow_sequence();
             if old_thumb_container_icon_kinds != self.settings.thumb_container_icon_kinds {
                 let new = self.settings.thumb_container_icon_kinds;
                 let turned_off = crate::grid_item::ContainerIconKinds {
@@ -4269,6 +4271,7 @@ impl App {
             );
             let duplicate_settings_changed = old_dup != new_dup;
             let file_visibility_changed = old_show_hidden_files != self.settings.show_hidden_files;
+            let books_root_changed = old_books_root != self.settings.books_root_path();
             let grid_display_order_changed =
                 old_grid_display_order != self.settings.grid_display_order;
             let rating_sort_position_changed = old_rating_sort_unrated_position
@@ -4279,7 +4282,7 @@ impl App {
                 || folder_thumb_layout_changed
             {
                 self.apply_file_type_visibility_change(ctx);
-            } else if duplicate_settings_changed || file_visibility_changed {
+            } else if duplicate_settings_changed || file_visibility_changed || books_root_changed {
                 self.reload_current_folder_preserving_override();
             } else if grid_display_order_changed || rating_sort_position_changed {
                 self.apply_sort_change_reload();
@@ -6888,6 +6891,48 @@ mod tests {
             operation_id: 1,
             source_context: app.virtual_list_context_id(),
             accepted_revision: app.book_append_undo_revision,
+        }
+    }
+
+    #[test]
+    fn compiled_book_preferences_root_change_reloads_only_after_effective_change() {
+        for change_root in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let parent = app.tmp.path().join("new-shelf");
+            let folder = parent.join("book");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("1.png"),
+                include_bytes!("../../testdata/rating-sort/01-one.png"),
+            )
+            .unwrap();
+            std::fs::write(folder.join("2.mp4"), b"video fixture").unwrap();
+            app.load_folder_and_finish_for_test(folder.clone());
+            assert!(!app.current_context_is_compiled_book());
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            let mut edited = app.settings.preferences_snapshot();
+            edited.book_root = Some(if change_root {
+                parent.clone()
+            } else {
+                app.settings.books_root_path()
+            });
+            app.install_headless_preferences_state(edited);
+            app.apply_preferences_dialog(&egui::Context::default());
+            assert_eq!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_some(),
+                change_root,
+            );
+            if change_root {
+                assert_eq!(app.settings.books_root_path(), parent);
+                app.finish_physical_navigation_for_test();
+                assert!(app.current_context_is_compiled_book());
+            }
         }
     }
 

@@ -3,8 +3,9 @@
 //! ブックマークは `video_bookmarks.thumb_webp` に保存できるが、埋め込みチャプターは
 //! 動画ファイル側のメタデータなので mIV 側に保存先がない。そこで
 //! `%APPDATA%/mimageviewer/video_chapter_thumbs.db` に、動画ファイルの path + size +
-//! mtime + chapter start 秒をキーにして WebP を保存する。動画が更新された場合は
-//! size/mtime が変わるため古いサムネは自然に参照されない。
+//! mtime (ミリ秒) + chapter start 秒をキーにして WebP を保存する。size/mtime が
+//! 変わる更新は自然に miss するが、同じ size/mtime の動画交換は区別できないため、
+//! ファイル操作の worker が成功後に旧・新パスの行を明示的に削除する。
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +21,14 @@ pub struct VideoChapterThumbDb {
 
 impl VideoChapterThumbDb {
     pub fn open() -> Result<Self, rusqlite::Error> {
-        let path = Self::db_path();
+        Self::open_at(&Self::db_path())
+    }
+
+    pub(crate) fn open_at(path: &Path) -> Result<Self, rusqlite::Error> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = rusqlite::Connection::open(&path)?;
+        let conn = rusqlite::Connection::open(path)?;
         Self::init_schema(&conn)?;
         Ok(Self { conn })
     }
@@ -88,6 +92,15 @@ impl VideoChapterThumbDb {
             Ok(it) => it.filter_map(|r| r.ok()).collect(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// Worker-only invalidation of rebuildable chapter images for every stamp.
+    pub(crate) fn clear_for(&self, video_path: &Path) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM video_chapter_thumbs WHERE path = ?1",
+            [crate::path_key::normalize_keep_drive(video_path)],
+        )?;
+        Ok(())
     }
 
     pub fn set(

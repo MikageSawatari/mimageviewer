@@ -553,7 +553,7 @@ fn reorder_hidden_page_with_same_original_name_and_extension() {
 
 #[test]
 #[cfg(windows)]
-fn reorder_hidden_attribute_and_unnumbered_image_excludes_other_media() {
+fn reorder_hidden_attribute_and_unnumbered_pages_include_video_exclude_audio() {
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
     let fixture = Fixture::new();
@@ -580,19 +580,19 @@ fn reorder_hidden_attribute_and_unnumbered_image_excludes_other_media() {
     assert!(matches!(
         result,
         BookOpResult::Reordered {
-            hidden_pages: 2,
+            hidden_pages: 3,
             ..
         }
     ));
     assert_hidden_page_files(
         &fixture.root.join("source"),
         &[
-            ("0001_loose.PNG", b"loose"),
-            ("0002_c.png", b"c"),
-            ("0003_b.jpg", b"hidden"),
-            ("0004_a.png", b"a"),
+            ("0001_clip.mp4", b"video"),
+            ("0002_loose.PNG", b"loose"),
+            ("0003_c.png", b"c"),
+            ("0004_b.jpg", b"hidden"),
+            ("0005_a.png", b"a"),
             ("note.txt", b"text"),
-            ("clip.mp4", b"video"),
             ("sound.mp3", b"audio"),
             ("archive.zip", b"zip"),
             ("._side.png", b"appledouble"),

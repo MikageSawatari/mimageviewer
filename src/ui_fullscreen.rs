@@ -5444,15 +5444,25 @@ const FS_POST_FILTER_DIRECT_ACTIONS: &[(KeyAction, PostFilter)] = &[
     (KeyAction::FsPostFilterSharpen, PostFilter::Sharpen),
 ];
 
-const BOOK_GRID_VIDEO_HINT: &str = "動画は再生中に追加操作を行うと、そのフレームを本へ追加できます";
+const BOOK_VIDEO_CONFIRM_BYTES: u64 = 1_000_000_000;
+
+pub(crate) struct BookVideoAppendConfirmation {
+    scope: crate::app::book_shelf::ShelfScope,
+    pub(crate) book_name: String,
+    sources: Vec<crate::books::BookPageSource>,
+    skipped_containers: usize,
+    pub(crate) video_count: usize,
+    pub(crate) video_bytes: u64,
+}
 const BOOK_IMAGE_PROCESSING_HINT: &str = "画像処理中です。処理完了後にもう1度操作してください。";
 const BOOK_ADD_UNSUPPORTED_ITEM_HINT: &str =
-    "画像・ページのみ追加できます。ZIP/PDF は開いて中のページを選択してください";
-const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str = "画像・ページ以外が選ばれているため追加できません";
+    "画像・動画・ページを追加できます。ZIP/PDF は開いて中のページを選択してください";
+const BOOK_ADD_MIXED_UNSUPPORTED_HINT: &str =
+    "画像・動画・ページ以外が選ばれているため追加できません";
 const BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT: &str =
     "追加先に設定されている本のページは、同じ本に追加できません";
 const BOOK_ADD_CONTAINERS_ONLY_HINT: &str =
-    "フォルダや本はそのままでは本へ追加できません。中の画像を選んでください";
+    "フォルダや本はそのままでは本へ追加できません。中のページを選んでください";
 
 fn grid_book_add_skips_container(item: &GridItem) -> bool {
     matches!(
@@ -5506,9 +5516,6 @@ fn grid_book_add_rejection_message(errors: &[String], accepted_count: usize) -> 
         .all(|err| err == BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT)
     {
         return BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string();
-    }
-    if errors.iter().all(|err| err == BOOK_GRID_VIDEO_HINT) {
-        return BOOK_GRID_VIDEO_HINT.to_string();
     }
     if errors.iter().any(|err| is_unsupported_book_add_error(err)) {
         return BOOK_ADD_MIXED_UNSUPPORTED_HINT.to_string();
@@ -6510,6 +6517,86 @@ fn pages_on_screen_with(idx: usize, units: Option<&[SpreadDisplayUnit]>) -> Vec<
         .unwrap_or_else(|| vec![idx])
 }
 
+/// Image ordinals mapped onto the complete page (or display-unit) track.
+#[derive(Debug)]
+struct StillSeekPagePositions {
+    positions: Vec<usize>,
+    total: usize,
+}
+
+impl StillSeekPagePositions {
+    fn fraction(&self, image_pos: usize) -> f32 {
+        if self.total <= 1 {
+            0.0
+        } else {
+            self.positions[image_pos] as f32 / (self.total - 1) as f32
+        }
+    }
+
+    fn nearest_image(&self, fraction: f32) -> usize {
+        let target = fraction.clamp(0.0, 1.0) * self.total.saturating_sub(1) as f32;
+        let next = self
+            .positions
+            .partition_point(|&position| (position as f32) < target);
+        if next == 0 {
+            0
+        } else if next == self.positions.len() {
+            next - 1
+        } else if target - self.positions[next - 1] as f32 <= self.positions[next] as f32 - target {
+            next - 1
+        } else {
+            next
+        }
+    }
+}
+
+fn still_seek_track_fraction(
+    display_pos: usize,
+    image_total: usize,
+    spread_total: Option<usize>,
+    positions: Option<&StillSeekPagePositions>,
+) -> f32 {
+    if let Some(positions) = positions {
+        positions.fraction(display_pos)
+    } else if let Some(total) = spread_total {
+        spread_seek_unit_fraction(display_pos, total)
+    } else if image_total <= 1 {
+        0.0
+    } else {
+        display_pos as f32 / (image_total - 1) as f32
+    }
+}
+
+fn resolve_still_seek_target_with_positions(
+    image_indices: &[usize],
+    landing_units: Option<&[SpreadDisplayUnit]>,
+    preview_units: Option<&[SpreadDisplayUnit]>,
+    position: StillSeekPosition,
+    positions: Option<&StillSeekPagePositions>,
+) -> Option<ResolvedStillSeekTarget> {
+    if let (StillSeekPosition::TrackFraction(fraction), Some(positions)) = (position, positions) {
+        if image_indices.is_empty() {
+            return None;
+        }
+        let display_pos = positions.nearest_image(fraction);
+        let (landing_idx, preview_pages) = if let Some(units) = landing_units {
+            (
+                units[display_pos].anchor_idx(),
+                units[display_pos].pages.clone(),
+            )
+        } else {
+            let idx = image_indices[display_pos];
+            (idx, pages_on_screen_with(idx, preview_units))
+        };
+        return Some(ResolvedStillSeekTarget {
+            landing_idx,
+            preview_pages,
+            display_pos,
+        });
+    }
+    resolve_still_seek_target(image_indices, landing_units, preview_units, position)
+}
+
 /// シーク位置から、プレビューに出すページと着地先を解く。
 ///
 /// **ユニットを 2 つ受ける。** 連結読みではシークがページ単位なのに、見開き設定なら
@@ -6928,6 +7015,7 @@ const FS_OVERFLOW_PANEL_MARGIN: f32 = 12.0;
 const FS_OVERFLOW_PANEL_PADDING: f32 = 8.0;
 const FS_OVERFLOW_PANEL_HEADER_HEIGHT: f32 = 44.0;
 pub(crate) const FS_OVERFLOW_PANEL_ROW_HEIGHT: f32 = 48.0;
+const FS_SLIDESHOW_LINE_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Debug)]
 struct FsOverflowPanelRow {
@@ -6956,6 +7044,7 @@ struct FsOverflowPanelView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FsSlideshowSettings {
     interval_secs: f32,
+    order: crate::settings::SlideshowOrder,
     wait_secs: f32,
     scroll_secs: f32,
     scroll_percent: u32,
@@ -6966,6 +7055,7 @@ impl FsSlideshowSettings {
     fn from_settings(settings: &crate::settings::Settings) -> Self {
         Self {
             interval_secs: settings.slideshow_interval_secs,
+            order: settings.slideshow_order,
             wait_secs: settings.slideshow_continuous_wait_secs,
             scroll_secs: settings.slideshow_continuous_scroll_secs,
             scroll_percent: settings.slideshow_continuous_scroll_percent,
@@ -7062,9 +7152,21 @@ fn fs_overflow_panel_body_row_count(state: FsOverflowPanelState) -> usize {
         FsOverflowPanelState::PageTurnAnimation => 4,
         FsOverflowPanelState::SpreadAdjustment => 6,
         FsOverflowPanelState::MusicNoteColor => 2,
-        // Fixed back row + four 48pt sliders + two 24pt headings + three end rows.
+        // Four sliders, two half-height headings, three end choices, and Back.
+        // The half-height order line is added by `fs_overflow_panel_body_height`.
         FsOverflowPanelState::Slideshow => 9,
     }
+}
+
+/// The slideshow order stays on one heading-high line: a full row would push the panel
+/// over the pinned seek bar's buttons at the smallest supported size (1093x614).
+fn fs_overflow_panel_body_height(state: FsOverflowPanelState) -> f32 {
+    let order_line = if state == FsOverflowPanelState::Slideshow {
+        FS_SLIDESHOW_LINE_HEIGHT
+    } else {
+        0.0
+    };
+    fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT + order_line
 }
 
 fn fs_overflow_panel_rect(
@@ -7083,7 +7185,7 @@ fn fs_overflow_panel_rect(
     let width = FS_OVERFLOW_PANEL_WIDTH.min(available_width);
     let desired_height = FS_OVERFLOW_PANEL_PADDING * 2.0
         + FS_OVERFLOW_PANEL_HEADER_HEIGHT
-        + fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+        + fs_overflow_panel_body_height(state);
     let height = desired_height.min(available_height);
     let left = full_rect.right() - FS_OVERFLOW_PANEL_MARGIN - width;
     Some(egui::Rect::from_min_size(
@@ -7416,8 +7518,10 @@ fn draw_fs_slideshow_slider<N: egui::emath::Numeric>(
 }
 
 fn draw_fs_slideshow_heading(ui: &mut egui::Ui, text: &str) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FS_SLIDESHOW_LINE_HEIGHT),
+        egui::Sense::hover(),
+    );
     ui.painter().text(
         egui::pos2(rect.left() + 12.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -7425,6 +7529,41 @@ fn draw_fs_slideshow_heading(ui: &mut egui::Ui, text: &str) {
         egui::FontId::proportional(13.0),
         ui.visuals().weak_text_color(),
     );
+}
+
+fn draw_fs_slideshow_order(
+    ui: &mut egui::Ui,
+    current: crate::settings::SlideshowOrder,
+) -> Option<crate::settings::SlideshowOrder> {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), FS_SLIDESHOW_LINE_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let mut line = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(12.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    line.spacing_mut().item_spacing.x = 16.0;
+    line.label("順番:");
+    let mut chosen = None;
+    for order in [
+        crate::settings::SlideshowOrder::List,
+        crate::settings::SlideshowOrder::Random,
+    ] {
+        let response = line.radio(current == order, order.label());
+        #[cfg(test)]
+        line.ctx().data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique(("fs_slideshow_order_test_rect", order as u8)),
+                response.rect,
+            )
+        });
+        if response.clicked() && current != order {
+            chosen = Some(order);
+        }
+    }
+    chosen
 }
 
 fn draw_fs_overflow_panel_surface(
@@ -7687,10 +7826,17 @@ fn draw_fs_overflow_panel_surface(
                             persist |= response.drag_stopped() || (response.changed() && !response.dragged());
                         };
                         record(draw_fs_slideshow_slider(ui, "ページ送り間隔:", crate::ui_helpers::PanelSlider::new(&mut values.interval_secs, 0.5..=30.0).id_salt("fs_slideshow_interval").suffix(" 秒").fixed_decimals(1)));
+                        let mut order_changed = false;
+                        if let Some(order) = draw_fs_slideshow_order(ui, values.order) {
+                            values.order = order;
+                            order_changed = true;
+                        }
                         draw_fs_slideshow_heading(ui, "連結読みスライドショー:");
                         record(draw_fs_slideshow_slider(ui, "待機時間:", crate::ui_helpers::PanelSlider::new(&mut values.wait_secs, 0.1..=30.0).id_salt("fs_slideshow_wait").suffix(" 秒").fixed_decimals(1)));
                         record(draw_fs_slideshow_slider(ui, "スクロール時間:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_secs, 0.0..=5.0).id_salt("fs_slideshow_scroll_secs").suffix(" 秒").fixed_decimals(1)));
                         record(draw_fs_slideshow_slider(ui, "1回のスクロール量:", crate::ui_helpers::PanelSlider::new(&mut values.scroll_percent, 1..=100).id_salt("fs_slideshow_scroll_percent").suffix(" %")));
+                        changed |= order_changed;
+                        persist |= order_changed;
                         draw_fs_slideshow_heading(ui, "フォルダの最後まで進んだら:");
                         for end_action in [SlideshowEndAction::LoopFolder, SlideshowEndAction::NextFolder, SlideshowEndAction::Stop] {
                             let selected = values.end_action == end_action;
@@ -13699,7 +13845,9 @@ impl App {
         composition: &SpreadDisplayComposition,
     ) -> bool {
         let anchor_idx = composition.navigation_anchor_idx();
-        let demand = composition.clone().into_navigation_demand(self.spread_mode);
+        let demand = composition
+            .clone()
+            .into_navigation_demand(self.viewer_unit_mode());
         self.rebind_fs_navigation_sequence_to_demand(anchor_idx, demand)
     }
 
@@ -13834,7 +13982,7 @@ impl App {
                     });
                 if supplement_side.is_some() {
                     pages.sort_by_key(|page| page.role != SpreadPageRole::Navigation);
-                } else if self.spread_mode.is_rtl() {
+                } else if self.viewer_unit_mode().is_rtl() {
                     pages.reverse();
                 }
                 SpreadDisplayComposition::from_presentation_pages(navigation_anchor_idx, pages).map(
@@ -13858,7 +14006,7 @@ impl App {
         else {
             return;
         };
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         if unit.pages.len() != occurrences.len()
             || unit
                 .pages
@@ -13907,10 +14055,10 @@ impl App {
                 )
             },
         );
-        let pair = composition.spread_pair(self.spread_mode);
+        let pair = composition.spread_pair(self.viewer_unit_mode());
         let mut unit =
             self.capture_fs_display_unit_with_rendition_for_pair(rendition_ctx, idx, pair)?;
-        let occurrences = composition.pages_in_screen_order(self.spread_mode);
+        let occurrences = composition.pages_in_screen_order(self.viewer_unit_mode());
         if unit.pages.len() != occurrences.len()
             || unit
                 .pages
@@ -14488,6 +14636,9 @@ impl App {
         let ordinary = self
             .resolve_fs_processed_material_from_caches(ctx, idx, original_preview_active, &mut wait)
             .filter(|resource| self.display_texture_matches_page(resource.source_texture(), idx));
+        if let Some(resource) = &ordinary {
+            self.observe_displayed_final_composite(idx, resource.source_texture().id());
+        }
         let payload =
             self.fullscreen_paint_payload_for_page(idx, ordinary, original_preview_active);
         let material = if original_preview_active {
@@ -14984,6 +15135,24 @@ impl App {
             .filter(|sequence| !sequence.blocks_new_target())
             .and_then(|sequence| sequence.previous.clone())
             .or_else(|| self.capture_fs_navigation_display_unit(ctx, fs_idx));
+        self.install_fs_folder_navigation_sequence(previous, chrome);
+    }
+
+    pub(crate) fn begin_fs_folder_navigation_sequence_from_previous(
+        &mut self,
+        _ctx: &egui::Context,
+        fs_idx: usize,
+        previous: Option<FsDisplayUnitHoldover>,
+    ) {
+        let chrome = self.capture_fs_navigation_chrome(fs_idx);
+        self.install_fs_folder_navigation_sequence(previous, chrome);
+    }
+
+    fn install_fs_folder_navigation_sequence(
+        &mut self,
+        previous: Option<FsDisplayUnitHoldover>,
+        chrome: FsNavigationChromeContinuation,
+    ) {
         self.finish_superseded_fs_navigation_diagnostic();
         self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
             FsNavigationSequence {
@@ -19214,7 +19383,7 @@ enum FinalDemandTopology {
 struct FinalDemandTopologies {
     visible: SpreadDisplayUnitsToken,
     visible_units: Arc<Vec<SpreadDisplayUnit>>,
-    source: (u64, ReadingFlow),
+    source: (u64, ReadingFlow, u64),
     reader_order: (usize, usize),
     normal_nav: Arc<Vec<usize>>,
     still_nav: Arc<Vec<usize>>,
@@ -20232,9 +20401,40 @@ pub(crate) fn build_remote_spread_page_groups_with_overrides(
     shift_anchor_idx: Option<usize>,
     overrides: &HashMap<usize, crate::book_composition::PageOverride>,
 ) -> Vec<RemotePageGroupSpec> {
+    build_remote_spread_page_groups_with_media_boundaries(
+        items,
+        spread_mode,
+        is_landscape,
+        final_cover_enabled,
+        singleton_placement_enabled,
+        page_alone,
+        complete_book_eligible,
+        shift_anchor_idx,
+        overrides,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_remote_spread_page_groups_with_media_boundaries(
+    items: &[GridItem],
+    spread_mode: SpreadMode,
+    is_landscape: &[bool],
+    final_cover_enabled: bool,
+    singleton_placement_enabled: impl Into<crate::settings::SingletonSpreadEndpointSettings>,
+    page_alone: crate::settings::PageAloneSettings,
+    complete_book_eligible: bool,
+    shift_anchor_idx: Option<usize>,
+    overrides: &HashMap<usize, crate::book_composition::PageOverride>,
+    preserve_video_boundaries: bool,
+) -> Vec<RemotePageGroupSpec> {
     let singleton_placement_enabled = singleton_placement_enabled.into();
     let visible = (0..items.len()).collect::<Vec<_>>();
-    let nav = build_image_reading_indices(items, &visible);
+    let nav = if preserve_video_boundaries {
+        build_nav_indices(items, &visible)
+    } else {
+        build_image_reading_indices(items, &visible)
+    };
     // 分割は本体と**同じステップ列**から作る。並べ替えの規則を 2 か所に持たない。
     if let Some(direction) = crate::page_split::SplitDirection::from_spread_mode(spread_mode) {
         return crate::page_split::presentation_steps(&nav, direction, |_, idx| {
@@ -21837,6 +22037,9 @@ impl FsKeyAction {
 #[derive(Clone)]
 pub(crate) struct FsSeekInfo {
     image_indices: Arc<Vec<usize>>,
+    seek_positions: Option<Arc<StillSeekPagePositions>>,
+    counted_page_indices: Arc<Vec<usize>>,
+    is_compiled_book: bool,
     current_pos: usize,
     media_count: usize,
     video_count: usize,
@@ -21844,10 +22047,15 @@ pub(crate) struct FsSeekInfo {
 }
 
 impl FsSeekInfo {
-    /// The page track/thumbnail content is available only for an all-image navigation list.
+    /// Compiled books retain image tracks when videos are present; other lists must be all images.
     /// Geometry and painting must use this same decision, including on the first frame.
     pub(crate) fn has_page_strip_content(&self) -> bool {
-        self.media_count == self.image_indices.len() && !self.image_indices.is_empty()
+        !self.image_indices.is_empty()
+            && if self.is_compiled_book {
+                self.other_count == 0
+            } else {
+                self.media_count == self.image_indices.len()
+            }
     }
 }
 
@@ -21858,9 +22066,10 @@ impl FsSeekInfo {
 /// 間ではこの owner 自体を共有せず bundle と一緒に交換する。
 #[derive(Default)]
 pub(crate) struct ViewerNavigationCaches {
-    source: Option<(u64, ReadingFlow)>,
+    source: Option<(u64, ReadingFlow, u64)>,
     nav_indices: Option<Arc<Vec<usize>>>,
     still_image_indices: Option<Arc<Vec<usize>>>,
+    counted_page_indices: Option<Arc<Vec<usize>>>,
     overview_projection: Option<(
         Arc<crate::page_overview::PageOverviewMetadata>,
         Result<
@@ -21869,6 +22078,12 @@ pub(crate) struct ViewerNavigationCaches {
         >,
     )>,
     fs_seek_info: Option<(usize, FsSeekInfo)>,
+    image_seek_units: Option<(
+        Arc<Vec<SpreadDisplayUnit>>,
+        Arc<Vec<SpreadDisplayUnit>>,
+        Option<Arc<StillSeekPagePositions>>,
+    )>,
+    single_seek_positions: Option<Arc<StillSeekPagePositions>>,
     /// Exact `items` classification memo for the current source generation.
     ///
     /// This is derived data under the existing cache owner, not a load/pending state. It avoids
@@ -21881,13 +22096,15 @@ impl ViewerNavigationCaches {
         self.source = None;
         self.nav_indices = None;
         self.still_image_indices = None;
+        self.counted_page_indices = None;
         self.overview_projection = None;
         self.fs_seek_info = None;
+        self.image_seek_units = None;
+        self.single_seek_positions = None;
         self.all_items_are_images = None;
     }
 
-    fn ensure_source(&mut self, items_generation: u64, reading_flow: ReadingFlow) {
-        let source = (items_generation, reading_flow);
+    fn ensure_source(&mut self, source: (u64, ReadingFlow, u64)) {
         if self.source == Some(source) {
             return;
         }
@@ -21915,6 +22132,48 @@ impl ViewerNavigationCaches {
         indices
     }
 
+    /// Filter completed units, preserving the video boundaries used by pairing.
+    /// Reuse the projection while its source Arc is unchanged; never scan on every frame.
+    fn image_seek_units(
+        &mut self,
+        units: &Arc<Vec<SpreadDisplayUnit>>,
+        items: &[GridItem],
+    ) -> Arc<Vec<SpreadDisplayUnit>> {
+        if let Some((source, projected, _)) = &self.image_seek_units
+            && Arc::ptr_eq(source, units)
+        {
+            return Arc::clone(projected);
+        }
+        let is_image_unit = |unit: &SpreadDisplayUnit| {
+            items
+                .get(unit.anchor_idx())
+                .is_some_and(GridItem::has_page_data)
+        };
+        let projected = if units.iter().all(is_image_unit) {
+            Arc::clone(units)
+        } else {
+            Arc::new(
+                units
+                    .iter()
+                    .filter(|unit| is_image_unit(unit))
+                    .cloned()
+                    .collect(),
+            )
+        };
+        let positions = (units.len() != projected.len()).then(|| {
+            Arc::new(StillSeekPagePositions {
+                positions: units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, unit)| is_image_unit(unit).then_some(position))
+                    .collect(),
+                total: units.len(),
+            })
+        });
+        self.image_seek_units = Some((Arc::clone(units), Arc::clone(&projected), positions));
+        projected
+    }
+
     fn fs_seek_info(&self, fs_idx: usize) -> Option<FsSeekInfo> {
         self.fs_seek_info
             .as_ref()
@@ -21930,9 +22189,10 @@ impl ViewerNavigationCaches {
         &mut self,
         items_generation: u64,
         reading_flow: ReadingFlow,
+        revision: u64,
         items: &[GridItem],
     ) -> bool {
-        self.ensure_source(items_generation, reading_flow);
+        self.ensure_source((items_generation, reading_flow, revision));
         *self.all_items_are_images.get_or_insert_with(|| {
             !items.is_empty() && items.iter().all(|item| matches!(item, GridItem::Image(_)))
         })
@@ -21942,7 +22202,11 @@ impl ViewerNavigationCaches {
     pub(crate) fn has_entries_for_test(&self) -> bool {
         self.nav_indices.is_some()
             || self.still_image_indices.is_some()
+            || self.counted_page_indices.is_some()
             || self.fs_seek_info.is_some()
+            || self.image_seek_units.is_some()
+            || self.single_seek_positions.is_some()
+            || self.overview_projection.is_some()
             || self.all_items_are_images.is_some()
     }
 }
@@ -22755,11 +23019,11 @@ impl App {
             self.composed_book_layout()
                 .map(|layout| (scope, token, composition_view_direction(layout.direction)))
         });
-        if self.spread_mode.is_spread() {
+        if self.viewer_unit_mode().is_spread() {
             self.refresh_spread_rotation_rechecks(nav);
         }
         let requested_page_alone = self.page_alone_enabled_for_current_book();
-        let needs_page_alone = self.spread_mode.has_cover()
+        let needs_page_alone = self.viewer_unit_mode().has_cover()
             && (requested_page_alone.after_cover || requested_page_alone.last)
             && self.spread_complete_book_context_eligible();
         let complete_proof = needs_page_alone.then(|| {
@@ -22768,14 +23032,14 @@ impl App {
                 .unwrap_or_else(|| self.spread_complete_page_permutation(nav))
         });
         let page_alone = effective_spread_page_alone(
-            self.spread_mode,
+            self.viewer_unit_mode(),
             requested_page_alone,
             complete_proof == Some(true),
         );
         if let Some(units) = self.spread_display_units_cache.get_with_source(
             nav,
             self.items_generation,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22790,7 +23054,7 @@ impl App {
         }
 
         // DB 未読の回転は nav 全体で一括取得し、idx cache へ memoize する。
-        let landscape_flags = if self.spread_mode.is_spread() {
+        let landscape_flags = if self.viewer_unit_mode().is_spread() {
             let rotations = self.get_rotations_for_indices(nav);
             nav.iter()
                 .enumerate()
@@ -22820,7 +23084,7 @@ impl App {
             .unwrap_or(&automatic_overrides);
         let units = build_display_unit_topology(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22832,7 +23096,7 @@ impl App {
         self.spread_display_units_cache.install(
             nav_identity,
             self.items_generation,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             page_alone,
@@ -22853,7 +23117,7 @@ impl App {
             .get_with_source(
                 nav,
                 self.items_generation,
-                self.spread_mode,
+                self.viewer_unit_mode(),
                 self.spread_shift_anchor_idx(),
                 self.spread_step_start_idx(),
                 page_alone,
@@ -22947,7 +23211,7 @@ impl App {
                 let composition = resolve_spread_display_composition(
                     &units,
                     position,
-                    self.spread_mode,
+                    self.viewer_unit_mode(),
                     self.final_cover_spread_enabled_for_current_book(),
                     self.singleton_spread_placement_enabled_for_current_book(),
                     eligible,
@@ -22967,11 +23231,11 @@ impl App {
         &mut self,
         anchor_idx: usize,
     ) -> SpreadDisplayComposition {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             if self.next_unit_final_prepare_enabled()
                 && is_spread_pairable_item(self.items.get(anchor_idx))
             {
-                let nav = self.get_nav_indices();
+                let nav = self.get_navigation_indices_for_source(anchor_idx);
                 self.build_spread_display_units_for_nav(&nav);
             }
             return SpreadDisplayComposition::from_navigation_pages(anchor_idx, &[anchor_idx])
@@ -22980,7 +23244,7 @@ impl App {
         let nav = if self.continuous_reading_active_for_idx(anchor_idx) {
             self.get_still_image_indices()
         } else {
-            self.get_nav_indices()
+            self.get_navigation_indices_for_source(anchor_idx)
         };
         let units = self.build_spread_display_units_for_nav(&nav);
         let (final_cover_enabled, singleton_placement_enabled, eligible) =
@@ -23009,7 +23273,7 @@ impl App {
         &self,
         anchor_idx: usize,
     ) -> Option<SpreadDisplayComposition> {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return SpreadDisplayComposition::from_navigation_pages(anchor_idx, &[anchor_idx]);
         }
         let navigation = &self.viewer_navigation_caches;
@@ -23021,7 +23285,7 @@ impl App {
             navigation.nav_indices.as_ref()?
         };
         if !self.final_demand_visible_inputs_are_current()
-            || navigation.source != Some((self.items_generation, self.reading_flow))
+            || navigation.source != Some(self.viewer_navigation_source())
             || !Arc::ptr_eq(nav, &token.nav)
         {
             return None;
@@ -23040,7 +23304,7 @@ impl App {
         } else {
             false
         };
-        let page_alone = effective_spread_page_alone(self.spread_mode, alone, eligible);
+        let page_alone = effective_spread_page_alone(self.viewer_unit_mode(), alone, eligible);
         if token.page_alone != page_alone {
             return None;
         }
@@ -23065,7 +23329,7 @@ impl App {
             "{}:{:?}:{:?}:{:?}:{:?}:{:?}",
             self.items_generation,
             self.fullscreen_idx,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.reading_flow,
             self.reading_direction,
             composition.pages_in_reading_order()
@@ -23083,7 +23347,7 @@ impl App {
             .unwrap_or_default();
         let units = build_spread_display_units_with_overrides(
             &[idx],
-            self.spread_mode,
+            self.viewer_unit_mode(),
             None,
             self.spread_step_start_idx(),
             crate::settings::PageAloneSettings::default(),
@@ -23113,7 +23377,7 @@ impl App {
         resolve_spread_display_composition(
             std::slice::from_ref(&unit),
             0,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             false,
             self.spread_singleton_display_endpoint_settings(),
             false,
@@ -23133,7 +23397,7 @@ impl App {
         resolve_spread_display_composition(
             units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             final_cover,
             placement,
             eligible,
@@ -23169,9 +23433,9 @@ impl App {
     /// Only policies that depend on the whole book need a complete-list proof.
     /// Keep cold composition and resident readers on the same eligibility gate.
     fn spread_display_composition_requires_complete_book(&self) -> bool {
-        self.spread_mode.is_spread()
+        self.viewer_unit_mode().is_spread()
             && spread_composition_requires_complete(
-                self.spread_mode,
+                self.viewer_unit_mode(),
                 self.final_cover_spread_enabled_for_current_book(),
                 self.spread_singleton_display_endpoint_settings(),
                 self.page_alone_enabled_for_current_book(),
@@ -23200,7 +23464,8 @@ impl App {
         back: usize,
     ) -> Option<PagedPrefetchTargets> {
         if !self.reading_flow.is_paged()
-            || crate::page_split::SplitDirection::from_spread_mode(self.spread_mode).is_some()
+            || crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())
+                .is_some()
             || self.remote_session_blocks_local_control()
             || !is_spread_pairable_item(self.items.get(current_idx))
         {
@@ -23208,7 +23473,7 @@ impl App {
         }
         let nav = self.get_nav_indices();
         let units = self.build_spread_display_units_for_nav(&nav);
-        let (final_cover, placement, eligible) = if self.spread_mode.is_spread() {
+        let (final_cover, placement, eligible) = if self.viewer_unit_mode().is_spread() {
             self.spread_display_composition_policy_for_nav(&nav)
         } else {
             (false, Default::default(), false)
@@ -23299,7 +23564,7 @@ impl App {
                 .map(|layout| (scope, token, composition_view_direction(layout.direction)))
         });
         token.items_generation == self.items_generation
-            && token.spread_mode == self.spread_mode
+            && token.spread_mode == self.viewer_unit_mode()
             && token.shift_anchor_idx == self.spread_shift_anchor_idx()
             && token.exact_start == self.spread_step_start_idx()
             && token.landscape_epoch == cache.landscape_epoch
@@ -23316,7 +23581,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|token| saved.same_visible(token, &cache.units))
             && self.viewer_navigation_caches.source == Some(saved.source)
-            && saved.source == (self.items_generation, self.reading_flow)
+            && saved.source == self.viewer_navigation_source()
             && self
                 .viewer_navigation_caches
                 .nav_indices
@@ -23329,8 +23594,8 @@ impl App {
                 .is_some_and(|nav| Arc::ptr_eq(nav, &saved.still_nav))
             && saved.reader_order
                 == (
-                    self.current_reader_order().as_ptr() as usize,
-                    self.current_reader_order().len(),
+                    self.viewer_sequence_order().as_ptr() as usize,
+                    self.viewer_sequence_order().len(),
                 )
             && saved.requested_page_alone == self.page_alone_enabled_for_current_book()
             && saved.book_context == self.final_demand_book_context()
@@ -23365,16 +23630,16 @@ impl App {
         // Both lists use the current accepted reader order. The cold comparison
         // proves this visible baseline belongs to that order, even when an owner
         // was replaced with a same-content Arc without changing items generation.
-        let normal = build_nav_indices(&self.items, self.current_reader_order());
+        let normal = build_nav_indices(&self.items, self.viewer_sequence_order());
         let still = crate::ui_helpers::still_image_display_indices(
             &self.items,
-            self.current_reader_order(),
+            self.viewer_sequence_order(),
         );
         if !token.matches_nav(&normal) && !token.matches_nav(&still) {
             return;
         }
         self.viewer_navigation_caches
-            .ensure_source(self.items_generation, self.reading_flow);
+            .ensure_source(self.viewer_navigation_source());
         let normal_nav = match self.viewer_navigation_caches.nav_indices.as_ref() {
             Some(nav) if nav.as_slice() == normal.as_slice() => nav.clone(),
             _ => self.viewer_navigation_caches.install_nav_indices(normal),
@@ -23399,10 +23664,10 @@ impl App {
         self.spread_display_units_cache.final_demand_topologies = Some(FinalDemandTopologies {
             visible: token,
             visible_units: self.spread_display_units_cache.units.clone(),
-            source: (self.items_generation, self.reading_flow),
+            source: self.viewer_navigation_source(),
             reader_order: (
-                self.current_reader_order().as_ptr() as usize,
-                self.current_reader_order().len(),
+                self.viewer_sequence_order().as_ptr() as usize,
+                self.viewer_sequence_order().len(),
             ),
             normal_nav,
             still_nav,
@@ -23419,7 +23684,7 @@ impl App {
         token: &SpreadDisplayUnitsToken,
     ) -> FinalDemandTopology {
         let visible_nav = token.matches_nav(nav);
-        let complete = self.spread_mode.is_spread()
+        let complete = self.viewer_unit_mode().is_spread()
             && self.spread_complete_book_context_eligible()
             && self.spread_complete_page_permutation(nav);
         let completeness = if complete {
@@ -23427,7 +23692,7 @@ impl App {
         } else {
             FinalDemandCompleteness::Incomplete
         };
-        let page_alone = if complete && self.spread_mode.has_cover() {
+        let page_alone = if complete && self.viewer_unit_mode().has_cover() {
             self.page_alone_enabled_for_current_book()
         } else {
             Default::default()
@@ -23442,7 +23707,7 @@ impl App {
             .unwrap_or(&empty);
         let units = build_display_unit_topology(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             token.shift_anchor_idx,
             token.exact_start,
             page_alone,
@@ -23596,14 +23861,13 @@ impl App {
         let cache = &self.spread_display_units_cache;
         let token = cache.token.as_ref()?;
         if token.items_generation != self.items_generation
-            || token.spread_mode != self.spread_mode
+            || token.spread_mode != self.viewer_unit_mode()
             || token.landscape_epoch != cache.landscape_epoch
             || token.shift_anchor_idx != self.spread_shift_anchor_idx()
             || token.exact_start != self.spread_step_start_idx()
             || cache.rotation_recheck_all
             || !cache.rotation_recheck_indices.is_empty()
-            || self.viewer_navigation_caches.source
-                != Some((self.items_generation, self.reading_flow))
+            || self.viewer_navigation_caches.source != Some(self.viewer_navigation_source())
         {
             return None;
         }
@@ -23639,7 +23903,7 @@ impl App {
             false
         };
         let page_alone = effective_spread_page_alone(
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.page_alone_enabled_for_current_book(),
             eligible,
         );
@@ -23653,7 +23917,7 @@ impl App {
         Some(resolve_spread_display_composition(
             &cache.units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.final_cover_spread_enabled_for_current_book(),
             self.spread_singleton_display_endpoint_settings(),
             eligible,
@@ -23694,7 +23958,7 @@ impl App {
         Some(resolve_spread_display_composition(
             units,
             position,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.final_cover_spread_enabled_for_current_book(),
             self.spread_singleton_display_endpoint_settings(),
             completeness.is_complete(),
@@ -23705,8 +23969,13 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Vec<crate::book_composition::PresentationOccurrence> {
+        if self.slideshow_shuffle_active() {
+            return SpreadDisplayComposition::from_navigation_pages(idx, &[idx])
+                .unwrap()
+                .presentation_demand(SpreadMode::Single, crate::page_split::PageSlice::Full);
+        }
         self.spread_display_composition_for_anchor(idx)
-            .presentation_demand(self.spread_mode, crate::page_split::PageSlice::Full)
+            .presentation_demand(self.viewer_unit_mode(), crate::page_split::PageSlice::Full)
     }
 
     fn fs_navigation_display_demand_for_anchor(
@@ -23714,7 +23983,7 @@ impl App {
         anchor_idx: usize,
     ) -> crate::app::FsNavigationDisplayDemand {
         self.spread_display_composition_for_anchor(anchor_idx)
-            .into_navigation_demand(self.spread_mode)
+            .into_navigation_demand(self.viewer_unit_mode())
     }
     /// 分割を織り込んだ表示ステップ列。分割モードでなければ `None`。
     ///
@@ -23758,7 +24027,8 @@ impl App {
     ///
     /// 連結読み中も分割する。同じステップ列から段を組むので、送りと並びが食い違わない。
     pub(crate) fn split_direction_now(&self) -> Option<crate::page_split::SplitDirection> {
-        let direction = crate::page_split::SplitDirection::from_spread_mode(self.spread_mode)?;
+        let direction =
+            crate::page_split::SplitDirection::from_spread_mode(self.viewer_unit_mode())?;
         if self.fs_free_rotation.abs() > TRANSFORM_EPSILON {
             return None;
         }
@@ -23842,7 +24112,7 @@ impl App {
             "[split] idx={fs_idx} decision={} dims={dims} rotation={:?} mode={:?}",
             decision.reason(),
             self.get_rotation(fs_idx),
-            self.spread_mode
+            self.viewer_unit_mode()
         ));
     }
 
@@ -23874,7 +24144,7 @@ impl App {
     /// ページ全体を対象にする編集ツールが画面を持っている間は `None`。左右の記憶は消さない
     /// ので、ツールを抜ければ元の半分へ戻る。
     fn active_page_slice_for(&self, idx: usize) -> Option<crate::page_split::PageSlice> {
-        (self.spread_mode.is_split()
+        (self.viewer_unit_mode().is_split()
             && self.fullscreen_idx == Some(idx)
             && self.fullscreen_page_slice.is_half()
             && !self.page_edit_tool_owns_canvas())
@@ -23943,7 +24213,7 @@ impl App {
     pub(crate) fn spread_display_unit_pages_for_test(&mut self, nav: &[usize]) -> Vec<Vec<usize>> {
         self.build_spread_display_units_for_nav(nav)
             .iter()
-            .map(|unit| unit.screen_pages(self.spread_mode))
+            .map(|unit| unit.screen_pages(self.viewer_unit_mode()))
             .collect()
     }
 
@@ -23955,7 +24225,7 @@ impl App {
         let rotations = self.get_rotations_for_indices(nav);
         build_spread_display_units_with_overrides(
             nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             self.spread_step_start_idx(),
             crate::settings::PageAloneSettings::default(),
@@ -23972,7 +24242,7 @@ impl App {
             |idx| is_spread_pairable_item(self.items.get(idx)),
         )
         .into_iter()
-        .map(|unit| unit.screen_pages(self.spread_mode))
+        .map(|unit| unit.screen_pages(self.viewer_unit_mode()))
         .collect()
     }
 
@@ -28082,15 +28352,87 @@ impl App {
         self.fullscreen_media_rect_with_geometry(full_rect, fs_idx, is_video, seek_geometry)
     }
 
+    /// Use the same source order as the page canvas, including throughout rotation reloads.
+    fn prepare_still_seek_spread(
+        &mut self,
+        ctx: &egui::Context,
+        continuous: bool,
+    ) -> Option<StillSeekSpreadPreparation> {
+        if !self.viewer_unit_mode().is_spread() {
+            return Some(StillSeekSpreadPreparation::Single);
+        }
+        let nav = if continuous {
+            self.get_still_image_indices()
+        } else {
+            self.get_nav_indices()
+        };
+        if self.rotation_cache.has_rotations_for_nav(&nav) {
+            Some(StillSeekSpreadPreparation::Ready(
+                self.build_spread_display_units_for_nav(&nav),
+            ))
+        } else if let Some(displayed) = self
+            .spread_display_units_cache
+            .units_during_rotation_reload(
+                &nav,
+                self.items_generation,
+                self.viewer_unit_mode(),
+                self.spread_shift_anchor_idx(),
+                self.spread_step_start_idx(),
+                if self.spread_complete_book_context_eligible() {
+                    self.page_alone_enabled_for_current_book()
+                } else {
+                    crate::settings::PageAloneSettings::default()
+                },
+            )
+        {
+            Some(StillSeekSpreadPreparation::Refreshing { nav, displayed })
+        } else {
+            self.start_still_seek_rotations(ctx, &nav);
+            None
+        }
+    }
+
     fn fullscreen_seek_info(&mut self, fs_idx: usize) -> Option<FsSeekInfo> {
         let image_indices = self.get_still_image_indices();
+        let counted_page_indices = Arc::clone(
+            self.viewer_navigation_caches
+                .counted_page_indices
+                .as_ref()?,
+        );
         let current_pos = image_indices.iter().position(|&idx| idx == fs_idx)?;
-        let nav_indices = self.get_nav_indices();
-        let (video_count, other_count) =
-            count_seek_overlay_non_image_items(&self.items, &nav_indices);
+        let is_compiled_book = self.current_context_is_compiled_book();
+        let (video_count, other_count) = if is_compiled_book {
+            count_seek_overlay_non_image_items(&self.items, self.current_reader_order())
+        } else {
+            let nav_indices = self.get_nav_indices();
+            count_seek_overlay_non_image_items(&self.items, &nav_indices)
+        };
         let media_count = image_indices.len() + video_count + other_count;
+        let seek_positions =
+            if is_compiled_book && counted_page_indices.len() != image_indices.len() {
+                Some(Arc::clone(
+                    self.viewer_navigation_caches
+                        .single_seek_positions
+                        .get_or_insert_with(|| {
+                            let ordinals: HashMap<_, _> = counted_page_indices
+                                .iter()
+                                .enumerate()
+                                .map(|(position, &idx)| (idx, position))
+                                .collect();
+                            Arc::new(StillSeekPagePositions {
+                                positions: image_indices.iter().map(|idx| ordinals[idx]).collect(),
+                                total: counted_page_indices.len(),
+                            })
+                        }),
+                ))
+            } else {
+                None
+            };
         Some(FsSeekInfo {
             image_indices,
+            seek_positions,
+            counted_page_indices,
+            is_compiled_book,
             current_pos,
             media_count,
             video_count,
@@ -28106,7 +28448,7 @@ impl App {
     /// 乗せる。fs_idx (ページ移動) が変わったときだけ作り直す。
     pub(crate) fn fullscreen_seek_info_cached(&mut self, fs_idx: usize) -> Option<FsSeekInfo> {
         self.viewer_navigation_caches
-            .ensure_source(self.items_generation, self.reading_flow);
+            .ensure_source(self.viewer_navigation_source());
         if let Some(info) = self.viewer_navigation_caches.fs_seek_info(fs_idx) {
             return Some(info);
         }
@@ -28144,20 +28486,26 @@ impl App {
             return None;
         }
 
-        let total = info.image_indices.len();
+        let total = info.counted_page_indices.len();
         let positions = if continuous_reading {
-            vec![image_reading_position(&info.image_indices, page_idx)?]
+            vec![image_reading_position(
+                &info.counted_page_indices,
+                page_idx,
+            )?]
         } else {
             match self.resolve_spread_pair(page_idx) {
                 SpreadPair::Single => {
-                    vec![image_reading_position(&info.image_indices, page_idx)?]
+                    vec![image_reading_position(
+                        &info.counted_page_indices,
+                        page_idx,
+                    )?]
                 }
                 SpreadPair::Double { left, right } => {
                     let mut positions = Vec::with_capacity(2);
-                    if let Some(pos) = image_reading_position(&info.image_indices, left) {
+                    if let Some(pos) = image_reading_position(&info.counted_page_indices, left) {
                         positions.push(pos);
                     }
-                    if let Some(pos) = image_reading_position(&info.image_indices, right) {
+                    if let Some(pos) = image_reading_position(&info.counted_page_indices, right) {
                         positions.push(pos);
                     }
                     positions
@@ -28177,7 +28525,7 @@ impl App {
         continuous: bool,
         units: Option<&[SpreadDisplayUnit]>,
     ) -> Option<String> {
-        let pair = if continuous || !self.spread_mode.is_spread() {
+        let pair = if continuous || !self.viewer_unit_mode().is_spread() {
             SpreadPair::Single
         } else if let Some((left, right)) = self.fullscreen_page_layout.navigation_spread_pair()
             && (page_idx == left || page_idx == right)
@@ -28187,7 +28535,7 @@ impl App {
             units
                 .and_then(|units| find_spread_display_unit(units, page_idx))
                 .map_or(SpreadPair::Single, |(_, unit)| {
-                    unit.spread_pair(self.spread_mode)
+                    unit.spread_pair(self.viewer_unit_mode())
                 })
         };
         let pages = match pair {
@@ -28196,9 +28544,9 @@ impl App {
         };
         let positions = pages
             .into_iter()
-            .filter_map(|idx| image_reading_position(&info.image_indices, idx))
+            .filter_map(|idx| image_reading_position(&info.counted_page_indices, idx))
             .collect::<Vec<_>>();
-        format_fullscreen_page_number_label(info.image_indices.len(), &positions)
+        format_fullscreen_page_number_label(info.counted_page_indices.len(), &positions)
     }
 
     pub(crate) fn fullscreen_page_number_label(&mut self, fs_idx: usize) -> Option<String> {
@@ -28669,7 +29017,8 @@ impl App {
             return None;
         }
 
-        let total = info.image_indices.len();
+        let image_total = info.image_indices.len();
+        let page_total = info.counted_page_indices.len();
         let directions = resolve_still_seek_directions(
             self.reading_direction,
             self.settings.fullscreen_seek_direction,
@@ -28683,28 +29032,9 @@ impl App {
         // its complete dependency before invoking it, so this overlay cannot reach
         // SQLite indirectly via pairing or page-number labels either. A reload
         // retains the displayed mapping so it cannot swallow a release event.
-        let spread_preparation = if self.spread_mode.is_spread() {
-            let nav = self.get_nav_indices();
-            if self.rotation_cache.has_rotations_for_nav(&nav) {
-                StillSeekSpreadPreparation::Ready(self.build_spread_display_units_for_nav(&nav))
-            } else if let Some(displayed) = self
-                .spread_display_units_cache
-                .units_during_rotation_reload(
-                    &nav,
-                    self.items_generation,
-                    self.spread_mode,
-                    self.spread_shift_anchor_idx(),
-                    self.spread_step_start_idx(),
-                    if self.spread_complete_book_context_eligible() {
-                        self.page_alone_enabled_for_current_book()
-                    } else {
-                        crate::settings::PageAloneSettings::default()
-                    },
-                )
-            {
-                StillSeekSpreadPreparation::Refreshing { nav, displayed }
-            } else {
-                self.start_still_seek_rotations(ctx, &nav);
+        let spread_preparation = match self.prepare_still_seek_spread(ctx, continuous_label_mode) {
+            Some(preparation) => preparation,
+            None => {
                 panel_painter.text(
                     content_rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -28714,12 +29044,13 @@ impl App {
                 );
                 return None;
             }
-        } else {
-            StillSeekSpreadPreparation::Single
         };
         // 連結読みでない見開き中は、毎フレーム組み直した表示ユニット単位でシークする。
-        let spread_seek = if self.spread_mode.is_spread() && !continuous_label_mode {
-            let units = Arc::clone(spread_preparation.units().expect("prepared spread"));
+        let spread_seek = if self.viewer_unit_mode().is_spread() && !continuous_label_mode {
+            let units = self.viewer_navigation_caches.image_seek_units(
+                spread_preparation.units().expect("prepared spread"),
+                &self.items,
+            );
             match find_spread_display_unit(&units, fs_idx) {
                 Some((unit_index, _)) => Some((units, unit_index)),
                 None => None,
@@ -28728,14 +29059,27 @@ impl App {
             None
         };
         let spread_units = spread_seek.as_ref().map(|(units, _)| units.as_slice());
+        let seek_positions = if spread_seek.is_some() {
+            if info.is_compiled_book {
+                self.viewer_navigation_caches
+                    .image_seek_units
+                    .as_ref()
+                    .and_then(|(_, _, positions)| positions.clone())
+            } else {
+                None
+            }
+        } else {
+            info.seek_positions.clone()
+        };
         // 連結読みでも見開き設定なら画面には 2 ページ並ぶ
         // (`continuous_reading_units_and_pos` が見開きユニットで段を組む)。シークの粒度は
         // ページのままにしつつ、プレビューの枚数だけはその並びに合わせる。
-        let continuous_preview_units = if continuous_label_mode && self.spread_mode.is_spread() {
-            spread_preparation.units().cloned()
-        } else {
-            None
-        };
+        let continuous_preview_units =
+            if continuous_label_mode && self.viewer_unit_mode().is_spread() {
+                spread_preparation.units().cloned()
+            } else {
+                None
+            };
         let preview_units = spread_units.or_else(|| {
             continuous_preview_units
                 .as_ref()
@@ -28852,7 +29196,7 @@ impl App {
                     &strip_response,
                     strip_layout_center,
                     info.current_pos,
-                    total,
+                    image_total,
                     geometry.drag_step_width,
                     // Rect::bottom is exclusive at the monitor edge. Keep the shared close
                     // predicate unchanged, but cap its boundary at the last physical pixel.
@@ -29042,17 +29386,18 @@ impl App {
                 .intersect(bar_rect);
             let font = egui::FontId::monospace(13.0 * bar_scale);
             let sample_positions =
-                if !continuous_label_mode && self.spread_mode.is_spread() && total >= 2 {
-                    if self.spread_mode.is_rtl() {
-                        vec![total, total - 1]
+                if !continuous_label_mode && self.viewer_unit_mode().is_spread() && page_total >= 2
+                {
+                    if self.viewer_unit_mode().is_rtl() {
+                        vec![page_total, page_total - 1]
                     } else {
-                        vec![total - 1, total]
+                        vec![page_total - 1, page_total]
                     }
                 } else {
-                    vec![total]
+                    vec![page_total]
                 };
-            let sample_label = format_fullscreen_page_number_label(total, &sample_positions)
-                .unwrap_or_else(|| format!("{} / {}", total, total));
+            let sample_label = format_fullscreen_page_number_label(page_total, &sample_positions)
+                .unwrap_or_else(|| format!("{} / {}", page_total, page_total));
             let sample_galley = bar_painter.layout_no_wrap(
                 sample_label,
                 font.clone(),
@@ -29101,7 +29446,7 @@ impl App {
             if track_rect.width() >= 48.0 * bar_scale && track_rect.is_positive() {
                 let mut display_pos = spread_seek
                     .as_ref()
-                    .map_or(info.current_pos.min(total - 1), |(_, unit_index)| {
+                    .map_or(info.current_pos.min(image_total - 1), |(_, unit_index)| {
                         *unit_index
                     });
                 if let Some(pos) = strip_display_pos {
@@ -29129,11 +29474,12 @@ impl App {
                 let resolve_at_pointer = |pointer_pos: egui::Pos2| {
                     let fraction =
                         fullscreen_seek_fraction_from_x(track_rect, pointer_pos.x, bar_is_rtl);
-                    resolve_still_seek_target(
+                    resolve_still_seek_target_with_positions(
                         &info.image_indices,
                         spread_units,
                         preview_units,
                         StillSeekPosition::TrackFraction(fraction),
+                        seek_positions.as_deref(),
                     )
                 };
                 let pointer_pos = still_seek_response_pointer(&response);
@@ -29208,14 +29554,20 @@ impl App {
                     4.0 * bar_scale,
                     egui::Color32::from_rgba_unmultiplied(92, 98, 110, 170),
                 );
-                let seek_unit_count = spread_seek.as_ref().map_or(total, |(units, _)| units.len());
-                let fraction = if spread_seek.is_some() {
-                    spread_seek_unit_fraction(display_pos, seek_unit_count)
-                } else if total <= 1 {
-                    0.0
-                } else {
-                    display_pos as f32 / (total - 1) as f32
-                };
+                let seek_unit_count = seek_positions.as_ref().map_or_else(
+                    || {
+                        spread_seek
+                            .as_ref()
+                            .map_or(image_total, |(units, _)| units.len())
+                    },
+                    |positions| positions.total,
+                );
+                let fraction = still_seek_track_fraction(
+                    display_pos,
+                    image_total,
+                    spread_seek.as_ref().map(|(units, _)| units.len()),
+                    seek_positions.as_deref(),
+                );
                 let knob_x = fullscreen_seek_knob_x(track_rect, fraction, bar_is_rtl);
                 let filled_rect = if bar_is_rtl {
                     egui::Rect::from_min_max(
@@ -29284,7 +29636,13 @@ impl App {
                         continuous_label_mode,
                         preview_units,
                     )
-                    .unwrap_or_else(|| format!("{} / {}", display_pos + 1, total));
+                    .unwrap_or_else(|| {
+                        image_reading_position(&info.counted_page_indices, label_idx)
+                            .map(|number| {
+                                format!("{} / {}", number, info.counted_page_indices.len())
+                            })
+                            .unwrap_or_default()
+                    });
                 bar_painter.text(
                     label_rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -29789,7 +30147,7 @@ impl App {
                 DetachedBackstopStillDraw::CurrentContinuous { idx }
             } else {
                 let composition = self.spread_display_composition_for_anchor(idx);
-                let pair = composition.spread_pair(self.spread_mode);
+                let pair = composition.spread_pair(self.viewer_unit_mode());
                 let current_unit = self.capture_fs_display_unit_with_rendition(Some(ctx), idx);
                 match detached_backstop_paged_source(
                     pair,
@@ -30602,7 +30960,7 @@ impl App {
                                 .map(GridItem::perf_key)
                                 .unwrap_or_default(),
                             crate::test_script::pointer_input::FullscreenModeProof {
-                                spread_mode: format!("{:?}", self.spread_mode),
+                                spread_mode: format!("{:?}", self.viewer_unit_mode()),
                                 reading_flow: format!("{:?}", self.reading_flow),
                                 strip_rtl: directions.strip_rtl,
                                 seek_bar_rtl: directions.bar_rtl,
@@ -31519,8 +31877,8 @@ impl App {
                                 ContinuousPresentationResult::Display(sources) => {
                                     navigator_texture_sources = sources;
                                     let current = self.spread_display_composition_for_anchor(fs_idx);
-                                    if let crate::book_composition::PresentationDecision::Allowed(allowed) = self.book_presentation_allowed(&current.presentation_demand(self.spread_mode, self.fullscreen_page_slice))
-                                        && let Some(permitted) = current.permitted_projection(self.spread_mode, &allowed)
+                                    if let crate::book_composition::PresentationDecision::Allowed(allowed) = self.book_presentation_allowed(&current.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice))
+                                        && let Some(permitted) = current.permitted_projection(self.viewer_unit_mode(), &allowed)
                                     {
                                         self.revalidate_fs_page_turn_decision_for_display_composition(ctx, fs_idx, &permitted);
                                         display_composition = permitted;
@@ -31807,7 +32165,7 @@ impl App {
                             && !self.continuous_reading_active_for_idx(paint_idx)
                         {
                             let occurrences =
-                                display_composition.pages_in_screen_order(self.spread_mode);
+                                display_composition.pages_in_screen_order(self.viewer_unit_mode());
                             let layout_rebound =
                                 self.fullscreen_page_layout.rebind_occurrences(&occurrences);
                             let sources_rebound =
@@ -34324,7 +34682,7 @@ impl App {
         composition: &SpreadDisplayComposition,
         sources: &FsNavigatorTextureSources,
     ) -> Option<Vec<FsDisplayUnitTracePage>> {
-        let expected = composition.pages_in_screen_order(self.spread_mode);
+        let expected = composition.pages_in_screen_order(self.viewer_unit_mode());
         let pages = expected
             .iter()
             .filter_map(|occurrence| {
@@ -34732,7 +35090,7 @@ impl App {
             return None;
         }
         if pending.items_generation != self.items_generation
-            || pending.mode != self.spread_mode
+            || pending.mode != self.viewer_unit_mode()
             || pending.slice != self.fullscreen_page_slice
             || !pending.binding.matches_current(self)
             || !pending.binding.matches_prepare_policy(self)
@@ -34897,7 +35255,7 @@ impl App {
                             Some(binding) => binding.for_pending(ctx),
                             None => return,
                         },
-                        mode: self.spread_mode,
+                        mode: self.viewer_unit_mode(),
                         slice: self.fullscreen_page_slice,
                         composition: composition.clone(),
                         layout: self.fullscreen_page_layout.clone(),
@@ -36262,39 +36620,75 @@ impl App {
         let nav =
             crate::app::measure_nav_helper(crate::app::NavHelperPerfKind::GetNavIndices, || {
                 self.viewer_navigation_caches
-                    .ensure_source(self.items_generation, self.reading_flow);
+                    .ensure_source(self.viewer_navigation_source());
                 if let Some(cached) = self.viewer_navigation_caches.nav_indices() {
                     return cached;
                 }
-                let nav = build_nav_indices(&self.items, self.current_reader_order());
+                let nav = build_nav_indices(&self.items, self.viewer_sequence_order());
                 self.viewer_navigation_caches.install_nav_indices(nav)
             });
-        if self.spread_shift.resolve(&self.page_identity_index, &nav) {
+        if !self.slideshow_shuffle_active()
+            && self.spread_shift.resolve(&self.page_identity_index, &nav)
+        {
             self.invalidate_fullscreen_display_unit_owners();
         }
         nav
     }
 
+    /// Manual navigation from an item outside the playback sequence keeps the
+    /// ordinary reader order. Do not install that temporary order into the
+    /// playback cache used by still-page display, prefetch and the timer.
+    pub(crate) fn get_navigation_indices_for_source(&mut self, source: usize) -> Arc<Vec<usize>> {
+        if std::ptr::eq(
+            self.viewer_navigation_order(source),
+            self.viewer_sequence_order(),
+        ) {
+            self.get_nav_indices()
+        } else {
+            Arc::new(build_nav_indices(
+                &self.items,
+                self.viewer_navigation_order(source),
+            ))
+        }
+    }
+
     /// 連結読み・先読み用の静止画一覧を viewer context 内で共有する。
     pub(crate) fn get_still_image_indices(&mut self) -> Arc<Vec<usize>> {
         self.viewer_navigation_caches
-            .ensure_source(self.items_generation, self.reading_flow);
+            .ensure_source(self.viewer_navigation_source());
         let indices = if let Some(cached) = self.viewer_navigation_caches.still_image_indices() {
             cached
         } else {
             let indices = crate::ui_helpers::still_image_display_indices(
                 &self.items,
-                self.current_reader_order(),
+                self.viewer_sequence_order(),
             );
             self.viewer_navigation_caches
                 .install_still_image_indices(indices)
         };
-        if self
-            .spread_shift
-            .resolve(&self.page_identity_index, &indices)
+        if !self.slideshow_shuffle_active()
+            && self
+                .spread_shift
+                .resolve(&self.page_identity_index, &indices)
         {
             self.invalidate_fullscreen_display_unit_owners();
         }
+        let counted_page_indices =
+            if let Some(cached) = self.viewer_navigation_caches.counted_page_indices.as_ref() {
+                Arc::clone(cached)
+            } else {
+                let counted = if self.current_context_is_compiled_book() {
+                    Arc::new(crate::ui_helpers::counted_page_display_indices(
+                        &self.items,
+                        self.current_reader_order(),
+                        true,
+                    ))
+                } else {
+                    Arc::clone(&indices)
+                };
+                self.viewer_navigation_caches.counted_page_indices = Some(Arc::clone(&counted));
+                counted
+            };
         let metadata = Arc::clone(self.page_identity_index.overview_metadata());
         if self
             .viewer_navigation_caches
@@ -36309,19 +36703,31 @@ impl App {
             let projection = if let Some(retained) = retained.filter(|projection| {
                 Arc::ptr_eq(projection.metadata(), &metadata)
                     && projection.reader_order().as_slice() == indices.as_slice()
+                    && projection.counted_order().as_slice() == counted_page_indices.as_slice()
             }) {
                 Ok(retained)
             } else {
                 self.close_page_overview();
-                crate::page_overview::PageOverviewProjection::new(
+                crate::page_overview::PageOverviewProjection::with_counted_order(
                     Arc::clone(&metadata),
                     Arc::clone(&indices),
+                    counted_page_indices,
                 )
                 .map(Arc::new)
             };
             self.viewer_navigation_caches.overview_projection = Some((metadata, projection));
         }
         indices
+    }
+
+    pub(crate) fn get_counted_page_indices(&mut self) -> Arc<Vec<usize>> {
+        self.get_still_image_indices();
+        Arc::clone(
+            self.viewer_navigation_caches
+                .counted_page_indices
+                .as_ref()
+                .expect("prepared page count"),
+        )
     }
 
     pub(crate) fn prepared_page_overview_projection(
@@ -36342,27 +36748,41 @@ impl App {
         fs_idx: usize,
         forward: bool,
     ) -> Option<usize> {
-        let nav = self.get_still_image_indices();
+        let nav = if std::ptr::eq(
+            self.viewer_navigation_order(fs_idx),
+            self.viewer_sequence_order(),
+        ) {
+            self.get_still_image_indices()
+        } else {
+            Arc::new(crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.viewer_navigation_order(fs_idx),
+            ))
+        };
         crate::ui_helpers::large_jump_page_idx_from_nav_indices(
             &nav,
             fs_idx,
             self.settings.fullscreen_jump_mode,
             self.settings.fullscreen_jump_percent,
             self.settings.fullscreen_fixed_jump_count,
-            if self.spread_mode.is_spread() { 2 } else { 1 },
+            if self.viewer_unit_mode().is_spread() {
+                2
+            } else {
+                1
+            },
             forward,
         )
     }
 
     /// 現在の見開きモードとインデックスからペア表示を解決する。
     pub(crate) fn resolve_spread_pair(&mut self, idx: usize) -> SpreadPair {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return SpreadPair::Single;
         }
         if self.composed_book_layout().is_some() {
             return self
                 .spread_display_composition_for_anchor(idx)
-                .spread_pair(self.spread_mode);
+                .spread_pair(self.viewer_unit_mode());
         }
 
         // **連結読みは動画を除いた静止画列で unit を組む** (`still_image_display_indices`)。
@@ -36373,14 +36793,14 @@ impl App {
         let nav = if self.continuous_reading_active_for_idx(idx) {
             self.get_still_image_indices()
         } else {
-            self.get_nav_indices()
+            self.get_navigation_indices_for_source(idx)
         };
         let Some(pos) = nav.iter().position(|&i| i == idx) else {
             return SpreadPair::Single;
         };
         let units = self.build_spread_display_units_for_nav(&nav);
         find_spread_display_unit(&units, nav[pos])
-            .map(|(_, unit)| unit.spread_pair(self.spread_mode))
+            .map(|(_, unit)| unit.spread_pair(self.viewer_unit_mode()))
             .unwrap_or(SpreadPair::Single)
     }
 
@@ -36390,14 +36810,14 @@ impl App {
     /// `fullscreen_page_layout` の見開きが現在 idx を含む場合はそちらを正とする。レイアウトが無い
     /// フレームでは通常のペアリング規則へフォールバックする。
     pub(crate) fn resolve_visible_spread_pair(&mut self, idx: usize) -> SpreadPair {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((left, right)) = self.fullscreen_page_layout.spread_pair()
             && (left == idx || right == idx)
         {
             return SpreadPair::Double { left, right };
         }
         self.spread_display_composition_for_anchor(idx)
-            .spread_pair(self.spread_mode)
+            .spread_pair(self.viewer_unit_mode())
     }
 
     /// Export and capture use navigation pages. A cover supplement occupies a
@@ -36422,14 +36842,14 @@ impl App {
     /// This only peeks installed topology; it never reads the rotation DB.
     pub(crate) fn peek_display_spread_pair(&self, idx: usize) -> Option<SpreadPair> {
         self.peek_spread_display_composition_for_anchor(idx)
-            .map(|composition| composition.spread_pair(self.spread_mode))
+            .map(|composition| composition.spread_pair(self.viewer_unit_mode()))
     }
 
     /// Sticky-note admission reads only the displayed layout or validated,
     /// installed topology. Missing display preparation is unknown, never a
     /// request to rebuild topology (which may read the rotation DB).
     pub(crate) fn peek_visible_spread_output_pair(&self, idx: usize) -> Option<SpreadPair> {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return Some(SpreadPair::Single);
         }
         if let Some([left, right]) = self.fullscreen_page_layout.spread_occurrences()
@@ -36469,7 +36889,7 @@ impl App {
             {
                 SpreadPair::Single
             } else {
-                composition.spread_pair(self.spread_mode)
+                composition.spread_pair(self.viewer_unit_mode())
             },
         )
     }
@@ -36483,7 +36903,7 @@ impl App {
         &mut self,
         idx: usize,
     ) -> Option<Vec<SpreadPageOccurrence>> {
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some(mut pages) = self.fullscreen_page_layout.spread_occurrences()
             && pages
                 .iter()
@@ -36494,7 +36914,7 @@ impl App {
                 .any(|page| page.role == SpreadPageRole::FrontCoverSupplement)
             {
                 pages.sort_by_key(|page| page.role != SpreadPageRole::Navigation);
-            } else if self.spread_mode.is_rtl() {
+            } else if self.viewer_unit_mode().is_rtl() {
                 pages.reverse();
             }
             return Some(pages.into_iter().collect());
@@ -36514,7 +36934,7 @@ impl App {
         if dir == 0 {
             return FsPageNav::None;
         }
-        if !self.spread_mode.is_spread() && !self.spread_mode.is_split() {
+        if !self.viewer_unit_mode().is_spread() && !self.viewer_unit_mode().is_split() {
             return FsPageNav::Delta(base_delta);
         }
         let fs_idx = match self.fullscreen_idx {
@@ -36524,7 +36944,7 @@ impl App {
         let nav = if self.continuous_reading_active_for_idx(fs_idx) {
             self.get_still_image_indices()
         } else {
-            self.get_nav_indices()
+            self.get_navigation_indices_for_source(fs_idx)
         };
         self.spread_page_nav_for_indices_wrapping(
             &nav,
@@ -36562,7 +36982,7 @@ impl App {
         if let Some(steps) = self.build_presentation_steps_for_nav(nav) {
             return self.split_page_nav(&steps, fs_idx, dir, wrap);
         }
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return FsPageNav::Delta(base_delta);
         }
         let units = self.build_spread_display_units_for_nav(nav);
@@ -36615,6 +37035,9 @@ impl App {
         fs_idx: usize,
         dir: i32,
     ) -> Option<(usize, usize)> {
+        if self.slideshow_shuffle_active() {
+            return None;
+        }
         let nav = if self.continuous_reading_active_for_idx(fs_idx) {
             self.get_still_image_indices()
         } else {
@@ -36666,6 +37089,10 @@ impl App {
         action: &mut FsKeyAction,
         operation: Option<ViewerOperationId>,
     ) {
+        if self.slideshow_shuffle_active() && self.spread_mode.is_spread() {
+            self.show_feedback_warning("ランダム再生中は使えません".into());
+            return;
+        }
         if !self.page_turn_barrier_active() {
             self.queue_spread_shift_action(fs_idx, dir, action);
             return;
@@ -36692,7 +37119,7 @@ impl App {
             }
         } else if let Some(target) = crate::ui_helpers::adjacent_page_navigation_idx_wrapping(
             &self.items,
-            self.current_reader_order(),
+            self.viewer_navigation_order(fs_idx),
             fs_idx,
             dir.signum(),
             false,
@@ -36714,6 +37141,10 @@ impl App {
         dir: i32,
         action: &mut FsKeyAction,
     ) {
+        if self.slideshow_shuffle_active() && self.spread_mode.is_spread() {
+            self.show_feedback_warning("ランダム再生中は使えません".into());
+            return;
+        }
         if dir == 0
             || self.fs_navigation_sequence_blocks_new_target()
             || !action.page_nav.is_none()
@@ -36828,7 +37259,7 @@ impl App {
         idx: usize,
     ) -> Option<crate::view_trim::ViewTrimSpreadSide> {
         use crate::book_composition::{PageOverride, PageSide};
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return None;
         }
         let layout = self.composed_book_layout()?;
@@ -36941,7 +37372,7 @@ impl App {
         };
         let nav = self.get_nav_indices();
         let units = self.build_spread_display_units_for_nav(&nav);
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && let Some((_, unit)) = find_spread_display_unit(&units, idx)
         {
             let new_idx = unit.anchor_idx();
@@ -36959,7 +37390,7 @@ impl App {
     }
 
     pub(crate) fn normalize_spread_position(&mut self, ctx: &egui::Context) {
-        if !self.spread_mode.is_spread() {
+        if !self.viewer_unit_mode().is_spread() {
             return;
         }
         let Some(idx) = self.fullscreen_idx else {
@@ -37992,7 +38423,7 @@ impl App {
         // to None; bind stored crops explicitly in this fixture so the regression cannot
         // pass without ever painting a crop frame. This does not change product propagation.
         let composition = self.spread_display_composition_for_anchor(self.fullscreen_idx.unwrap());
-        let screen = composition.pages_in_screen_order(self.spread_mode);
+        let screen = composition.pages_in_screen_order(self.viewer_unit_mode());
         assert_eq!(screen.len(), 2);
         let mut pages = Vec::new();
         let mut image_textures = Vec::new();
@@ -38133,9 +38564,21 @@ impl App {
         let music_view_active = fs_idx.is_some_and(|idx| self.fs_music_view_active(idx));
         let continuous_reading =
             fs_idx.is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
-        let nav = build_nav_indices(&self.items, self.current_reader_order());
-        let nav_position =
-            fs_idx.and_then(|idx| nav.iter().position(|candidate| *candidate == idx));
+        let boundary = |direction| {
+            fs_idx.is_some_and(|idx| {
+                crate::ui_helpers::adjacent_page_navigation_idx_wrapping(
+                    &self.items,
+                    self.viewer_navigation_order(idx),
+                    idx,
+                    direction,
+                    false,
+                    false,
+                )
+                .is_some()
+            })
+        };
+        let has_previous_page = boundary(-1);
+        let has_next_page = boundary(1);
         let pending_thumbs = self
             .requested
             .legacy_len()
@@ -38272,7 +38715,7 @@ impl App {
                 .map(|folder| folder.name.clone())
                 .unwrap_or_default(),
             pending_thumbs: i64::try_from(pending_thumbs).unwrap_or(i64::MAX),
-            spread_mode: format!("{:?}", self.spread_mode),
+            spread_mode: format!("{:?}", self.viewer_unit_mode()),
             continuous_reading,
             current_is_still_image,
             music_view_active,
@@ -38302,8 +38745,8 @@ impl App {
             capture_region_selection: self.capture_region_selection.is_some(),
             // The exact owner is published by handle_fs_key_input in the target viewport pass.
             fullscreen_raw_key_permit: false,
-            has_previous_page: nav_position.is_some_and(|position| position > 0),
-            has_next_page: nav_position.is_some_and(|position| position + 1 < nav.len()),
+            has_previous_page,
+            has_next_page,
             reading_flow: match self.reading_flow {
                 crate::settings::ReadingFlow::Paged => "paged",
                 crate::settings::ReadingFlow::Vertical => "vertical",
@@ -38345,7 +38788,7 @@ impl App {
         let page_turn_decision = self.fs_page_turn_decision_for_frame(ctx, fs_idx);
         let initial_demand = self
             .spread_display_composition_for_anchor(fs_idx)
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         let target_load_allowed = self.paged_viewer_materialization_allowed(
             matches!(self.book_presentation_target_allowed(&initial_demand),
                 crate::book_composition::PresentationDecision::Allowed(ref allowed)
@@ -38416,7 +38859,9 @@ impl App {
             }
             self.advance_animation(ctx, paint_idx);
         }
-        let spread_pair = presentation.composition.spread_pair(self.spread_mode);
+        let spread_pair = presentation
+            .composition
+            .spread_pair(self.viewer_unit_mode());
         if target_allowed
             && let Some(rebound_decision) = self
                 .revalidate_fs_page_turn_decision_for_display_composition(
@@ -39350,10 +39795,15 @@ impl App {
 
     /// Snapshot reads never resolve shifts, hydrate rotations or rebuild viewer owners.
     pub(crate) fn operation_script_navigation_indices(&self) -> Vec<usize> {
+        let order = self.fullscreen_idx.map_or_else(
+            || self.viewer_sequence_order(),
+            |idx| self.viewer_navigation_order(idx),
+        );
         let continuous = self
             .fullscreen_idx
             .is_some_and(|idx| self.continuous_reading_active_for_idx(idx));
-        if self.viewer_navigation_caches.source == Some((self.items_generation, self.reading_flow))
+        if std::ptr::eq(order, self.viewer_sequence_order())
+            && self.viewer_navigation_caches.source == Some(self.viewer_navigation_source())
         {
             let cached = if continuous {
                 &self.viewer_navigation_caches.still_image_indices
@@ -39365,9 +39815,9 @@ impl App {
             }
         }
         if continuous {
-            crate::ui_helpers::still_image_display_indices(&self.items, self.current_reader_order())
+            crate::ui_helpers::still_image_display_indices(&self.items, order)
         } else {
-            build_nav_indices(&self.items, self.current_reader_order())
+            build_nav_indices(&self.items, order)
         }
     }
 
@@ -42010,7 +42460,7 @@ impl App {
         // (ZipImage / PdfPage は静止画扱いのため従来通りチェック可能。)
         if key_space {
             if self.slideshow_playing {
-                self.stop_slideshow_playback();
+                self.stop_slideshow_by_user();
             } else {
                 match self.items.get(fs_idx) {
                     Some(GridItem::Image(_))
@@ -42961,6 +43411,17 @@ impl App {
     }
 
     fn spread_shift_hud_view(&self) -> SpreadShiftHudView {
+        if self.slideshow_shuffle_active() {
+            return SpreadShiftHudView {
+                status: "ランダム再生中は使えません".into(),
+                anchor: String::new(),
+                jump_idx: None,
+                clear_enabled: false,
+                enabled: false,
+                memory: self.settings.remember_spread_shift_per_book,
+                marker: None,
+            };
+        }
         use crate::{app::spread_shift_owner::ViewerShift, spread_shift::*};
         let enabled = self.spread_shift.availability == PairingEditAvailability::Automatic;
         let saved = self
@@ -43032,7 +43493,7 @@ impl App {
         let ordinal = (self.fs_overflow_panel_state == FsOverflowPanelState::SpreadAdjustment)
             .then(|| {
                 resolved.and_then(|idx| {
-                    self.current_reader_order()
+                    self.viewer_sequence_order()
                         .iter()
                         .position(|slot| *slot == idx)
                 })
@@ -43206,7 +43667,9 @@ impl App {
         is_spread_double: bool,
     ) {
         let nav = self.get_nav_indices();
-        self.spread_shift.resolve(&self.page_identity_index, &nav);
+        if !self.slideshow_shuffle_active() {
+            self.spread_shift.resolve(&self.page_identity_index, &nav);
+        }
         let view = self.fullscreen_overflow_panel_view(is_spread_double);
         let Some(panel_rect) = fs_overflow_panel_rect(full_rect, view.state) else {
             return;
@@ -43332,10 +43795,12 @@ impl App {
             }
             FsOverflowPanelAction::SetSlideshow { values, persist } => {
                 self.settings.slideshow_interval_secs = values.interval_secs;
+                self.settings.slideshow_order = values.order;
                 self.settings.slideshow_continuous_wait_secs = values.wait_secs;
                 self.settings.slideshow_continuous_scroll_secs = values.scroll_secs;
                 self.settings.slideshow_continuous_scroll_percent = values.scroll_percent;
                 self.settings.slideshow_end_action = values.end_action;
+                self.refresh_slideshow_sequence();
                 // Do not reschedule the current page. The next transition reads these values.
                 if persist {
                     self.settings.save();
@@ -47523,7 +47988,7 @@ impl App {
                     .map(crate::plane_view::PlaneCoverInput::Spread);
             }
         };
-        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let pages = composition.pages_in_screen_order(self.viewer_unit_mode());
         let [page] = pages.as_slice() else {
             return None;
         };
@@ -47680,7 +48145,7 @@ impl App {
     ) -> Option<crate::displayed_image_transform::PlaneCoverRecord> {
         let idx = self.fullscreen_idx?;
         let composition = self.current_permitted_paged_composition(idx)?;
-        let pages = composition.pages_in_screen_order(self.spread_mode);
+        let pages = composition.pages_in_screen_order(self.viewer_unit_mode());
         if !matches!(pages.as_slice(), [page] if page.idx == page_idx) || input.page_idx != page_idx
         {
             return None;
@@ -48625,7 +49090,7 @@ impl App {
     /// The installed still-image order shared by Depth prefetch and its gate.
     /// Spread's ordinary two-page step remains owned by `advance_slideshow`.
     pub(crate) fn slideshow_next_target(&self, cur: usize) -> SlideshowNextTarget {
-        if self.spread_mode.is_split()
+        if self.viewer_unit_mode().is_split()
             || matches!(
                 self.navigation_scope,
                 crate::app::ViewerNavigationScope::CollectionRoot
@@ -48634,7 +49099,7 @@ impl App {
             return SlideshowNextTarget::Other;
         }
         let cached = (self.viewer_navigation_caches.source
-            == Some((self.items_generation, self.reading_flow)))
+            == Some(self.viewer_navigation_source()))
         .then(|| self.viewer_navigation_caches.still_image_indices.as_deref())
         .flatten();
         let uncached;
@@ -48643,20 +49108,31 @@ impl App {
         } else {
             uncached = crate::ui_helpers::still_image_display_indices(
                 &self.items,
-                self.current_reader_order(),
+                self.viewer_sequence_order(),
             );
             &uncached
         };
-        crate::ui_helpers::adjacent_idx_in_order(still, cur, 1)
-            .map_or(SlideshowNextTarget::Other, |idx| {
-                SlideshowNextTarget::InItems { idx }
-            })
+        (if self.slideshow_shuffle_active() && !still.contains(&cur) {
+            still.first().copied()
+        } else {
+            crate::ui_helpers::adjacent_idx_in_order(still, cur, 1)
+        })
+        .map_or(SlideshowNextTarget::Other, |idx| {
+            SlideshowNextTarget::InItems { idx }
+        })
     }
 
     /// スライドショーを 1 ステップ進める。動画はスキップ ([adjacent_slideshow_idx])。
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
     pub(crate) fn advance_slideshow(&mut self, ctx: &egui::Context, cur: usize) {
+        if self.slideshow_shuffle_active()
+            && (self.has_manual_shuffle_page_permission()
+                || self.has_collection_manual_shuffle_navigation())
+        {
+            self.schedule_next_slideshow_from_now();
+            return;
+        }
         if self.document_open_modal_admission_blocked() || self.has_book_slideshow_continuation() {
             return;
         }
@@ -48664,7 +49140,8 @@ impl App {
         // **自動送りは、読み手が自分で送るのと同じ歩幅にする。**分割を無視すると、
         // スライドショーを始めた瞬間に分割が解除されて画面が大きく変わってしまう
         // (2026-08-26 の実機判断)。
-        let slide_nav = if self.spread_mode.is_spread() || self.spread_mode.is_split() {
+        let slide_nav = if self.viewer_unit_mode().is_spread() || self.viewer_unit_mode().is_split()
+        {
             self.spread_page_nav_for_indices(&image_indices, cur, 1)
         } else {
             FsPageNav::Delta(1)
@@ -48688,14 +49165,18 @@ impl App {
         if self.start_collection_slideshow_navigation(ctx, cur) {
             return;
         }
-        let next_idx = match slide_nav {
-            FsPageNav::Target(idx) => Some(idx),
-            // 別ページの半分へ。着地してから左右を確定する。
-            FsPageNav::Split(step) => Some(step.source_idx),
-            FsPageNav::Delta(delta) => {
-                crate::ui_helpers::adjacent_idx_in_order(&image_indices, cur, delta)
+        let next_idx = if self.slideshow_shuffle_active() && !image_indices.contains(&cur) {
+            image_indices.first().copied()
+        } else {
+            match slide_nav {
+                FsPageNav::Target(idx) => Some(idx),
+                // 別ページの半分へ。着地してから左右を確定する。
+                FsPageNav::Split(step) => Some(step.source_idx),
+                FsPageNav::Delta(delta) => {
+                    crate::ui_helpers::adjacent_idx_in_order(&image_indices, cur, delta)
+                }
+                FsPageNav::None | FsPageNav::Boundary { .. } | FsPageNav::Wrap(_) => None,
             }
-            FsPageNav::None | FsPageNav::Boundary { .. } | FsPageNav::Wrap(_) => None,
         };
         if let Some(idx) = next_idx {
             if self.fs_exclusive_view.is_depth()
@@ -48719,6 +49200,10 @@ impl App {
             return;
         }
         // 末尾到達: 設定に従う。
+        self.finish_slideshow_at_end(ctx, cur);
+    }
+
+    pub(crate) fn finish_slideshow_at_end(&mut self, ctx: &egui::Context, cur: usize) {
         match self.settings.slideshow_end_action {
             crate::settings::SlideshowEndAction::Stop => {
                 self.stop_slideshow_playback();
@@ -48755,15 +49240,49 @@ impl App {
         self.stop_projected_slideshow_for_presentation_close()
     }
 
+    /// Discard moves resolved using the active shuffle, leaving outer navigation owned.
+    pub(crate) fn cancel_active_shuffle_page_moves(&mut self) -> bool {
+        let mut cancelled = false;
+        if self.slideshow_shuffle_active() {
+            cancelled = self.has_collection_manual_shuffle_navigation()
+                || self.has_collection_slideshow_navigation_intent()
+                || self.has_shuffle_page_permission()
+                || self.sidecar_restore_deferred_fullscreen_wait_active()
+                || self.page_turn_presentation.has_pending_page_move();
+            let manual = self.cancel_collection_manual_shuffle_navigation();
+            let permission = self.cancel_shuffle_page_permission();
+            let sidecar = self.cancel_shuffle_sidecar_page_open();
+            let cancelled_display = self.fs_holdover_tex.as_deref()
+                .and_then(FsHoldover::navigation_sequence)
+                .is_some_and(|sequence| matches!(&sequence.target,
+                    FsNavigationSequenceTarget::Display(target)
+                        if target.items_generation == self.items_generation
+                            && ([manual, permission, sidecar].contains(&Some(target.anchor_idx))
+                                || self.page_turn_presentation.owns_cancelled_page_target(target.anchor_idx))));
+            self.pending_fs_page_turn_ready = None;
+            self.page_turn_presentation.deactivate("shuffle_stopped");
+            if cancelled_display {
+                self.finish_fs_navigation_sequence(
+                    crate::app::FsNavigationSequenceFinish::Superseded,
+                );
+            }
+            self.cancel_collection_slideshow_navigation_intent();
+        }
+        cancelled
+    }
+
+    /// Stop playback in place, cancelling only page moves owned by this viewer.
+    pub(crate) fn stop_slideshow_by_user(&mut self) -> bool {
+        self.cancel_active_shuffle_page_moves();
+        self.stop_projected_slideshow_playback()
+    }
+
     /// End presentation timing without cancelling an accepted collection open
     /// that has already transferred to the archive-conversion owner.
     pub(crate) fn stop_projected_slideshow_for_presentation_close(&mut self) -> bool {
         let was_playing = self.slideshow_playing;
         self.discard_depth_slideshow_prefetch();
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
+        self.retire_slideshow_playback();
         was_playing
     }
 
@@ -48780,15 +49299,15 @@ impl App {
             return;
         }
         if self.slideshow_playing {
-            self.stop_slideshow_playback();
+            self.stop_slideshow_by_user();
         } else if matches!(
             self.items.get(fs_idx),
             Some(GridItem::Image(_))
                 | Some(GridItem::ZipImage { .. })
                 | Some(GridItem::PdfPage { .. })
         ) {
-            self.slideshow_playing = true;
-            self.schedule_next_slideshow_from_now();
+            let sequence_changed = self.begin_slideshow_playback(fs_idx);
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -48801,21 +49320,21 @@ impl App {
     /// フォルダ内の先頭の静止画系アイテム (Video 除外) へ折り返す。
     /// 静止画系が一つも無ければスライドショーを停止する。
     fn loop_slideshow_to_first(&mut self, ctx: &egui::Context) {
-        let display_order = self.current_reader_order().to_vec();
+        let round = self.next_slideshow_round();
+        let display_order = round
+            .map(|r| self.slideshow_order_for_round(r))
+            .unwrap_or_else(|| self.viewer_sequence_order().to_vec());
         if let Some(idx) = crate::ui_helpers::first_slideshow_still_idx(&self.items, &display_order)
         {
             self.accept_book_slideshow_target(
                 ctx,
                 idx,
                 None,
-                crate::app::book_composition_permission::BookTargetPurpose::FirstInBook,
+                crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(round),
             );
         } else {
             self.discard_depth_slideshow_prefetch();
-            self.slideshow_playing = false;
-            self.slideshow_anchor_idx = None;
-            self.continuous_reading_scroll_transition = None;
-            self.slideshow_scroll_range_cache = None;
+            self.retire_slideshow_playback();
         }
     }
 
@@ -48853,8 +49372,8 @@ impl App {
             continuation,
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow
         ) {
-            self.slideshow_playing = true;
-            self.schedule_next_slideshow_from_now();
+            let sequence_changed = self.begin_slideshow_playback(idx);
+            self.schedule_next_slideshow_after_begin(sequence_changed);
         }
     }
 
@@ -48889,10 +49408,7 @@ impl App {
             crate::app::book_composition_permission::BookDfsContinuation::Slideshow => {
                 if !self.try_start_slideshow_next_folder_with_admission(ctx, idx, &admission) {
                     self.discard_depth_slideshow_prefetch();
-                    self.slideshow_playing = false;
-                    self.slideshow_anchor_idx = None;
-                    self.continuous_reading_scroll_transition = None;
-                    self.slideshow_scroll_range_cache = None;
+                    self.retire_slideshow_playback();
                 }
             }
         }
@@ -48968,10 +49484,7 @@ impl App {
             ctx, fs_idx, true, true, false, admission,
         ) {
             self.discard_depth_slideshow_prefetch();
-            self.slideshow_playing = false;
-            self.slideshow_anchor_idx = None;
-            self.continuous_reading_scroll_transition = None;
-            self.slideshow_scroll_range_cache = None;
+            self.retire_slideshow_playback();
             return true;
         }
         // 変換キャッシュ閲覧中は current_folder がキャッシュ ZIP を指すため、必ず
@@ -48981,11 +49494,8 @@ impl App {
             return false;
         };
         self.discard_depth_slideshow_prefetch();
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
         self.capture_fs_nav_holdover(fs_idx);
+        self.retire_slideshow_playback();
         self.start_folder_nav_with_admission(
             folder,
             true,
@@ -49116,20 +49626,31 @@ impl App {
         idx: usize,
         history_trigger: crate::app::HistoryTrigger,
     ) {
+        let _ = self.open_fullscreen_from_fs_navigation_with_admission(ctx, idx, history_trigger);
+    }
+
+    fn open_fullscreen_from_fs_navigation_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        history_trigger: crate::app::HistoryTrigger,
+    ) -> crate::app::ActionAdmission {
         #[cfg(windows)]
         if self.main_music_vst_shell_covers_view() {
             // Retire the old shown viewport before open_fullscreen drops the presenter.
             // The next item's first paint then owns the existing Visible+Focus path.
             self.exit_music_vst_shell(ctx);
         }
-        let mut fs_navigation_perf = None;
-        self.open_fullscreen_from_fs_navigation_with_contract(
+        let mut perf = None;
+        self.open_fullscreen_from_fs_navigation_with_contract_and_landing_with_admission(
             ctx,
             idx,
             history_trigger,
             crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
-            &mut fs_navigation_perf,
-        );
+            &mut perf,
+            None,
+            None,
+        )
     }
 
     fn book_target_navigation_purpose(
@@ -49144,7 +49665,7 @@ impl App {
         let Some(current) = self.fullscreen_idx else {
             return BookTargetPurpose::Explicit;
         };
-        let nav = self.get_nav_indices();
+        let nav = self.get_navigation_indices_for_source(current);
         let (Some(current), Some(target)) = (
             nav.iter().position(|idx| *idx == current),
             nav.iter().position(|idx| *idx == target),
@@ -49252,6 +49773,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     fn open_fullscreen_from_fs_navigation_with_contract(
         &mut self,
         ctx: &egui::Context,
@@ -49281,14 +49803,35 @@ impl App {
         landing: Option<FsPageLanding>,
         slice: Option<crate::page_split::PageSlice>,
     ) {
+        self.open_fullscreen_from_fs_navigation_with_contract_and_landing_with_admission(
+            ctx,
+            idx,
+            history_trigger,
+            load_contract,
+            fs_navigation_perf,
+            landing,
+            slice,
+        );
+    }
+
+    fn open_fullscreen_from_fs_navigation_with_contract_and_landing_with_admission(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        history_trigger: crate::app::HistoryTrigger,
+        load_contract: crate::fs_page_load_scheduler::FsPageLoadContract,
+        fs_navigation_perf: &mut Option<FsNavigationPerfRecorder>,
+        landing: Option<FsPageLanding>,
+        slice: Option<crate::page_split::PageSlice>,
+    ) -> crate::app::ActionAdmission {
         if self.remote_session_blocks_local_control() {
             crate::logger::log(
                 "remote_ipc: rejected fullscreen navigation open outside Local phase",
             );
-            return;
+            return crate::app::ActionAdmission::Rejected;
         }
         let Some(idx) = self.poll_and_remap_book_target(ctx, idx) else {
-            return;
+            return crate::app::ActionAdmission::Rejected;
         };
         let purpose = if history_trigger == crate::app::HistoryTrigger::UserChosen {
             crate::app::book_composition_permission::BookTargetPurpose::Explicit
@@ -49305,7 +49848,7 @@ impl App {
             slice,
         ) {
             ctx.request_repaint();
-            return;
+            return crate::app::ActionAdmission::Accepted;
         }
         #[cfg(windows)]
         let should_block_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
@@ -49327,7 +49870,7 @@ impl App {
                 self.detached_viewer_window_id()
             ));
             ctx.request_repaint();
-            return;
+            return crate::app::ActionAdmission::Rejected;
         }
         self.finish_stale_fs_navigation_diagnostic_for_target(idx);
         self.begin_normal_book_reading();
@@ -49416,7 +49959,7 @@ impl App {
             );
             self.source_swap_keep_audio_mode = false;
             if started {
-                return;
+                return crate::app::ActionAdmission::Accepted;
             }
             // source-swap を開始できない稀ケースのみ通常 open にフォールバック (音声モードは抜ける)。
             let cursor_state_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
@@ -49435,14 +49978,18 @@ impl App {
             let open_fullscreen_perf = fs_navigation_perf
                 .as_mut()
                 .map(|perf| &mut perf.open_fullscreen);
-            self.open_fullscreen_with_materialization_and_contract_and_landing(
-                idx,
-                history_trigger,
-                FsOpenMaterialization::Eager,
-                crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
-                open_fullscreen_perf,
-                landing,
-            );
+            let admission = self
+                .open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+                    idx,
+                    history_trigger,
+                    FsOpenMaterialization::Eager,
+                    crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
+                    open_fullscreen_perf,
+                    crate::app::FsMetadataBoundary::Manual,
+                    None,
+                    crate::app::ViewerOpenAdoption::ContextContinuation,
+                    landing,
+                );
             let restore_cursor_state_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
             self.restore_fullscreen_cursor_state(ctx, cursor_state);
             finish_fs_navigation_perf_span(
@@ -49450,7 +49997,7 @@ impl App {
                 FsNavigationPerfSpan::LandOpenOtherFullscreenCursorState,
                 restore_cursor_state_perf_t0,
             );
-            return;
+            return admission;
         }
 
         #[cfg(windows)]
@@ -49465,7 +50012,7 @@ impl App {
         );
         #[cfg(windows)]
         if video_tile_fast_swap_started {
-            return;
+            return crate::app::ActionAdmission::Accepted;
         }
         #[cfg(windows)]
         let native_video_fast_swap_perf_t0 = start_fs_navigation_perf_span(fs_navigation_perf);
@@ -49480,7 +50027,7 @@ impl App {
         );
         #[cfg(windows)]
         if native_video_fast_swap_started {
-            return;
+            return crate::app::ActionAdmission::Accepted;
         }
 
         #[cfg(windows)]
@@ -49518,14 +50065,18 @@ impl App {
         let open_fullscreen_perf = fs_navigation_perf
             .as_mut()
             .map(|perf| &mut perf.open_fullscreen);
-        self.open_fullscreen_with_materialization_and_contract_and_landing(
-            idx,
-            history_trigger,
-            materialization,
-            load_contract,
-            open_fullscreen_perf,
-            landing,
-        );
+        let admission = self
+            .open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+                idx,
+                history_trigger,
+                materialization,
+                load_contract,
+                open_fullscreen_perf,
+                crate::app::FsMetadataBoundary::Manual,
+                None,
+                crate::app::ViewerOpenAdoption::ContextContinuation,
+                landing,
+            );
         // `open_fullscreen` resets cursor idleness for a new fullscreen entry.
         // Fullscreen-internal navigation should keep the mouse cursor state continuous;
         // keyboard page turns must not revive a hidden cursor, while pointer navigation
@@ -49552,6 +50103,7 @@ impl App {
                 self.video_tile_reopen_deadline = None;
             }
         }
+        admission
     }
 
     fn adjacent_page_turn_direction(&mut self, current: usize, target: usize) -> Option<bool> {
@@ -49565,6 +50117,7 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn open_fullscreen_from_slideshow_navigation(
         &mut self,
         ctx: &egui::Context,
@@ -49576,6 +50129,21 @@ impl App {
             None,
             crate::app::book_composition_permission::BookTargetPurpose::Next,
         );
+    }
+
+    pub(crate) fn open_fullscreen_from_slideshow_navigation_with_round(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        round: Option<crate::slideshow_shuffle::ShuffleRound>,
+    ) {
+        let purpose = round.map_or(
+            crate::app::book_composition_permission::BookTargetPurpose::Next,
+            |round| {
+                crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(round))
+            },
+        );
+        self.accept_book_slideshow_target(ctx, idx, None, purpose);
     }
 
     fn accept_book_slideshow_target(
@@ -49611,6 +50179,12 @@ impl App {
         if self.settings.page_turn_animation_enabled {
             if slice.is_none_or(|slice| slice == crate::page_split::PageSlice::Full)
                 && let Some(current) = self.fullscreen_idx
+                && !matches!(
+                    purpose,
+                    crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(
+                        _
+                    ))
+                )
                 && let Some(forward) = self.adjacent_page_turn_direction(current, idx)
             {
                 self.offer_page_turn_with_operation(ctx, idx, forward, operation);
@@ -49651,13 +50225,34 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
-            self.open_fullscreen_from_fs_navigation(ctx, idx, slideshow_history_trigger());
-            if self.fullscreen_idx != Some(idx) || self.has_book_slideshow_continuation() {
+            let admission = self.open_fullscreen_from_fs_navigation_with_admission(
+                ctx,
+                idx,
+                slideshow_history_trigger(),
+            );
+            if matches!(
+                purpose,
+                crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(_))
+            ) && !self.finish_qualified_slideshow_round_open(idx, admission)
+            {
+                return;
+            }
+            if self.fullscreen_idx != Some(idx) {
+                return;
+            }
+            if self.has_book_slideshow_continuation() {
                 return;
             }
             if let Some(slice) = slice {
                 self.set_fullscreen_page_slice_for_display_unit(slice);
             }
+        }
+        let previous_revision = self.slideshow_sequence_revision;
+        if let crate::app::book_composition_permission::BookTargetPurpose::FirstInBook(Some(
+            round,
+        )) = purpose
+        {
+            self.adopt_slideshow_round(round);
         }
         self.move_grid_cursor(Some(idx), crate::app::GridCursorIntent::Automatic);
         self.grid_scroll.set_reveal_requested(true);
@@ -49668,7 +50263,9 @@ impl App {
             && !self.fs_exclusive_view.is_depth()
             && !self.page_turn_presentation_pending()
         {
-            self.schedule_next_slideshow_from_now();
+            self.schedule_next_slideshow_after_begin(
+                previous_revision != self.slideshow_sequence_revision,
+            );
         }
     }
 
@@ -49689,9 +50286,19 @@ impl App {
         include_video: bool,
     ) -> Option<usize> {
         let nav = if !include_video || self.continuous_reading_active_for_idx(entry_idx) {
-            self.get_still_image_indices()
+            if std::ptr::eq(
+                self.viewer_navigation_order(entry_idx),
+                self.viewer_sequence_order(),
+            ) {
+                self.get_still_image_indices()
+            } else {
+                Arc::new(crate::ui_helpers::still_image_display_indices(
+                    &self.items,
+                    self.viewer_navigation_order(entry_idx),
+                ))
+            }
         } else {
-            self.get_nav_indices()
+            self.get_navigation_indices_for_source(entry_idx)
         };
         if at_end {
             nav.last().copied()
@@ -49949,28 +50556,33 @@ impl App {
             .end_gesture_with_reason("navigation_or_close");
         self.page_turn_excluded_navigation_with_operation(ctx, "list_order_navigation", operation);
         self.discard_depth_slideshow_prefetch();
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
-        let Some(current) = self.effective_folder() else {
-            return;
-        };
-        self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-        self.start_folder_nav(
-            current,
-            forward,
-            crate::app::FolderNavMode::ListOrder {
-                snapshot,
-                from_index,
-                fullscreen: true,
-                position,
-            },
-        );
+        (|| {
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+            let Some(current) = self.effective_folder() else {
+                return;
+            };
+            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+            self.start_folder_nav(
+                current,
+                forward,
+                crate::app::FolderNavMode::ListOrder {
+                    snapshot,
+                    from_index,
+                    fullscreen: true,
+                    position,
+                },
+            );
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
+        }
     }
 
     /// Whether Ctrl+Down would join or reject an existing context navigation.
@@ -50166,122 +50778,35 @@ impl App {
         // SlideshowNext 自動送りはこの関数を経由せず start_folder_nav を直接呼ぶので
         // ここでは止まらない。
         self.discard_depth_slideshow_prefetch();
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
-        // Cross-scope ナビ (Ctrl+↑↓: 通常のフォルダ移動、Favsearch、Ctrl+G drilled into) が
-        // 始まる時点で、video swap 由来の deferred nav delta は別フォルダ / 別検索スコープ
-        // / 非動画アイテムで誤発火しうるので破棄する。`capture_fs_nav_holdover` を経由しない
-        // 経路 (Ctrl+G DrilledInto の global_search_ctrl_nav_fullscreen など) も含めて
-        // 確実にカバーするため、Ctrl+↑↓ ハンドラの入口で一括で消す
-        // (Codex 第 8/9 P2 指摘)。
-        let detached_collection_origin = self.has_detached_collection_navigation_origin();
-        if detached_collection_origin
-            && self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(
-                Some(ctx),
-                fs_idx,
-                forward,
-                admission,
-                landing,
-            )
-        {
-            return;
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
-        if last
-            && detached_collection_origin
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-        if !last
-            && detached_collection_origin
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-        #[cfg(windows)]
-        if self.detached_physical_folder_nav_available() {
-            // Independent detached still viewers deliberately ignore main-window
-            // search, snapshot, smart-folder and filter state. Their request is
-            // owned by the mounted ViewerContextBundle and follows filesystem DFS.
-            if let Some(cur) = self.effective_folder() {
-                self.capture_fs_nav_holdover(fs_idx);
-                self.start_folder_nav_with_admission(
-                    cur,
+        (|| {
+            // Cross-scope ナビ (Ctrl+↑↓: 通常のフォルダ移動、Favsearch、Ctrl+G drilled into) が
+            // 始まる時点で、video swap 由来の deferred nav delta は別フォルダ / 別検索スコープ
+            // / 非動画アイテムで誤発火しうるので破棄する。`capture_fs_nav_holdover` を経由しない
+            // 経路 (Ctrl+G DrilledInto の global_search_ctrl_nav_fullscreen など) も含めて
+            // 確実にカバーするため、Ctrl+↑↓ ハンドラの入口で一括で消す
+            // (Codex 第 8/9 P2 指摘)。
+            let detached_collection_origin = self.has_detached_collection_navigation_origin();
+            if detached_collection_origin
+                && self.zip_nav.is_some()
+                && self.zip_nav_dfs_fullscreen_with_admission(
+                    Some(ctx),
+                    fs_idx,
                     forward,
-                    crate::app::FolderNavMode::Fullscreen { landing },
                     admission,
-                );
+                    landing,
+                )
+            {
+                return;
             }
-            return;
-        }
-
-        #[cfg(windows)]
-        if last
-            && matches!(
-                self.navigation_scope,
-                crate::app::ViewerNavigationScope::CollectionRoot
-            )
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-
-        #[cfg(windows)]
-        if !last
-            && matches!(
-                self.navigation_scope,
-                crate::app::ViewerNavigationScope::CollectionRoot
-            )
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
-        }
-
-        #[cfg(windows)]
-        if self.detached_independent_session_blocks_folder_nav() {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::DetachedIndependent, native_toast);
-            return;
-        }
-
-        // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
-        // Folder/Image/Video 混合 entry 全部対象。
-        if self.is_snapshot_active() {
-            if last {
+            if last
+                && detached_collection_origin
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
                 self.show_fullscreen_nav_noop(
                     ctx,
                     FsNavNoOpReason::PreviousBookLastUnavailable,
@@ -50289,18 +50814,90 @@ impl App {
                 );
                 return;
             }
-            let _ = self.snapshot_navigate(
-                ctx,
-                forward,
-                /*page_only=*/ false,
-                /*resume_slideshow=*/ false,
-                crate::app::HistoryTrigger::UserChosen,
-            );
-            return;
-        }
+            if !last
+                && detached_collection_origin
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
+                return;
+            }
+            #[cfg(windows)]
+            if self.detached_physical_folder_nav_available() {
+                // Independent detached still viewers deliberately ignore main-window
+                // search, snapshot, smart-folder and filter state. Their request is
+                // owned by the mounted ViewerContextBundle and follows filesystem DFS.
+                if let Some(cur) = self.effective_folder() {
+                    self.capture_fs_nav_holdover(fs_idx);
+                    self.start_folder_nav_with_admission(
+                        cur,
+                        forward,
+                        crate::app::FolderNavMode::Fullscreen { landing },
+                        admission,
+                    );
+                }
+                return;
+            }
 
-        if self.global_search.active {
-            if self.global_search.drill.is_some() {
+            #[cfg(windows)]
+            if last
+                && matches!(
+                    self.navigation_scope,
+                    crate::app::ViewerNavigationScope::CollectionRoot
+                )
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::PreviousBookLastUnavailable,
+                    native_toast,
+                );
+                return;
+            }
+
+            #[cfg(windows)]
+            if !last
+                && matches!(
+                    self.navigation_scope,
+                    crate::app::ViewerNavigationScope::CollectionRoot
+                )
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
+                return;
+            }
+
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+
+            #[cfg(windows)]
+            if self.detached_independent_session_blocks_folder_nav() {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::DetachedIndependent,
+                    native_toast,
+                );
+                return;
+            }
+
+            // ★固定 中は snapshot 内 entry を巡回する (= §4.6)。
+            // Folder/Image/Video 混合 entry 全部対象。
+            if self.is_snapshot_active() {
                 if last {
                     self.show_fullscreen_nav_noop(
                         ctx,
@@ -50309,26 +50906,146 @@ impl App {
                     );
                     return;
                 }
-                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-                if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
-                    self.bind_fs_navigation_sequence_to_current_target();
-                } else {
-                    self.release_fs_nav_lock();
-                }
-            } else {
-                // 一覧ビューはグリッドに実画像が並ぶので通常のフルスクリーン前後移動が
-                // 使える。フォルダ横断 (Ctrl+↑↓) の概念は無いので no-op ヒントを出す。
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
-            }
-            return;
-        }
-
-        if self.favsearch.active {
-            let Some(root) = self.favsearch.nav_stack.first().cloned() else {
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
+                let _ = self.snapshot_navigate(
+                    ctx,
+                    forward,
+                    /*page_only=*/ false,
+                    /*resume_slideshow=*/ false,
+                    crate::app::HistoryTrigger::UserChosen,
+                );
                 return;
-            };
-            if last {
+            }
+
+            if self.global_search.active {
+                if self.global_search.drill.is_some() {
+                    if last {
+                        self.show_fullscreen_nav_noop(
+                            ctx,
+                            FsNavNoOpReason::PreviousBookLastUnavailable,
+                            native_toast,
+                        );
+                        return;
+                    }
+                    self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                    if self.global_search_ctrl_nav_fullscreen(ctx, forward) {
+                        self.bind_fs_navigation_sequence_to_current_target();
+                    } else {
+                        self.release_fs_nav_lock();
+                    }
+                } else {
+                    // 一覧ビューはグリッドに実画像が並ぶので通常のフルスクリーン前後移動が
+                    // 使える。フォルダ横断 (Ctrl+↑↓) の概念は無いので no-op ヒントを出す。
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                }
+                return;
+            }
+
+            if self.favsearch.active {
+                let Some(root) = self.favsearch.nav_stack.first().cloned() else {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                    return;
+                };
+                if last {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::PreviousBookLastUnavailable,
+                        native_toast,
+                    );
+                    return;
+                }
+                let Some(current) = self.favsearch.nav_stack.last().cloned() else {
+                    return;
+                };
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                self.start_folder_nav_with_admission(
+                    current,
+                    forward,
+                    crate::app::FolderNavMode::Favsearch {
+                        root,
+                        fullscreen: true,
+                    },
+                    admission,
+                );
+                return;
+            }
+
+            if self.tag_view.active {
+                if self.tag_view.nav_stack.is_empty() {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchResultList,
+                        native_toast,
+                    );
+                } else {
+                    if last {
+                        self.handle_fullscreen_list_order_nav_context_with_position(
+                            ctx,
+                            fs_idx,
+                            forward,
+                            native_toast,
+                            None,
+                            crate::app::BookOpenPosition::Last,
+                        );
+                    } else {
+                        self.handle_fullscreen_list_order_nav_context(
+                            ctx,
+                            fs_idx,
+                            forward,
+                            native_toast,
+                        );
+                    }
+                }
+                return;
+            }
+
+            if self.show_search_bar {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::LocalFilterActive,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.items_are_subfolder_expansion_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SubfolderExpansion,
+                    native_toast,
+                );
+                return;
+            }
+            // ネスト ZIP 内: Ctrl+↑↓ は ZIP 内ツリーの DFS で前後の本へ移り、その先頭画像を
+            // 開く (#4 改: ルートの直下画像からも最初の本へ降りる)。ツリーの端では false が
+            // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
+            // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
+            // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
+            if self.zip_nav.is_some()
+                && self.zip_nav_dfs_fullscreen_with_admission(
+                    Some(ctx),
+                    fs_idx,
+                    forward,
+                    admission,
+                    landing,
+                )
+            {
+                return;
+            }
+
+            if last
+                && (self.collection_outer_fullscreen_navigation_available(fs_idx)
+                    || self.top_level_grid_view.smart_folder().is_some())
+            {
                 self.show_fullscreen_nav_noop(
                     ctx,
                     FsNavNoOpReason::PreviousBookLastUnavailable,
@@ -50336,110 +51053,34 @@ impl App {
                 );
                 return;
             }
-            let Some(current) = self.favsearch.nav_stack.last().cloned() else {
+            if !last
+                && self.start_list_origin_fullscreen_navigation_with_admission(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    false,
+                    admission,
+                )
+            {
                 return;
-            };
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav_with_admission(
-                current,
-                forward,
-                crate::app::FolderNavMode::Favsearch {
-                    root,
-                    fullscreen: true,
-                },
-                admission,
-            );
-            return;
-        }
-
-        if self.tag_view.active {
-            if self.tag_view.nav_stack.is_empty() {
-                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SearchResultList, native_toast);
-            } else {
-                if last {
-                    self.handle_fullscreen_list_order_nav_context_with_position(
-                        ctx,
-                        fs_idx,
-                        forward,
-                        native_toast,
-                        None,
-                        crate::app::BookOpenPosition::Last,
-                    );
-                } else {
-                    self.handle_fullscreen_list_order_nav_context(
-                        ctx,
-                        fs_idx,
-                        forward,
-                        native_toast,
-                    );
-                }
             }
-            return;
-        }
 
-        if self.show_search_bar {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
-            return;
-        }
-
-        if self.items_are_subfolder_expansion_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
-            return;
-        }
-        // ネスト ZIP 内: Ctrl+↑↓ は ZIP 内ツリーの DFS で前後の本へ移り、その先頭画像を
-        // 開く (#4 改: ルートの直下画像からも最初の本へ降りる)。ツリーの端では false が
-        // 返り nav は不変なので、下の current_folder 分岐に落ちて ZIP を抜けて実フォルダ
-        // DFS へ続く (グリッド側 zip_nav_handle_ctrl_updown と対称)。
-        // holdover は移動確定後に zip_nav_dfs_fullscreen 内で取る (端で lock が残るのを防ぐ)。
-        if self.zip_nav.is_some()
-            && self.zip_nav_dfs_fullscreen_with_admission(
-                Some(ctx),
-                fs_idx,
-                forward,
-                admission,
-                landing,
-            )
-        {
-            return;
-        }
-
-        if last
-            && (self.collection_outer_fullscreen_navigation_available(fs_idx)
-                || self.top_level_grid_view.smart_folder().is_some())
-        {
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::PreviousBookLastUnavailable,
-                native_toast,
-            );
-            return;
-        }
-        if !last
-            && self.start_list_origin_fullscreen_navigation_with_admission(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                false,
-                admission,
-            )
-        {
-            return;
-        }
-
-        // 変換キャッシュ閲覧中は current_folder がキャッシュ ZIP を指すため、
-        // effective_folder() を起点にする (グリッド側と同じ。Codex P2: さもないと
-        // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
-        if let Some(cur) = self.effective_folder() {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav_with_admission(
-                cur,
-                forward,
-                crate::app::FolderNavMode::Fullscreen { landing },
-                admission,
-            );
+            // 変換キャッシュ閲覧中は current_folder がキャッシュ ZIP を指すため、
+            // effective_folder() を起点にする (グリッド側と同じ。Codex P2: さもないと
+            // ZIP ツリーの端から抜けたとき archive_cache ディレクトリを探索してしまう)。
+            if let Some(cur) = self.effective_folder() {
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
+                self.start_folder_nav_with_admission(
+                    cur,
+                    forward,
+                    crate::app::FolderNavMode::Fullscreen { landing },
+                    admission,
+                );
+            }
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
     }
 
@@ -50492,143 +51133,160 @@ impl App {
             return;
         }
         self.discard_depth_slideshow_prefetch();
-        self.slideshow_playing = false;
-        self.slideshow_anchor_idx = None;
-        self.continuous_reading_scroll_transition = None;
-        self.slideshow_scroll_range_cache = None;
-        // Only an independent collection owner precedes physical viewer routing and
-        // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
-        if self.independent_collection_sibling_navigation_available() {
-            if position.is_last() {
+        let retire_after_dispatch = self.slideshow_shuffle_active();
+        if !retire_after_dispatch {
+            self.retire_slideshow_playback();
+        }
+        (|| {
+            // Only an independent collection owner precedes physical viewer routing and
+            // App-shared main-list filters. Main keeps its snapshot/search/filter priority.
+            if self.independent_collection_sibling_navigation_available() {
+                if position.is_last() {
+                    self.show_feedback_warning("この場所では末尾から開けません".into());
+                    return;
+                }
+                if self.start_list_origin_fullscreen_navigation(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    true,
+                ) {
+                    return;
+                }
+            }
+            #[cfg(windows)]
+            if self.detached_physical_folder_nav_available() {
+                if let Some(cur) = self.effective_folder() {
+                    self.capture_fs_nav_holdover(fs_idx);
+                    self.start_folder_nav(
+                        cur,
+                        forward,
+                        crate::app::FolderNavMode::SiblingFullscreen { position },
+                    );
+                }
+                return;
+            }
+
+            #[cfg(windows)]
+            {
+                self.native_video_deferred_nav_delta = None;
+            }
+
+            #[cfg(windows)]
+            if self.detached_independent_session_blocks_folder_nav() {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::DetachedIndependent,
+                    native_toast,
+                );
+                return;
+            }
+
+            // ★固定 中は snapshot 内の playable image-like entry のみを巡回 (= §4.6)。
+            // Ctrl+PageUp/Down は Folder entry を skip して直接 image/video へ。
+            if self.is_snapshot_active() {
+                if position.is_last() {
+                    self.show_feedback_warning("この場所では末尾から開けません".into());
+                    return;
+                }
+                let _ = self.snapshot_navigate(
+                    ctx,
+                    forward,
+                    /*page_only=*/ true,
+                    /*resume_slideshow=*/ false,
+                    crate::app::HistoryTrigger::UserChosen,
+                );
+                let _ = native_toast;
+                return;
+            }
+
+            if self.global_search.active || self.favsearch.active {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SearchSiblingUnsupported,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.tag_view.active {
+                if self.tag_view.nav_stack.is_empty() {
+                    self.show_fullscreen_nav_noop(
+                        ctx,
+                        FsNavNoOpReason::SearchSiblingUnsupported,
+                        native_toast,
+                    );
+                } else {
+                    self.handle_fullscreen_list_order_nav_context_with_position(
+                        ctx,
+                        fs_idx,
+                        forward,
+                        native_toast,
+                        None,
+                        position,
+                    );
+                }
+                return;
+            }
+
+            if self.show_search_bar {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::LocalFilterActive,
+                    native_toast,
+                );
+                return;
+            }
+
+            if self.items_are_subfolder_expansion_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(
+                    ctx,
+                    FsNavNoOpReason::SubfolderExpansion,
+                    native_toast,
+                );
+                return;
+            }
+            if position.is_last()
+                && (self.collection_sibling_navigation_origin_available()
+                    || self.smart_folder_book_navigation_available())
+            {
                 self.show_feedback_warning("この場所では末尾から開けません".into());
                 return;
             }
-            if self.start_list_origin_fullscreen_navigation(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                true,
-            ) {
+            if !position.is_last()
+                && self.start_list_origin_fullscreen_navigation(
+                    ctx,
+                    fs_idx,
+                    forward,
+                    native_toast,
+                    true,
+                )
+            {
                 return;
             }
-        }
-        #[cfg(windows)]
-        if self.detached_physical_folder_nav_available() {
+            if self.items_are_smart_folder_view {
+                self.cancel_pending_folder_nav();
+                self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SmartFolder, native_toast);
+                return;
+            }
+
+            // 変換キャッシュ閲覧中の起点はユーザー視点の元アーカイブ (Codex P2、上と同様)。
             if let Some(cur) = self.effective_folder() {
-                self.capture_fs_nav_holdover(fs_idx);
+                self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
                 self.start_folder_nav(
                     cur,
                     forward,
                     crate::app::FolderNavMode::SiblingFullscreen { position },
                 );
             }
-            return;
-        }
-
-        #[cfg(windows)]
-        {
-            self.native_video_deferred_nav_delta = None;
-        }
-
-        #[cfg(windows)]
-        if self.detached_independent_session_blocks_folder_nav() {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::DetachedIndependent, native_toast);
-            return;
-        }
-
-        // ★固定 中は snapshot 内の playable image-like entry のみを巡回 (= §4.6)。
-        // Ctrl+PageUp/Down は Folder entry を skip して直接 image/video へ。
-        if self.is_snapshot_active() {
-            if position.is_last() {
-                self.show_feedback_warning("この場所では末尾から開けません".into());
-                return;
-            }
-            let _ = self.snapshot_navigate(
-                ctx,
-                forward,
-                /*page_only=*/ true,
-                /*resume_slideshow=*/ false,
-                crate::app::HistoryTrigger::UserChosen,
-            );
-            let _ = native_toast;
-            return;
-        }
-
-        if self.global_search.active || self.favsearch.active {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(
-                ctx,
-                FsNavNoOpReason::SearchSiblingUnsupported,
-                native_toast,
-            );
-            return;
-        }
-
-        if self.tag_view.active {
-            if self.tag_view.nav_stack.is_empty() {
-                self.show_fullscreen_nav_noop(
-                    ctx,
-                    FsNavNoOpReason::SearchSiblingUnsupported,
-                    native_toast,
-                );
-            } else {
-                self.handle_fullscreen_list_order_nav_context_with_position(
-                    ctx,
-                    fs_idx,
-                    forward,
-                    native_toast,
-                    None,
-                    position,
-                );
-            }
-            return;
-        }
-
-        if self.show_search_bar {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::LocalFilterActive, native_toast);
-            return;
-        }
-
-        if self.items_are_subfolder_expansion_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SubfolderExpansion, native_toast);
-            return;
-        }
-        if position.is_last()
-            && (self.collection_sibling_navigation_origin_available()
-                || self.smart_folder_book_navigation_available())
-        {
-            self.show_feedback_warning("この場所では末尾から開けません".into());
-            return;
-        }
-        if !position.is_last()
-            && self.start_list_origin_fullscreen_navigation(
-                ctx,
-                fs_idx,
-                forward,
-                native_toast,
-                true,
-            )
-        {
-            return;
-        }
-        if self.items_are_smart_folder_view {
-            self.cancel_pending_folder_nav();
-            self.show_fullscreen_nav_noop(ctx, FsNavNoOpReason::SmartFolder, native_toast);
-            return;
-        }
-
-        // 変換キャッシュ閲覧中の起点はユーザー視点の元アーカイブ (Codex P2、上と同様)。
-        if let Some(cur) = self.effective_folder() {
-            self.begin_fs_folder_navigation_sequence(ctx, fs_idx);
-            self.start_folder_nav(
-                cur,
-                forward,
-                crate::app::FolderNavMode::SiblingFullscreen { position },
-            );
+        })();
+        if retire_after_dispatch {
+            self.retire_slideshow_playback();
         }
     }
 
@@ -51031,7 +51689,7 @@ impl App {
                         } else {
                             crate::ui_helpers::adjacent_page_navigation_idx_wrapping(
                                 &self.items,
-                                self.current_reader_order(),
+                                self.viewer_navigation_order(fs_idx),
                                 fs_idx,
                                 delta.signum(),
                                 false,
@@ -51232,14 +51890,14 @@ impl App {
                 FsPageNav::Delta(delta) => Some(delta),
                 FsPageNav::Target(target) => navigable_delta_between(
                     &self.items,
-                    self.current_reader_order(),
+                    self.viewer_navigation_order(fs_idx),
                     fs_idx,
                     target,
                 ),
                 FsPageNav::Boundary { at_end } => Some(if at_end { 1 } else { -1 }),
                 FsPageNav::Split(step) if step.source_idx != fs_idx => navigable_delta_between(
                     &self.items,
-                    self.current_reader_order(),
+                    self.viewer_navigation_order(fs_idx),
                     fs_idx,
                     step.source_idx,
                 ),
@@ -51298,7 +51956,7 @@ impl App {
                     Some(GridItem::Video(_) | GridItem::Audio(_))
                 );
                 if current_is_media {
-                    let display_order = self.current_reader_order().to_vec();
+                    let display_order = self.viewer_navigation_order(fs_idx).to_vec();
                     self.page_turn_excluded_navigation_with_operation(
                         ctx,
                         "navigation_wrap",
@@ -51436,7 +52094,7 @@ impl App {
                     }
                 }
             } else if let FsPageNav::Target(new_idx) = page_nav {
-                let display_order = self.current_reader_order().to_vec();
+                let display_order = self.viewer_navigation_order(fs_idx).to_vec();
                 let current_is_media = matches!(
                     self.items.get(fs_idx),
                     Some(GridItem::Video(_) | GridItem::Audio(_))
@@ -51547,12 +52205,12 @@ impl App {
                 crate::logger::log(format!(
                     "[NAV] display unit boundary: fs_idx={fs_idx}, at_end={at_end}, items={}, visible={}",
                     self.items.len(),
-                    self.current_reader_order().len()
+                    self.viewer_navigation_order(fs_idx).len()
                 ));
             } else if let FsPageNav::Delta(nav_delta) = page_nav
                 && nav_delta != 0
             {
-                let display_order = self.current_reader_order().to_vec();
+                let display_order = self.viewer_navigation_order(fs_idx).to_vec();
                 let current_is_media = matches!(
                     self.items.get(fs_idx),
                     Some(GridItem::Video(_) | GridItem::Audio(_))
@@ -53727,7 +54385,8 @@ impl App {
         let composed = self.composed_layout_token();
         let nav = self.get_nav_indices();
         let composition = self.spread_display_composition_for_anchor(anchor_idx);
-        let demand = composition.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand =
+            composition.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         if !matches!(self.book_presentation_allowed(&demand), crate::book_composition::PresentationDecision::Allowed(ref allowed) if allowed.iter().all(|allowed| *allowed))
         {
             return None;
@@ -53796,7 +54455,7 @@ impl App {
         }
         permitted
             .unwrap()
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice)
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice)
     }
 
     /// Current topology and its permission projection, without acquiring, retaining or
@@ -53814,10 +54473,10 @@ impl App {
         &self,
         base: &SpreadDisplayComposition,
     ) -> Option<SpreadDisplayComposition> {
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand = base.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         match self.current_book_presentation_target_allowed(&demand) {
             crate::book_composition::PresentationDecision::Allowed(allowed) => {
-                base.permitted_projection(self.spread_mode, &allowed)
+                base.permitted_projection(self.viewer_unit_mode(), &allowed)
             }
             crate::book_composition::PresentationDecision::Checking
             | crate::book_composition::PresentationDecision::Hidden => None,
@@ -53827,7 +54486,7 @@ impl App {
     fn resolve_book_fullscreen_presentation(&mut self, anchor_idx: usize) -> FsBookPresentation {
         let base = self.spread_display_composition_for_anchor(anchor_idx);
         let continuous = self.continuous_reading_active_for_idx(anchor_idx);
-        let demand = base.presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+        let demand = base.presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         let checking_mode_surface = if continuous {
             None
         } else {
@@ -54170,8 +54829,8 @@ impl App {
                     ContinuousReadingUnitSpec::pages(step.source_idx, vec![step.source_idx])
                 }
             }));
-        } else if self.spread_mode.is_spread() {
-            let spread_mode = self.spread_mode;
+        } else if self.viewer_unit_mode().is_spread() {
+            let spread_mode = self.viewer_unit_mode();
             let final_cover_enabled = self.final_cover_spread_enabled_for_current_book();
             let singleton_placement_enabled =
                 self.singleton_spread_placement_enabled_for_current_book();
@@ -54204,7 +54863,7 @@ impl App {
             );
         }
 
-        if self.spread_mode.is_spread()
+        if self.viewer_unit_mode().is_spread()
             && self.composed_book_layout().is_some()
             && !image_indices.contains(&idx)
             && self.continuous_reading_supported_idx(idx)
@@ -54216,7 +54875,7 @@ impl App {
                 .unwrap_or(image_units.len());
             image_units.insert(
                 at,
-                ContinuousReadingUnitSpec::composition(composition, self.spread_mode),
+                ContinuousReadingUnitSpec::composition(composition, self.viewer_unit_mode()),
             );
         }
 
@@ -54242,7 +54901,7 @@ impl App {
             // The continuous builder uses one source per unit whenever splitting
             // is active (including unsplit portrait rows). Resolve just this unit;
             // rebuilding every row would also re-enter rotation lookup on the UI.
-            if self.split_direction_now().is_some() || !self.spread_mode.is_spread() {
+            if self.split_direction_now().is_some() || !self.viewer_unit_mode().is_spread() {
                 return HashSet::from([idx]);
             }
             return self
@@ -54637,7 +55296,7 @@ impl App {
         let (width, gap) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             FullscreenFitMode::SpecifiedScale,
             saved_gap,
@@ -54757,7 +55416,7 @@ impl App {
         let (fit_width, fit_gap_total) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             fit_mode,
             spread_gap,
@@ -54814,7 +55473,7 @@ impl App {
         let (layout_width, _) = continuous_spread_fit_width(
             base.pages.len(),
             base.width,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             flow,
             fit_mode,
             spread_gap,
@@ -54937,7 +55596,7 @@ impl App {
             .collect::<Vec<_>>();
         let measurement = ContinuousUnitMeasurement {
             items_generation: self.items_generation,
-            mode: self.spread_mode,
+            mode: self.viewer_unit_mode(),
             specified_scale: self.effective_fullscreen_fit_mode()
                 == FullscreenFitMode::SpecifiedScale,
             composed: self.composed_layout_token(),
@@ -54973,7 +55632,7 @@ impl App {
         let demand = unit.presentation_demand();
         if !cache.iter().any(|entry| {
             entry.items_generation == self.items_generation
-                && entry.mode == self.spread_mode
+                && entry.mode == self.viewer_unit_mode()
                 && entry.specified_scale
                     == (self.effective_fullscreen_fit_mode() == FullscreenFitMode::SpecifiedScale)
                 && entry.identities.len() == demand.len()
@@ -54996,7 +55655,7 @@ impl App {
             .rev()
             .find(|entry| {
                 entry.items_generation == self.items_generation
-                    && entry.mode == self.spread_mode
+                    && entry.mode == self.viewer_unit_mode()
                     && entry.specified_scale
                         == (self.effective_fullscreen_fit_mode()
                             == FullscreenFitMode::SpecifiedScale)
@@ -55059,7 +55718,7 @@ impl App {
             .iter()
             .filter(|entry| {
                 entry.items_generation == self.items_generation
-                    && entry.mode == self.spread_mode
+                    && entry.mode == self.viewer_unit_mode()
                     && entry.composed == composed
                     && entry.specified_scale == specified_scale
             })
@@ -55760,7 +56419,7 @@ impl App {
         self.bind_book_presentation_demand();
         let binding = ContinuousAdmissionBinding {
             items_generation: self.items_generation,
-            mode: self.spread_mode,
+            mode: self.viewer_unit_mode(),
             composed: self.composed_layout_token(),
             origin: base_units.get(base_current_pos)?.clone(),
             unit_count: base_units.len(),
@@ -56031,7 +56690,7 @@ impl App {
     ) -> ContinuousPresentationResult {
         let new_demand = self
             .spread_display_composition_for_anchor(fs_idx)
-            .presentation_demand(self.spread_mode, self.fullscreen_page_slice);
+            .presentation_demand(self.viewer_unit_mode(), self.fullscreen_page_slice);
         if let Some(previous) = self.pending_book_mode_surface(&new_demand) {
             return ContinuousPresentationResult::Display(
                 self.draw_book_mode_surface(ui, ctx, image_rect, &previous),
@@ -63035,7 +63694,9 @@ impl App {
             && display_pages
                 .iter()
                 .any(|&idx| self.ai_colorize_display_pending(idx));
-        let ai_colorize_indicator = ai_prefetch_plan
+        let colorize_prefetch_plan =
+            ai_prefetch_plan.map(|plan| self.filter_colorize_prefetch_plan(plan));
+        let ai_colorize_indicator = colorize_prefetch_plan
             .as_ref()
             .and_then(|plan| self.ai_colorize_prefetch_indicator(fs_idx, plan));
         let any_busy = any_busy || ai_colorize_pending || ai_colorize_indicator.is_some();
@@ -65271,20 +65932,23 @@ impl App {
         ctx: &egui::Context,
         book_name: String,
     ) {
-        if self.book_op_pending.is_some() {
+        if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".to_string());
             return;
         }
         let indices = self.grid_selection_indices();
         if indices.is_empty() {
-            self.show_feedback_warning("追加する画像・ページを選択してください".to_string());
+            self.show_feedback_warning("追加する画像・動画・ページを選択してください".to_string());
             return;
         }
 
-        let target_folder = crate::books::book_folder(&self.book_root_path(), &book_name);
+        let scope = self.shelf_scope();
+        let target_folder = crate::books::book_folder(&scope.root, &book_name);
         let mut sources = Vec::new();
         let mut errors = Vec::new();
         let mut skipped_containers = 0;
+        let mut video_count = 0;
+        let mut video_bytes = 0u64;
         for idx in indices {
             // 本体はページへ変換しない。エラー文ではなく種類で除外し、画像との混在を許す。
             if self
@@ -65295,8 +65959,8 @@ impl App {
                 skipped_containers += 1;
                 continue;
             }
-            // ファイル名スタックの集約セルは、そのメンバー画像を 1 枚ずつ通常の Grid 追加と同じ規則
-            // (同一本ページ拒否 + 色補正/非破壊回転の焼き込み) で展開する。Stack セルは
+            // Stack セルは画像だけを含む。動画は builder が単独 Video セルにする。
+            // メンバー画像は同一本ページ拒否・編集焼き込みを通常の Grid 追加と共有する。
             // book_page_source_for_idx の対象外 (1 idx = N メンバー) なので専用経路で個別変換する。
             // これで「スタックを本へ追加」が「スタック解除 → メンバー全選択 → 本へ追加」と同結果になる。
             if let Some(member_paths) = self.stack_member_paths(idx) {
@@ -65313,6 +65977,16 @@ impl App {
                     }
                 }
                 continue;
+            }
+            if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+                video_count += 1;
+                video_bytes = video_bytes.saturating_add(
+                    self.image_metas
+                        .get(idx)
+                        .copied()
+                        .flatten()
+                        .map_or(0, |(_, size)| size.max(0) as u64),
+                );
             }
             match self.book_page_source_for_idx(ctx, idx, BookAddMode::Grid, &target_folder) {
                 Ok(source) => sources.push(source),
@@ -65335,7 +66009,68 @@ impl App {
             });
             return;
         }
-        self.start_book_append_to_named(ctx, book_name.clone(), sources, skipped_containers);
+        let request = BookVideoAppendConfirmation {
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+            video_count,
+            video_bytes,
+        };
+        if video_bytes > BOOK_VIDEO_CONFIRM_BYTES {
+            if self.dialog_entry_allowed() {
+                // The press that opened this modal must not also approve it.
+                Self::consume_dialog_key(ctx, egui::Key::Enter);
+                self.book_video_append_confirmation = Some(request);
+                // Retire the calling grid menu, then use the existing modal
+                // transition to close its popup/submenu owners in this pass.
+                self.context_menu_idx = None;
+                self.note_main_chrome_pointer_block_transition(ctx);
+            } else {
+                self.show_feedback_warning(
+                    "別の画面を閉じてから、本への追加をやり直してください".into(),
+                );
+            }
+            return;
+        }
+        self.start_grid_book_append(ctx, request);
+    }
+
+    pub(crate) fn resolve_book_video_append_confirmation(
+        &mut self,
+        ctx: &egui::Context,
+        accept: bool,
+    ) {
+        let Some(request) = self.book_video_append_confirmation.take() else {
+            return;
+        };
+        if accept {
+            self.start_grid_book_append(ctx, request);
+        }
+    }
+
+    fn start_grid_book_append(
+        &mut self,
+        ctx: &egui::Context,
+        request: BookVideoAppendConfirmation,
+    ) {
+        let BookVideoAppendConfirmation {
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+            ..
+        } = request;
+        let count = sources.len();
+        if !self.start_book_append_to_named_with_scope(
+            ctx,
+            scope,
+            book_name.clone(),
+            sources,
+            skipped_containers,
+        ) {
+            return;
+        }
         let mut message = format!("「{book_name}」へ追加中: {count} ページ");
         if skipped_containers > 0 {
             message.push_str(&format!(" (フォルダ・本 {skipped_containers} 件は対象外)"));
@@ -65418,7 +66153,7 @@ impl App {
 
     /// 集約グリッドの `GridItem::Stack` セルが指すスタックのメンバー画像 (実ファイル) のパス列を返す。
     /// Stack セルでない / スタックビューでないときは `None` (= 通常の `book_page_source_for_idx`
-    /// 経路に委ねる)。動画メンバーは本へ追加できないので除外する。
+    /// 経路に委ねる)。Stack セルのメンバーは builder の契約により画像だけ。
     fn stack_member_paths(&self, idx: usize) -> Option<Vec<std::path::PathBuf>> {
         let GridItem::Stack { key, .. } = self.items.get(idx)? else {
             return None;
@@ -65426,18 +66161,11 @@ impl App {
         let sv = self.stack_view.as_ref()?;
         let g = sv.group_index_by_key(key)?;
         let group = sv.groups.get(g)?;
-        Some(
-            group
-                .members
-                .iter()
-                .filter(|m| !m.is_video)
-                .map(|m| m.path.clone())
-                .collect(),
-        )
+        Some(group.members.iter().map(|m| m.path.clone()).collect())
     }
 
     /// スタックメンバー (集約ビューでは `items` に現れない実ファイル) を、通常の Grid 追加と同じ規則で
-    /// `BookPageSource` へ変換する。`book_page_source_for_idx` の Image + Grid 分岐をパスベースで再現:
+    /// `BookPageSource` へ変換する。Image + Grid 分岐を再現:
     /// 同一本ページは拒否し、編集があれば `Composited` に焼き込む。idx を持たないので
     /// params / rotation / edit snapshot は各 DB をパスキーで直接引く
     /// (= スタック解除 → メンバー選択 → 追加と同結果)。
@@ -65793,11 +66521,23 @@ impl App {
             .get(idx)
             .cloned()
             .ok_or_else(|| "このアイテムは追加できません".to_string())?;
-        if matches!(item, GridItem::Video(_)) {
-            return Err(if mode == BookAddMode::Grid {
-                BOOK_GRID_VIDEO_HINT.to_string()
-            } else {
-                "動画は再生中のフレーム追加を使ってください".to_string()
+        if let GridItem::Video(path) = &item {
+            if mode != BookAddMode::Grid {
+                return Err("動画は再生中のフレーム追加を使ってください".to_string());
+            }
+            if path
+                .parent()
+                .is_some_and(|parent| crate::folder_tree::path_eq(parent, target_book_folder))
+            {
+                return Err(BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string());
+            }
+            return Ok(crate::books::BookPageSource::File {
+                src: path.clone(),
+                original_name: path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("page")
+                    .to_owned(),
             });
         }
         if let GridItem::Image(path) = &item
@@ -66202,7 +66942,17 @@ impl App {
 
     pub(crate) fn idx_is_compiled_book_page(&self, idx: usize) -> bool {
         match self.items.get(idx) {
-            Some(GridItem::Image(path)) => self.compiled_book_page_folder(path).is_some(),
+            Some(GridItem::Image(path) | GridItem::Video(path)) => {
+                crate::books::is_compiled_book_page(
+                    &self.book_root_path(),
+                    path,
+                    if matches!(self.items.get(idx), Some(GridItem::Video(_))) {
+                        crate::file_type_visibility::FileTypeCategory::Video
+                    } else {
+                        crate::file_type_visibility::FileTypeCategory::Image
+                    },
+                )
+            }
             _ => false,
         }
     }
@@ -72595,15 +73345,385 @@ mod tests {
     }
 
     #[test]
-    fn viewer_navigation_cache_invalidate_clears_all_three_entries() {
+    fn compiled_book_seek_numbers_and_strip_keep_image_navigation() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![
+            GridItem::Video(PathBuf::from("/book/1.mp4")),
+            GridItem::Image(PathBuf::from("/book/2.png")),
+            GridItem::Video(PathBuf::from("/book/3.mp4")),
+            GridItem::Image(PathBuf::from("/book/4.png")),
+            GridItem::Video(PathBuf::from("/book/5.mp4")),
+        ];
+        app.visible_indices = (0..5).collect();
+        app.projection_recipe =
+            ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
+        app.current_folder = Some(PathBuf::from("/book"));
+        app.thumbnails = (0..5).map(|_| ThumbnailState::Pending).collect();
+        app.image_metas = vec![None; 5];
+        app.fullscreen_idx = Some(3);
+        let identity_index =
+            crate::app::file_type_resume::PreparedPageIdentityIndex::prepare_for_source(
+                &app.items,
+                None,
+                Default::default(),
+                crate::app::file_type_resume::LegacyResumeSource::CompiledBook,
+            );
+        app.page_identity_index = Arc::new(identity_index);
+        app.viewer_navigation_caches.invalidate();
+        let info = app.fullscreen_seek_info_cached(3).unwrap();
+        assert!(info.has_page_strip_content());
+        assert_eq!(info.current_pos, 1);
+        assert_eq!(*info.image_indices, vec![1, 3]);
+        assert_eq!(*info.counted_page_indices, vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            app.still_seek_label_for_prepared_units(3, &info, false, None)
+                .as_deref(),
+            Some("4 / 5")
+        );
+        assert!(app.fullscreen_seek_info_cached(0).is_none());
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        assert!(app.open_page_overview(viewport, Default::default()));
+        let view = app.page_overview.session().unwrap().view();
+        assert_eq!(view.projection.reader_order().as_slice(), &[1, 3]);
+        assert_eq!(view.projection.page_total(), 5);
+        assert_eq!(view.projection.page_number(1), Some(4));
+        assert_eq!(view.capture_select(0).unwrap().target.items_idx, 1);
+        assert_eq!(view.capture_select(1).unwrap().target.items_idx, 3);
+        app.close_page_overview();
+        assert!(app.page_overview.session().is_none());
+        let old_generation = app.items_generation;
+        let items = app.items.clone();
+        let identity_index = Arc::clone(&app.page_identity_index);
+        app.install_prepared_aggregate_items(
+            ProjectionRecipe::OrdinaryList,
+            items,
+            vec![None; 5],
+            identity_index,
+        );
+        app.visible_indices = (0..5).collect();
+        assert_ne!(app.items_generation, old_generation);
+        let ordinary = app.fullscreen_seek_info_cached(3).unwrap();
+        assert!(!ordinary.has_page_strip_content());
+        app.fullscreen_idx = Some(3);
+        assert!(!app.open_page_overview(viewport, Default::default()));
+        assert!(app.page_overview.session().is_none());
+        assert!(Arc::ptr_eq(
+            &ordinary.image_indices,
+            &ordinary.counted_page_indices
+        ));
+        assert_eq!(
+            app.still_seek_label_for_prepared_units(3, &ordinary, false, None)
+                .as_deref(),
+            Some("2 / 2")
+        );
+        let items = app.items.clone();
+        let identity_index = Arc::clone(&app.page_identity_index);
+        app.install_prepared_aggregate_items(
+            ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book"))),
+            items,
+            vec![None; 5],
+            identity_index,
+        );
+        app.visible_indices = (0..5).collect();
+        let restored = app.fullscreen_seek_info_cached(3).unwrap();
+        assert_eq!(*restored.counted_page_indices, vec![0, 1, 2, 3, 4]);
+        assert!(restored.has_page_strip_content());
+        app.fullscreen_idx = Some(3);
+        assert!(app.open_page_overview(viewport, Default::default()));
+        app.close_page_overview();
+    }
+
+    #[test]
+    fn compiled_book_seek_labels_count_video_in_rtl_spread_and_continuous_modes() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        app.items = vec![
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+        ];
+        app.visible_indices = (0..5).collect();
+        app.projection_recipe =
+            ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
+        let info = app.fullscreen_seek_info_cached(1).unwrap();
+        let units = [
+            SpreadDisplayUnit::paired(1, 1, 2),
+            SpreadDisplayUnit::singleton(4, 4, SpreadDisplaySingletonCause::ExplicitAlone),
+        ];
+        for (mode, expected) in [(SpreadMode::Ltr, "2, 3 / 5"), (SpreadMode::Rtl, "3, 2 / 5")] {
+            app.spread_mode = mode;
+            assert_eq!(
+                app.still_seek_label_for_prepared_units(1, &info, false, Some(&units))
+                    .as_deref(),
+                Some(expected)
+            );
+            assert_eq!(
+                app.still_seek_label_for_prepared_units(1, &info, true, Some(&units))
+                    .as_deref(),
+                Some("2 / 5")
+            );
+            assert_eq!(
+                app.still_seek_label_for_prepared_units(4, &info, true, Some(&units))
+                    .as_deref(),
+                Some("5 / 5")
+            );
+        }
+    }
+
+    #[test]
+    fn compiled_book_seek_strip_rejects_other_content_and_video_only_books() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        for other in [
+            GridItem::Audio(PathBuf::new()),
+            GridItem::Folder(PathBuf::new()),
+        ] {
+            app.items = vec![
+                GridItem::Image(PathBuf::new()),
+                GridItem::Video(PathBuf::new()),
+                other,
+            ];
+            app.visible_indices = vec![0, 1, 2];
+            app.projection_recipe =
+                ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
+            app.viewer_navigation_caches.invalidate();
+            let info = app.fullscreen_seek_info_cached(0).unwrap();
+            assert_eq!(info.other_count, 1);
+            assert!(!info.has_page_strip_content());
+            assert_eq!(*info.counted_page_indices, vec![0, 1]);
+        }
+        app.items = vec![GridItem::Video(PathBuf::new())];
+        app.visible_indices = vec![0];
+        app.viewer_navigation_caches.invalidate();
+        assert!(app.fullscreen_seek_info_cached(0).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compiled_book_seek_cache_moves_with_context_bundle() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let items = vec![
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+        ];
+        app.items = items.clone();
+        app.visible_indices = vec![0, 1];
+        app.projection_recipe =
+            ProjectionRecipe::Book(BookScope::CompiledFolder(PathBuf::from("/book")));
+        let main = app.fullscreen_seek_info_cached(1).unwrap();
+        let sibling = app.build_window_context_for_test(1200175, |owner| {
+            owner.items = items;
+            owner.visible_indices = vec![0, 1];
+            owner.projection_recipe = ProjectionRecipe::OrdinaryList;
+            let info = owner.fullscreen_seek_info_cached(1).unwrap();
+            assert_eq!(*info.counted_page_indices, vec![1]);
+            assert!(!info.has_page_strip_content());
+        });
+        let after = app.fullscreen_seek_info_cached(1).unwrap();
+        assert!(Arc::ptr_eq(
+            &main.counted_page_indices,
+            &after.counted_page_indices
+        ));
+        app.with_window_context_for_test(sibling, |owner| {
+            let info = owner.fullscreen_seek_info_cached(1).unwrap();
+            assert_eq!(*info.counted_page_indices, vec![1]);
+            assert!(Arc::ptr_eq(&info.image_indices, &info.counted_page_indices));
+        });
+        let after = app.fullscreen_seek_info_cached(1).unwrap();
+        assert!(Arc::ptr_eq(
+            &main.counted_page_indices,
+            &after.counted_page_indices
+        ));
+        assert!(after.has_page_strip_content());
+    }
+
+    #[test]
+    fn compiled_book_seek_spread_projection_preserves_video_boundaries() {
+        let items = vec![
+            GridItem::Image(PathBuf::new()),
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+        ];
+        let units = Arc::new(vec![
+            SpreadDisplayUnit::singleton(0, 0, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::singleton(1, 1, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::singleton(2, 2, SpreadDisplaySingletonCause::ExplicitAlone),
+        ]);
+        let mut cache = ViewerNavigationCaches::default();
+        let projected = cache.image_seek_units(&units, &items);
+        assert_eq!(
+            projected
+                .iter()
+                .map(SpreadDisplayUnit::anchor_idx)
+                .collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert!(projected.iter().all(|unit| unit.pages.len() == 1));
+        assert!(Arc::ptr_eq(
+            &projected,
+            &cache.image_seek_units(&units, &items)
+        ));
+        for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let target = resolve_still_seek_target(
+                &[0, 2],
+                Some(&projected),
+                Some(&projected),
+                StillSeekPosition::TrackFraction(fraction),
+            )
+            .unwrap();
+            assert_ne!(target.landing_idx, 1);
+        }
+        cache.invalidate();
+        assert!(cache.image_seek_units.is_none());
+    }
+
+    #[test]
+    fn compiled_book_continuous_seek_preview_uses_canvas_units_without_rebuilding() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let book = app.tmp.path().join("books/continuous-preview");
+        app.current_folder = Some(book.clone());
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+        app.items = vec![
+            GridItem::Image(book.join("A.png")),
+            GridItem::Video(book.join("V.mp4")),
+            GridItem::Image(book.join("B.png")),
+            GridItem::Image(book.join("C.png")),
+        ];
+        app.thumbnails = vec![ThumbnailState::Pending; 4];
+        app.image_metas = vec![None; 4];
+        app.visible_indices = vec![0, 1, 2, 3];
+        app.fullscreen_idx = Some(0);
+        for idx in 0..4 {
+            app.rotation_cache
+                .insert(idx, crate::rotation_db::Rotation::None);
+            if idx != 1 {
+                app.record_page_dims_for_spread(idx, (600, 1000));
+            }
+        }
+        let ctx = egui::Context::default();
+        for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            app.spread_mode = mode;
+            for flow in [ReadingFlow::Vertical, ReadingFlow::Horizontal] {
+                app.reading_flow = flow;
+                app.viewer_navigation_caches.invalidate();
+                reset_spread_display_units_build_count_for_test();
+                let mut first_frame_builds = None;
+                for _frame in 0..3 {
+                    let (canvas, _) = app.continuous_reading_units_and_pos(0).unwrap();
+                    assert!(app.continuous_reading_active_for_idx(0));
+                    let preparation = app.prepare_still_seek_spread(&ctx, true).unwrap();
+                    let units = preparation.units().unwrap();
+                    assert_eq!(
+                        units
+                            .iter()
+                            .map(|unit| unit.pages.clone())
+                            .collect::<Vec<_>>(),
+                        vec![vec![0, 2], vec![3]]
+                    );
+                    let images = app.get_still_image_indices();
+                    for (source_pos, &idx) in images.iter().enumerate() {
+                        let canvas_unit =
+                            canvas.iter().find(|unit| unit.contains_idx(idx)).unwrap();
+                        let target = resolve_still_seek_target(
+                            &images,
+                            None,
+                            Some(units),
+                            StillSeekPosition::SourcePosition(source_pos),
+                        )
+                        .unwrap();
+                        let mut preview_screen = target.preview_pages.clone();
+                        if mode.is_rtl() {
+                            preview_screen.reverse();
+                        }
+                        assert_eq!(
+                            preview_screen,
+                            canvas_unit
+                                .presentation
+                                .iter()
+                                .map(|page| page.idx)
+                                .collect::<Vec<_>>()
+                        );
+                        let highlighted: HashSet<_> =
+                            pages_on_screen_with(idx, Some(units)).into_iter().collect();
+                        assert_eq!(
+                            highlighted,
+                            canvas_unit
+                                .presentation
+                                .iter()
+                                .map(|page| page.idx)
+                                .collect::<HashSet<_>>()
+                        );
+                        assert_eq!(target.landing_idx, idx);
+                    }
+                    let builds = spread_display_units_build_count_for_test();
+                    if let Some(first) = first_frame_builds {
+                        assert_eq!(builds, first);
+                    } else {
+                        first_frame_builds = Some(builds);
+                    }
+                }
+            }
+            app.reading_flow = ReadingFlow::Paged;
+            app.viewer_navigation_caches.invalidate();
+            let preparation = app.prepare_still_seek_spread(&ctx, false).unwrap();
+            let units = preparation.units().unwrap();
+            assert_eq!(
+                units
+                    .iter()
+                    .map(|unit| unit.pages.clone())
+                    .collect::<Vec<_>>(),
+                vec![vec![0], vec![1], vec![2, 3]]
+            );
+        }
+    }
+
+    #[test]
+    fn compiled_book_navigation_cache_invalidation_clears_all_entries() {
         let mut caches = ViewerNavigationCaches::default();
-        caches.ensure_source(7, ReadingFlow::Paged);
+        caches.single_seek_positions = Some(Arc::new(StillSeekPagePositions {
+            positions: vec![0],
+            total: 2,
+        }));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(caches.single_seek_positions.is_none());
+        caches.counted_page_indices = Some(Arc::new(vec![0]));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(!caches.has_entries_for_test());
+        let only_units = Arc::new(Vec::new());
+        caches.image_seek_units = Some((Arc::clone(&only_units), only_units, None));
+        assert!(caches.has_entries_for_test());
+        caches.invalidate();
+        assert!(!caches.has_entries_for_test());
+        caches.ensure_source((7, ReadingFlow::Paged, 0));
         caches.install_nav_indices(vec![0, 1]);
         caches.install_still_image_indices(vec![0]);
+        caches.counted_page_indices = Some(Arc::new(vec![0, 1]));
+        let units = Arc::new(vec![SpreadDisplayUnit::singleton(
+            0,
+            0,
+            SpreadDisplaySingletonCause::ExplicitAlone,
+        )]);
+        caches.image_seek_units = Some((Arc::clone(&units), units, None));
+        let metadata = Arc::new(crate::page_overview::PageOverviewMetadata::new([]).unwrap());
+        caches.overview_projection = Some((
+            metadata,
+            Err(crate::page_overview::PageOverviewProjectionError::MissingItem(0)),
+        ));
+        caches.all_items_are_images = Some(false);
         caches.install_fs_seek_info(
             0,
             FsSeekInfo {
                 image_indices: Arc::new(vec![0]),
+                seek_positions: None,
+                counted_page_indices: Arc::new(vec![0]),
+                is_compiled_book: false,
                 current_pos: 0,
                 media_count: 2,
                 video_count: 1,
@@ -72611,11 +73731,272 @@ mod tests {
             },
         );
 
+        assert!(caches.has_entries_for_test());
         caches.invalidate();
 
         assert!(caches.nav_indices().is_none());
         assert!(caches.still_image_indices().is_none());
         assert!(caches.fs_seek_info(0).is_none());
+        assert!(caches.source.is_none());
+        assert!(caches.counted_page_indices.is_none());
+        assert!(caches.image_seek_units.is_none());
+        assert!(caches.single_seek_positions.is_none());
+        assert!(caches.overview_projection.is_none());
+        assert!(caches.all_items_are_images.is_none());
+        assert!(!caches.has_entries_for_test());
+    }
+
+    #[test]
+    fn compiled_book_seek_track_uses_all_pages_and_nearest_image_with_earlier_ties() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = crate::app::setup_app_for_test();
+        let book = app.tmp.path().join("books/seek");
+        for leading_video in [false, true] {
+            app.items = (0..5)
+                .map(|idx| {
+                    if if leading_video {
+                        idx == 1 || idx == 3
+                    } else {
+                        idx == 0 || idx == 2
+                    } {
+                        GridItem::Image(book.join(format!("{idx}.png")))
+                    } else {
+                        GridItem::Video(book.join(format!("{idx}.mp4")))
+                    }
+                })
+                .collect();
+            app.visible_indices = (0..5).collect();
+            app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()));
+            app.viewer_navigation_caches.invalidate();
+            let image = if leading_video { 1 } else { 2 };
+            let info = app.fullscreen_seek_info_cached(image).unwrap();
+            let map = info.seek_positions.as_ref().unwrap();
+            assert_eq!(map.total, 5);
+            assert_eq!(
+                map.fraction(if leading_video { 0 } else { 1 }),
+                if leading_video { 0.25 } else { 0.5 }
+            );
+            let expected = if leading_video {
+                [1, 1, 1, 3, 3]
+            } else {
+                [0, 0, 2, 2, 2]
+            };
+            for (fraction, expected) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().zip(expected) {
+                let target = resolve_still_seek_target_with_positions(
+                    &info.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                    Some(map),
+                )
+                .unwrap();
+                assert_eq!(target.landing_idx, expected);
+            }
+            let next = app
+                .fullscreen_seek_info_cached(if leading_video { 3 } else { 0 })
+                .unwrap();
+            assert!(Arc::ptr_eq(map, next.seek_positions.as_ref().unwrap()));
+            app.projection_recipe = ProjectionRecipe::OrdinaryList;
+            app.viewer_navigation_caches.invalidate();
+            let ordinary = app.fullscreen_seek_info_cached(image).unwrap();
+            assert!(ordinary.seek_positions.is_none());
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let old = resolve_still_seek_target(
+                    &ordinary.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                )
+                .unwrap();
+                let unchanged = resolve_still_seek_target_with_positions(
+                    &ordinary.image_indices,
+                    None,
+                    None,
+                    StillSeekPosition::TrackFraction(fraction),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(old.landing_idx, unchanged.landing_idx);
+            }
+        }
+        app.items = vec![
+            GridItem::Image(book.join("1.png")),
+            GridItem::Image(book.join("2.png")),
+        ];
+        app.visible_indices = vec![0, 1];
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book));
+        app.viewer_navigation_caches.invalidate();
+        let images_only = app.fullscreen_seek_info_cached(1).unwrap();
+        assert!(images_only.seek_positions.is_none());
+        assert!(app.viewer_navigation_caches.single_seek_positions.is_none());
+        assert!(
+            Arc::ptr_eq(
+                &images_only.image_indices,
+                &images_only.counted_page_indices
+            ) || images_only.image_indices.len() == images_only.counted_page_indices.len()
+        );
+    }
+
+    #[test]
+    fn compiled_book_seek_spread_positions_include_video_units() {
+        let items = vec![
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+            GridItem::Video(PathBuf::new()),
+            GridItem::Image(PathBuf::new()),
+        ];
+        let source = Arc::new(vec![
+            SpreadDisplayUnit::singleton(0, 0, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::paired(1, 1, 2),
+            SpreadDisplayUnit::singleton(3, 3, SpreadDisplaySingletonCause::ExplicitAlone),
+            SpreadDisplayUnit::singleton(4, 4, SpreadDisplaySingletonCause::ExplicitAlone),
+        ]);
+        let mut cache = ViewerNavigationCaches::default();
+        let images = cache.image_seek_units(&source, &items);
+        let map = cache
+            .image_seek_units
+            .as_ref()
+            .unwrap()
+            .2
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert_eq!(map.positions, vec![1, 3]);
+        assert_eq!(map.total, 4);
+        for mode in [SpreadMode::Ltr, SpreadMode::Rtl] {
+            for (fraction, idx) in [(0.0, 1), (0.5, 1), (0.75, 4), (1.0, 4)] {
+                let target = resolve_still_seek_target_with_positions(
+                    &[1, 2, 4],
+                    Some(&images),
+                    Some(&images),
+                    StillSeekPosition::TrackFraction(fraction),
+                    Some(&map),
+                )
+                .unwrap();
+                assert_eq!(target.landing_idx, idx);
+                let pair = images[target.display_pos].spread_pair(mode);
+                assert!(match pair {
+                    SpreadPair::Single => true,
+                    SpreadPair::Double { left, right } => left == idx || right == idx,
+                });
+            }
+        }
+        cache.image_seek_units(&source, &items);
+        assert!(Arc::ptr_eq(
+            &map,
+            cache.image_seek_units.as_ref().unwrap().2.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn compiled_book_seek_unmapped_positions_keep_released_fraction_bits() {
+        for total in [1, 2, 5, 100] {
+            for position in 0..total {
+                let released_single = if total <= 1 {
+                    0.0_f32
+                } else {
+                    position as f32 / (total - 1) as f32
+                };
+                assert_eq!(
+                    still_seek_track_fraction(position, total, None, None).to_bits(),
+                    released_single.to_bits()
+                );
+                assert_eq!(
+                    still_seek_track_fraction(position, total, Some(total), None).to_bits(),
+                    spread_seek_unit_fraction(position, total).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compiled_book_seek_paints_knob_at_counted_position_in_both_directions_and_flows() {
+        use crate::app::book_materialization::{BookScope, ProjectionRecipe};
+        let mut app = still_seek_edge_test_app();
+        let book = app.tmp.path().join("books/knob");
+        app.items = (0..5)
+            .map(|idx| {
+                if idx == 0 || idx == 2 {
+                    GridItem::Image(book.join(format!("{idx}.png")))
+                } else {
+                    GridItem::Video(book.join(format!("{idx}.mp4")))
+                }
+            })
+            .collect();
+        app.visible_indices = (0..5).collect();
+        app.details_order = app.visible_indices.clone();
+        app.projection_recipe = ProjectionRecipe::Book(BookScope::CompiledFolder(book));
+        app.spread_mode = SpreadMode::Single;
+        app.settings.set_still_seek_strip_visible(false);
+        app.settings
+            .set_still_bottom_lock(crate::settings::BottomBarLock::BarOnly);
+        app.settings.fullscreen_seek_direction =
+            crate::settings::FullscreenSeekDirection::FollowReading;
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        for direction in [
+            crate::settings::ReadingDirection::Ltr,
+            crate::settings::ReadingDirection::Rtl,
+        ] {
+            app.reading_direction = direction;
+            for flow in [
+                ReadingFlow::Paged,
+                ReadingFlow::Vertical,
+                ReadingFlow::Horizontal,
+            ] {
+                app.reading_flow = flow;
+                app.viewer_navigation_caches.invalidate();
+                for mode in [SpreadMode::Single, SpreadMode::Ltr, SpreadMode::Rtl] {
+                    app.spread_mode = mode;
+                    for current in [0, 2] {
+                        app.fullscreen_idx = Some(current);
+                        for _ in 0..2 {
+                            let mut track = None;
+                            let output = ctx.run_ui(
+                                egui::RawInput {
+                                    screen_rect: Some(full),
+                                    ..Default::default()
+                                },
+                                |ui| {
+                                    let _ = app.draw_fullscreen_seek_overlay(
+                                        ui, &ctx, full, current, false, false,
+                                    );
+                                    track = ctx.read_response(
+                                        ui.make_persistent_id("fullscreen_seek_track"),
+                                    );
+                                },
+                            );
+                            let track = track.expect("real seek track").rect;
+                            let expected = fullscreen_seek_knob_x(
+                                track,
+                                if current == 0 { 0.0 } else { 0.5 },
+                                direction == crate::settings::ReadingDirection::Rtl,
+                            );
+                            let knob = output
+                                .shapes
+                                .iter()
+                                .find_map(|shape| match &shape.shape {
+                                    egui::Shape::Circle(circle)
+                                        if circle.fill
+                                            == egui::Color32::from_rgb(232, 240, 255) =>
+                                    {
+                                        Some(circle.center.x)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("painted seek knob");
+                            assert!(
+                                (knob - expected).abs() < 0.001,
+                                "{direction:?} {flow:?} {current}: {knob} vs {expected}"
+                            );
+                            output.drop_without_applying_deltas();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -75191,6 +76572,7 @@ mod tests {
                 job_id: 77,
                 cancel: Arc::new(AtomicBool::new(false)),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 allow_retained_orphan: false,
                 cancel_on_drop: false,
@@ -75484,6 +76866,7 @@ mod tests {
                         job_id: 77,
                         cancel: Arc::new(AtomicBool::new(false)),
                         retained_key: None,
+                        retained_source_stamp: crate::app::RetainedSourceStamp(None),
                         retained_epoch: 0,
                         allow_retained_orphan: false,
                         cancel_on_drop: false,
@@ -77738,7 +79121,7 @@ mod tests {
         ] {
             assert_eq!(
                 rect.height() - FS_OVERFLOW_PANEL_HEADER_HEIGHT - FS_OVERFLOW_PANEL_PADDING * 2.0,
-                fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT
+                fs_overflow_panel_body_height(state)
             );
         }
         assert_eq!(root.width(), FS_OVERFLOW_PANEL_WIDTH);
@@ -77881,8 +79264,7 @@ mod tests {
                     let body_fits = panel.height() + 0.01
                         >= FS_OVERFLOW_PANEL_HEADER_HEIGHT
                             + FS_OVERFLOW_PANEL_PADDING * 2.0
-                            + fs_overflow_panel_body_row_count(state) as f32
-                                * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+                            + fs_overflow_panel_body_height(state);
                     before.assert_height(
                         if body_fits {
                             HeightExpectation::Fits
@@ -77896,8 +79278,7 @@ mod tests {
                         // These states allocate fixed 48pt rows without gaps. Check actual
                         // content as well as viewport height: Fits alone would also accept
                         // a budget that accidentally counts the ambient spacing twice.
-                        let expected_body = fs_overflow_panel_body_row_count(state) as f32
-                            * FS_OVERFLOW_PANEL_ROW_HEIGHT
+                        let expected_body = fs_overflow_panel_body_height(state)
                             - if state == FsOverflowPanelState::Slideshow {
                                 // Back is fixed above the scrolling body.
                                 FS_OVERFLOW_PANEL_ROW_HEIGHT
@@ -78127,8 +79508,7 @@ mod tests {
         assert!((viewport.size() * ui_scale - size).length() < 1.0);
         if viewport.height() >= 720.0 {
             let panel = fs_overflow_panel_rect(viewport, state).unwrap();
-            let desired_body_height =
-                fs_overflow_panel_body_row_count(state) as f32 * FS_OVERFLOW_PANEL_ROW_HEIGHT;
+            let desired_body_height = fs_overflow_panel_body_height(state);
             let desired_panel_height = FS_OVERFLOW_PANEL_HEADER_HEIGHT
                 + FS_OVERFLOW_PANEL_PADDING * 2.0
                 + desired_body_height;
@@ -96053,16 +97433,24 @@ mod tests {
         let src = app.tmp.path().join("source.jpg");
         let root = app.tmp.path().join("books");
         std::fs::write(&src, b"unchanged page bytes").unwrap();
+        let video = app.tmp.path().join("source.mp4");
+        std::fs::write(&video, b"unchanged video bytes").unwrap();
         app.settings.book_root = Some(root.clone());
         app.items = grid_book_add_container_items(app.tmp.path());
         app.items.push(GridItem::Image(src));
+        app.items.push(GridItem::Video(video));
         app.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; app.items.len()];
         app.checked = (0..app.items.len()).collect();
+        app.image_metas = vec![None; app.items.len()];
         app.rebuild_visible_indices();
         let ctx = egui::Context::default();
 
         app.add_grid_selection_to_named_book(&ctx, "target".into());
 
+        assert!(
+            app.book_video_append_confirmation.is_none(),
+            "unknown cached sizes do not trigger synchronous stat"
+        );
         let pending = app
             .book_op_pending
             .take()
@@ -96076,14 +97464,23 @@ mod tests {
         let crate::books::BookOpResult::Append(summary) = result else {
             panic!("expected append result");
         };
-        assert_eq!(summary.added, 1);
+        assert_eq!(summary.added, 2);
+        let copied_video = std::fs::read_dir(&summary.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .expect("checked video is copied beside the checked image");
+        assert_eq!(
+            std::fs::read(copied_video).unwrap(),
+            b"unchanged video bytes"
+        );
         assert_eq!(
             std::fs::read(summary.first_path.expect("appended page")).unwrap(),
             b"unchanged page bytes"
         );
         assert_eq!(
             app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some("「target」へ追加中: 1 ページ (フォルダ・本 4 件は対象外)")
+            Some("「target」へ追加中: 2 ページ (フォルダ・本 4 件は対象外)")
         );
     }
 
@@ -96122,8 +97519,8 @@ mod tests {
         let source_path = app.tmp.path().join("source.jpg");
         let invalid_items = [
             (
-                GridItem::Video(app.tmp.path().join("movie.mp4")),
-                BOOK_ADD_MIXED_UNSUPPORTED_HINT,
+                GridItem::Video(root.join("target/0002_movie.mp4")),
+                BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT,
             ),
             (
                 GridItem::Audio(app.tmp.path().join("sound.mp3")),
@@ -96152,15 +97549,6 @@ mod tests {
             );
             assert!(!root.exists());
         }
-        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
-        app.checked.clear();
-        app.selected = Some(0);
-        app.add_grid_selection_to_named_book(&ctx, "target".into());
-        assert!(app.book_op_pending.is_none());
-        assert_eq!(
-            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some(BOOK_GRID_VIDEO_HINT)
-        );
     }
 
     #[test]
@@ -96168,10 +97556,6 @@ mod tests {
         assert_eq!(
             grid_book_add_rejection_message(&[BOOK_ADD_UNSUPPORTED_ITEM_HINT.to_string()], 1),
             BOOK_ADD_MIXED_UNSUPPORTED_HINT
-        );
-        assert_eq!(
-            grid_book_add_rejection_message(&[BOOK_GRID_VIDEO_HINT.to_string()], 0),
-            BOOK_GRID_VIDEO_HINT
         );
         assert_eq!(
             grid_book_add_rejection_message(&[BOOK_ADD_SAME_TARGET_BOOK_PAGE_HINT.to_string()], 1),
@@ -96197,6 +97581,196 @@ mod tests {
             ),
             BOOK_IMAGE_PROCESSING_HINT
         );
+    }
+
+    #[test]
+    fn grid_video_source_is_raw_and_fullscreen_still_requires_frame_capture() {
+        let mut app = crate::app::setup_app_for_test();
+        let video = app.tmp.path().join("movie.mp4");
+        app.items = vec![GridItem::Video(video.clone())];
+        let target = app.tmp.path().join("books/target");
+        let ctx = egui::Context::default();
+        let source = app
+            .book_page_source_for_idx(&ctx, 0, BookAddMode::Grid, &target)
+            .unwrap();
+        assert!(matches!(source, crate::books::BookPageSource::File { src, .. } if src == video));
+        assert!(
+            app.book_page_source_for_idx(&ctx, 0, BookAddMode::Fullscreen, &target)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn large_video_confirmation_uses_cached_sizes_and_cancel_starts_nothing() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        app.settings.book_root = Some(root.clone());
+        app.items = vec![
+            GridItem::Video(app.tmp.path().join("not-statted-a.mp4")),
+            GridItem::Video(app.tmp.path().join("not-statted-b.mp4")),
+        ];
+        app.image_metas = vec![Some((0, 600_000_000)), Some((0, 600_000_000))];
+        app.checked = [0, 1].into_iter().collect();
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        let request = app.book_video_append_confirmation.as_ref().unwrap();
+        assert_eq!(
+            (request.video_count, request.video_bytes),
+            (2, 1_200_000_000)
+        );
+        assert!(app.common_modal_dialog_open());
+        assert!(app.book_op_pending.is_none());
+        app.ensure_book_list_loaded();
+        app.request_book_list_refresh();
+        assert!(
+            app.book_op_pending.is_none(),
+            "same-frame menus cannot start a shelf read behind confirmation"
+        );
+        app.resolve_book_video_append_confirmation(&ctx, false);
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn grid_ring_book_add_with_context_menu_visible_opens_large_video_confirmation() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        app.context_menu_idx = Some(app.capture_grid_context_menu_owner(0));
+        assert!(
+            app.dialog_entry_allowed(),
+            "calling menu is excluded from dialog admission"
+        );
+        app.apply_ring_action(
+            &egui::Context::default(),
+            crate::ring_shortcut::RingShortcutContext::Grid,
+            crate::ring_shortcut::RingActionId::AddToBook,
+            "book-confirmation-menu-visible",
+        );
+        assert!(app.book_video_append_confirmation.is_some());
+        assert!(app.book_op_pending.is_none());
+        assert!(app.context_menu_idx.is_none());
+        assert_eq!(
+            app.modal_dialog_block_reason(),
+            Some("book_video_append_confirm")
+        );
+    }
+
+    #[test]
+    fn large_video_confirmation_reports_an_unrelated_dialog_blocker() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        app.show_about_dialog = true;
+        app.add_grid_selection_to_active_book(&egui::Context::default());
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(app.book_op_pending.is_none());
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("別の画面を閉じてから、本への追加をやり直してください")
+        );
+    }
+
+    #[test]
+    fn exactly_one_gb_video_starts_without_confirmation() {
+        let mut app = crate::app::setup_app_for_test();
+        let source = app.tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_000))];
+        app.selected = Some(0);
+        app.add_grid_selection_to_named_book(&egui::Context::default(), "target".into());
+        assert!(app.book_video_append_confirmation.is_none());
+        let pending = app
+            .book_op_pending
+            .take()
+            .expect("threshold is strictly greater than one GB");
+        assert!(
+            pending
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn rejected_confirmed_append_keeps_busy_feedback() {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.items = vec![GridItem::Video(app.tmp.path().join("movie.mp4"))];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            intent: crate::books::BookOpIntent::List { navigation: None },
+            shelf_scope: None,
+        });
+        app.resolve_book_video_append_confirmation(&ctx, true);
+        assert_eq!(
+            app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("製本処理中です")
+        );
+        assert!(matches!(
+            app.book_op_pending.as_ref().unwrap().intent,
+            crate::books::BookOpIntent::List { .. }
+        ));
+    }
+
+    #[test]
+    fn confirmed_video_append_keeps_captured_source_and_target() {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("books");
+        let source = app.tmp.path().join("movie.mp4");
+        std::fs::write(&source, b"raw-video-bytes").unwrap();
+        app.settings.book_root = Some(root.clone());
+        app.items = vec![GridItem::Video(source)];
+        app.image_metas = vec![Some((0, 1_000_000_001))];
+        app.selected = Some(0);
+        let ctx = egui::Context::default();
+        app.add_grid_selection_to_named_book(&ctx, "target".into());
+        app.items.clear();
+        let changed_root = app.tmp.path().join("changed-root");
+        app.settings.book_root = Some(changed_root.clone());
+        app.book_shelf_root_changed();
+        app.resolve_book_video_append_confirmation(&ctx, true);
+        assert!(app.book_op_pending.is_some());
+        assert!(
+            !app.pending_book_shelf_current(),
+            "captured A completion does not belong to the B display epoch"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.book_op_pending.is_some() && std::time::Instant::now() < deadline {
+            app.poll_book_op_pending(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            app.book_op_pending.is_none(),
+            "normal completion handler finishes the append"
+        );
+        assert!(
+            app.book_shelf
+                .snapshot
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.root == changed_root)
+        );
+        let copied = std::fs::read_dir(root.join("target"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(copied).unwrap(), b"raw-video-bytes");
     }
 
     #[test]
@@ -109583,6 +111157,7 @@ mod specified_scale_consumer_tests {
                 job_id: 77,
                 cancel: Arc::new(AtomicBool::new(false)),
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 allow_retained_orphan: false,
                 cancel_on_drop: false,
@@ -109596,6 +111171,7 @@ mod specified_scale_consumer_tests {
             job_id: 77,
             key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [40, 60],
             image: egui::ColorImage::filled([160, 240], egui::Color32::WHITE),
@@ -114528,6 +116104,7 @@ pub(crate) mod page_turn_submission_tests {
 
 #[cfg(all(test, windows))]
 mod music_overflow_tests {
+    include!("ui_fullscreen/music_overflow_1278_tests.rs");
     #[test]
     fn music_click_1211_note_color_menu_dismiss_does_not_toggle_or_seek() {
         let _input = crate::key_input::lock_test_input();
@@ -117608,6 +119185,9 @@ mod archive_modal_timer_1078_tests {
 #[cfg(all(test, windows))]
 #[path = "ui_fullscreen/shown_viewport_output_1165_tests.rs"]
 mod shown_viewport_output_1165_tests;
+
+#[cfg(test)]
+mod slideshow_fix1_tests;
 
 #[cfg(test)]
 #[path = "ui_fullscreen/left_panel_lock_tests.rs"]

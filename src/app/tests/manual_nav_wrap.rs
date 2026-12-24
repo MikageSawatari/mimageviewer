@@ -4917,15 +4917,26 @@ pub(super) mod rar_boundary_tests {
                 }
             });
             // The measured late handoff follows the actual frame phase order.
+            let mut idle = true;
             let output = ctx.run_pass(egui::RawInput::default(), |ctx| {
                 app.render_update_before_frame(ctx);
-                assert!(
-                    !ctx.has_requested_repaint(),
-                    "unrelated owners must be idle"
-                );
+                idle = !ctx.has_requested_repaint();
+                if !idle {
+                    return;
+                }
                 rar_boundary_apply_late_dfs(app, ctx, false);
                 app.render_update_after_frame(ctx);
             });
+            if !idle {
+                output.drop_without_applying_deltas();
+                // The next pass publishes the causes recorded during the measured one.
+                ctx.run_pass(egui::RawInput::default(), |_| {})
+                    .drop_without_applying_deltas();
+                panic!(
+                    "unrelated owners must be idle; repaint requested by {:?}",
+                    ctx.repaint_causes()
+                );
+            }
             let mut scheduled = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             output.drop_without_applying_deltas();
             if let Some(candidate) = app.top_level_grid_view.open_path_classification_mut() {

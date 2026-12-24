@@ -2,6 +2,50 @@ use super::*;
 use crate::folder_thumb_pins::{FileKind, FolderThumbPinDb};
 use crate::thumb_loader::{LoadRequest, ReadLocation, resolve_read_after_cache_miss};
 
+#[test]
+fn video_only_book_cover_range_preparation_keeps_empty_folder_failure() {
+    let _data = crate::data_dir::TestDataDirGuard::new();
+    let temp = tempfile::tempdir().unwrap();
+    let book = temp.path().join("book");
+    std::fs::create_dir(&book).unwrap();
+    let env = BookCoverEnv {
+        books_root: Some(temp.path().to_owned()),
+        ..Default::default()
+    };
+    let container = BookCoverContainer {
+        path: book.clone(),
+        kind: BookKind::Folder,
+        zip_dir_prefix: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let empty = prepare_cover(&container, None, &env, 256, &cancel)
+        .err()
+        .unwrap();
+    std::fs::write(book.join("0001.mp4"), b"video fixture").unwrap();
+    let request = LoadRequest {
+        path: book.clone(),
+        books_root: env.books_root.clone(),
+        resolve_override: Some(crate::thumb_loader::ResolveStrategy::FolderRepresentative),
+        ..Default::default()
+    };
+    let resolved = resolve_read_after_cache_miss(&request, None, None);
+    assert!(
+        matches!(resolved.location, ReadLocation::Video(ref path) if path == &book.join("0001.mp4"))
+    );
+    assert_eq!(
+        cover_crop_location_hint(&resolved.location).unwrap_err(),
+        "画像ではないため範囲を指定できません"
+    );
+    crate::app::book_cover::take_video_selections_for_test();
+    assert_eq!(
+        prepare_cover(&container, None, &env, 256, &cancel)
+            .err()
+            .unwrap(),
+        empty
+    );
+    assert_eq!(crate::app::book_cover::take_video_selections_for_test(), 1);
+}
+
 fn assert_folder_stop(
     container: &BookCoverContainer,
     source: Option<FolderPin>,

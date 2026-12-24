@@ -423,6 +423,7 @@ struct DeferredFullscreen {
     metadata_boundary: FsMetadataBoundary,
     resume_notice: Option<BookResumeNotice>,
     landing: Option<crate::ui_fullscreen::FsPageLanding>,
+    slideshow_purpose: Option<super::book_composition_permission::BookTargetPurpose>,
 }
 
 impl DeferredFullscreen {
@@ -1097,6 +1098,7 @@ impl SidecarRestoreState {
             metadata_boundary,
             resume_notice,
             landing,
+            slideshow_purpose: None,
         });
         true
     }
@@ -1313,6 +1315,24 @@ impl App {
                     _ => false,
                 }
         })
+    }
+
+    /// A user playback stop consumes only this context's exact page request.
+    pub(crate) fn cancel_shuffle_sidecar_page_open(&mut self) -> Option<usize> {
+        let current = self
+            .sidecar_restore
+            .as_ref()
+            .is_some_and(|state| self.sidecar_restore_context_current(&state.common));
+        if !current {
+            return None;
+        }
+        self.sidecar_restore
+            .as_mut()
+            .unwrap()
+            .common
+            .deferred_fullscreen
+            .take()
+            .map(|open| open.idx)
     }
 
     /// A true viewer close consumes only its reopen intent; accepted list hydration and its
@@ -1889,6 +1909,9 @@ impl App {
         }
         let context = self.sidecar_restore_projected_context();
         let generation = self.items_generation;
+        let slideshow_purpose = self.qualified_slideshow_round_for_target(idx).map(|round| {
+            super::book_composition_permission::BookTargetPurpose::FirstInBook(Some(round))
+        });
         let accepted = if let Some(item_key) = self.items.get(idx).map(GridItem::perf_key) {
             if let Some(state) = self.sidecar_restore.as_mut() {
                 state.defer_fullscreen_with_landing(
@@ -1910,6 +1933,14 @@ impl App {
         } else {
             false
         };
+        if accepted
+            && let Some(deferred) = self
+                .sidecar_restore
+                .as_mut()
+                .and_then(|state| state.common.deferred_fullscreen.as_mut())
+        {
+            deferred.slideshow_purpose = slideshow_purpose;
+        }
         if accepted
             && metadata_boundary == FsMetadataBoundary::RatingMembership
             && self.sidecar_restore_rating_deferred_target() == Some(idx)
@@ -3410,7 +3441,14 @@ impl App {
             }
         }
         if !keep {
-            let nav = self.get_nav_indices();
+            let nav = if self.slideshow_shuffle_active() {
+                Arc::new(crate::ui_helpers::still_image_display_indices(
+                    &self.items,
+                    self.current_reader_order(),
+                ))
+            } else {
+                self.get_nav_indices()
+            };
             self.spread_shift.resolve(&self.page_identity_index, &nav);
         }
 
@@ -3431,17 +3469,7 @@ impl App {
             }
             if let Some(deferred) = state.common.deferred_fullscreen.take() {
                 if deferred.matches_item(&self.items) {
-                    self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
-                        deferred.idx,
-                        deferred.trigger,
-                        deferred.requested_materialization,
-                        deferred.load_contract,
-                        None,
-                        deferred.metadata_boundary,
-                        deferred.resume_notice,
-                        deferred.viewer_adoption,
-                        deferred.landing,
-                    );
+                    self.resume_sidecar_deferred_fullscreen(ctx, deferred);
                 } else {
                     #[cfg(windows)]
                     self.terminate_active_detached_open_before_viewport(
@@ -3499,17 +3527,7 @@ impl App {
                 .get(deferred.idx)
                 .is_some_and(|item| item.perf_key() == deferred.item_key)
             {
-                self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
-                    deferred.idx,
-                    deferred.trigger,
-                    deferred.requested_materialization,
-                    deferred.load_contract,
-                    None,
-                    deferred.metadata_boundary,
-                    deferred.resume_notice,
-                    deferred.viewer_adoption,
-                    deferred.landing,
-                );
+                self.resume_sidecar_deferred_fullscreen(ctx, deferred);
             } else {
                 deferred_identity_mismatch = true;
             }
@@ -3524,6 +3542,43 @@ impl App {
         }
         self.spread_shift.finish_fenced_book_resume();
         ctx.request_repaint();
+    }
+
+    fn resume_sidecar_deferred_fullscreen(
+        &mut self,
+        ctx: &egui::Context,
+        deferred: DeferredFullscreen,
+    ) {
+        if let Some(purpose) = deferred.slideshow_purpose {
+            let super::book_composition_permission::BookTargetPurpose::FirstInBook(Some(round)) =
+                purpose
+            else {
+                unreachable!("only prospective slideshow rounds transfer to sidecar restore");
+            };
+            // Stop/restart retires the old round's authority, even when the
+            // numeric destination and item identity are unchanged.
+            if !self.slideshow_playing
+                || !self
+                    .slideshow_shuffle
+                    .as_ref()
+                    .is_some_and(|shuffle| shuffle.seed == round.from_seed)
+            {
+                return;
+            }
+            self.complete_book_slideshow_target(ctx, deferred.idx, None, purpose);
+            return;
+        }
+        self.open_fullscreen_with_metadata_boundary_and_adoption_and_landing(
+            deferred.idx,
+            deferred.trigger,
+            deferred.requested_materialization,
+            deferred.load_contract,
+            None,
+            deferred.metadata_boundary,
+            deferred.resume_notice,
+            deferred.viewer_adoption,
+            deferred.landing,
+        );
     }
 
     /// Finish an orphaned restore without ever applying its snapshot or continuation to another
@@ -6081,6 +6136,145 @@ mod tests {
     }
 
     #[test]
+    fn slideshow_round_survives_sidecar_delay_and_cannot_outlive_stop_restart() {
+        use super::super::book_composition_permission::BookTargetPurpose;
+        for index_only in [false, true] {
+            for restart in [false, true] {
+                let mut app = crate::app::tests::phase_c_support::setup_app();
+                let folder = app.tmp.path().join("shuffle-sidecar");
+                app.current_folder = Some(folder.clone());
+                app.items = (0..4)
+                    .map(|idx| GridItem::Image(folder.join(format!("{idx}.jpg"))))
+                    .collect();
+                app.visible_indices = (0..4).collect();
+                app.thumbnails = vec![ThumbnailState::Pending; 4];
+                app.image_metas = vec![None; 4];
+                app.settings.detached_viewer_open_images_in_window = false;
+                app.spread_mode = crate::settings::SpreadMode::Single;
+                app.fullscreen_idx = Some(0);
+                app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+                let start = app.fullscreen_idx.unwrap();
+                app.begin_slideshow_playback(start);
+                let round = app.next_slideshow_round().unwrap();
+                let target = app.slideshow_order_for_round(round)[0];
+                let expected_order = app.slideshow_order_for_round(round);
+                for idx in 0..4 {
+                    app.adjustment_page_params
+                        .insert(idx, crate::adjustment::AdjustParams::default());
+                }
+                let _rx = app.activate_live_sidecar_restore_for_test(folder.clone());
+                if index_only {
+                    app.sidecar_restore.as_mut().unwrap().common.continuation =
+                        ContinuationOwner::IndexOnly {
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            after_prepare: IndexOnlyAfterPrepare::None,
+                        };
+                }
+                let purpose = BookTargetPurpose::FirstInBook(Some(round));
+                assert!(!app.defer_book_composition_slideshow_open(target, None, purpose));
+                let admission = app
+                    .open_fullscreen_with_metadata_boundary_and_adoption_and_landing_with_admission(
+                        target,
+                        HistoryTrigger::AutoAdvance,
+                        FsOpenMaterialization::Eager,
+                        FsPageLoadContract::Sequential,
+                        None,
+                        FsMetadataBoundary::Manual,
+                        None,
+                        super::super::ViewerOpenAdoption::ContextContinuation,
+                        None,
+                    );
+                assert_eq!(
+                    app.sidecar_restore
+                        .as_ref()
+                        .unwrap()
+                        .common
+                        .deferred_fullscreen
+                        .as_ref()
+                        .unwrap()
+                        .slideshow_purpose,
+                    Some(purpose)
+                );
+                assert!(!app.finish_qualified_slideshow_round_open(target, admission));
+                assert_eq!(
+                    app.slideshow_shuffle.as_ref().unwrap().seed,
+                    round.from_seed
+                );
+                let retained_seed = if restart {
+                    app.stop_slideshow_playback();
+                    let start = app.fullscreen_idx.unwrap();
+                    app.begin_slideshow_playback(start);
+                    app.slideshow_shuffle.as_ref().unwrap().seed
+                } else {
+                    round.seed
+                };
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.slideshow_shuffle.as_ref().unwrap().seed, retained_seed);
+                if restart {
+                    assert_eq!(app.fullscreen_idx, Some(0));
+                } else {
+                    assert_eq!(app.fullscreen_idx, Some(target));
+                    assert_eq!(app.viewer_sequence_order(), expected_order.as_slice());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_stop_retires_manual_and_auto_sidecar_open_before_restart() {
+        for trigger in [HistoryTrigger::UserChosen, HistoryTrigger::AutoAdvance] {
+            for index_only in [false, true] {
+                let mut app = crate::app::tests::phase_c_support::setup_app();
+                let folder = app.tmp.path().join("cancel-shuffle-sidecar");
+                app.current_folder = Some(folder.clone());
+                app.items = (0..4)
+                    .map(|idx| GridItem::Image(folder.join(format!("{idx}.jpg"))))
+                    .collect();
+                app.visible_indices = (0..4).collect();
+                app.thumbnails = vec![ThumbnailState::Pending; 4];
+                app.image_metas = vec![None; 4];
+                app.fullscreen_idx = Some(0);
+                app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+                app.begin_slideshow_playback(0);
+                let _rx = app.activate_live_sidecar_restore_for_test(folder.clone());
+                if index_only {
+                    app.sidecar_restore.as_mut().unwrap().common.continuation =
+                        ContinuationOwner::IndexOnly {
+                            cancel: Arc::new(AtomicBool::new(false)),
+                            after_prepare: IndexOnlyAfterPrepare::None,
+                        };
+                }
+                assert!(
+                    app.defer_sidecar_restore_fullscreen_with_adoption_and_landing(
+                        1,
+                        trigger,
+                        FsOpenMaterialization::Eager,
+                        FsPageLoadContract::Sequential,
+                        FsMetadataBoundary::Manual,
+                        None,
+                        super::super::ViewerOpenAdoption::ContextContinuation,
+                        None,
+                    )
+                );
+                app.fs_nav_locked_gen = Some(app.items_generation);
+                app.stop_slideshow_by_user();
+                assert!(
+                    app.sidecar_restore
+                        .as_ref()
+                        .unwrap()
+                        .common
+                        .deferred_fullscreen
+                        .is_none()
+                );
+                assert_eq!(app.fs_nav_locked_gen, Some(app.items_generation));
+                app.begin_slideshow_playback(0);
+                app.finish_page_identity_preparation_for_test();
+                assert_eq!(app.fullscreen_idx, Some(0));
+            }
+        }
+    }
+
+    #[test]
     fn deferred_fullscreen_preserves_virtual_page_open_contract() {
         let deferred = DeferredFullscreen {
             viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
@@ -6092,6 +6286,7 @@ mod tests {
             metadata_boundary: FsMetadataBoundary::Manual,
             resume_notice: None,
             landing: None,
+            slideshow_purpose: None,
         };
 
         assert_eq!(

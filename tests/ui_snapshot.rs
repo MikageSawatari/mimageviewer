@@ -29,6 +29,21 @@ use egui_kittest::kittest::NodeT;
 use egui_kittest::{Harness, kittest::Queryable};
 
 #[test]
+fn book_video_append_confirmation_dark() {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(480.0, 360.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Dark);
+        })
+        .build_ui(|ui| {
+            mimageviewer::ui_dialogs::draw_book_video_append_snapshot_fixture(ui.ctx());
+        });
+    harness.run_steps(6);
+    harness.snapshot("book_video_append_confirmation_dark");
+}
+
+#[test]
 fn help_ask_results_small_screen() {
     let mut h = test_ui::builder()
         .with_size(egui::vec2(1093.0, 614.0))
@@ -132,6 +147,27 @@ fn flipbook_export_settings_small_screen() {
 #[test]
 fn flipbook_export_progress_small_screen() {
     flipbook_export_snapshot("flipbook_export_progress_small_screen", true);
+}
+
+#[test]
+fn flipbook_export_book_dark_1093x900() {
+    let mut harness = test_ui::builder()
+        .with_size(egui::vec2(1093.0, 900.0))
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::os_theme::apply_resolved(ctx, mimageviewer::os_theme::ResolvedTheme::Dark);
+        })
+        .build_ui(|ui| mimageviewer::draw_flipbook_export_book_snapshot_fixture(ui.ctx()));
+    harness.run_steps(8);
+    for label in ["本", "書き出し先の本", "ファイル名", "書き出す", "キャンセル", "Close window"] {
+        let nodes: Vec<_> = harness.get_all_by_label(label).collect();
+        assert!(!nodes.is_empty(), "{label} must be named");
+        for node in nodes {
+            assert!(harness.ctx.content_rect().contains_rect(node.rect()));
+        }
+    }
+    assert!(harness.query_by_label("同じ名前があるとき").is_none());
+    harness.snapshot("flipbook_export_book_dark_1093x900");
 }
 
 fn flipbook_export_snapshot(name: &str, progress: bool) {

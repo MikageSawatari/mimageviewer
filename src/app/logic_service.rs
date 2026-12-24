@@ -38,6 +38,9 @@ impl App {
         self.reconcile_sana_colorize_service(ctx);
         self.poll_loop_anim_tail(ctx);
         self.service_remote_session(ctx);
+        if self.book_export_service_pending() {
+            self.poll_book_op_pending(ctx);
+        }
         self.service_folder_watch(ctx);
         self.service_periodic_folder_work(ctx);
         self.drain_gamepad_physical_input(ctx, std::time::Instant::now());

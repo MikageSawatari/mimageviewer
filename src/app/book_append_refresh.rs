@@ -269,6 +269,16 @@ impl App {
         else {
             return false;
         };
+        let export = matches!(
+            self.book_op_pending.as_ref().map(|pending| &pending.intent),
+            Some(crate::books::BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::Export,
+                ..
+            })
+        );
+        if export {
+            summary.undo_files = None;
+        }
         let operation = AppendOperation {
             operation_id: *operation_id,
             source_context: *source_context,
@@ -286,7 +296,8 @@ impl App {
             summary.undo_files = None;
         }
 
-        if current_target
+        if !export
+            && current_target
             && self.fullscreen_idx.is_none()
             && !self.viewer_session_blocks_main_window()
             && scan.is_none()
@@ -433,7 +444,9 @@ impl App {
         if summary.undo_files.is_none() {
             message.push_str("\nこの追加は取り消せません");
         }
-        self.show_feedback_warning_with_duration(message, 4.5);
+        if !export {
+            self.show_feedback_warning_with_duration(message, 4.5);
+        }
         false
     }
 
@@ -442,6 +455,7 @@ impl App {
         ctx: &egui::Context,
         summary: crate::books::BookAppendSummary,
     ) {
+        let books_root = self.settings.book_root.clone();
         let visibility = self.settings.file_type_visibility.clone();
         let archives = !self.settings.archive_file_handling_ignores_convertible();
         let epub = !self.settings.epub_file_handling_ignores_epub();
@@ -475,12 +489,18 @@ impl App {
                 let result = (|| {
                     let before =
                         crate::book_append_undo::capture_book_composition(&summary.folder)?;
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                         &summary.folder,
                         archives,
                         epub,
                         hidden,
                         &visibility,
+                        folder_scan::FolderFilenamePolicy::with_root(
+                            &summary.folder,
+                            &books_root
+                                .clone()
+                                .unwrap_or_else(crate::books::default_books_root),
+                        ),
                         None,
                     )
                     .map_err(|error| error.to_string())?;
@@ -686,6 +706,7 @@ mod tests {
             rx,
             shelf_scope: None,
             intent: BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::User,
                 operation_id: receipt.operation_id,
                 source_context: receipt.source_context,
                 accepted_revision: receipt.accepted_revision,
@@ -1356,12 +1377,13 @@ mod tests {
             .file_type_visibility
             .excluded_categories
             .insert(crate::file_type_visibility::FileTypeCategory::Image);
-        let scan = folder_scan::scan_directory_with_visibility_cancel(
+        let scan = folder_scan::scan_directory_with_filename_policy_cancel(
             &receipt.files.folder,
             true,
             true,
             false,
             &app.settings.file_type_visibility,
+            folder_scan::FolderFilenamePolicy::for_path(&receipt.files.folder, &app.settings),
             None,
         )
         .unwrap();

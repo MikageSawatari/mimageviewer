@@ -4,10 +4,17 @@ use crate::app::spread_shift_owner::SpreadStep;
 
 impl App {
     pub(crate) fn spread_step_start_idx(&self) -> Option<usize> {
-        self.spread_step.map(|step| step.start_idx)
+        if self.slideshow_shuffle_active() {
+            None
+        } else {
+            self.spread_step.map(|step| step.start_idx)
+        }
     }
 
     pub(crate) fn set_spread_step(&mut self, start_idx: usize) {
+        if self.slideshow_shuffle_active() {
+            return;
+        }
         if self.spread_step_start_idx() != Some(start_idx) {
             self.similar_panel.reset_info_target();
         }
@@ -62,7 +69,7 @@ impl App {
             .unwrap_or(&empty);
         let units = build_spread_display_units_with_overrides(
             &nav,
-            self.spread_mode,
+            self.viewer_unit_mode(),
             self.spread_shift_anchor_idx(),
             Some(start_idx),
             self.spread_display_units_cache.token.as_ref()?.page_alone,
@@ -87,7 +94,7 @@ impl App {
         if dir == 0 || !action.page_nav.is_none() || action.jump_to.is_some() {
             return;
         }
-        if !self.spread_mode.is_spread() || !self.reading_flow.is_paged() {
+        if !self.viewer_unit_mode().is_spread() || !self.reading_flow.is_paged() {
             action.page_nav = self.spread_page_nav(dir).into();
             return;
         }
@@ -113,7 +120,7 @@ impl App {
         }
         // Leave ordinary modes on precisely the FsPagePrev/FsPageNext path,
         // including its split slice, wrapping and normal barrier admission.
-        if !self.spread_mode.is_spread() || !self.reading_flow.is_paged() {
+        if !self.viewer_unit_mode().is_spread() || !self.reading_flow.is_paged() {
             action.page_nav = self.spread_page_nav(dir).into();
             return;
         }

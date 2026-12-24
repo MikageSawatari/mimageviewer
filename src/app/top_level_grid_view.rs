@@ -1976,6 +1976,12 @@ impl TopLevelGridView {
         self.collection_navigation_pending.is_some()
     }
 
+    pub(in crate::app) fn collection_navigation_pending_ref(
+        &self,
+    ) -> Option<&super::collection_navigation::CollectionNavigationPending> {
+        self.collection_navigation_pending.as_deref()
+    }
+
     #[cfg(test)]
     pub(in crate::app) fn collection_navigation_pending_for_test(
         &self,

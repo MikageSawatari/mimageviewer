@@ -348,6 +348,7 @@ impl ViewerBookRestore {
 
 impl App {
     pub(crate) fn begin_retained_shift_readoption(&mut self, ctx: &egui::Context) {
+        self.refresh_slideshow_sequence();
         if self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || !self.settings.remember_spread_shift_per_book
         {
@@ -473,7 +474,9 @@ impl App {
     }
 
     pub(crate) fn spread_shift_anchor_idx(&self) -> Option<usize> {
-        if self.pairing_edit_availability() != PairingEditAvailability::Automatic {
+        if self.slideshow_shuffle_active()
+            || self.pairing_edit_availability() != PairingEditAvailability::Automatic
+        {
             return None;
         }
         self.spread_shift.anchor_idx()
@@ -750,7 +753,14 @@ impl App {
         });
         let identity_index =
             ShiftIdentityIndex::prepare(&receipt.scope, identity_and_slot.clone())?;
-        let nav = self.get_nav_indices();
+        let nav = if self.slideshow_shuffle_active() {
+            Arc::new(crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.current_reader_order(),
+            ))
+        } else {
+            self.get_nav_indices()
+        };
         let anchor_member = identity_and_slot
             .as_ref()
             .map(|(_, slot)| *slot)
@@ -846,6 +856,10 @@ impl App {
     }
 
     pub(crate) fn set_live_spread_shift(&mut self, anchor_idx: usize) -> bool {
+        if self.slideshow_shuffle_active() {
+            self.show_feedback_toast("ランダム再生中は使えません".into());
+            return false;
+        }
         if self.pairing_edit_availability() != PairingEditAvailability::Automatic
             || self.spread_shift.retained_readoption_pending()
         {
@@ -902,6 +916,9 @@ impl App {
 
     /// Explicit reset after the existing synchronous base setter succeeds (Q3).
     pub(crate) fn reset_live_spread_shift(&mut self, explicit_clear: bool) -> bool {
+        if self.slideshow_shuffle_active() {
+            return false;
+        }
         if self.pairing_edit_availability() != PairingEditAvailability::Automatic {
             return false;
         }

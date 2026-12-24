@@ -114,11 +114,14 @@ pub struct TileThumbCache {
 impl TileThumbCache {
     /// DB を開く (なければ作成)。
     pub fn open() -> Result<Self, rusqlite::Error> {
-        let path = Self::db_path();
+        Self::open_at(&Self::db_path())
+    }
+
+    pub(crate) fn open_at(path: &Path) -> Result<Self, rusqlite::Error> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = rusqlite::Connection::open(&path)?;
+        let conn = rusqlite::Connection::open(path)?;
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -655,22 +658,22 @@ impl TileThumbCache {
         Ok(())
     }
 
-    /// 動画 1 ファイル分のキャッシュを削除 (= 動画ファイル削除時 cleanup 用、未配線)。
-    #[allow(dead_code)]
+    /// 動画 1 ファイル分の再構築可能なキャッシュを削除する (worker 専用)。
     pub fn clear_for(&self, video_path: &Path) -> Result<(), rusqlite::Error> {
         let key = crate::path_key::normalize_keep_drive(video_path);
         let conn = self
             .conn
             .lock()
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
-        conn.execute("DELETE FROM video_tile_thumbs WHERE path = ?1", [&key])?;
-        conn.execute("DELETE FROM video_resume_thumbs WHERE path = ?1", [&key])?;
-        conn.execute("DELETE FROM video_wave_chunks WHERE path = ?1", [&key])?;
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM video_tile_thumbs WHERE path = ?1", [&key])?;
+        tx.execute("DELETE FROM video_resume_thumbs WHERE path = ?1", [&key])?;
+        tx.execute("DELETE FROM video_wave_chunks WHERE path = ?1", [&key])?;
+        tx.execute(
             "DELETE FROM video_wave_chunks_track WHERE path = ?1",
             [&key],
         )?;
-        Ok(())
+        tx.commit()
     }
 
     /// すべての行を削除し、空きページを `VACUUM` で実体解放する。
@@ -828,6 +831,18 @@ mod tests {
             rusqlite::params![path, WAVE_COLUMN_FORMAT_VERSION],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn clear_for_removes_all_video_materials_and_preserves_other_paths() {
+        let db = open_in_memory();
+        {
+            let conn = db.conn.lock().unwrap();
+            seed_time_keyed_rows(&conn, "c:/video/first.mp4");
+            seed_time_keyed_rows(&conn, "c:/video/second.mp4");
+        }
+        db.clear_for(Path::new("C:/video/first.mp4")).unwrap();
+        assert_time_keyed_paths(&db.conn.lock().unwrap(), &["c:/video/second.mp4"]);
     }
 
     fn assert_time_keyed_paths(conn: &Connection, expected: &[&str]) {

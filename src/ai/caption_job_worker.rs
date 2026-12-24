@@ -484,6 +484,7 @@ fn decode_book_input_with_pdf(
                 return Ok(Err(pdf_failure_outcome(&error)));
             }
         },
+        ReadLocation::Video(_) => return Ok(Err(CaptionItemOutcome::Failed)),
         ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
             return Ok(Err(CaptionItemOutcome::Failed));
         }
@@ -1259,6 +1260,33 @@ mod tests {
             zip_dir_prefix: None,
             auto_cover_crop: Err(crate::thumb_loader::AutoCoverSkip::Off),
         })
+    }
+
+    #[test]
+    fn video_only_book_cover_caption_decode_does_not_read_video_or_render_pdf() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(temp.path());
+        let source = image(temp.path());
+        let BookCover::Readable(mut cover) = book_cover(&source, "") else {
+            unreachable!()
+        };
+        cover.location = crate::thumb_loader::ReadLocation::Video(temp.path().join("unread.mp4"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result =
+            decode_book_input_with_pdf(&config, Rotation::None, &cover, &cancel, &mut |_| {
+                panic!("video must not render PDF")
+            })
+            .unwrap();
+        assert!(matches!(result, Err(CaptionItemOutcome::Failed)));
+        assert!(
+            super::super::image_job_input::decode_cover(
+                &cover,
+                Rotation::None,
+                &config.raw,
+                &cancel
+            )
+            .is_err()
+        );
     }
 
     #[test]

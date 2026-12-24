@@ -216,6 +216,19 @@ impl AudioNormalizeDb {
         Ok(())
     }
 
+    /// Forget measurements after a worker changes a file's path or contents.
+    /// Stat-derived keys alone cannot distinguish equal-size, equal-mtime swaps.
+    pub(crate) fn clear_for(&self, path: &Path) -> rusqlite::Result<()> {
+        let key = crate::adjustment_db::normalize_path(path);
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM audio_normalize WHERE path_lower = ?1", [&key])?;
+        tx.execute(
+            "DELETE FROM audio_normalize_track WHERE path_lower = ?1",
+            [&key],
+        )?;
+        tx.commit()
+    }
+
     /// 全レコードを削除 (リセット用)。
     pub fn clear_all(&self) -> Result<usize, rusqlite::Error> {
         Ok(self.conn.execute("DELETE FROM audio_normalize", [])?
@@ -319,6 +332,35 @@ mod tests {
         assert_eq!(db.count(), 0);
         assert!(db.lookup(&first, -14000, 1, Some(1)).is_none());
         assert!(db.lookup(&second, -14000, 1, Some(1)).is_none());
+    }
+
+    #[test]
+    fn clear_for_removes_legacy_and_all_tracks_without_touching_other_paths() {
+        let (db, dir) = temp_db();
+        let first = dir.path().join("first.mp4");
+        let second = dir.path().join("second.mp4");
+        for path in [&first, &second] {
+            std::fs::write(path, b"same size").unwrap();
+            for stream in [0, 1] {
+                db.upsert(path, stream, &sample_result(-14000)).unwrap();
+            }
+            let (key, size, mtime) = file_key(path).unwrap();
+            db.conn
+                .execute(
+                    "INSERT INTO audio_normalize
+                 (path_lower, file_size, mtime_ms, target_lufs_milli,
+                  gain_db, integrated_lufs, true_peak_db, scanned_at)
+                 VALUES (?1, ?2, ?3, -14000, 1, -15, -1, 0)",
+                    rusqlite::params![key, size as i64, mtime as i64],
+                )
+                .unwrap();
+        }
+        db.clear_for(&first).unwrap();
+        assert_eq!(db.count(), 3);
+        for stream in [0, 1] {
+            assert!(db.lookup(&first, -14000, stream, Some(stream)).is_none());
+            assert!(db.lookup(&second, -14000, stream, Some(stream)).is_some());
+        }
     }
 
     #[test]

@@ -105,6 +105,7 @@ fn upscale_slot_display_preparing_never_enqueues_and_admitted_noop_is_ready() {
         priority: AiJobPriority::Display,
         cancel: Arc::new(AtomicBool::new(false)),
         retained_key: None,
+        retained_source_stamp: crate::app::RetainedSourceStamp(None),
         retained_epoch: 0,
         runtime: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
             "no-op must not wait for runtime",
@@ -135,6 +136,7 @@ fn upscale_slot_display_preparing_never_enqueues_and_admitted_noop_is_ready() {
             job_id: 1073,
             cancel: job.cancel.clone(),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             allow_retained_orphan: false,
             cancel_on_drop: true,

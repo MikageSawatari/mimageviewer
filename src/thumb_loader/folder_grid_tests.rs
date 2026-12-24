@@ -2,6 +2,317 @@ use super::*;
 use std::path::PathBuf;
 
 #[test]
+fn video_only_book_cover_selects_numeric_visible_video_and_preserves_image_and_parent_rules() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let shelf = data.path().join("shelf");
+    let book = shelf.join("book");
+    std::fs::create_dir_all(&book).unwrap();
+    for name in ["0010_later.mp4", "0002_first.MP4"] {
+        std::fs::write(book.join(name), b"video").unwrap();
+    }
+    let mut request = request_for(&book);
+    request.books_root = Some(shelf.clone());
+    let resolved = resolve_read_after_cache_miss(&request, None, None);
+    assert!(
+        matches!(resolved.location, ReadLocation::Video(ref path) if path == &book.join("0002_first.MP4"))
+    );
+    assert!(resolved.auto_cover_crop.is_err());
+    assert!(matches!(
+        cover_identity_for_location(&resolved.location, Some(&shelf)),
+        CoverIdentity::Unrotatable
+    ));
+    assert_eq!(
+        resolved.folder_selection_proof.unwrap().winner.path,
+        book.join("0002_first.MP4")
+    );
+    assert!(
+        direct_folder_representative_key(
+            &book,
+            crate::settings::SortOrder::Numeric,
+            &Default::default()
+        )
+        .is_none()
+    );
+    assert!(matches!(
+        remote_raw_thumbnail_requirement(&request, None),
+        RemoteRawThumbRequirement::NotRaw
+    ));
+    request.books_root = Some(data.path().join("other"));
+    assert!(matches!(
+        resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Unreadable { .. }
+    ));
+    request.books_root = Some(shelf.clone());
+    request
+        .file_type_visibility
+        .excluded_extensions
+        .insert("mp4".into());
+    assert!(matches!(
+        resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Unreadable { .. }
+    ));
+    request.file_type_visibility = Default::default();
+    request.path = shelf.clone();
+    assert!(matches!(
+        resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Unreadable { .. }
+    ));
+    request.path = book.clone();
+    write_image(&book.join("0003_image.png"), 10, 20, [40, 50, 60, 255]);
+    assert!(
+        matches!(resolve_read_after_cache_miss(&request, None, None).location, ReadLocation::File(ref path) if path.ends_with("0003_image.png"))
+    );
+    request.path = book.join("0003_image.png");
+    request.resolve_override = Some(ResolveStrategy::DirectImage);
+    assert!(
+        matches!(resolve_read_after_cache_miss(&request, None, None).location, ReadLocation::File(ref path) if path == &request.path)
+    );
+}
+
+#[test]
+fn video_only_book_cover_unnumbered_pages_and_hidden_images_follow_listing_candidates() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let shelf = data.path().join("shelf");
+    let book = shelf.join("book");
+    std::fs::create_dir_all(&book).unwrap();
+    for name in ["10.MP4", "2.MP4"] {
+        std::fs::write(book.join(name), b"video").unwrap();
+    }
+    let mut request = request_for(&book);
+    request.books_root = Some(shelf);
+    assert!(
+        matches!(resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Video(path) if path == book.join("2.MP4"))
+    );
+    std::fs::write(book.join("0001_numbered.mp4"), b"video").unwrap();
+    assert!(
+        matches!(resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Video(path) if path == book.join("0001_numbered.mp4"))
+    );
+    write_image(&book.join("hidden.png"), 10, 20, [1, 2, 3, 255]);
+    request
+        .file_type_visibility
+        .excluded_extensions
+        .insert("png".into());
+    assert!(matches!(
+        resolve_read_after_cache_miss(&request, None, None).location,
+        ReadLocation::Unreadable { cancelled: false }
+    ));
+    let cancelled = Arc::new(AtomicBool::new(true));
+    assert!(matches!(
+        resolve_read_after_cache_miss(&request, None, Some(&cancelled)).location,
+        ReadLocation::Unreadable { cancelled: true }
+    ));
+}
+
+#[test]
+fn video_only_book_cover_worker_saves_reuses_and_does_not_save_failure() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for succeeds in [true, false] {
+        let folder = data
+            .path()
+            .join(if succeeds { "success" } else { "failure" });
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("0001_video.mp4"), b"video").unwrap();
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = calls.clone();
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                counted.set(counted.get() + 1);
+                succeeds.then(|| (solid(40, 80, [30, 80, 120, 255]), 0.0))
+            }))
+        });
+        let first = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(request.folder_grid);
+        let key = cache_key_for_request(&request).unwrap().into_owned();
+        assert_eq!(first[0].pixels().is_some(), succeeds);
+        assert_eq!(catalog.load_one(&key).unwrap().is_some(), succeeds);
+        if succeeds {
+            let row = catalog.load_one(&key).unwrap().unwrap();
+            assert_eq!(row.source_dims, Some((40, 80)));
+            assert!(
+                row.selection_proof
+                    .as_ref()
+                    .unwrap()
+                    .grid
+                    .as_ref()
+                    .unwrap()
+                    .composite
+                    .is_none()
+            );
+            let second = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+            assert!(second[0].pixels().is_some());
+            assert_eq!(calls.get(), 1);
+            let mut legacy = catalog.load_one(&key).unwrap().unwrap();
+            legacy.cover = CoverIdentity::Legacy;
+            let legacy_map =
+                std::sync::RwLock::new(std::collections::HashMap::from([(key.clone(), legacy)]));
+            request.refresh_legacy_cover = true;
+            let failures = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted_failures = failures.clone();
+            VIDEO_BOOK_COVER_READER.with(|reader| {
+                *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                    counted_failures.set(counted_failures.get() + 1);
+                    None
+                }))
+            });
+            let fallback = run_worker(&mut request, &legacy_map, None, 64, false, None, None);
+            assert_eq!(failures.get(), 1);
+            assert!(fallback[0].pixels().is_some());
+        } else {
+            let second = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+            assert!(second[0].pixels().is_none());
+            assert_eq!(calls.get(), 2);
+            assert!(catalog.load_one(&key).unwrap().is_none());
+        }
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn video_only_book_cover_new_directory_seconds_replace_cached_selection() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for change in ["image", "earlier", "rename"] {
+        let folder = data.path().join(change);
+        std::fs::create_dir(&folder).unwrap();
+        let winner = folder.join("10.mp4");
+        std::fs::write(&winner, b"video").unwrap();
+        set_directory_mtime(&folder, 1_600_000_000);
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = calls.clone();
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                counted.set(counted.get() + 1);
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
+            }))
+        });
+        run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        let expected = if change == "image" {
+            let image = folder.join("20.png");
+            write_image(&image, 40, 80, [80, 20, 10, 255]);
+            image
+        } else {
+            let first = folder.join("2.MP4");
+            if change == "rename" {
+                std::fs::rename(&winner, &first).unwrap();
+            } else {
+                std::fs::write(&first, b"new video").unwrap();
+            }
+            first
+        };
+        set_directory_mtime(&folder, 1_600_000_100);
+        request.mtime = 1_600_000_100;
+        let messages = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(matches!(
+            &messages[0].payload,
+            ThumbMsgPayload::SourcePixels(_)
+        ));
+        let key = cache_key_for_request(&request).unwrap();
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        assert_eq!(row.selection_proof.unwrap().winner.path, expected);
+        assert_eq!(calls.get(), if change == "image" { 1 } else { 2 });
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn video_only_book_cover_existing_proof_rejects_missing_or_rewritten_winner() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for remove in [true, false] {
+        let folder = data.path().join(if remove { "remove" } else { "rewrite" });
+        std::fs::create_dir(&folder).unwrap();
+        let winner = folder.join("1.MP4");
+        std::fs::write(&winner, b"video").unwrap();
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(|_, _| {
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
+            }))
+        });
+        run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        let key = cache_key_for_request(&request).unwrap();
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        assert!(folder_cached_row_usable(&request, &row, None));
+        if remove {
+            std::fs::remove_file(&winner).unwrap();
+        } else {
+            std::fs::write(&winner, b"different video bytes").unwrap();
+        }
+        assert!(!folder_cached_row_usable(&request, &row, None));
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn video_only_book_cover_fixed_source_never_enters_video_reader_and_cancel_discards_raster() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let folder = data.path().join("book");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("1.mp4"), b"video").unwrap();
+    let pinned = data.path().join("fixed.png");
+    write_image(&pinned, 40, 80, [1, 2, 3, 255]);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = calls.clone();
+    VIDEO_BOOK_COVER_READER.with(|reader| {
+        *reader.borrow_mut() = Some(Box::new(move |_, _| {
+            counted.set(counted.get() + 1);
+            None
+        }))
+    });
+    let map = std::sync::RwLock::new(std::collections::HashMap::new());
+    for exists in [true, false] {
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        request.path = if exists {
+            pinned.clone()
+        } else {
+            data.path().join("missing.png")
+        };
+        request.resolve_override = Some(ResolveStrategy::DirectImage);
+        request.folder_thumb_provenance = Some(crate::catalog::FolderThumbProvenance::Seeded);
+        let resolved = resolve_read_after_cache_miss(&request, None, None);
+        assert!(matches!(resolved.location, ReadLocation::File(ref path) if path == &request.path));
+        let messages = run_worker(&mut request, &map, None, 64, false, None, None);
+        assert_eq!(messages[0].pixels().is_some(), exists);
+        assert_eq!(calls.get(), 0);
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let set_cancel = Arc::clone(&cancel);
+    VIDEO_BOOK_COVER_READER.with(|reader| {
+        *reader.borrow_mut() = Some(Box::new(move |_, _| {
+            set_cancel.store(true, Ordering::Relaxed);
+            Some((solid(40, 80, [1, 2, 3, 255]), 0.0))
+        }))
+    });
+    let mut request = request_for(&folder);
+    request.books_root = Some(data.path().to_owned());
+    let messages = run_worker(&mut request, &map, None, 64, false, Some(&cancel), None);
+    assert!(messages[0].is_canceled());
+    assert!(messages[0].pixels().is_none());
+    VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+}
+
+#[test]
 fn folder_grid_released_single_and_seeded_key_strings_are_pinned() {
     use crate::settings::SortOrder;
     assert_eq!(
@@ -34,6 +345,115 @@ fn folder_grid_released_single_and_seeded_key_strings_are_pinned() {
             .as_deref(),
         Some("folderthumb:grid4-v1:numeric:d3:book")
     );
+}
+
+#[test]
+fn video_only_book_cover_auto_cache_accounts_for_injected_acquisition_time() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for decode_ms in [0.0, 10_000.0] {
+        let folder = data
+            .path()
+            .join(if decode_ms == 0.0 { "fast" } else { "slow" });
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("1.mp4"), b"video").unwrap();
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                Some((solid(40, 80, [10, 20, 30, 255]), decode_ms))
+            }))
+        });
+        let settings = crate::settings::Settings {
+            cache_policy: crate::settings::CachePolicy::Auto,
+            cache_threshold_ms: 10_000,
+            cache_size_threshold_bytes: u64::MAX,
+            ..Default::default()
+        };
+        let messages = run_worker_with_decision(
+            &mut request,
+            &map,
+            Some(&catalog),
+            64,
+            CacheDecision::from_settings(&settings),
+            None,
+            None,
+        );
+        assert!(messages[0].pixels().is_some());
+        let key = cache_key_for_request(&request).unwrap();
+        assert_eq!(
+            catalog.load_one(&key).unwrap().is_some(),
+            decode_ms >= 10_000.0
+        );
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn video_only_book_cover_single_cache_reuses_and_obeys_current_books_root() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    for video in [true, false] {
+        let folder = data.path().join(if video { "video" } else { "image" });
+        std::fs::create_dir(&folder).unwrap();
+        if video {
+            std::fs::write(folder.join("1.MP4"), b"video").unwrap();
+        } else {
+            write_image(&folder.join("1.png"), 40, 80, [10, 20, 30, 255]);
+        }
+        let mut request = request_for(&folder);
+        request.books_root = Some(data.path().to_owned());
+        request.set_folder_thumb_layout(crate::settings::FolderThumbLayout::Single, false);
+        request.cache_key_override = folder_thumb_auto_cache_key_for_path(
+            &folder,
+            false,
+            crate::settings::SortOrder::Numeric,
+            request.folder_thumb_depth,
+        );
+        let catalog = Arc::new(
+            crate::catalog::CatalogDb::open(&crate::catalog::default_cache_dir(), data.path())
+                .unwrap(),
+        );
+        let map = std::sync::RwLock::new(std::collections::HashMap::new());
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = calls.clone();
+        VIDEO_BOOK_COVER_READER.with(|reader| {
+            *reader.borrow_mut() = Some(Box::new(move |_, _| {
+                counted.set(counted.get() + 1);
+                Some((solid(40, 80, [10, 20, 30, 255]), 0.0))
+            }))
+        });
+        assert!(!request.folder_grid);
+        let first = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(first[0].pixels().is_some());
+        let key = cache_key_for_request(&request).unwrap();
+        let row = catalog.load_one(&key).unwrap().unwrap();
+        let second = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(matches!(&second[0].payload, ThumbMsgPayload::Pixels(_)));
+        assert_eq!(calls.get(), usize::from(video));
+        request.books_root = Some(data.path().join("other-shelf"));
+        assert_eq!(folder_cached_row_usable(&request, &row, None), !video);
+        // A child's pinned video frame stays usable for an ordinary parent folder.
+        let mut child_pin = row.clone();
+        child_pin
+            .selection_proof
+            .as_mut()
+            .unwrap()
+            .winner
+            .archive_row_key = Some("child pinned frame".into());
+        assert!(folder_cached_row_usable(&request, &child_pin, None));
+        let moved = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert_eq!(moved[0].pixels().is_some(), !video);
+        request.books_root = Some(data.path().to_owned());
+        assert!(folder_cached_row_usable(&request, &row, None));
+        let restored = run_worker(&mut request, &map, Some(&catalog), 64, true, None, None);
+        assert!(restored[0].pixels().is_some());
+        assert_eq!(calls.get(), usize::from(video));
+        VIDEO_BOOK_COVER_READER.with(|reader| *reader.borrow_mut() = None);
+    }
 }
 
 #[test]
@@ -156,8 +576,6 @@ fn run_worker(
     cancel: Option<&Arc<AtomicBool>>,
     pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
 ) -> Vec<ThumbMsg> {
-    let (tx, rx) = mpsc::channel();
-    let done = Arc::new(AtomicUsize::new(0));
     let settings = crate::settings::Settings {
         cache_policy: if cache_enabled {
             crate::settings::CachePolicy::Always
@@ -166,6 +584,28 @@ fn run_worker(
         },
         ..Default::default()
     };
+    run_worker_with_decision(
+        request,
+        map,
+        catalog,
+        display_px,
+        CacheDecision::from_settings(&settings),
+        cancel,
+        pins,
+    )
+}
+
+fn run_worker_with_decision(
+    request: &mut LoadRequest,
+    map: &std::sync::RwLock<std::collections::HashMap<String, crate::catalog::CacheEntry>>,
+    catalog: Option<&Arc<crate::catalog::CatalogDb>>,
+    display_px: u32,
+    decision: CacheDecision,
+    cancel: Option<&Arc<AtomicBool>>,
+    pins: Option<&crate::folder_thumb_pins::FolderThumbPinDb>,
+) -> Vec<ThumbMsg> {
+    let (tx, rx) = mpsc::channel();
+    let done = Arc::new(AtomicUsize::new(0));
     process_load_request(
         request,
         map,
@@ -174,7 +614,7 @@ fn run_worker(
         128,
         85,
         display_px,
-        CacheDecision::from_settings(&settings),
+        decision,
         &done,
         &Arc::new(Mutex::new(crate::stats::ThumbStats::default())),
         cancel,

@@ -90,6 +90,7 @@ struct PersistentCollectionCachedView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PersistentCollectionViewKey {
     file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
+    book_root: Option<std::path::PathBuf>,
     order: CollectionPrepareReuseKey,
     spread: SpreadRequest,
     spread_page_gap_px: u32,
@@ -102,6 +103,7 @@ impl PersistentCollectionViewKey {
     fn new(id: CollectionId, revision: u64, settings: &Settings, spread: SpreadRequest) -> Self {
         Self {
             file_type_visibility: settings.file_type_visibility.clone(),
+            book_root: settings.book_root.clone(),
             order: CollectionPrepareReuseKey::new(id, revision, &settings.grid_display_order),
             spread,
             spread_page_gap_px: settings.spread_page_gap_px,
@@ -728,6 +730,7 @@ impl PersistentCollectionEngine {
                             }
                         },
                         &tried,
+                        None,
                     )
                 }
                 PersistentCollectionNavigationDirection::First
@@ -1943,6 +1946,7 @@ fn prepared_navigation_target(
     };
     let matches = resolved_kind_matches_target(kind, target_kind);
     matches.then(|| CollectionPreparedNavigationTarget {
+        shuffle_round: None,
         entry_id: entry.entry_id,
         source_key: entry.source_key.clone(),
         source_path: entry.source_path.clone(),
@@ -2911,6 +2915,15 @@ mod tests {
             prepared.collection_id,
             0,
         ));
+        let mut changed = settings.clone();
+        changed.book_root = Some(temp.path().join("another-bookshelf"));
+        assert!(
+            engine
+                .navigation_cache_candidate(&owner, prepared.collection_id, &changed, spread)
+                .1
+                .is_none(),
+            "changing the bookshelf root must rebuild filename-dependent thumbnail addresses"
+        );
         let mut changed = settings.clone();
         changed.spread_page_gap_px += 1;
         assert!(

@@ -415,12 +415,40 @@ pub(crate) fn materialize_document_rows(
 }
 
 use super::folder_scan::{
-    FolderRatingOrder, FolderRowRecord, MaterializedFolderListing, ScanMediaKind, ScannedDir,
-    filter_convertible_archive_duplicates_with_sort_metadata,
+    FolderFilenamePolicy, FolderRatingOrder, FolderRowRecord, MaterializedFolderListing,
+    ScanMediaKind, ScannedDir, filter_convertible_archive_duplicates_with_sort_metadata,
     filter_epub_pdf_duplicates_with_sort_metadata, filter_image_ext_duplicates,
     filter_video_image_duplicates, filter_virtual_folder_duplicates_with_sort_metadata,
     project_scanned_directory,
 };
+
+/// A compiled book has one numbered page sequence, independent of category rows.
+pub(crate) fn physical_grid_display_order(
+    settings: &crate::settings::Settings,
+    path: &Path,
+) -> GridDisplayOrder {
+    grid_display_order_for_compiled(
+        settings,
+        crate::books::is_direct_book_folder(&settings.books_root_path(), path),
+    )
+}
+
+fn grid_display_order_for_compiled(
+    settings: &crate::settings::Settings,
+    compiled: bool,
+) -> GridDisplayOrder {
+    if compiled {
+        use crate::settings::GridItemDisplayKind::{Archive, Folder, Image, VideoAudio};
+        GridDisplayOrder::from_rows([
+            vec![Folder, Archive, Image, VideoAudio],
+            vec![],
+            vec![],
+            vec![],
+        ])
+    } else {
+        settings.grid_display_order.clone()
+    }
+}
 
 pub(crate) fn materialize_local_folder_listing(
     path: &std::path::Path,
@@ -522,7 +550,9 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
     let mut folders = Vec::with_capacity(scan.folders.len());
     let mut metas = Vec::with_capacity(scan.folders.len());
     let mut sort_metas = Vec::with_capacity(scan.folders.len() + scan.all_media.len());
-    let compiled = crate::books::is_direct_book_folder(&settings.books_root_path(), path);
+    let filename_policy = FolderFilenamePolicy::for_path(path, settings);
+    let compiled = filename_policy.is_compiled();
+    let display_order = grid_display_order_for_compiled(settings, compiled);
     let page_count_sort = !compiled
         && matches!(request, crate::rating_sort::ListingOrderRequest::Standard(sort)
             if sort.lazy_metric() == Some(crate::settings::LazyMetric::PageCount));
@@ -550,7 +580,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
         folders.clear();
         metas.clear();
         sort_metas.clear();
-        all_media.retain(|entry| entry.kind == ScanMediaKind::Image);
+        all_media.retain(|entry| matches!(entry.kind, ScanMediaKind::Image | ScanMediaKind::Video));
     }
     let folder_count = folders.len();
     let media_count = all_media.len();
@@ -663,22 +693,21 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
             &mut sort_metas,
         ));
     }
-    let video_thumb_overrides =
-        if settings.skip_image_if_video_exists && settings.video_thumb_use_sidecar_image {
-            let surviving_sources = all_media
-                .iter()
-                .filter(|entry| matches!(entry.kind, ScanMediaKind::Video | ScanMediaKind::Audio))
-                .map(|entry| &entry.path)
-                .collect::<std::collections::HashSet<_>>();
-            auxiliary_media
-                .sidecars()
-                .into_iter()
-                .filter(|(source, _)| surviving_sources.contains(source))
-                .collect()
-        } else {
-            Vec::new()
-        };
-    if settings.skip_image_if_video_exists {
+    let video_thumb_overrides = if filename_policy.video_sidecar_images(settings) {
+        let surviving_sources = all_media
+            .iter()
+            .filter(|entry| matches!(entry.kind, ScanMediaKind::Video | ScanMediaKind::Audio))
+            .map(|entry| &entry.path)
+            .collect::<std::collections::HashSet<_>>();
+        auxiliary_media
+            .sidecars()
+            .into_iter()
+            .filter(|(source, _)| surviving_sources.contains(source))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if filename_policy.skip_image_if_video_exists(settings) {
         let filtered = filter_video_image_duplicates(&mut all_media, false);
         omitted.record_removed(filtered.omitted);
     }
@@ -708,7 +737,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                 &mut items,
                 &mut metas,
                 &mut sort_metas,
-                &settings.grid_display_order,
+                &display_order,
                 Some(media_sort),
             );
             FolderRatingOrder::Standard
@@ -738,7 +767,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                         &mut metas,
                         &mut sort_metas,
                         &mut rating_keys,
-                        &settings.grid_display_order,
+                        &display_order,
                         spec,
                     );
                     let values = facts
@@ -765,7 +794,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
                         &mut items,
                         &mut metas,
                         &mut sort_metas,
-                        &settings.grid_display_order,
+                        &display_order,
                         Some(crate::settings::SortOrder::FileName),
                     );
                     FolderRatingOrder::Failed
@@ -777,7 +806,7 @@ pub(crate) fn materialize_local_folder_listing_with_order_and_metadata(
             &mut items,
             &mut metas,
             &mut sort_metas,
-            &settings.grid_display_order,
+            &display_order,
             Some(media_sort),
         );
         FolderRatingOrder::Standard
@@ -884,6 +913,11 @@ impl ProjectionRecipe {
         source_kind: super::PhysicalSourceKind,
         items: &[GridItem],
     ) -> Self {
+        if !source_kind.is_container(path)
+            && crate::books::is_direct_book_folder(&settings.books_root_path(), path)
+        {
+            return Self::Book(BookScope::CompiledFolder(path.to_path_buf()));
+        }
         if !super::physical_page_order_locked(settings, path, source_kind, items)
             || items
                 .iter()
@@ -900,8 +934,6 @@ impl ProjectionRecipe {
                 logical_root: logical.to_path_buf(),
                 prefix: Vec::new(),
             }
-        } else if crate::books::is_direct_book_folder(&settings.books_root_path(), path) {
-            BookScope::CompiledFolder(path.to_path_buf())
         } else {
             BookScope::ImageFolder(path.to_path_buf())
         };
@@ -1000,6 +1032,266 @@ mod tests {
     use super::*;
     use crate::settings::{GridItemDisplayKind, ReadingDirection, SpreadMode};
     use std::path::PathBuf;
+
+    fn local_listing(
+        path: &Path,
+        settings: &crate::settings::Settings,
+    ) -> MaterializedFolderListing {
+        let scan = super::super::folder_scan::scan_directory_with_settings(path, settings).unwrap();
+        materialize_local_folder_listing_with_order(
+            path,
+            scan,
+            settings,
+            Default::default(),
+            crate::rating_sort::ListingOrderRequest::from_settings(settings),
+            |_| panic!("compiled books must not request rating facts"),
+        )
+    }
+
+    fn listing_names(listing: &MaterializedFolderListing) -> Vec<String> {
+        listing
+            .items
+            .iter()
+            .map(|item| item.name().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn compiled_book_mixes_numeric_pages_across_display_rows_and_ignores_audio_containers() {
+        use crate::settings::GridItemDisplayKind::{Archive, Folder, Image, VideoAudio};
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("book");
+        std::fs::create_dir_all(book.join("child")).unwrap();
+        for name in [
+            "10_page.jpg",
+            "2_page.mp4",
+            "1_page.png",
+            "bonus.mov",
+            "audio.mp3",
+            "scan.pdf",
+            "archive.zip",
+        ] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().to_owned());
+        for rows in [
+            [vec![Folder], vec![Archive], vec![Image], vec![VideoAudio]],
+            [vec![VideoAudio], vec![Image], vec![Archive], vec![Folder]],
+        ] {
+            settings.grid_display_order = GridDisplayOrder::from_rows(rows);
+            for sort in [SortOrder::DateDesc, SortOrder::RatingDesc] {
+                settings.sort_order = sort;
+                let listing = local_listing(&book, &settings);
+                assert_eq!(
+                    listing_names(&listing),
+                    ["bonus.mov", "1_page.png", "2_page.mp4", "10_page.jpg"]
+                );
+                assert_eq!(listing.folder_count, 0);
+                assert_eq!(listing.media_count, 4);
+                assert_eq!(listing.folder_sort, SortOrder::Numeric);
+                assert_eq!(listing.items.len(), listing.metas.len());
+                assert_eq!(listing.items.len(), listing.sort_metas.len());
+                assert!(matches!(listing.items[2], GridItem::Video(_)));
+                assert_eq!(
+                    ProjectionRecipe::for_physical(
+                        &settings,
+                        &book,
+                        &book,
+                        super::super::PhysicalSourceKind::Directory,
+                        &listing.items
+                    ),
+                    ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compiled_video_only_and_empty_books_keep_location_classification() {
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("book");
+        std::fs::create_dir(&book).unwrap();
+        std::fs::write(book.join("2_clip.mp4"), b"fixture").unwrap();
+        std::fs::write(book.join("10_clip.mkv"), b"fixture").unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().to_owned());
+        settings.auto_fullscreen_image_folders = false;
+        let listing = local_listing(&book, &settings);
+        assert_eq!(listing_names(&listing), ["2_clip.mp4", "10_clip.mkv"]);
+        for rows in [&listing.items[..], &[][..]] {
+            assert_eq!(
+                ProjectionRecipe::for_physical(
+                    &settings,
+                    &book,
+                    &book,
+                    super::super::PhysicalSourceKind::Directory,
+                    rows
+                ),
+                ProjectionRecipe::Book(BookScope::CompiledFolder(book.clone()))
+            );
+        }
+        for ordinary in [
+            temp.path().to_owned(),
+            book.join("child"),
+            temp.path().join("..").join("outside"),
+        ] {
+            assert_eq!(
+                ProjectionRecipe::for_physical(
+                    &settings,
+                    &ordinary,
+                    &ordinary,
+                    super::super::PhysicalSourceKind::Directory,
+                    &listing.items
+                ),
+                ProjectionRecipe::OrdinaryList
+            );
+            assert_eq!(
+                physical_grid_display_order(&settings, &ordinary),
+                settings.grid_display_order
+            );
+        }
+    }
+
+    #[test]
+    fn container_files_directly_under_bookshelf_keep_container_classification() {
+        let root = Path::new("C:/books");
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(root.to_path_buf());
+        for name in ["comic.zip", "comic.pdf"] {
+            let path = root.join(name);
+            let rows = vec![GridItem::Image(root.join("page.png"))];
+            let recipe = ProjectionRecipe::for_physical(
+                &settings,
+                &path,
+                &path,
+                super::super::PhysicalSourceKind::ContainerFile,
+                &rows,
+            );
+            if name.ends_with(".pdf") {
+                assert!(matches!(
+                    recipe,
+                    ProjectionRecipe::Book(BookScope::Document(_))
+                ));
+            } else {
+                assert!(matches!(
+                    recipe,
+                    ProjectionRecipe::Book(BookScope::Archive { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn compiled_pages_preserve_video_image_pairs_and_filename_upscale_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("book");
+        std::fs::create_dir(&book).unwrap();
+        for name in [
+            "0001_page.jpg",
+            "0001_page.png",
+            "0001_page.mp4",
+            "0001_page.miv.mkv",
+            "0001_page.miv.json",
+        ] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().to_owned());
+        settings.skip_image_if_video_exists = true;
+        settings.video_thumb_use_sidecar_image = true;
+        settings.image_ext_priority = vec!["png".into(), "jpg".into()];
+        for skip_duplicates in [false, true] {
+            settings.skip_duplicate_images = skip_duplicates;
+            let listing = local_listing(&book, &settings);
+            let names = listing_names(&listing);
+            assert!(names.contains(&"0001_page.png".into()));
+            assert_eq!(names.contains(&"0001_page.jpg".into()), !skip_duplicates);
+            assert!(names.contains(&"0001_page.mp4".into()));
+            assert!(names.contains(&"0001_page.miv.mkv".into()));
+            assert_eq!(names.len(), if skip_duplicates { 3 } else { 4 });
+            assert!(listing.video_thumb_overrides.is_empty());
+            assert_eq!(
+                listing.omitted.counts.same_name,
+                usize::from(skip_duplicates)
+            );
+        }
+        // The same physical files outside the books root retain the ordinary
+        // derivative-pair suppression and image-extension selection behavior.
+        settings.book_root = Some(temp.path().join("elsewhere"));
+        settings.sort_order = SortOrder::FileName;
+        let ordinary = local_listing(&book, &settings);
+        assert_eq!(listing_names(&ordinary), ["0001_page.miv.mkv"]);
+        assert_eq!(
+            ProjectionRecipe::for_physical(
+                &settings,
+                &book,
+                &book,
+                super::super::PhysicalSourceKind::Directory,
+                &ordinary.items
+            ),
+            ProjectionRecipe::OrdinaryList
+        );
+    }
+
+    #[test]
+    fn ordinary_folder_keeps_video_sidecars_and_separate_category_rows() {
+        use crate::settings::GridItemDisplayKind::{Archive, Folder, Image, VideoAudio};
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["1_clip.mp4", "1_clip.png", "2_page.jpg"] {
+            std::fs::write(temp.path().join(name), b"fixture").unwrap();
+        }
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().join("books"));
+        settings.sort_order = SortOrder::Numeric;
+        settings.skip_image_if_video_exists = true;
+        settings.video_thumb_use_sidecar_image = true;
+        settings.grid_display_order = GridDisplayOrder::from_rows([
+            vec![Image],
+            vec![VideoAudio],
+            vec![Folder],
+            vec![Archive],
+        ]);
+        let listing = local_listing(temp.path(), &settings);
+        assert_eq!(listing_names(&listing), ["2_page.jpg", "1_clip.mp4"]);
+        assert_eq!(
+            listing.video_thumb_overrides,
+            [(
+                temp.path().join("1_clip.mp4"),
+                temp.path().join("1_clip.png")
+            )]
+        );
+        assert_eq!(listing.omitted.counts.same_name, 1);
+    }
+
+    #[test]
+    fn compiled_page_visibility_still_respects_explicit_extension_exclusions() {
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("book");
+        std::fs::create_dir(&book).unwrap();
+        for name in ["1_page.png", "2_clip.mp4", "3_clip.mkv"] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(temp.path().to_owned());
+        settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("mp4".into());
+        let listing = local_listing(&book, &settings);
+        assert_eq!(listing_names(&listing), ["1_page.png", "3_clip.mkv"]);
+        assert_eq!(listing.omitted.counts.file_type, 1);
+        assert_eq!(
+            ProjectionRecipe::for_physical(
+                &settings,
+                &book,
+                &book,
+                super::super::PhysicalSourceKind::Directory,
+                &listing.items
+            ),
+            ProjectionRecipe::Book(BookScope::CompiledFolder(book))
+        );
+    }
 
     fn archive() -> ZipTree {
         ZipTree::build(

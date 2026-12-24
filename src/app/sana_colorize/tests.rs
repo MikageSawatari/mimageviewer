@@ -1431,3 +1431,273 @@ fn ai_colorize_method_switch_rejects_inputless_retained_pdf_final_ai() {
         RetainedPdfPageCacheKind::FinalAi { sana_input: None, pixels, color_ai_hash, .. }
             if Arc::ptr_eq(pixels, &retained_pixels) && *color_ai_hash == old_key.color_ai_hash));
 }
+
+fn adjustment_end_preserves_colorize_subscription(terminal: u8) {
+    use crate::adjustment::PostFilter;
+    use crate::app::AdjustScopeSelection;
+    use crate::ring_shortcut::RingShortcutContext;
+    for finishing in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        app.settings.page_turn_animation_enabled = false;
+        if terminal == 1 {
+            // Keep a real page override distinct from the standard at commit.
+            app.settings.global_preset.brightness = -7.0;
+        } else {
+            app.adjustment_page_params.clear();
+        }
+        let before = app.effective_params(0).clone();
+        if terminal < 2 {
+            let scope = if terminal == 0 {
+                AdjustScopeSelection::Standard
+            } else {
+                AdjustScopeSelection::Page
+            };
+            for brightness in [10.0, before.brightness] {
+                let old = app.effective_params(0).clone();
+                let mut next = old.clone();
+                next.brightness = brightness;
+                app.apply_adjustment_panel_edit_frame(0, scope, old, next, true, true, false);
+            }
+        } else {
+            app.ring_picker = Some(Box::new(
+                app.build_ring_picker_state(RingShortcutContext::ImageFullscreen),
+            ));
+            for filter in [PostFilter::Sepia, before.post_filter] {
+                app.set_ring_picker_post_filter_selection_for_test(&ctx, filter);
+            }
+        }
+        // Publish after returning to the starting value, while the operation is still open.
+        let (key, base, texture) = install_pending(&mut app, &ctx, ticket.clone(), true, 120);
+        app.post_filter_bypassed = true;
+        let (bypass, _, _) = install_pending(&mut app, &ctx, ticket.clone(), false, 100);
+        app.post_filter_bypassed = false;
+        assert_ne!(key, bypass);
+        if !finishing {
+            // A completed bypass has no colorize subscription, but is still a
+            // current rendition and must survive even though it is not Applied.
+            let entry = app.final_composite_cache.get_mut(&bypass).unwrap();
+            entry.complete = true;
+            entry.ai_colorize = EntryAiColorize::NotApplicable;
+        }
+        let cancel = if finishing {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            let cancel = app.final_effect_pending[&key].cancel.clone();
+            receive_finish(&mut app, key);
+            Some(cancel)
+        } else {
+            None
+        };
+        match terminal {
+            0 | 1 => {
+                let scope = if terminal == 0 {
+                    AdjustScopeSelection::Standard
+                } else {
+                    AdjustScopeSelection::Page
+                };
+                app.apply_adjustment_panel_edit_frame(
+                    0,
+                    scope,
+                    before.clone(),
+                    before.clone(),
+                    false,
+                    false,
+                    false,
+                );
+            }
+            2 => app.commit_ring_picker(&ctx),
+            3 => app.finish_rating_picker_for_manual_navigation(),
+            _ => unreachable!(),
+        }
+        let entry = &app.final_composite_cache[&key];
+        assert_eq!(entry.texture.id(), texture);
+        let EntryAiColorize::Pending {
+            base: retained,
+            ticket: retained_ticket,
+            ..
+        } = &entry.ai_colorize
+        else {
+            panic!("operation end must retain the subscribed entry");
+        };
+        assert!(Arc::ptr_eq(retained, &base));
+        assert!(app.final_composite_cache.contains_key(&bypass));
+        if let Some(cancel) = cancel {
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert!(Arc::ptr_eq(&cancel, &app.final_effect_pending[&key].cancel));
+        } else {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            assert!(
+                matches!(retained_ticket.state(), TicketState::Ready(_)),
+                "original subscription remains live"
+            );
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            receive_finish(&mut app, key);
+        }
+        clear_texture_delta(&ctx);
+        app.poll_final_effects(&ctx);
+        let entry = &app.final_composite_cache[&key];
+        assert!(matches!(entry.ai_colorize, EntryAiColorize::Applied(_)));
+        assert_ne!(entry.texture.id(), texture);
+        assert_eq!(
+            entry.pixels.as_ref(),
+            &crate::ai::sana_colorize::compose::compose(&base, &result(), 100)
+        );
+    }
+}
+
+#[test]
+fn composite_1226_standard_release_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(0);
+}
+#[test]
+fn composite_1226_page_release_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(1);
+}
+#[test]
+fn composite_1226_picker_commit_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(2);
+}
+#[test]
+fn composite_1226_picker_cancel_preserves_pending_and_finishing_subscription() {
+    adjustment_end_preserves_colorize_subscription(3);
+}
+
+#[test]
+fn composite_1226_end_removes_stale_unfinished_pending_and_finishing_entries() {
+    for stage in 0..3 {
+        let ctx = egui::Context::default();
+        let (mut app, _service, ticket) = fixture(&ctx, TicketState::Waiting);
+        let before = app.effective_params(0).clone();
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+        let (old, _, _) = install_pending(&mut app, &ctx, ticket.clone(), stage != 0, 100);
+        if stage == 2 {
+            ticket.complete_for_test(TicketState::Ready(result()));
+            app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+            receive_finish(&mut app, old);
+        }
+        app.adjustment_page_params.insert(0, before);
+        app.finish_adjustment_composites([0]);
+        assert!(!app.final_composite_cache.contains_key(&old));
+        app.poll_final_effects(&ctx);
+        assert!(!app.final_composite_cache.contains_key(&old));
+    }
+}
+
+fn publish_real_colorize_wait(app: &mut App, ctx: &egui::Context) -> FinalCompositeKey {
+    let (key, source, size, plan, stages) = app.final_prepare_plan_from_resident(0).unwrap();
+    assert!(app.spawn_final_effect_job(ctx, key, source, size, plan, true, false, stages));
+    receive_finish(app, key);
+    app.poll_final_effects(ctx);
+    assert!(matches!(
+        app.final_composite_cache[&key].ai_colorize,
+        EntryAiColorize::Pending { .. }
+    ));
+    key
+}
+
+fn wait_real_colorize_ticket(app: &App, key: FinalCompositeKey) {
+    let EntryAiColorize::Pending { ticket, .. } = &app.final_composite_cache[&key].ai_colorize
+    else {
+        panic!("live subscription");
+    };
+    assert!(matches!(
+        ticket.wait_blocking(&AtomicBool::new(false)),
+        Ok(TicketState::Ready(_))
+    ));
+}
+
+#[test]
+fn composite_1226_pruning_old_subscription_keeps_current_inference_running() {
+    use crate::ai::sana_colorize::service::gated_service_for_test;
+    let ctx = egui::Context::default();
+    let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+    let (service, entered, resume) = gated_service_for_test();
+    service.set_admission(previous.admission());
+    app.sana_colorize.service.take();
+    assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+    app.settings.page_turn_animation_enabled = false;
+    with_ai_colorize_directml_available_for_test(|| app.reconcile_sana_colorize_service(&ctx));
+    app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+    let old = publish_real_colorize_wait(&mut app, &ctx);
+    entered
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first inference started");
+    app.adjustment_page_params.get_mut(&0).unwrap().brightness = 0.0;
+    let current = publish_real_colorize_wait(&mut app, &ctx);
+    assert_ne!(old, current);
+    assert_eq!(
+        service.pending_count(),
+        1,
+        "two independent subscriptions share one inference"
+    );
+    app.finish_adjustment_composites([0]);
+    assert!(!app.final_composite_cache.contains_key(&old));
+    assert!(app.final_composite_cache.contains_key(&current));
+    resume.send(()).unwrap();
+    wait_real_colorize_ticket(&app, current);
+    assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+    assert!(entered.try_recv().is_err(), "no replacement inference");
+    app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+    receive_finish(&mut app, current);
+    app.poll_final_effects(&ctx);
+    assert!(matches!(
+        app.final_composite_cache[&current].ai_colorize,
+        EntryAiColorize::Applied(_)
+    ));
+}
+
+#[test]
+fn composite_1226_last_old_subscription_restarts_on_display_same_as_save_cleanup() {
+    use crate::ai::sana_colorize::service::gated_service_for_test;
+    for save_cleanup in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, previous, _) = fixture(&ctx, TicketState::Waiting);
+        let (service, entered, resume) = gated_service_for_test();
+        service.set_admission(previous.admission());
+        app.sana_colorize.service.take();
+        assert!(app.sana_colorize.service.set(Ok(service.clone())).is_ok());
+        app.settings.page_turn_animation_enabled = false;
+        with_ai_colorize_directml_available_for_test(|| app.reconcile_sana_colorize_service(&ctx));
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 10.0;
+        let old = publish_real_colorize_wait(&mut app, &ctx);
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("old inference started");
+        app.adjustment_page_params.get_mut(&0).unwrap().brightness = 0.0;
+        if save_cleanup {
+            let conditions = AiColorizeConditions::from_params(app.effective_params(0));
+            app.clear_final_stage_only_caches(0, conditions);
+        } else {
+            app.finish_adjustment_composites([0]);
+        }
+        assert!(!app.final_composite_cache.contains_key(&old));
+        let current = app.final_prepare_plan_from_resident(0).unwrap().0;
+        // The next actual display ensure must submit the current parameter key.
+        with_ai_colorize_directml_available_for_test(|| {
+            let _ = app.ensure_final_composite_material(&ctx, 0);
+        });
+        receive_finish(&mut app, current);
+        app.poll_final_effects(&ctx);
+        assert_eq!(
+            service.pending_count(),
+            2,
+            "abandoned active request plus a new queued request"
+        );
+        resume.send(()).unwrap();
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("replacement inference started");
+        resume.send(()).unwrap();
+        wait_real_colorize_ticket(&app, current);
+        assert!(service.wait_idle_blocking(&AtomicBool::new(false)));
+        assert!(entered.try_recv().is_err());
+        app.reconcile_ai_colorize_finishes(&ctx, 0, None);
+        receive_finish(&mut app, current);
+        app.poll_final_effects(&ctx);
+        assert!(matches!(
+            app.final_composite_cache[&current].ai_colorize,
+            EntryAiColorize::Applied(_)
+        ));
+    }
+}

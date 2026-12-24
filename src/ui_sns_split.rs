@@ -6,6 +6,7 @@ use crate::keymap::KeyAction;
 use crate::sns_split::{
     MAX_COUNT, MAX_SEAM_PERMILLE, MIN_COUNT, SnsFrameRatio, SnsSplitLayout, SnsTarget,
 };
+use crate::ui_erase::EditActionBodyOutcome;
 
 const PANEL_W: f32 = 264.0;
 const PANEL_MARGIN: f32 = 14.0;
@@ -830,6 +831,28 @@ impl App {
         self.leave_page_edit_single_view(pivot);
     }
 
+    /// Execute a resolved Press action. Input ownership and key consumption stay in the handler.
+    pub(crate) fn apply_sns_split_key_action(
+        &mut self,
+        ctx: &egui::Context,
+        fs_idx: usize,
+        action: KeyAction,
+    ) -> EditActionBodyOutcome {
+        match action {
+            KeyAction::SnsSplitExecute => {
+                self.execute_sns_split_export(ctx, fs_idx);
+            }
+            KeyAction::FsExport => {
+                // Ctrl+E は通常のエクスポート操作のままにし、open_export_dialog の
+                // 編集モード guard からパネルボタンを案内する。利用者が専用操作へ
+                // 同じキーを割り当てた場合は、上の SnsSplitExecute を優先する。
+                self.open_export_dialog_for_current(ctx, fs_idx);
+            }
+            _ => return EditActionBodyOutcome::NotForScreen,
+        }
+        EditActionBodyOutcome::Continue
+    }
+
     pub(crate) fn handle_sns_split_keys(
         &mut self,
         ctx: &egui::Context,
@@ -880,12 +903,9 @@ impl App {
         }
         self.service_sns_split_drag(ctx, &Default::default());
         if self.keymap.consume_action(ctx, KeyAction::SnsSplitExecute) {
-            self.execute_sns_split_export(ctx, fs_idx);
+            self.apply_sns_split_key_action(ctx, fs_idx, KeyAction::SnsSplitExecute);
         } else if self.keymap.consume_action(ctx, KeyAction::FsExport) {
-            // Ctrl+E は通常のエクスポート操作のままにし、open_export_dialog の
-            // 編集モード guard からパネルボタンを案内する。利用者が専用操作へ
-            // 同じキーを割り当てた場合は、上の SnsSplitExecute を優先する。
-            self.open_export_dialog_for_current(ctx, fs_idx);
+            self.apply_sns_split_key_action(ctx, fs_idx, KeyAction::FsExport);
         }
         action
     }
