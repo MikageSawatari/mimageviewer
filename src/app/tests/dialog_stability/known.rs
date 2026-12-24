@@ -734,22 +734,6 @@ pub(super) const KNOWN: &[Exception] = &[
     },
     Exception {
         kind: FindingKind::Compare,
-        case: "book_video_append_confirm_long_name",
-        rule: "opening",
-        component: "window",
-        screen: Some("1600x900@1"),
-        limit: Limit {
-            position: 15.0,
-            size: 0.0,
-        },
-        amount: "メイン PC の出力 (4e082f696 + 一覧を空へ戻す直し): y -15 at frame 3, size unchanged",
-        operation: "open",
-        backlog: "§1.1200 で直す",
-        opening_growth: None,
-        reason: "The window moves up during the first opening frames. The source line is not identified yet.",
-    },
-    Exception {
-        kind: FindingKind::Compare,
         case: "context_shortcuts_help",
         rule: "opening",
         component: "window",
