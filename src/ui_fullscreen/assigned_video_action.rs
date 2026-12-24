@@ -75,6 +75,7 @@ impl App {
                 | FsPanorama
                 | FsToggleWindowMode
                 | FsToggleMetadata
+                | FsOpenFolderInExplorer
                 | FsDisplayMirrorToggle
                 | VideoAudioEffectsToggle
                 | VideoAbRepeat
@@ -232,6 +233,9 @@ impl App {
         surface: VideoKeyActionSurface,
         out: &mut FsKeyAction,
     ) -> ImageActionResult {
+        if key == KeyAction::FsOpenFolderInExplorer {
+            return self.execute_d2_key_action(ctx, key).is_ok().into();
+        }
         use KeyAction::*;
         if !crate::assigned_route::action_screens(key)
             .contains(&crate::keymap::OperationScreenId::Video)

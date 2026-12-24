@@ -3,7 +3,8 @@
 Source of truth: `grid_keys()` enumerates `action_screens` and the actual per-screen
 `canonical` result (not the existence of a canonical match arm).
 `assigned_grid_inventory_uses_screen_canonical_results` compares this table with that
-runtime enumeration, including the total of 150 user-facing Grid Press operations.
+runtime enumeration, including the total of 155 user-facing Grid Press operations
+(150 from A2 and five D2 menu commands).
 The test is written but has not been executed here.
 
 Runtime uses `runtime_action_allowed` unchanged. The six-input exhaustive comparison
@@ -20,6 +21,11 @@ Desktop HWND/IME/hardware checks and test execution remain pending.
 
 | KeyAction ini name | Body family | Shared body |
 | --- | --- | --- |
+| `GridOpenFolderInExplorer` | `ContextCommand` | shared menu target and dispatcher (D2) |
+| `GridJumpToFolder` | `ContextCommand` | shared menu target; returns typed navigation (D2) |
+| `GridJumpToBookFolder` | `ContextCommand` | shared menu target; returns typed navigation (D2) |
+| `GridCopyEditBundle` | `ContextCommand` | shared menu target and dispatcher (D2) |
+| `GridPasteEditBundle` | `ContextCommand` | shared menu target, clipboard admission and dispatcher (D2) |
 | `GlobalLocalSearch` | `Search` | existing function |
 | `GlobalFavSearch` | `Search` | existing function |
 | `GlobalMetadataSearch` | `Search` | existing function |

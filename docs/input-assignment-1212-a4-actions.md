@@ -1,6 +1,6 @@
 # A4 Video Key action inventory
 
-The source-derived Video/Press/user-facing inventory has 83 actions after per-screen
+The source-derived Video/Press/user-facing inventory has 84 actions after per-screen
 canonicalization. `assigned_video_inventory_uses_actual_screen_canonical_results`
 independently enumerates the actual Rust table for all assignment inputs and checks
 these rows. Tests are written, not executed.
@@ -14,7 +14,8 @@ The native Undo key has no dispatcher branch and is rejected.
 Native target accounting: 63 operations use execution parts moved from native key
 branches (38 ordinary operations, 24 ratings, one panel operation), 18 call existing
 entries directly (six CVD, ten adjustment slots, two frozen list-order operations),
-one opens help through the new presenter command, and one has no native key body.
+one opens help through the new presenter command, one has no native key body, and
+one D2 operation calls the shared menu target and dispatcher.
 Egui extracts four body families (perf, Anime4K, scale, track); other
 rows use existing entries or explicitly reject a surface that has no key body.
 
@@ -28,6 +29,7 @@ though its physical handler can reach handle_meta_undo_keys (design decision).
 
 | Operation | Native body | Egui video body | Music / video audio mode body | Egui video / music conditions |
 | --- | --- | --- | --- | --- |
+| `FsOpenFolderInExplorer` | execute_d2_key_action | execute_d2_key_action | execute_d2_key_action | Common owner; no context menu or media editor/modal; no-repeat (D2) |
 | `ToggleAlwaysOnTop` | toggle_always_on_top | toggle_always_on_top | toggle_always_on_top | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimToggle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |
 | `ViewCvdSimCycle` | execute_cvd_sim_action | execute_cvd_sim_action | execute_cvd_sim_action | Common owner; before music editor gate; no-repeat |

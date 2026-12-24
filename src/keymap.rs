@@ -1766,6 +1766,11 @@ pub enum KeyAction {
     GridHelpAskManual,
     GridCopyImage,
     GridCopyEditedImage,
+    GridOpenFolderInExplorer,
+    GridJumpToFolder,
+    GridJumpToBookFolder,
+    GridCopyEditBundle,
+    GridPasteEditBundle,
     GridRefBoardPlaceImage,
     GridOrganizeFiles,
     GridToggleCheck,
@@ -1846,6 +1851,7 @@ pub enum KeyAction {
     GridDeleteEraseMask,
     GridDeleteConcealMask,
     FsToggleMetadata,
+    FsOpenFolderInExplorer,
     FsPageOverviewToggle,
     FsPageOverviewConfirm,
     FsPageOverviewPagePrev,
@@ -1918,6 +1924,8 @@ pub enum KeyAction {
     FsAddToCollectionTarget,
     FsExport,
     FsCopyEditedImage,
+    FsCopyEditBundle,
+    FsPasteEditBundle,
     FsRefBoardPlaceImage,
     FsCopyFiles,
     FsCopyPath,
@@ -2507,6 +2515,11 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridHelpAskManual,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
+    KeyAction::GridOpenFolderInExplorer,
+    KeyAction::GridJumpToFolder,
+    KeyAction::GridJumpToBookFolder,
+    KeyAction::GridCopyEditBundle,
+    KeyAction::GridPasteEditBundle,
     KeyAction::GridRefBoardPlaceImage,
     KeyAction::GridOrganizeFiles,
     KeyAction::GridToggleCheck,
@@ -2587,6 +2600,7 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridDeleteEraseMask,
     KeyAction::GridDeleteConcealMask,
     KeyAction::FsToggleMetadata,
+    KeyAction::FsOpenFolderInExplorer,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsPageOverviewConfirm,
     KeyAction::FsPageOverviewPagePrev,
@@ -2659,6 +2673,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsAddToCollectionTarget,
     KeyAction::FsExport,
     KeyAction::FsCopyEditedImage,
+    KeyAction::FsCopyEditBundle,
+    KeyAction::FsPasteEditBundle,
     KeyAction::FsRefBoardPlaceImage,
     KeyAction::FsCopyFiles,
     KeyAction::FsCopyPath,
@@ -4525,6 +4541,14 @@ impl KeyAction {
         LOCATION_NAVIGATION_ACTIONS.contains(&self)
     }
 
+    pub(crate) fn menu_search_alias(self) -> &'static str {
+        match self {
+            Self::GridOpenFolderInExplorer | Self::FsOpenFolderInExplorer => "フォルダを開く",
+            Self::GridCopyFileName | Self::FsCopyFileName => "ページ名をコピー",
+            Self::GridCopyPath | Self::FsCopyPath => "代表画像のパスをコピー",
+            _ => "",
+        }
+    }
     pub fn ini_name(self) -> &'static str {
         use KeyAction::*;
         if let Some(slot) = self.favorite_slot_number() {
@@ -4980,6 +5004,13 @@ impl KeyAction {
             GridHelpAskManual => "GridHelpAskManual",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
+
+            GridOpenFolderInExplorer => "GridOpenFolderInExplorer",
+            GridJumpToFolder => "GridJumpToFolder",
+            GridJumpToBookFolder => "GridJumpToBookFolder",
+            GridCopyEditBundle => "GridCopyEditBundle",
+            GridPasteEditBundle => "GridPasteEditBundle",
+
             GridRefBoardPlaceImage => "GridRefBoardPlaceImage",
             GridOrganizeFiles => "GridOrganizeFiles",
             GridToggleCheck => "GridToggleCheck",
@@ -5060,6 +5091,9 @@ impl KeyAction {
             GridDeleteEraseMask => "GridDeleteEraseMask",
             GridDeleteConcealMask => "GridDeleteConcealMask",
             FsToggleMetadata => "FsToggleMetadata",
+
+            FsOpenFolderInExplorer => "FsOpenFolderInExplorer",
+
             FsPageOverviewToggle => "FsPageOverviewToggle",
             FsPageOverviewConfirm => "FsPageOverviewConfirm",
             FsPageOverviewPagePrev => "FsPageOverviewPagePrev",
@@ -5132,6 +5166,10 @@ impl KeyAction {
             FsAddToCollectionTarget => "FsAddToCollectionTarget",
             FsExport => "FsExport",
             FsCopyEditedImage => "FsCopyEditedImage",
+
+            FsCopyEditBundle => "FsCopyEditBundle",
+            FsPasteEditBundle => "FsPasteEditBundle",
+
             FsRefBoardPlaceImage => "FsRefBoardPlaceImage",
             FsCopyFiles => "FsCopyFiles",
             FsCopyPath => "FsCopyPath",
@@ -5869,8 +5907,8 @@ impl KeyAction {
             GridDeselect => "チェックをすべて解除する",
             GridCutFiles => "選択中またはチェック済みの実ファイル/実フォルダを切り取る",
             GridCopyFiles => "選択中またはチェック済みの実ファイル/実フォルダをコピーする",
-            GridCopyPath => "パスをコピー",
-            GridCopyFileName => "ファイル名をコピー",
+            GridCopyPath => "パスをコピー。チェックがないスタックでは代表画像のパスをコピー",
+            GridCopyFileName => "ファイル名をコピー。チェックがないPDFのページではページ名をコピー",
             GridSearchNameEverything => "名前で検索: Everything で探す",
             GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
@@ -5878,6 +5916,11 @@ impl KeyAction {
             GridHelpAskManual => crate::help_ask::MENU_LABEL,
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
+            GridOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
+            GridJumpToFolder => "フォルダに移動",
+            GridJumpToBookFolder => "この本のフォルダに移動",
+            GridCopyEditBundle => "編集内容をコピー",
+            GridPasteEditBundle => "編集内容を貼り付け",
             GridRefBoardPlaceImage => "付箋にする",
             GridOrganizeFiles => "選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ",
             GridToggleCheck => "選択中の項目のチェックを切り替える",
@@ -5964,6 +6007,7 @@ impl KeyAction {
             GridDeleteEraseMask => "選択中またはチェック済み画像の消しゴムマスクを削除する",
             GridDeleteConcealMask => "選択中またはチェック済み画像の隠蔽マスクを削除する",
             FsToggleMetadata => "左右パネルの表示モードを切り替える",
+            FsOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
             FsPageOverviewToggle => "ページ一覧の表示切替",
             FsPageOverviewConfirm => "ページ一覧で選択したページへ移動する",
             FsPageOverviewPagePrev => "ページ一覧を前の画面へ送る",
@@ -6036,10 +6080,12 @@ impl KeyAction {
             FsAddToCollectionTarget => "現在の実画像を追加先のコレクションへ追加する",
             FsExport => "現在の表示結果を別ファイルへ書き出す",
             FsCopyEditedImage => "編集を反映した画像をコピー",
+            FsCopyEditBundle => "編集内容をコピー",
+            FsPasteEditBundle => "編集内容を貼り付け",
             FsRefBoardPlaceImage => "付箋にする",
             FsCopyFiles => "表示中の実ファイルをコピーする",
             FsCopyPath => "パスをコピー",
-            FsCopyFileName => "ファイル名をコピー",
+            FsCopyFileName => "ファイル名をコピー。PDFのページではページ名をコピー",
             FsCopyImage => "画像をクリップボードにコピー",
             FsCopyExif => "EXIF をテキストでコピー",
             FsCompareToggle => "現在の画像を比較スロットに固定または解除する",
@@ -6577,6 +6623,11 @@ impl KeyAction {
             | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
+            | GridOpenFolderInExplorer
+            | GridJumpToFolder
+            | GridJumpToBookFolder
+            | GridCopyEditBundle
+            | GridPasteEditBundle
             | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
@@ -6657,6 +6708,7 @@ impl KeyAction {
             | GridDeleteEraseMask
             | GridDeleteConcealMask => KeyContext::Grid,
             FsToggleMetadata
+            | FsOpenFolderInExplorer
             | FsToggleWindowMode
             | FsDisplayMirrorToggle
             | FsBackToList
@@ -6731,6 +6783,8 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsCopyEditBundle
+            | FsPasteEditBundle
             | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
@@ -7268,6 +7322,11 @@ impl KeyAction {
             | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
+            | GridOpenFolderInExplorer
+            | GridJumpToFolder
+            | GridJumpToBookFolder
+            | GridCopyEditBundle
+            | GridPasteEditBundle
             | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
@@ -7348,6 +7407,7 @@ impl KeyAction {
             | GridDeleteEraseMask
             | GridDeleteConcealMask
             | FsToggleMetadata
+            | FsOpenFolderInExplorer
             | FsPageOverviewToggle
             | FsPageOverviewConfirm
             | FsPageOverviewPagePrev
@@ -7420,6 +7480,8 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsCopyEditBundle
+            | FsPasteEditBundle
             | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
@@ -7981,6 +8043,12 @@ impl KeyAction {
             GridHelpAskManual => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
+            GridOpenFolderInExplorer => ChordList::EMPTY,
+            GridJumpToFolder => ChordList::EMPTY,
+            GridJumpToBookFolder => ChordList::EMPTY,
+            GridCopyEditBundle => ChordList::EMPTY,
+            GridPasteEditBundle => ChordList::EMPTY,
+
             GridRefBoardPlaceImage => ChordList::EMPTY,
             GridToggleCheck => ChordList::one(Chord::key(Space)),
             GridDelete => ChordList::one(Chord::key(Delete)),
@@ -8050,6 +8118,7 @@ impl KeyAction {
             GridApplyConceal2 => ChordList::one(Chord::key(F10)),
             GridDeleteEraseMask => ChordList::two(Chord::shift(F7), Chord::shift(F8)),
             GridDeleteConcealMask => ChordList::two(Chord::shift(F9), Chord::shift(F10)),
+            FsOpenFolderInExplorer => ChordList::EMPTY,
             FsToggleMetadata => ChordList::two(Chord::key(I), Chord::key(Tab)),
             FsPageOverviewToggle => ChordList::one(Chord::key(O)),
             FsPageOverviewConfirm => ChordList::one(Chord::key(Enter)),
@@ -8117,6 +8186,9 @@ impl KeyAction {
             FsAddToCollectionTarget => ChordList::EMPTY,
             FsExport => ChordList::one(Chord::ctrl(E)),
             FsCopyEditedImage => ChordList::EMPTY,
+            FsCopyEditBundle => ChordList::EMPTY,
+            FsPasteEditBundle => ChordList::EMPTY,
+
             FsRefBoardPlaceImage => ChordList::EMPTY,
             FsCopyFiles => ChordList::EMPTY,
             FsCopyPath => ChordList::EMPTY,
@@ -8547,6 +8619,8 @@ impl PageTurnConsumeResult {
 pub(crate) fn compact_key_action_label(action: KeyAction) -> String {
     let desc = action.description();
     let label = match action {
+        KeyAction::GridCopyPath => "パスをコピー",
+        KeyAction::GridCopyFileName | KeyAction::FsCopyFileName => "ファイル名をコピー",
         KeyAction::GlobalLocalSearch => "現在地フィルタ",
         KeyAction::GlobalFavSearch => "コンテナ検索",
         KeyAction::GlobalMetadataSearch => "アイテム検索",
@@ -8945,6 +9019,15 @@ pub(crate) fn action_active_on_screen(action: KeyAction, screen: &str) -> bool {
     let Some(screen) = OPERATION_SCREENS.iter().find(|entry| entry.name == screen) else {
         return false;
     };
+    if action == KeyAction::FsOpenFolderInExplorer {
+        return matches!(screen.name, "image_fullscreen" | "video_fullscreen");
+    }
+    if matches!(
+        action,
+        KeyAction::FsCopyEditBundle | KeyAction::FsPasteEditBundle
+    ) {
+        return screen.name == "image_fullscreen";
+    }
     let scopes = screen.scopes;
     if scopes.contains(&KeyContext::FsPageOverview) {
         return page_overview_action_allowed(action);
@@ -21681,5 +21764,67 @@ pub(crate) mod arrow_query_probe {
         let _reset = Reset;
         run();
         QUERIES.with_borrow_mut(|queries| queries.take().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod d2_context_command_tests {
+    use super::*;
+    #[test]
+    fn d2_context_commands_have_unbound_press_metadata_and_only_connected_screens() {
+        use KeyAction::*;
+        let rows = [
+            (GridOpenFolderInExplorer, KeyContext::Grid),
+            (GridJumpToFolder, KeyContext::Grid),
+            (GridJumpToBookFolder, KeyContext::Grid),
+            (GridCopyEditBundle, KeyContext::Grid),
+            (GridPasteEditBundle, KeyContext::Grid),
+            (FsOpenFolderInExplorer, KeyContext::FsCommon),
+            (FsCopyEditBundle, KeyContext::FsImage),
+            (FsPasteEditBundle, KeyContext::FsImage),
+        ];
+        let defaults = Keymap::default();
+        let mut failures = Vec::new();
+        for (action, context) in rows {
+            if action.context() != context
+                || action.trigger() != KeyTrigger::Press
+                || !action.is_user_facing()
+                || !action.default_chords().is_empty()
+                || !defaults.effective_chords(action).is_empty()
+                || KeyAction::parse_ini_name(action.ini_name()) != Some(action)
+            {
+                failures.push(format!("{action:?}: metadata"));
+            }
+            let ini = format!("[{}]\n{} = F16\n", context.ini_name(), action.ini_name());
+            let rebound = Keymap::from_ini_str(&ini);
+            if rebound
+                .effective_chords(action)
+                .iter()
+                .map(|chord| chord.ini_name())
+                .collect::<Vec<_>>()
+                != vec!["F16".to_owned()]
+            {
+                failures.push(format!("{action:?}: rebind"));
+            }
+            for screen in OPERATION_SCREENS {
+                let expected = if context == KeyContext::Grid {
+                    screen.name == "grid"
+                } else {
+                    screen.name == "image_fullscreen"
+                        || action == FsOpenFolderInExplorer && screen.name == "video_fullscreen"
+                };
+                if action_active_on_screen(action, screen.name) != expected {
+                    failures.push(format!("{action:?}/{}: unexpected screen", screen.name));
+                }
+            }
+            if !Keymap::default_reference_ini().contains(&format!(
+                "# {} = none ; {}\n",
+                action.ini_name(),
+                action.description()
+            )) {
+                failures.push(format!("{action:?}: default reference"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

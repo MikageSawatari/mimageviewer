@@ -16,6 +16,11 @@ impl App {
         let mut accepted = true;
         let resolved_action = Some(action);
         let outcome = match action {
+            KeyAction::FsOpenFolderInExplorer => {
+                accepted = self.execute_d2_key_action(ctx, action).is_ok();
+                NativeVideoKeyOutcome::Action(action)
+            }
+
             KeyAction::VideoRotateCw | KeyAction::VideoRotateCcw => {
                 let action = resolved_action.expect("resolved video rotation");
                 let result = self.execute_video_key_action(

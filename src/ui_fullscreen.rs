@@ -39933,6 +39933,39 @@ impl App {
         // 変更し、`handle_video_input` 側で consume する。画像モードでは従来通り画像選択トグル。
         // フルスクリーン用コンテキストメニュー表示中は奪わない (= メニュー側の Enter
         // 選択操作を優先、Codex Phase 5.1 P2 反映)。
+        if !self.ime_input_active(ctx) && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+        {
+            let surface = if self.fs_music_view_active(fs_idx) {
+                crate::app::assigned_action::AssignedSurface::Music
+            } else if matches!(self.items.get(fs_idx), Some(GridItem::Video(_))) {
+                crate::app::assigned_action::AssignedSurface::EguiVideo
+            } else {
+                crate::app::assigned_action::AssignedSurface::Image
+            };
+            for key in [
+                KeyAction::FsOpenFolderInExplorer,
+                KeyAction::FsCopyEditBundle,
+                KeyAction::FsPasteEditBundle,
+            ] {
+                if (key == KeyAction::FsOpenFolderInExplorer
+                    || matches!(
+                        self.items.get(fs_idx),
+                        Some(
+                            GridItem::Image(_)
+                                | GridItem::ZipImage { .. }
+                                | GridItem::PdfPage { .. }
+                        )
+                    ))
+                    && self.image_action_context_allowed(ctx, fs_idx, key, surface)
+                    && (surface == crate::app::assigned_action::AssignedSurface::Image
+                        || self.assigned_egui_video_owner_allowed(ctx, fs_idx, key))
+                    && self.keymap.consume_action_no_repeat(ctx, key)
+                {
+                    let _ = self.execute_d2_key_action(ctx, key);
+                    return action;
+                }
+            }
+        }
         let media = match route.disposition {
             FsKeyDisposition::Continue(FsKeyContext::Media(media)) => Some(media),
             _ => None,

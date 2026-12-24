@@ -852,6 +852,7 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/canvas_gesture.rs` | 補正・消しゴム・隠蔽 canvas の順序付き pointer transport。所有 viewport の press/move/release と frame 内の一度だけの消費を扱い、文書・Undo・保存は各編集 owner へ渡す（§1.679） |
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
 | `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す |
+| `ui_dialogs/context_menu/d2_action.rs` | メニューとキー・割り当ての対象計算・可否を共有し、エクスプローラの引数と編集内容の操作、調停前の場所移動要求を組み立てる |
 | `app/assigned_video_action.rs` | native 動画の解決済み操作の本体・受付。物理キーの照合順は `native_video.rs` に残し、★・パネルも共有する |
 | `app/prepared_edit.rs` | 紙めくり§28段階BのNext編集準備。局所補正・隠蔽・final・注釈をCPU workerで作り、既存`final_effect_pending`のComputing／CpuReady／Registeringで一括公開まで所有する。新しい待機ownerを持たず、表示引取りと編集入口の取消を同じ境界へ集約する。実装・検証進行中、結果は`target/pageturn-1461/implementation-report-b.md` |
 | `app/close_return.rs` / `app/root_lifecycle.rs` | teardown前に捕捉したClose帰還を存続mainの既存navigation ownerへ移し、root Closeをlogic直後のbackend終了判定へ接続する |

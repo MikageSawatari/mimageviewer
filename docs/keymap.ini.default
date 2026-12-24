@@ -288,8 +288,8 @@
 # GridDeselect.2 = Ctrl+Shift+A ; チェックをすべて解除する
 # GridCutFiles = Ctrl+X ; 選択中またはチェック済みの実ファイル/実フォルダを切り取る
 # GridCopyFiles = Ctrl+C ; 選択中またはチェック済みの実ファイル/実フォルダをコピーする
-# GridCopyPath = none ; パスをコピー
-# GridCopyFileName = none ; ファイル名をコピー
+# GridCopyPath = none ; パスをコピー。チェックがないスタックでは代表画像のパスをコピー
+# GridCopyFileName = none ; ファイル名をコピー。チェックがないPDFのページではページ名をコピー
 # GridSearchNameEverything = none ; 名前で検索: Everything で探す
 # GridSearchNameMetadata = none ; 名前で検索: アイテム検索で探す
 # GridSearchNameLocal = none ; 名前で検索: この場所で絞り込む
@@ -297,6 +297,11 @@
 # GridHelpAskManual = none ; マニュアルに質問する…
 # GridCopyImage = none ; 画像をクリップボードにコピー
 # GridCopyEditedImage = none ; 編集を反映した画像をコピー
+# GridOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
+# GridJumpToFolder = none ; フォルダに移動
+# GridJumpToBookFolder = none ; この本のフォルダに移動
+# GridCopyEditBundle = none ; 編集内容をコピー
+# GridPasteEditBundle = none ; 編集内容を貼り付け
 # GridRefBoardPlaceImage = none ; 付箋にする
 # GridOrganizeFiles = none ; 選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ
 # GridToggleCheck = Space ; 選択中の項目のチェックを切り替える
@@ -404,6 +409,7 @@
 [FsCommon] ; フルスクリーン共通
 # FsToggleMetadata.1 = I ; 左右パネルの表示モードを切り替える
 # FsToggleMetadata.2 = Tab ; 左右パネルの表示モードを切り替える
+# FsOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
 # FsPageOverviewToggle = O ; ページ一覧の表示切替
 # FsBackToList = Backspace ; フルスクリーンを閉じて一覧へ戻る
 # FsToggleWindowMode = F11 ; ウィンドウ表示と全画面表示を切り替える
@@ -504,10 +510,12 @@
 # FsAddToCollectionTarget = none ; 現在の実画像を追加先のコレクションへ追加する
 # FsExport = Ctrl+E ; 現在の表示結果を別ファイルへ書き出す
 # FsCopyEditedImage = none ; 編集を反映した画像をコピー
+# FsCopyEditBundle = none ; 編集内容をコピー
+# FsPasteEditBundle = none ; 編集内容を貼り付け
 # FsRefBoardPlaceImage = none ; 付箋にする
 # FsCopyFiles = none ; 表示中の実ファイルをコピーする
 # FsCopyPath = none ; パスをコピー
-# FsCopyFileName = none ; ファイル名をコピー
+# FsCopyFileName = none ; ファイル名をコピー。PDFのページではページ名をコピー
 # FsCopyImage = none ; 画像をクリップボードにコピー
 # FsCopyExif = none ; EXIF をテキストでコピー
 # FsCompareToggle = X ; 現在の画像を比較スロットに固定または解除する

@@ -38,6 +38,9 @@ fn image_action_rejects_repeat(key: KeyAction) -> bool {
             | HelpShowContextShortcuts
             | FsRefBoardPlaceImage
             | FsCopyExif
+            | FsCopyEditBundle
+            | FsPasteEditBundle
+            | FsOpenFolderInExplorer
             | FsSiblingPrevLast
             | FsListOrderPrevLast
             | FsDisplayMirrorToggle
@@ -479,6 +482,9 @@ impl App {
                 | FsCopyFileName
                 | FsCopyImage
                 | FsCopyEditedImage
+                | FsCopyEditBundle
+                | FsPasteEditBundle
+                | FsOpenFolderInExplorer
                 | FsCapture
                 | FsAddToActiveBook
                 | FsAddToCollectionTarget
@@ -582,6 +588,14 @@ impl App {
         if let Some(slot) = DEFAULTS.iter().position(|a| *a == key) {
             self.apply_image_default_slot_key(fs_idx, slot);
             return ImageActionResult::Executed;
+        }
+        if matches!(
+            key,
+            KeyAction::FsOpenFolderInExplorer
+                | KeyAction::FsCopyEditBundle
+                | KeyAction::FsPasteEditBundle
+        ) {
+            return self.execute_d2_key_action(ctx, key).is_ok().into();
         }
         match key {
             ToggleAlwaysOnTop => self.toggle_always_on_top(ctx, crate::app::ActionSurface::Viewer),

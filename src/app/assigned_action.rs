@@ -176,6 +176,7 @@ enum GridBody {
     Help,
     HelpAsk,
     RefBoard,
+    ContextCommand,
     Page(bool),
     Pane,
     Stack,
@@ -222,6 +223,11 @@ fn grid_body(action: KeyAction) -> Option<GridBody> {
         return Some(Existing);
     }
     Some(match action {
+        GridOpenFolderInExplorer
+        | GridJumpToFolder
+        | GridJumpToBookFolder
+        | GridCopyEditBundle
+        | GridPasteEditBundle => ContextCommand,
         GridOpenSelected => Existing,
         GlobalLocalSearch => Search(Kind::Local),
         GlobalFavSearch => Search(Kind::Container),
@@ -312,6 +318,7 @@ fn grid_admission(action: KeyAction) -> GridAdmission {
                         | AlwaysOnTop
                         | DetachedMode
                         | RefBoard
+                        | ContextCommand
                         | Cvd
                         | ClearPosition
                         | Search(crate::ui_pinned_search::PinnedSearchKind::Everything)
@@ -537,6 +544,18 @@ impl App {
         }
         let mut nav = None;
         match body {
+            ContextCommand => {
+                return Some(match self.execute_d2_key_action(ctx, action) {
+                    Ok(nav) => ScriptRunResult::Grid {
+                        nav,
+                        rejected: false,
+                    },
+                    Err(()) => ScriptRunResult::Grid {
+                        nav: None,
+                        rejected: true,
+                    },
+                });
+            }
             Existing => unreachable!(),
             ExternalSlot => {
                 self.execute_grid_external_slot_action(ctx, action);

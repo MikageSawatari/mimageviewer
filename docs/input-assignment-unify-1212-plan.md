@@ -753,6 +753,23 @@ AI 連携の `reserved_labels_for_screen` は「画面にある固定の操作�
   パッドで統合後の操作として働き、保存し直しても綴りが変わらない。
 - 綴り・既定なし・分類・`docs/keymap.ini.default`・AI 連携の一覧。操作の数を固定している検査の更新。
 
+### 実装の記録 — D2
+
+- 新しい五操作を八つの KeyAction (一覧五つ・全画面三つ) として登録。既定キーなし、NEW_ASSIGNMENT_SCREENS は空。
+- `context_menu/d2_action.rs` でメニューの対象計算とキー・割り当てを共有。背景・チェックの current_favorite_target としおり専用の制限を維持。
+- 可否はメニューの小さな述語へ切り出し、表示設定はキーの可否に使わない。空クリップボードの理由も共通。
+- 一覧の移動二つは AddressBarNav::ContextJump で返し、既存の調停で勝ったときだけ開始。前後のフォルダ・本の移動本体は変更なし。
+- エクスプローラ起動は一関数へ統合。単一ファイルは選択付き、フォルダ・チェック・背景はフォルダだけ。しおりも同じ引数生成を通る。
+- 画像の FsOpenFolderInExplorer は既存 ID ImageOpenFolder へ canonical 化し、image_open_folder の保存綴りを維持。
+- 一覧・画像・egui 動画・native 動画・音楽へ接続。ページ一覧・編集には追加せず、スクリプトの許可範囲も変更なし。
+- PDF のページ名・スタック代表パスは既存操作の説明と検索別名で案内。メニューは割り当てたキーを表示。
+- Ctrl+V 系の固定貼り付けとの併発を維持し、keymap-spec.md に記録。公開 Press 操作は 695、canonical 後は Grid 155 / Image 186 / Video 84。
+- 試験: d2_shared_admission_matches_frozen_menu_conditions、d2_grid_menu_keyboard_and_assignment_match、d2_grid_targets_and_menu_admission_match。
+- 試験: d2_explorer_fullscreen_surfaces_match_menu、d2_image_edit_bundle_menu_keyboard_assignment_match、d2_saved_image_open_folder_all_physical_entries。
+- 試験: d2_edit_paste_keeps_fixed_ctrl_v_shift_and_alt_entry、d2_losing_typed_jump_does_not_apply_selection_or_begin_navigation、D2 の綴り・起動引数・AI 一覧。
+- 試験: d2_collection_folder_jump_returns_same_owner_and_selection_before_arbitration、しおりの専用対象、非表示メニューと空クリップボードの理由、設定検索とキー表示。
+- 試験は記述のみ。cargo check/test/build と実 Shell の起動は行わず、cargo fmt を一回実行（終了コード 0）。全変更ファイル・試験名・保った制限は [D2 引き継ぎ](input-assignment-1212-d2-implementation.md) に記録。
+
 ## 17. 追加分の順番
 
 - D1 は A4 (native 動画・音楽の実行) の後。同じ解決の関数を触り、A4 が「解決」と「実行」を分けた後の形に合わせるため。

@@ -79,106 +79,7 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
             render(&mut app, &ctx, vec![]);
             let before = app.fs_zoom;
             let pos = egui::pos2(300.0, 200.0);
-            match entry {
-                0 => render(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::Key {
-                        key: egui::Key::F16,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                ),
-                1 | 2 => render(
-                    &mut app,
-                    &ctx,
-                    vec![pointer(
-                        if entry == 1 {
-                            egui::PointerButton::Extra1
-                        } else {
-                            egui::PointerButton::Extra2
-                        },
-                        true,
-                        pos,
-                    )],
-                ),
-                3 | 4 => {
-                    crate::take_pending_mouse_nav();
-                    crate::inject_browser_keydown_for_test(entry == 4, false);
-                    render(&mut app, &ctx, vec![]);
-                }
-                5 => render(
-                    &mut app,
-                    &ctx,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        pointer(egui::PointerButton::Middle, true, pos),
-                        pointer(egui::PointerButton::Middle, false, pos),
-                    ],
-                ),
-                6 | 7 => {
-                    app.settings.ring_shortcuts.set_right_drag_mode(
-                        RightDragContext::ImageFullscreen,
-                        if entry == 6 {
-                            RightDragMode::RingShortcut
-                        } else {
-                            RightDragMode::MouseGesture
-                        },
-                    );
-                    render(
-                        &mut app,
-                        &ctx,
-                        vec![
-                            egui::Event::PointerMoved(pos),
-                            pointer(egui::PointerButton::Secondary, true, pos),
-                        ],
-                    );
-                    assert!(app.mouse_ring_flick.is_some() || app.mouse_gesture.is_some());
-                    if let Some(flick) = &mut app.mouse_ring_flick {
-                        flick.start_time =
-                            std::time::Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    if let Some(gesture) = &mut app.mouse_gesture {
-                        gesture.start_time =
-                            std::time::Instant::now() - std::time::Duration::from_secs(1);
-                    }
-                    let end = pos + egui::vec2(100.0, 0.0);
-                    render(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
-                    render(
-                        &mut app,
-                        &ctx,
-                        vec![pointer(egui::PointerButton::Secondary, false, end)],
-                    );
-                }
-                8 => {
-                    use crate::gamepad::{PadButton, PadEvent};
-                    app.settings.gamepad_enabled = true;
-                    app.detached_window_manager
-                        .note_input_surface(ActionSurface::Viewer);
-                    for events in [
-                        vec![
-                            PadEvent::ButtonPressed(PadButton::West),
-                            PadEvent::ButtonPressed(PadButton::DPadUp),
-                        ],
-                        vec![PadEvent::ButtonReleased(PadButton::West)],
-                    ] {
-                        for event in events {
-                            app.gamepad.push_for_test(event);
-                        }
-                        ctx.run_pass(raw(vec![]), |ctx| {
-                            let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
-                            assert!(
-                                app.dispatch_gamepad_batch(ctx, batch)
-                                    .dispatch_allowed_for_test()
-                            );
-                        })
-                        .drop_without_applying_deltas();
-                    }
-                }
-                _ => unreachable!(),
-            }
+            dispatch_d2_image_entry(&mut app, &ctx, entry, pos);
             assert!(
                 (app.fs_zoom - before * 1.25).abs() < 0.0001,
                 "linked={linked} entry={entry}"
@@ -192,6 +93,166 @@ fn assigned_image_real_keyboard_mouse_browser_middle_ring_gesture_and_pad_entrie
             crate::take_pending_mouse_nav();
         }
     }
+}
+
+fn dispatch_d2_image_entry(app: &mut App, ctx: &egui::Context, entry: usize, pos: egui::Pos2) {
+    match entry {
+        0 => render(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::F16,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ),
+        1 | 2 => render(
+            app,
+            ctx,
+            vec![pointer(
+                if entry == 1 {
+                    egui::PointerButton::Extra1
+                } else {
+                    egui::PointerButton::Extra2
+                },
+                true,
+                pos,
+            )],
+        ),
+        3 | 4 => {
+            crate::take_pending_mouse_nav();
+            crate::inject_browser_keydown_for_test(entry == 4, false);
+            render(app, ctx, vec![]);
+        }
+        5 => render(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(pos),
+                pointer(egui::PointerButton::Middle, true, pos),
+                pointer(egui::PointerButton::Middle, false, pos),
+            ],
+        ),
+        6 | 7 => {
+            app.settings.ring_shortcuts.set_right_drag_mode(
+                RightDragContext::ImageFullscreen,
+                if entry == 6 {
+                    RightDragMode::RingShortcut
+                } else {
+                    RightDragMode::MouseGesture
+                },
+            );
+            render(
+                app,
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    pointer(egui::PointerButton::Secondary, true, pos),
+                ],
+            );
+            assert!(app.mouse_ring_flick.is_some() || app.mouse_gesture.is_some());
+            if let Some(flick) = &mut app.mouse_ring_flick {
+                flick.start_time = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            }
+            if let Some(gesture) = &mut app.mouse_gesture {
+                gesture.start_time = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            }
+            let end = pos + egui::vec2(100.0, 0.0);
+            render(app, ctx, vec![egui::Event::PointerMoved(end)]);
+            render(
+                app,
+                ctx,
+                vec![pointer(egui::PointerButton::Secondary, false, end)],
+            );
+        }
+        8 => {
+            use crate::gamepad::{PadButton, PadEvent};
+            app.settings.gamepad_enabled = true;
+            app.detached_window_manager
+                .note_input_surface(ActionSurface::Viewer);
+            for events in [
+                vec![
+                    PadEvent::ButtonPressed(PadButton::West),
+                    PadEvent::ButtonPressed(PadButton::DPadUp),
+                ],
+                vec![PadEvent::ButtonReleased(PadButton::West)],
+            ] {
+                for event in events {
+                    app.gamepad.push_for_test(event);
+                }
+                ctx.run_pass(raw(vec![]), |ctx| {
+                    let batch = app.sample_gamepad_input_with_logic_for_test(ctx);
+                    assert!(
+                        app.dispatch_gamepad_batch(ctx, batch)
+                            .dispatch_allowed_for_test()
+                    );
+                })
+                .drop_without_applying_deltas();
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+crate::test_parts::in_parts!(d2_saved_image_open_folder_all_physical_entries => d2_image_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17]);
+fn d2_image_entries(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+            crate::take_pending_mouse_nav();
+        }
+    }
+    let _cleanup = Cleanup;
+    let mut failures = Vec::new();
+    for (linked, entry) in crate::test_parts::rows_of(
+        [false, true]
+            .into_iter()
+            .flat_map(|linked| (0..9).map(move |entry| (linked, entry))),
+        part,
+        parts,
+    ) {
+        let ctx = egui::Context::default();
+        let mut app = ready(&ctx, KeyAction::FsOpenFolderInExplorer);
+        if linked {
+            app.toggle_detached_viewer_mode();
+            app.mark_active_detached_viewport_rendered(&ctx);
+        }
+        let action = RingActionId::from_str("image_open_folder").unwrap();
+        app.settings.ring_shortcuts.mouse_buttons_image.back = action.clone();
+        app.settings.ring_shortcuts.mouse_buttons_image.forward = action.clone();
+        app.settings.ring_shortcuts.mouse_buttons_image.middle = action.clone();
+        app.settings.ring_shortcuts.image.slots[RingDirection::Right.slot_index()] = action.clone();
+        app.settings.ring_shortcuts.image.slots[RingDirection::Up.slot_index()] = action.clone();
+        app.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
+            vec![MouseGestureDirection::Right],
+            action.clone(),
+        )];
+        let serialized = serde_json::to_value(&app.settings.ring_shortcuts).unwrap();
+        let mut loaded: crate::ring_shortcut::RingShortcutSettings =
+            serde_json::from_value(serialized).unwrap();
+        loaded.sanitize_with_screens(&[]);
+        app.settings.ring_shortcuts = loaded;
+        render(&mut app, &ctx, vec![]);
+        let (_, effects) = crate::ui_fullscreen::root_key_effect_probe::capture(|| {
+            dispatch_d2_image_entry(&mut app, &ctx, entry, egui::pos2(300., 200.));
+            render(&mut app, &ctx, vec![]);
+        });
+        let launches: Vec<_> = effects
+            .iter()
+            .filter(|s| s.starts_with("explorer:"))
+            .collect();
+        if launches.len() != 1 || !launches[0].contains("/select,") {
+            failures.push(format!("linked={linked}/entry={entry}: {launches:?}"));
+        }
+        if action.as_str() != "image_open_folder" {
+            failures.push(format!("linked={linked}/entry={entry}: spelling changed"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
