@@ -409,7 +409,13 @@ mod book_destination_tests {
                 name: "追加先の本".into()
             }
         );
-        h.get_by_label("追加先の本");
+        // A closed ComboBox exposes its selection as the value, not the label.
+        assert_eq!(
+            h.get_by_role(egui::accesskit::Role::ComboBox)
+                .value()
+                .as_deref(),
+            Some("追加先の本")
+        );
         assert!(h.query_by_label("同じ名前があるとき").is_none());
         assert!(h.query_by_label("上書き").is_none());
         h.get_by_label("元と同じフォルダ").click();

@@ -540,6 +540,37 @@ fn loop_anim_export_footer_and_close_reachable_small_viewport_and_200_percent() 
 }
 
 #[test]
+fn loop_anim_export_shows_every_row_without_scrolling_when_the_screen_has_room() {
+    for format in [ExportFormat::Mp4, ExportFormat::Gif] {
+        let mut h = harness(egui::vec2(1093., 900.), format, false);
+        h.state_mut()
+            .dialog
+            .set_book_choices(BookDestinationChoices {
+                names: Ok(vec!["旅行".into()]),
+                selected: Some("旅行".into()),
+            });
+        h.state_mut().dialog.naming.template = "<filename>_<date>".into();
+        // An empty folder also adds the refusal row to the footer.
+        for destination in ["元と同じフォルダ", "本", "フォルダ"] {
+            h.get_by_label(destination).click();
+            h.run_steps(8);
+            h.ctx
+                .data(|data| {
+                    data.get_temp::<ScrollLayout>(egui::Id::unique(
+                        "loop_anim_export_scroll_layout",
+                    ))
+                })
+                .unwrap()
+                .assert_height(
+                    HeightExpectation::Fits,
+                    h.ctx.content_rect(),
+                    h.ctx.pixels_per_point(),
+                );
+        }
+    }
+}
+
+#[test]
 fn loop_anim_export_escape_closes_only_child_and_claims_delivery_despite_canvas_binding() {
     let _input = crate::key_input::lock_test_input();
     let mut harness = harness(egui::vec2(1093.0, 614.0), ExportFormat::Mp4, false);
@@ -620,6 +651,20 @@ pub(super) mod gpu_tests {
         h.get_by_label("MP4");
         h.get_by_label("GIF");
         h.snapshot("loop_anim_export_settings_light");
+    }
+
+    #[test]
+    fn loop_anim_export_snapshot_book_destination_dark() {
+        let mut h = harness(egui::vec2(1093., 900.), ExportFormat::Mp4, false);
+        h.state_mut()
+            .dialog
+            .set_book_choices(BookDestinationChoices {
+                names: Ok(vec!["旅行".into()]),
+                selected: Some("旅行".into()),
+            });
+        h.get_by_label("本").click();
+        h.run_steps(8);
+        h.snapshot("loop_anim_export_book_destination_dark");
     }
 
     #[test]
