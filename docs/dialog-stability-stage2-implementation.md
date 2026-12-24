@@ -1,5 +1,25 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## 4e84f175fのメインPC全86件成功後の時間分割（未実行）
+
+60秒超のspread_mode（65.3秒）、spread_mode_part2（67.0秒）、context_menu_layout_part3（62.1秒）を既存Stage::Completeで画面別に分け、各_small wrapper・COVERAGE・CONTENT_FILESを追加。
+リリース前一覧はcases_preferences::*で追加分も含む（明記コメントを追加）。元の全選択肢・samplesと画面ごとの検査を維持し、part2/part3はposition_owner/position_checks/上限を元のまま複製する。
+既存の分割自己テストで4ケースの担当維持、片画面欠落と担当変更の拒否を検査するコードへ拡張。単位コンボ2部品のKNOWNは元名/大画面と_small/小画面へ各々登録し直し、画面無指定行は残さない。
+各画面へ単純に半分配分した参考値は順に32.7秒/33.5秒/31.1秒で、画面別の実測や上限の保証ではない。分割後の時間・コンパイル・実行は未確認。cargo・テスト・fmt・commitは実施していない。
+
+## review2の残り4件（4e84f175f上、未実行）
+
+コンボはpopup閉鎖・状態変化に加え、落ち着いた本体valueと要求項目の完全一致を要求し、一致したsampleだけを記録する。
+全cases_*.rsとpreferences配下のCombo宣言/生成helperをselected_textと照合し、現在のfixtureで異なる表示は次の2項目だけだった。ContentRestoreは短いsource-a/b、画像結合は同一choices、enum_combo・operation/context・モデル/画質・export・audioも同じlabelを使う。
+表示の異なる項目だけCase.combo_displaysへ宣言する。サブフォルダ展開の日付欄の「日数を指定」→「30日以内」、「期間を指定」→当日〜当日が対象（subfolder_expansion.rs:201～217/settings.rs:1760～1762）。
+初期選択の回避と最後の戻しも表示対応を逆引きする。日跨ぎで期待期間が変われば失敗とし、許容は足さない。
+既存dialog_stability_selftest_partial_combo_is_not_completeへ誤値・本体喪失・一致・表示対応の照合を追加した。
+保存先はcaptureのテスト用thread_local読取1か所へ統合。clipboard/付箋履歴の開始/読取に先頭cfg(test)文を置き、旧prepareと共有OnceLockの上書き/assertを削除した。
+ガード破棄後のTLS復元と共有resolver不変を確認する自己テストコードを追加。別スレッドにはTLSを継承しないため、native capture/save/fetch・付箋履歴workerを起動する操作は引き続き押さない。
+別スレッド読取はclipboard_capture/native.rs:861～889の保存、fetchのJob::Save/save_selected、ref_boardのprepare_workerからimage_history::save/destinationへの経路にある。通常経路は変更せず、Harnessではmain_hwnd=Noneでnative開始を抑え、実保存jobを起動しない。実行でのスレッド監視は未実施。
+focusedの対応ケースentryへ4つのinventory照合も合成し、fixtureでwrapper片側だけの欠落を失敗させる確認を追加した。
+設計書57行の未解決記述を更新。製品ビルドに残る変更は無い。コンパイル・自己テスト・PSスクリプトの実行は未確認で、cargo・テスト・fmt・commit・製品起動は未実施。
+
 ## 355bc33b0のメインPC出力後（修正後は未実行）
 
 出どころはメイン PC の出力（355bc33b0、235件中232成功・3失敗）。前回の5件は成功。

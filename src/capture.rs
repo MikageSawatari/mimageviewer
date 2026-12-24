@@ -219,6 +219,11 @@ pub(crate) fn override_output_dir_for_test(path: PathBuf) -> TestOutputDirGuard 
 }
 
 #[cfg(test)]
+pub(crate) fn output_dir_override_for_test() -> Option<PathBuf> {
+    TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone())
+}
+
+#[cfg(test)]
 impl Drop for TestOutputDirGuard {
     fn drop(&mut self) {
         TEST_OUTPUT_DIR.with(|slot| *slot.borrow_mut() = self.previous.take());
@@ -227,7 +232,7 @@ impl Drop for TestOutputDirGuard {
 
 pub fn default_output_dir() -> PathBuf {
     #[cfg(test)]
-    if let Some(path) = TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone()) {
+    if let Some(path) = output_dir_override_for_test() {
         return path;
     }
     if let Some(pictures) = pictures_root() {
@@ -954,7 +959,7 @@ mod tests {
 
     #[test]
     fn default_output_override_restores_the_previous_thread_value() {
-        let previous = TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone());
+        let previous = output_dir_override_for_test();
         {
             let _outer = override_output_dir_for_test(PathBuf::from("fixture-capture"));
             assert_eq!(default_output_dir(), PathBuf::from("fixture-capture"));
@@ -964,7 +969,7 @@ mod tests {
             }
             assert_eq!(default_output_dir(), PathBuf::from("fixture-capture"));
         }
-        assert_eq!(TEST_OUTPUT_DIR.with(|slot| slot.borrow().clone()), previous);
+        assert_eq!(output_dir_override_for_test(), previous);
     }
 
     #[cfg(windows)]

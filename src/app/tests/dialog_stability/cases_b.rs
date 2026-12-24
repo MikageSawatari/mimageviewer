@@ -19,6 +19,7 @@ fn case(
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
+        combo_displays: Vec::new(),
         execution: None,
         before_frame: None,
         ordered_choices: false,
@@ -480,13 +481,31 @@ pub(super) fn cases() -> Vec<Case> {
     for kind in crate::app::SUBFOLDER_EXPANSION_FILTER_KINDS {
         subfolder_choices.push(Choice::click(Role::CheckBox, kind.label()));
     }
-    let subfolder = case(
+    let mut subfolder = case(
         "subfolder_expansion_dialog",
         "走査時の絞り込み",
         || egui::Id::unique("subfolder_expansion_dialog"),
         |app, _| app.show_subfolder_expansion_dialog = true,
         subfolder_choices,
     );
+    // subfolder_expansion.rs:201-217 selects values whose settings.rs:1760-1762
+    // labels differ from the popup commands. Use the same current-day recipe;
+    // a run crossing local midnight must fail rather than accept another date.
+    let today = crate::settings::FacetCalendarDate::today_local();
+    subfolder.combo_displays = vec![
+        ("ComboBox:日付:#0", "日数を指定", "30日以内"),
+        (
+            "ComboBox:日付:#0",
+            "期間を指定",
+            label(
+                crate::settings::FacetDatePreset::Range {
+                    start: Some(today),
+                    end: Some(today),
+                }
+                .label(),
+            ),
+        ),
+    ];
 
     let organize = case(
         "file_organize",

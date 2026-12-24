@@ -55,6 +55,7 @@ struct Case {
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
+    combo_displays: Vec<(&'static str, &'static str, &'static str)>,
     screen_exceptions: Vec<(&'static str, String, &'static str)>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
@@ -207,6 +208,8 @@ fn cases() -> Vec<Case> {
         }
         case.declaration_errors
             .extend(choice_reason_errors(&case.choices));
+        let display_errors = combo_display_errors(case);
+        case.declaration_errors.extend(display_errors);
         if let Some(error) = position_owner_error(case, &origins) {
             case.declaration_errors.push(error);
         }
@@ -410,12 +413,6 @@ impl Harness {
         let output_dir = crate::data_dir::get().join("fixture-capture");
         let output_dir_guard = crate::capture::override_output_dir_for_test(output_dir.clone());
         env.app.dialog_stability_prepare_model_addons();
-        crate::clipboard_capture::prepare_destination_for_dialog_stability(
-            output_dir.join("clipboard"),
-        );
-        crate::ref_board::image_history::prepare_destination_for_dialog_stability(
-            output_dir.join("ref-board"),
-        );
         env.settings.ui_theme = crate::settings::UiTheme::Light;
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
@@ -1233,7 +1230,7 @@ impl Harness {
             self.issue(case, report, "3", "more than eight combo samples");
         }
         let mut samples = items.iter().take(8).copied().collect::<Vec<_>>();
-        if samples.len() > 1 && samples[0] == widget.value {
+        if samples.len() > 1 && combo_display(case, &widget.name(), samples[0]) == widget.value {
             samples.swap(0, 1);
         }
         for item in samples {
@@ -1246,7 +1243,7 @@ impl Harness {
                 );
                 break;
             };
-            if body.value == item {
+            if body.value == combo_display(case, &widget.name(), item) {
                 self.issue(
                     case,
                     report,
@@ -1310,9 +1307,22 @@ impl Harness {
                         .as_ref()
                         .is_some_and(|state| *state != body.state)
                 {
-                    self.activated.insert(widget.name());
-                    self.combo_selected
-                        .insert((widget.name(), item.to_string()));
+                    let value = self
+                        .snapshot
+                        .find_any(&body)
+                        .map(|current| current.value.as_str());
+                    match record_combo_sample(
+                        case,
+                        &widget.name(),
+                        item,
+                        value,
+                        &mut self.combo_selected,
+                    ) {
+                        Ok(()) => {
+                            self.activated.insert(widget.name());
+                        }
+                        Err(error) => self.issue(case, report, "3", &error),
+                    }
                 }
             } else {
                 self.issue(case, report, "3", &format!("missing combo item {item}"));
@@ -1475,13 +1485,17 @@ impl Harness {
                 }
                 ChoiceAction::Combo(items) => {
                     self.combo_samples(case, report, &widget, items);
-                    if items.contains(&widget.value.as_str())
-                        && self
+                    if let Some(original) = items
+                        .iter()
+                        .find(|item| combo_display(case, &widget.name(), item) == widget.value)
+                    {
+                        if self
                             .snapshot
                             .find_any(&widget)
                             .is_none_or(|current| current.value != widget.value)
-                    {
-                        returns.push((widget.clone(), Some(widget.value.clone())));
+                        {
+                            returns.push((widget.clone(), Some((*original).to_owned())));
+                        }
                     }
                     if self.activated.contains(&choice.name()) {
                         witnessed.insert(choice.name());
@@ -1511,7 +1525,7 @@ impl Harness {
                 continue;
             };
             if let Some(value) = value {
-                if current.value == value {
+                if current.value == combo_display(case, &old.name(), &value) {
                     continue;
                 }
                 if !self.snapshot.widgets.iter().any(|w| w.id == current.id) {

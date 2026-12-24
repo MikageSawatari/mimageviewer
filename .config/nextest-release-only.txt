@@ -36,6 +36,7 @@ agent_ipc::folder::tests::recursive::recursive_near_limit_performance_and_over_l
 ai::upscale::upscale_926_tests::upscale_926_cpu_pipeline_dimensions_pixels_and_perf
 
 # (c) UI and state coverage
+# Includes all Stage::Complete screen splits and their small-screen wrappers.
 app::tests::dialog_stability::cases_preferences::*
 app::tests::dialog_stability::cases_stage2_early::*
 app::tests::dialog_stability::cases_stage2_extra::*

@@ -1,5 +1,47 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+pub(super) fn combo_display<'a>(case: &Case, name: &str, item: &'a str) -> &'a str {
+    case.combo_displays
+        .iter()
+        .find(|(control, sample, _)| *control == name && *sample == item)
+        .map_or(item, |(_, _, display)| *display)
+}
+pub(super) fn record_combo_sample(
+    case: &Case,
+    name: &str,
+    item: &str,
+    actual: Option<&str>,
+    samples: &mut HashSet<(String, String)>,
+) -> Result<(), String> {
+    let expected = combo_display(case, name, item);
+    if actual != Some(expected) {
+        return Err(format!(
+            "combo selected wrong value {name}: sample={item:?} expected={expected:?} actual={actual:?}"
+        ));
+    }
+    samples.insert((name.to_owned(), item.to_owned()));
+    Ok(())
+}
+pub(super) fn combo_display_errors(case: &Case) -> Vec<String> {
+    let mut seen = HashSet::new();
+    case.combo_displays
+        .iter()
+        .filter_map(|&(name, item, display)| {
+            let choice = case.choices.iter().find(|choice| choice.name() == name);
+            let valid = choice.is_some_and(|choice| {
+                choice.role == accesskit::Role::ComboBox
+                    && match choice.action {
+                        ChoiceAction::Combo(items) => items.contains(&item),
+                        ChoiceAction::Skip(_) => true,
+                        _ => false,
+                    }
+            });
+            (!valid || display.is_empty() || item == display || !seen.insert((name, item))).then(
+                || format!("invalid combo display declaration {name}: {item:?} -> {display:?}"),
+            )
+        })
+        .collect()
+}
 pub(super) fn set_frame_time(input: &mut egui::RawInput, frame: u64) {
     let time = Some(frame as f64 / 60.0);
     input.time = time;

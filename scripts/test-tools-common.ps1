@@ -662,6 +662,17 @@ function Get-MivFocusedPlan {
         $names = @($dialogCases | Sort-Object)
         $filter = 'test(/(^|::)dialog_stability_(' + ($names -join '|') + ')$/)'
         $dialogFilters.Add($filter)
+        # A nonempty union alone cannot prove every selected case has a wrapper.
+        # Keep wrapper/run-target and COVERAGE/content-table checks in this same
+        # required entry, including when the legacy module has zero tests.
+        foreach ($inventoryTest in @(
+            'construction::dialog_stability_content_files_and_case_tests_match',
+            'inventory::dialog_stability_routine_and_release_cases_match',
+            'inventory::dialog_stability_inventory_case_references_exist',
+            'inventory::dialog_stability_inventory_matches_source'
+        )) {
+            $dialogFilters.Add('test(/^app::tests::dialog_stability::' + $inventoryTest + '$/)')
+        }
     }
     if ($dialogFilters.Count) {
         # A single union also deduplicates shared-renderer + harness changes.

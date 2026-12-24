@@ -14,6 +14,7 @@ fn case(
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
+        combo_displays: Vec::new(),
         execution: None,
         before_frame: None,
         ordered_choices: false,

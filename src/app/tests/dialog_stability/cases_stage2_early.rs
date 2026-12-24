@@ -12,6 +12,7 @@ fn case(
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
+        combo_displays: Vec::new(),
         execution: None,
         name,
         reason: Some(reason),

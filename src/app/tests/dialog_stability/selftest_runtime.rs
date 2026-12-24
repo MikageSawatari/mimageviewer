@@ -66,6 +66,19 @@ fn dialog_stability_selftest_transient_selection_is_audited_once() {
 }
 #[test]
 fn dialog_stability_selftest_partial_combo_is_not_complete() {
+    let mut case = cases_a::cases().remove(0);
+    case.choices = vec![Choice::combo("Mode", &["A", "B"])];
+    let name = case.choices[0].name();
+    let mut selected = HashSet::new();
+    assert!(record_combo_sample(&case, &name, "A", Some("B"), &mut selected).is_err());
+    assert!(selected.is_empty());
+    assert!(record_combo_sample(&case, &name, "A", None, &mut selected).is_err());
+    assert!(record_combo_sample(&case, &name, "A", Some("A"), &mut selected).is_ok());
+    assert!(selected.contains(&(name.clone(), "A".into())));
+    case.combo_displays
+        .push(("ComboBox:Mode#0", "B", "Short B"));
+    assert!(combo_display_errors(&case).is_empty());
+    assert!(record_combo_sample(&case, &name, "B", Some("Short B"), &mut selected).is_ok());
     let choice = Choice::combo("Mode", &["A", "B"]);
     let mut coverage = ChoiceCoverage::default();
     coverage.seen.insert(choice.name());
@@ -177,27 +190,67 @@ fn dialog_stability_selftest_split_origin_and_position_bound() {
     declaration.max_positions = Some(3);
     assert!(execution::representative_errors(&part, &declaration).is_empty());
 
-    let source = cases_preferences::cases()
-        .into_iter()
-        .find(|case| case.name == "preferences_context_menu_layout")
-        .unwrap();
-    let mut screens = execution::split(source.clone());
-    assert_eq!(screens.len(), 2);
-    execution::validate(&mut screens);
-    assert!(
-        screens
+    for (name, screen) in [
+        ("preferences_spread_mode", "1600x900@1"),
+        ("preferences_spread_mode_small", "1093x614@1.5"),
+    ] {
+        let entries: Vec<_> = known::KNOWN
             .iter()
-            .all(|case| case.declaration_errors.is_empty())
-    );
-    for (small, case) in [false, true].into_iter().zip(&screens) {
-        let work = case.execution.unwrap();
-        assert_eq!(work.small, small);
-        assert_eq!(work.stage, execution::Stage::Complete);
-        assert_eq!(case.position_owner, source.position_owner);
-        assert_eq!(case.position_checks, source.position_checks);
-        assert_eq!(case.position_budget, source.position_budget);
+            .filter(|entry| entry.case == name)
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.screen == Some(screen)));
     }
-    screens.pop();
-    execution::validate(&mut screens);
-    assert!(!screens[0].declaration_errors.is_empty());
+    for (name, owner, checks) in [
+        (
+            "preferences_context_menu_layout",
+            "preferences_context_menu_layout",
+            true,
+        ),
+        ("preferences_spread_mode", "preferences_spread_mode", true),
+        (
+            "preferences_spread_mode_part2",
+            "preferences_spread_mode",
+            false,
+        ),
+        (
+            "preferences_context_menu_layout_part3",
+            "preferences_context_menu_layout",
+            false,
+        ),
+    ] {
+        let source = cases_preferences::cases()
+            .into_iter()
+            .find(|case| case.name == name)
+            .unwrap();
+        assert_eq!(source.position_owner, Some(owner));
+        assert_eq!(source.position_checks, checks);
+        let mut screens = execution::split(source.clone());
+        assert_eq!(screens.len(), 2);
+        execution::validate(&mut screens);
+        assert!(
+            screens
+                .iter()
+                .all(|case| case.declaration_errors.is_empty())
+        );
+        for (small, case) in [false, true].into_iter().zip(&screens) {
+            let work = case.execution.unwrap();
+            assert_eq!(work.small, small);
+            assert_eq!(work.stage, execution::Stage::Complete);
+            assert_eq!(case.position_owner, source.position_owner);
+            assert_eq!(case.position_checks, source.position_checks);
+            assert_eq!(case.position_budget, source.position_budget);
+        }
+        let mut changed = screens.clone();
+        changed[1].position_checks = !source.position_checks;
+        execution::validate(&mut changed);
+        assert!(changed.iter().all(|case| {
+            case.declaration_errors
+                .iter()
+                .any(|error| error.contains("changed position ownership"))
+        }));
+        screens.pop();
+        execution::validate(&mut screens);
+        assert!(!screens[0].declaration_errors.is_empty());
+    }
 }

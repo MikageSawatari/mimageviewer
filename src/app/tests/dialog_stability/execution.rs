@@ -15,7 +15,13 @@ pub(super) struct Execution {
     pub stage: Stage,
 }
 fn stages(owner: &str) -> &'static [Stage] {
-    if owner == "preferences_context_menu_layout" {
+    if matches!(
+        owner,
+        "preferences_context_menu_layout"
+            | "preferences_spread_mode"
+            | "preferences_spread_mode_part2"
+            | "preferences_context_menu_layout_part3"
+    ) {
         &[Stage::Complete]
     } else {
         &[Stage::Idle, Stage::Hover, Stage::Survey, Stage::Actions]
@@ -47,6 +53,15 @@ pub(super) fn split(case: Case) -> Vec<Case> {
             "preferences_context_menu_layout",
             "preferences_context_menu_layout_small",
         ],
+        "preferences_spread_mode" => &["preferences_spread_mode", "preferences_spread_mode_small"],
+        "preferences_spread_mode_part2" => &[
+            "preferences_spread_mode_part2",
+            "preferences_spread_mode_part2_small",
+        ],
+        "preferences_context_menu_layout_part3" => &[
+            "preferences_context_menu_layout_part3",
+            "preferences_context_menu_layout_part3_small",
+        ],
         _ => return vec![case],
     };
     names
@@ -62,8 +77,10 @@ pub(super) fn split(case: Case) -> Vec<Case> {
                 small: index >= stages.len(),
                 stage,
             });
-            part.position_owner = Some(case.name);
-            part.position_checks = matches!(stage, Stage::Complete | Stage::Idle | Stage::Hover);
+            if stage != Stage::Complete {
+                part.position_owner = Some(case.name);
+                part.position_checks = matches!(stage, Stage::Idle | Stage::Hover);
+            }
             part
         })
         .collect()
@@ -88,7 +105,13 @@ pub(super) fn validate(cases: &mut [Case]) {
                         format!("{}:{action}", choice.name())
                     })
                     .collect::<Vec<_>>();
-                (part.owner, choices)
+                (
+                    part.owner,
+                    choices,
+                    case.position_owner,
+                    case.position_checks,
+                    case.position_budget,
+                )
             })
         })
         .collect();
@@ -103,23 +126,34 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("work partitions require max_positions in 1..=3".into());
         }
-        if case.position_budget.is_none() && case.representative.is_none() {
+        if case.position_budget.is_none()
+            && case.representative.is_none()
+            && (part.stage != Stage::Complete || case.position_checks)
+        {
             case.declaration_errors
                 .push("work partitions require a declared position bound".into());
         }
-        if case.position_checks
-            != matches!(part.stage, Stage::Complete | Stage::Idle | Stage::Hover)
+        if part.stage != Stage::Complete
+            && case.position_checks != matches!(part.stage, Stage::Idle | Stage::Hover)
         {
             case.declaration_errors
                 .push("work stage has inconsistent position checks".into());
         }
         let group: Vec<_> = signatures
             .iter()
-            .filter(|(owner, _)| *owner == part.owner)
+            .filter(|entry| entry.0 == part.owner)
             .collect();
         if group.windows(2).any(|pair| pair[0].1 != pair[1].1) {
             case.declaration_errors
                 .push("work partitions changed the choice declarations".into());
+        }
+        if part.stage == Stage::Complete
+            && group
+                .windows(2)
+                .any(|pair| (pair[0].2, pair[0].3, pair[0].4) != (pair[1].2, pair[1].3, pair[1].4))
+        {
+            case.declaration_errors
+                .push("screen partitions changed position ownership".into());
         }
         let expected_stages = stages(part.owner);
         if !expected_stages.contains(&part.stage) {
