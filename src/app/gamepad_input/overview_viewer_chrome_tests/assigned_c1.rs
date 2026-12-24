@@ -74,7 +74,7 @@ fn c1_prepare(app: &mut App, ctx: &egui::Context, mode: Mode, key: KeyAction) {
     }
     app.items_generation = app.items_generation.wrapping_add(1);
     configure_page_count(app, ctx, &root.join("book-b"), mode, 96);
-    app.video_in_window_mode = matches!(mode, Mode::MainWindow);
+    app.settings.video_in_window_mode = matches!(mode, Mode::MainWindow);
     app.note_input_surface(crate::app::ActionSurface::Viewer);
     app.settings.detached_viewer_enabled = false;
     app.settings.detached_viewer_open_images_in_window = false;

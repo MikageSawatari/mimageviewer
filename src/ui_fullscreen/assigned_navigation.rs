@@ -42,7 +42,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         opened: &[crate::keymap::OperationScreenId],
-    ) -> Option<crate::app::gamepad_input::MouseButtonDispatchResult> {
+    ) -> Option<crate::app::MouseButtonDispatchResult> {
         if !self.added_screen_navigation_receiver(ctx) {
             return None;
         }
@@ -52,7 +52,7 @@ impl App {
     pub(super) fn merge_added_screen_navigation(
         &mut self,
         before: AddedScreenNavigationIdentity,
-        result: crate::app::gamepad_input::MouseButtonDispatchResult,
+        result: crate::app::MouseButtonDispatchResult,
         action: &mut FsKeyAction,
     ) {
         let terminal = result.navigation.is_some()
@@ -82,7 +82,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         before: AddedScreenNavigationIdentity,
-        result: crate::app::gamepad_input::MouseButtonDispatchResult,
+        result: crate::app::MouseButtonDispatchResult,
     ) -> bool {
         let terminal = result.navigation.is_some()
             || result.script_slot.is_some()
@@ -142,7 +142,7 @@ impl App {
         back: crate::MouseNavPresses,
         forward: crate::MouseNavPresses,
         opened: &[crate::keymap::OperationScreenId],
-    ) -> Option<crate::app::gamepad_input::MouseButtonDispatchResult> {
+    ) -> Option<crate::app::MouseButtonDispatchResult> {
         use crate::assigned_route::{AssignmentSlot, AssignmentSource};
         let Some(screen) = self.assigned_navigation_screen() else {
             return None;

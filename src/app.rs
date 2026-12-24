@@ -701,7 +701,9 @@ pub(crate) use folder_scan::OmittedFolderEntryCounts;
 mod gamepad_input;
 mod grid_scroll;
 mod quick_folder_missing;
-pub(crate) use gamepad_input::{GridSelectionEdge, RightDragGuide, draw_right_drag_guide};
+pub(crate) use gamepad_input::{
+    GridSelectionEdge, MouseButtonDispatchResult, RightDragGuide, draw_right_drag_guide,
+};
 #[cfg(test)]
 use grid_scroll::GridAspectLayout;
 pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};

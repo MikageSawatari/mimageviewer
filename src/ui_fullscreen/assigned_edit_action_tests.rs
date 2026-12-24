@@ -66,7 +66,7 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
     app.fullscreen_idx = Some(0);
     app.viewer_presentation = crate::app::ViewerPresentation::MainWindow;
     app.native_video_in_window_active = true;
-    app.video_in_window_mode = true;
+    app.settings.video_in_window_mode = true;
     app.items_generation = app.items_generation.wrapping_add(1);
     app.rotation_cache
         .insert(0, crate::rotation_db::Rotation::None);
@@ -172,7 +172,7 @@ fn ready(ctx: &egui::Context, screen: Screen, key: KeyAction) -> crate::app::App
         let before = app.local_adjust_page_layers[&0].clone();
         Arc::make_mut(app.local_adjust_page_layers.get_mut(&0).unwrap())[0].opacity = 0.5;
         let after = app.local_adjust_page_layers[&0].clone();
-        app.capture_local_adjustment_undo(0, (*before).clone(), (*after).clone(), "c2b".into());
+        app.capture_local_adjustment_undo(0, before, after, "c2b".into());
     }
     app.settings
         .ring_shortcuts
@@ -796,7 +796,7 @@ fn assigned_c2b_local_polygon_press_before_own_gesture_in_same_or_separate_pass(
 }
 
 fn source_pixels(app: &App) -> Arc<egui::ColorImage> {
-    let FsCacheEntry::Static { pixels, .. } = &app.fs_cache[&0] else {
+    let Some(FsCacheEntry::Static { pixels, .. }) = app.fs_cache.get(&0) else {
         panic!("static source");
     };
     pixels.clone()
