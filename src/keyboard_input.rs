@@ -1969,18 +1969,26 @@ mod pass_input_owner_tests {
         let child = egui::ViewportId::from_hash_of("picker-text-child");
         let field = egui::Id::unique("picker-text");
         let mut text = String::new();
+        ctx.set_embed_viewports(false);
+        // ROOT keeps declaring the child, or egui retires it together with its focus.
+        // Its snapshot includes the reported child but its local text owner is empty.
+        let root = || {
+            let mut root_input = input(egui::ViewportId::ROOT);
+            root_input.viewports.entry(child).or_default();
+            ctx.run_ui(root_input, |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(child, Default::default(), |_, _| {});
+                assert_eq!(super::text_input_at_pass_start(ui.ctx()), None);
+            })
+            .drop_without_applying_deltas();
+        };
+        root();
         ctx.run_ui(input(child), |ui| {
             ui.add(egui::TextEdit::singleline(&mut text).id(field))
                 .request_focus();
         })
         .drop_without_applying_deltas();
-        // ROOT's snapshot includes the reported child but its local text owner is empty.
-        let mut root_input = input(egui::ViewportId::ROOT);
-        root_input.viewports.entry(child).or_default();
-        ctx.run_ui(root_input, |ui| {
-            assert_eq!(super::text_input_at_pass_start(ui.ctx()), None);
-        })
-        .drop_without_applying_deltas();
+        root();
         ctx.run_ui(input(child), |ui| {
             assert_eq!(super::text_input_at_pass_start(ui.ctx()), Some(field));
             ui.ctx().memory_mut(|memory| memory.surrender_focus(field));

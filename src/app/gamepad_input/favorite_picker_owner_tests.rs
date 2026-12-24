@@ -16,6 +16,14 @@ fn raw(key: egui::Key) -> egui::RawInput {
     }
 }
 
+fn released(key: egui::Key) -> egui::RawInput {
+    let mut input = raw(key);
+    if let Some(egui::Event::Key { pressed, .. }) = input.events.first_mut() {
+        *pressed = false;
+    }
+    input
+}
+
 crate::test_parts::in_parts!(d3_picker_disabled_pad_survives_sample_dispatch => disabled_part [grid image native_video]);
 fn disabled_part(part: usize, _: usize) {
     let _serial = crate::key_input::lock_test_input();
@@ -613,6 +621,16 @@ fn real_input_part(part: usize, _: usize) {
         assert!(!app.search_has_focus);
         assert!(!app.show_search_bar);
     }
+    // Holding the same Escape leaves the field first; it must not also close the selector.
+    crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Escape), |ctx| {
+        app.input_root_keyboard(ctx);
+    })
+    .drop_without_applying_deltas();
+    assert_eq!(app.gamepad_favorite_picker, original);
+    crate::test_ui::run_1212_pass(&ctx, released(egui::Key::Escape), |ctx| {
+        app.input_root_keyboard(ctx);
+    })
+    .drop_without_applying_deltas();
     crate::test_ui::run_1212_pass(&ctx, raw(egui::Key::Escape), |ctx| {
         app.input_root_keyboard(ctx);
     })
@@ -625,6 +643,7 @@ fn d3_picker_viewer_text_editor_keeps_escape() {
     let _serial = crate::key_input::lock_test_input();
     let mut app = super::d3_tests::native_picker_app();
     app.viewer_presentation = ViewerPresentation::DetachedWindow;
+    app.set_detached_window_binding_for_test(Some(121277));
     let viewport = app.favorite_picker_viewport(Viewer);
     assert_ne!(viewport, egui::ViewportId::ROOT);
     let ctx = egui::Context::default();
@@ -640,12 +659,21 @@ fn d3_picker_viewer_text_editor_keeps_escape() {
             .request_focus();
     })
     .drop_without_applying_deltas();
-    crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+    let mut release = input.clone();
+    release.events = released(egui::Key::Escape).events;
+    crate::test_ui::run_1212_pass(&ctx, input.clone(), |ctx| {
         assert!(app.handle_favorite_picker_keys(ctx).is_none());
         assert!(ctx.input(|input| input.key_pressed(egui::Key::Escape)));
     })
     .drop_without_applying_deltas();
     assert!(app.gamepad_favorite_picker.is_some());
+    for input in [release, input] {
+        crate::test_ui::run_1212_pass(&ctx, input, |ctx| {
+            app.handle_favorite_picker_keys(ctx);
+        })
+        .drop_without_applying_deltas();
+    }
+    assert!(app.gamepad_favorite_picker.is_none());
 }
 
 crate::test_parts::in_parts!(d3_picker_ime_keys_keep_composing_and_finished_input => ime_picker_part [cancel confirm finished_cancel finished_confirm]);
