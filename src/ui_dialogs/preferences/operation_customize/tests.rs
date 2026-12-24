@@ -4838,6 +4838,51 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
 }
 
 #[test]
+fn a_filter_which_hides_the_chosen_operation_closes_its_editor() {
+    let mut h = actual_dialog!();
+    macro_rules! view {
+        () => {{
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            let rect = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique(
+                        "operation_scroll_geometry",
+                    ))
+                })
+                .unwrap()
+                .0;
+            (s.operation_view.selected.clone(), rect.width())
+        }};
+    }
+    let (selected, full_width) = view!();
+    assert_eq!(selected, None, "nothing is chosen when the dialog opens");
+    let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        by_operation::select_targets(s, &target);
+        s.operation_view.selected = Some(target.clone());
+    }
+    h.run();
+    let name = crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+    stage5_search!(h, "操作を検索", &name);
+    let (selected, few_width) = view!();
+    assert_eq!(selected, Some(target), "a visible row stays chosen");
+    // Few rows need no bar; the columns must not move when it goes away.
+    let (_, content, viewport) = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
+        .unwrap();
+    assert!(content <= viewport + 0.5, "{content} {viewport}");
+    assert!(
+        (few_width - full_width).abs() < 0.5,
+        "{few_width} {full_width}"
+    );
+    stage5_search!(h, "操作を検索", "スクリプト");
+    assert_eq!(view!().0, None, "a hidden row is no longer being edited");
+}
+
+#[test]
 fn hidden_selection_consumes_reveal_and_leaves_the_list_scrollable() {
     use egui_kittest::kittest::{NodeT, Queryable};
     let mut h = actual_dialog!();

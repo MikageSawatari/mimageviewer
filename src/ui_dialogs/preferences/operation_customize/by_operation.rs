@@ -245,6 +245,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     // back into the editor's measurement key (or the next frame's list height).
     let pixels_per_point = ui.ctx().pixels_per_point();
     let editor_width = (ui.available_width() * pixels_per_point).floor() / pixels_per_point;
+    let filters_before = state.operation_view.filters.clone();
     filters(ui, state);
     let cache = state.command_keymap();
     let overridden = controls::raw_overridden_actions(&state.settings.keymap);
@@ -345,6 +346,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     })
         })
         .collect();
+    // Changing the filters ends the edit, so a row they hide is no longer the one being
+    // edited. An edit which removes its own row from the list keeps the editor open.
+    if filters_before != state.operation_view.filters
+        && !visible
+            .iter()
+            .any(|r| state.operation_view.selected.as_ref() == Some(&r.target))
+    {
+        state.operation_view.selected = None;
+    }
     let width = editor_width - ui.spacing().scroll.allocated_width();
     ui.allocate_ui_with_layout(
         egui::vec2(width, ROW_HEIGHT),
@@ -394,6 +404,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     let content_height =
         (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
+    // The bar's width stays reserved without the bar, so the columns keep the header's place.
+    let scrolls = content_height > list_height;
     let id = ui.make_persistent_id(egui::IdSalt::new("operation_virtual_rows"));
     let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
     let reveal = std::mem::take(&mut state.operation_view.reveal_selected);
@@ -412,8 +424,12 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ..Default::default()
         })
         .id_salt("operation_virtual_rows")
-        .max_width(editor_width)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .max_width(if scrolls { editor_width } else { width })
+        .scroll_bar_visibility(if scrolls {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        })
         .min_scrolled_height(0.0)
         .max_height(list_height.min(content_height))
         .content_margin(egui::Margin::ZERO)

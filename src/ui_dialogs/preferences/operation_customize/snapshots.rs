@@ -24,6 +24,11 @@ impl OperationCustomizeSnapshot {
         ));
         state.operation_view.targets = vec![Screen::Grid];
         match scene {
+            // What the user sees first: no operation is chosen yet.
+            "opened" => {
+                state.operation_view.selected = None;
+                state.operation_view.targets.clear();
+            }
             "unassigned" | "closed" => {
                 for s in model::screens(state.assignment_screens) {
                     for b in [
