@@ -53,6 +53,50 @@ fn native_key(repeat: bool) -> crate::video::native_window::NativeVideoKeyEvent 
         repeat,
     }
 }
+crate::test_parts::in_parts!(assigned_native_audio_mode_enter_from_key_and_assignment => audio_mode_enter_part [key assigned]);
+fn audio_mode_enter_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+        }
+    }
+    let _cleanup = Cleanup;
+    for assigned in crate::test_parts::rows_of([false, true], part, parts) {
+        let ctx = egui::Context::default();
+        let mut app = ready(KeyAction::VideoToggleAudioMode);
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.fs_video_player(0)
+            .unwrap()
+            .set_native_presenter_hwnd_for_test(0x1234);
+        assert_eq!(
+            app.assigned_surface_for_screen(crate::keymap::OperationScreenId::Video),
+            crate::app::assigned_action::AssignedSurface::NativeVideo
+        );
+        assert_eq!(app.video_audio_mode, None);
+        if assigned {
+            assert!(matches!(
+                app.run_assigned_native_video_action(
+                    &ctx,
+                    press(KeyAction::VideoToggleAudioMode, false),
+                    RingScriptPhase::BeforeRender
+                ),
+                AssignedOutcome::Executed { .. }
+            ));
+        } else {
+            let result = app.dispatch_native_video_key_event(&ctx, 0, native_key(false));
+            assert_eq!(
+                result,
+                NativeVideoKeyOutcome::Action(KeyAction::VideoToggleAudioMode)
+            );
+        }
+        assert_eq!(app.video_audio_mode, Some(0));
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.fs_video_player(0).unwrap().position(), 100.);
+    }
+}
+
 fn snapshot(app: &mut App) -> String {
     let player = app.fs_video_player(0).unwrap();
     let values = (

@@ -224,6 +224,12 @@ impl App {
         if !self.keymap.plain_arrow_press_in_pass(ctx, key) {
             return false;
         }
+        if matches!(
+            crate::keyboard_input::cached_keyboard_owner(ctx),
+            Some(crate::keyboard_input::KeyboardOwner::Modal)
+        ) {
+            return false;
+        }
         let mut index = 0;
         while let Some(action) = self.keymap.plain_arrow_candidates(key).get(index).copied() {
             index += 1;
@@ -459,16 +465,20 @@ mod tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-    #[test]
-    fn arrow_owner_1212_image_rotation_page_and_scrub_beat_fixed_navigation() {
+    crate::test_parts::in_parts!(arrow_owner_1212_image_rotation_page_and_scrub_beat_fixed_navigation => image_effect_part [p0 p1 p2]);
+    fn image_effect_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for action in [
-            KeyAction::FsRotateCw,
-            KeyAction::FsPageNext,
-            KeyAction::FsScrubZoomHold,
-        ] {
+        for action in crate::test_parts::rows_of(
+            [
+                KeyAction::FsRotateCw,
+                KeyAction::FsPageNext,
+                KeyAction::FsScrubZoomHold,
+            ],
+            part,
+            parts,
+        ) {
             let ctx = egui::Context::default();
             let mut app = super::super::assigned_image_action_tests::ready(&ctx, action);
             app.keymap = map(action, KeyName::Right);
@@ -504,11 +514,15 @@ mod tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-    #[test]
-    fn arrow_owner_1212_slider_focus_from_previous_pass_keeps_value_page_rotation_and_undo() {
+    crate::test_parts::in_parts!(arrow_owner_1212_slider_focus_from_previous_pass_keeps_value_page_rotation_and_undo => slider_part [p0 p1]);
+    fn slider_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
-        for action in [KeyAction::FsRotateCw, KeyAction::UndoLastAction] {
+        for action in crate::test_parts::rows_of(
+            [KeyAction::FsRotateCw, KeyAction::UndoLastAction],
+            part,
+            parts,
+        ) {
             let ctx = egui::Context::default();
             let mut app = super::super::assigned_image_action_tests::ready(&ctx, action);
             app.keymap = map(action, KeyName::Right);
@@ -569,12 +583,12 @@ mod tests {
             crate::key_input::clear_test_frame();
         }
     }
-    #[test]
-    fn arrow_owner_1212_egui_video_audio_mode_and_music_volume_replace_seek() {
+    crate::test_parts::in_parts!(arrow_owner_1212_egui_video_audio_mode_and_music_volume_replace_seek => media_volume_part [p0 p1 p2]);
+    fn media_volume_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for surface in 0..3 {
+        for surface in crate::test_parts::rows_of(0..3, part, parts) {
             let ctx = egui::Context::default();
             let mut app =
                 super::super::assigned_image_action_tests::ready(&ctx, KeyAction::VideoVolumeUp);
@@ -681,18 +695,124 @@ mod tests {
         }
         app.analysis_mode = false;
         app.keymap = map(KeyAction::FsRotateCw, KeyName::Right);
-        ctx.run_pass(egui::RawInput::default(), |ctx| {
-            crate::keyboard_input::cache_keyboard_owner(
-                ctx,
-                crate::keyboard_input::KeyboardOwner::Modal,
-            );
-            assert!(app.arrow_state_owner(1, ArrowRoute::Image, KeyName::Right));
-            assert!(!app.arrow_has_owner(ctx, 1, ArrowRoute::Image, KeyName::Right));
-            assert!(!app.fs_page_turn_chord_is_unambiguous(Chord::key(KeyName::Right)));
-        })
-        .drop_without_applying_deltas();
+        for owner in [
+            None,
+            Some(crate::keyboard_input::KeyboardOwner::Modal),
+            Some(crate::keyboard_input::KeyboardOwner::TextInput {
+                viewport: egui::ViewportId::ROOT,
+                widget_id: egui::Id::unique("owner-text"),
+                phase: crate::keyboard_input::TextInputPhase::Focused,
+            }),
+            Some(crate::keyboard_input::KeyboardOwner::FocusedUi {
+                viewport: egui::ViewportId::ROOT,
+                widget_id: egui::Id::unique("owner-widget"),
+            }),
+        ] {
+            ctx.run_pass(
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .drop_without_applying_deltas();
+            ctx.run_pass(
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)));
+                    if let Some(owner) = owner {
+                        crate::keyboard_input::cache_keyboard_owner(ctx, owner);
+                    } else {
+                        app.keyboard_owner_for_pass(ctx);
+                    }
+                    assert!(app.arrow_state_owner(1, ArrowRoute::Image, KeyName::Right));
+                    assert_eq!(
+                        app.arrow_has_owner(ctx, 1, ArrowRoute::Image, KeyName::Right),
+                        owner.is_none(),
+                        "{owner:?}"
+                    );
+                    assert!(!app.fs_page_turn_chord_is_unambiguous(Chord::key(KeyName::Right)));
+                },
+            )
+            .drop_without_applying_deltas();
+            crate::key_input::clear_test_frame();
+        }
     }
 
+    crate::test_parts::in_parts!(arrow_owner_1212_real_modal_blocks_rotation_and_fixed_navigation => real_modal_part [image egui_video music]);
+    fn real_modal_part(part: usize, parts: usize) {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
+        for route in crate::test_parts::rows_of(
+            [ArrowRoute::Image, ArrowRoute::EguiVideo, ArrowRoute::Music],
+            part,
+            parts,
+        ) {
+            let (ctx, mut app) = route_fixture(route);
+            let action = if route == ArrowRoute::Image {
+                KeyAction::FsRotateCw
+            } else {
+                KeyAction::VideoRotateCw
+            };
+            app.keymap = map(action, KeyName::Right);
+            if route != ArrowRoute::Image {
+                app.fs_video_player(1).unwrap().set_position_for_test(100.);
+                app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+            }
+            app.show_context_shortcuts_help = true;
+            let raw = |pressed| egui::RawInput {
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            ctx.run_pass(raw(false), |ctx| app.show_context_shortcuts_dialog(ctx))
+                .drop_without_applying_deltas();
+            assert!(
+                app.show_context_shortcuts_help && app.any_modal_dialog_open_for_fullscreen_keys()
+            );
+            let rotation = app.get_rotation(1);
+            ctx.run_pass(raw(true), |ctx| {
+                let result = app.handle_fs_key_input(ctx, 1, false);
+                assert!(
+                    result.page_nav.is_none()
+                        && result.jump_to.is_none()
+                        && result.ctrl_nav.is_none()
+                        && result.book_nav.is_none()
+                );
+                assert!(!result.close && !result.close_to_page_list);
+                assert_eq!(app.get_rotation(1), rotation);
+                assert_eq!(app.fullscreen_idx, Some(1));
+                if route != ArrowRoute::Image {
+                    assert_eq!(app.fs_video_player(1).unwrap().position(), 100.);
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
     #[test]
     fn arrow_owner_1212_exit_share_still_uses_raw_reserved_conflicts() {
         let ctx = egui::Context::default();
@@ -707,50 +827,68 @@ mod tests {
                     == Some(crate::keymap::ReservedBindingKind::PlainArrowNavigation))
         );
     }
-    #[test]
-    fn arrow_owner_1212_shift_and_rtl_fixed_results_match_without_an_owner() {
+    crate::test_parts::in_parts!(arrow_owner_1212_shift_and_rtl_fixed_results_match_without_an_owner => shift_rtl_part [p0 p1 p2 p3 p4 p5 p6 p7]);
+    fn shift_rtl_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
-        let mut failures = Vec::new();
-        for shift in [false, true] {
-            for rtl in [false, true] {
-                let mut expected = None;
-                for rebound in [false, true] {
-                    let ctx = egui::Context::default();
-                    let mut app = super::super::assigned_image_action_tests::ready(
-                        &ctx,
-                        KeyAction::FsRotateCw,
-                    );
-                    if rtl {
-                        app.reading_direction = ReadingDirection::Rtl;
-                    }
-                    app.keymap = map(
-                        KeyAction::FsRotateCw,
-                        if rebound {
-                            if shift { KeyName::Right } else { KeyName::Left }
-                        } else {
-                            KeyName::F16
-                        },
-                    );
-                    let mut state = String::new();
-                    ctx.run_pass(egui::RawInput { focused:true,events:vec![egui::Event::Key { key:egui::Key::ArrowRight,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers {shift,..Default::default()} }],..Default::default() }, |ctx| {
-                        let result = app.handle_fs_key_input(ctx,1,false);
-                        if result.page_nav.is_none() { failures.push(format!("shift={shift} rtl={rtl} rebound={rebound}: missing fixed navigation")); }
-                        state = format!("{:?}|{:?}|{:?}|{:?}",result.page_nav,result.jump_to,result.ctrl_nav,result.book_nav);
-                    }).drop_without_applying_deltas();
-                    if let Some(expected) = &expected {
-                        if &state != expected {
-                            failures
-                                .push(format!("shift={shift} rtl={rtl}: fixed request changed"));
-                        }
-                    } else {
-                        expected = Some(state);
-                    }
-                    crate::key_input::clear_test_frame();
-                }
+        let rows = [false, true].into_iter().flat_map(|shift| {
+            [false, true].into_iter().flat_map(move |rtl| {
+                [false, true]
+                    .into_iter()
+                    .map(move |rebound| (shift, rtl, rebound))
+            })
+        });
+        for (shift, rtl, rebound) in crate::test_parts::rows_of(rows, part, parts) {
+            let ctx = egui::Context::default();
+            let mut app =
+                super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsRotateCw);
+            if rtl {
+                app.reading_direction = ReadingDirection::Rtl;
             }
+            app.keymap = map(
+                KeyAction::FsRotateCw,
+                if rebound {
+                    if shift { KeyName::Right } else { KeyName::Left }
+                } else {
+                    KeyName::F16
+                },
+            );
+            assert_eq!(app.spread_mode, SpreadMode::Single);
+            let expected = FsPageNavRequest::from(FsPageNav::Delta(if rtl { -1 } else { 1 }));
+            ctx.run_pass(
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            shift,
+                            ..Default::default()
+                        },
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    let result = app.handle_fs_key_input(ctx, 1, false);
+                    assert!(
+                        !result.page_nav.is_none(),
+                        "shift={shift} rtl={rtl} rebound={rebound}"
+                    );
+                    assert_eq!(
+                        result.page_nav, expected,
+                        "shift={shift} rtl={rtl} rebound={rebound}"
+                    );
+                    assert!(
+                        result.jump_to.is_none()
+                            && result.ctrl_nav.is_none()
+                            && result.book_nav.is_none()
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
         }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
     // Independent physical-receiver table: columns image/animation/egui/native/music.
     const RECEIVERS: &[(KeyAction, [bool; 5])] = &[
@@ -830,13 +968,18 @@ mod tests {
         }
     }
     #[test]
-    fn arrow_owner_1212_close_suppression_and_animation_hold_use_key_admission() {
+    fn arrow_owner_1212_animation_hold_uses_key_admission() {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let (_ctx, mut app) = route_fixture(ArrowRoute::Animation);
         app.keymap = map(KeyAction::VideoPlayPause, KeyName::Right);
         assert!(app.arrow_state_owner(1, ArrowRoute::Animation, KeyName::Right));
         assert!(!app.fs_page_turn_chord_is_unambiguous(Chord::key(KeyName::Right)));
+    }
+    #[test]
+    fn arrow_owner_1212_close_suppression_uses_key_admission() {
+        let _serial = crate::key_input::lock_test_input();
+        let _cleanup = InputCleanup;
         let ctx = egui::Context::default();
         let mut app = super::super::assigned_image_action_tests::ready(&ctx, KeyAction::FsClose);
         app.keymap = map(KeyAction::FsClose, KeyName::Right);
@@ -905,61 +1048,67 @@ mod tests {
             "{effects:?}"
         );
     }
-    #[test]
-    fn arrow_owner_1212_music_non_receivers_retain_the_fixed_seek() {
+    crate::test_parts::in_parts!(arrow_owner_1212_music_non_receivers_retain_the_fixed_seek => music_non_receivers_part [p0 p1 p2 p3 p4 p5 p6 p7]);
+    fn music_non_receivers_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for audio_file in [false, true] {
-            for action in [
-                KeyAction::VideoCapture,
-                KeyAction::VideoAddToActiveBook,
-                KeyAction::VideoPin,
-                KeyAction::VideoTileMode,
-            ] {
-                let (ctx, mut app) = route_fixture(if audio_file {
-                    ArrowRoute::Music
-                } else {
-                    ArrowRoute::EguiVideo
-                });
-                if !audio_file {
-                    app.video_audio_mode = Some(1);
-                }
-                app.keymap = map(action, KeyName::Right);
-                app.fs_video_player(1).unwrap().set_position_for_test(100.);
-                app.fs_video_player(1).unwrap().set_duration_for_test(300.);
-                ctx.run_pass(
-                    egui::RawInput {
-                        focused: true,
-                        events: vec![egui::Event::Key {
-                            key: egui::Key::ArrowRight,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::NONE,
-                        }],
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        app.handle_fs_key_input(ctx, 1, false);
-                    },
-                )
-                .drop_without_applying_deltas();
-                if app.fs_video_player(1).unwrap().position() <= 100. {
-                    failures.push(format!("{action:?}/audio={audio_file}: fixed seek missing"));
-                }
-                crate::key_input::clear_test_frame();
+        for (audio_file, action) in crate::test_parts::rows_of(
+            [false, true].into_iter().flat_map(|audio| {
+                [
+                    KeyAction::VideoCapture,
+                    KeyAction::VideoAddToActiveBook,
+                    KeyAction::VideoPin,
+                    KeyAction::VideoTileMode,
+                ]
+                .into_iter()
+                .map(move |action| (audio, action))
+            }),
+            part,
+            parts,
+        ) {
+            let (ctx, mut app) = route_fixture(if audio_file {
+                ArrowRoute::Music
+            } else {
+                ArrowRoute::EguiVideo
+            });
+            if !audio_file {
+                app.video_audio_mode = Some(1);
             }
+            app.keymap = map(action, KeyName::Right);
+            app.fs_video_player(1).unwrap().set_position_for_test(100.);
+            app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+            ctx.run_pass(
+                egui::RawInput {
+                    focused: true,
+                    events: vec![egui::Event::Key {
+                        key: egui::Key::ArrowRight,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.handle_fs_key_input(ctx, 1, false);
+                },
+            )
+            .drop_without_applying_deltas();
+            if app.fs_video_player(1).unwrap().position() <= 100. {
+                failures.push(format!("{action:?}/audio={audio_file}: fixed seek missing"));
+            }
+            crate::key_input::clear_test_frame();
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    #[test]
-    fn arrow_owner_1212_continuous_binding_and_fixed_down_are_exclusive() {
+    crate::test_parts::in_parts!(arrow_owner_1212_continuous_binding_and_fixed_down_are_exclusive => continuous_part [p0 p1]);
+    fn continuous_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for continuous in [false, true] {
+        for continuous in crate::test_parts::rows_of([false, true], part, parts) {
             let ctx = egui::Context::default();
             let mut app = super::super::assigned_image_action_tests::ready(
                 &ctx,
@@ -1001,11 +1150,11 @@ mod tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-    #[test]
-    fn arrow_owner_1212_overview_input_owners_are_checked_only_for_real_input() {
+    crate::test_parts::in_parts!(arrow_owner_1212_overview_input_owners_are_checked_only_for_real_input => overview_owners_part [p0 p1]);
+    fn overview_owners_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
-        for blocked in [false, true] {
+        for blocked in crate::test_parts::rows_of([false, true], part, parts) {
             let (ctx, mut app) = route_fixture(ArrowRoute::Image);
             app.keymap = map(KeyAction::FsPageOverviewToggle, KeyName::Right);
             assert!(app.arrow_state_owner(1, ArrowRoute::Image, KeyName::Right));
@@ -1071,60 +1220,62 @@ mod tests {
         }
     }
 
-    #[test]
-    fn arrow_owner_1212_no_repeat_claims_repeats_on_arrows_and_other_keys() {
+    crate::test_parts::in_parts!(arrow_owner_1212_no_repeat_claims_repeats_on_arrows_and_other_keys => repeat_claims_part [p0 p1 p2 p3]);
+    fn repeat_claims_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for route in [ArrowRoute::EguiVideo, ArrowRoute::Music] {
-            for arrow in [false, true] {
-                let (ctx, mut app) = route_fixture(route);
-                let chord = if arrow { "Right" } else { "F16" };
-                app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
-                    "[FsVideo]\nVideoAudioEffectsToggle = {chord}\nVideoMute = {chord}\n"
-                ));
-                app.fs_video_player(1).unwrap().set_position_for_test(100.);
-                app.fs_video_player(1).unwrap().set_duration_for_test(300.);
-                let before = app.audio_effects_bypassed();
-                for repeat in [false, true] {
-                    ctx.run_pass(
-                        egui::RawInput {
-                            focused: true,
-                            events: vec![egui::Event::Key {
-                                key: if arrow {
-                                    egui::Key::ArrowRight
-                                } else {
-                                    egui::Key::F16
-                                },
-                                physical_key: None,
-                                pressed: true,
-                                repeat,
-                                modifiers: egui::Modifiers::NONE,
-                            }],
-                            ..Default::default()
-                        },
-                        |ctx| {
-                            assert_eq!(
-                                ctx.input(|input| input.events.iter().find_map(
-                                    |event| match event {
-                                        egui::Event::Key { repeat, .. } => Some(*repeat),
-                                        _ => None,
-                                    }
-                                )),
-                                Some(repeat)
-                            );
-                            app.handle_fs_key_input(ctx, 1, false);
-                        },
-                    )
-                    .drop_without_applying_deltas();
-                    if app.audio_effects_bypassed() == before
-                        || app.fs_video_player(1).unwrap().is_muted()
-                        || app.fs_video_player(1).unwrap().position() != 100.
-                    {
-                        failures.push(format!("{route:?}/arrow={arrow}/repeat={repeat}: first effect or repeat consumption differs"));
-                    }
-                    crate::key_input::clear_test_frame();
+        for (route, arrow) in crate::test_parts::rows_of(
+            [ArrowRoute::EguiVideo, ArrowRoute::Music]
+                .into_iter()
+                .flat_map(|route| [false, true].into_iter().map(move |arrow| (route, arrow))),
+            part,
+            parts,
+        ) {
+            let (ctx, mut app) = route_fixture(route);
+            let chord = if arrow { "Right" } else { "F16" };
+            app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
+                "[FsVideo]\nVideoAudioEffectsToggle = {chord}\nVideoMute = {chord}\n"
+            ));
+            app.fs_video_player(1).unwrap().set_position_for_test(100.);
+            app.fs_video_player(1).unwrap().set_duration_for_test(300.);
+            let before = app.audio_effects_bypassed();
+            for repeat in [false, true] {
+                ctx.run_pass(
+                    egui::RawInput {
+                        focused: true,
+                        events: vec![egui::Event::Key {
+                            key: if arrow {
+                                egui::Key::ArrowRight
+                            } else {
+                                egui::Key::F16
+                            },
+                            physical_key: None,
+                            pressed: true,
+                            repeat,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        assert_eq!(
+                            ctx.input(|input| input.events.iter().find_map(|event| match event {
+                                egui::Event::Key { repeat, .. } => Some(*repeat),
+                                _ => None,
+                            })),
+                            Some(repeat)
+                        );
+                        app.handle_fs_key_input(ctx, 1, false);
+                    },
+                )
+                .drop_without_applying_deltas();
+                if app.audio_effects_bypassed() == before
+                    || app.fs_video_player(1).unwrap().is_muted()
+                    || app.fs_video_player(1).unwrap().position() != 100.
+                {
+                    failures.push(format!("{route:?}/arrow={arrow}/repeat={repeat}: first effect or repeat consumption differs"));
                 }
+                crate::key_input::clear_test_frame();
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -672,7 +672,85 @@ fn public_state(app: &mut App, result: &FsKeyAction) -> String {
         ends_on
     )
 }
-/// Entering audio mode needs a live native presenter, which this egui fixture removes.
+#[cfg(windows)]
+crate::test_parts::in_parts!(assigned_video_audio_mode_enter_changes_state_and_reports_rebase => audio_mode_enter_part [key assigned]);
+#[cfg(windows)]
+fn audio_mode_enter_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::key_input::clear_test_frame();
+        }
+    }
+    let _cleanup = Cleanup;
+    for assigned in crate::test_parts::rows_of([false, true], part, parts) {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, KeyAction::VideoToggleAudioMode, 0);
+        let path = app.items[1].file_operation_path().unwrap().to_path_buf();
+        let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path);
+        // Keep the real native-output owner for admission, with no real window.
+        // Hidden output leaves the egui key handler as the execution surface.
+        player.set_native_presenter_hwnd_for_test(0x1234);
+        player.set_native_presenter_hidden_for_test(true);
+        app.fs_cache.insert(
+            1,
+            FsCacheEntry::Video {
+                player: Box::new(player),
+                load_seq: 0,
+            },
+        );
+        assert_eq!(
+            app.assigned_surface(&ctx, Screen::Video),
+            AssignedSurface::EguiVideo
+        );
+        assert_ne!(app.fs_video_player(1).unwrap().native_presenter_hwnd(), 0);
+        assert_eq!(app.video_audio_mode, None);
+        ctx.run_pass(
+            public_raw(if assigned {
+                vec![]
+            } else {
+                vec![egui::Event::Key {
+                    key: egui::Key::F16,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            }),
+            |ctx| {
+                let result = if assigned {
+                    let AssignedOutcome::Fullscreen { action, .. } = app.run_assigned_action(
+                        ctx,
+                        press(KeyAction::VideoToggleAudioMode, false),
+                        RingScriptPhase::DrawOwned,
+                    ) else {
+                        panic!("entering audio mode rejected");
+                    };
+                    assert_eq!(
+                        action.page_transition,
+                        FsKeyPageTransition::Rebased { idx: 1 }
+                    );
+                    action
+                } else {
+                    let action = app.handle_fs_key_input(ctx, 1, false);
+                    // Physical handler returns immediately after the mode switch.
+                    assert_eq!(action.page_transition, FsKeyPageTransition::Unchanged);
+                    action
+                };
+                assert_eq!(app.video_audio_mode, Some(1));
+                assert_eq!(app.fullscreen_idx, Some(1));
+                assert_eq!(ends_on(&app, &result), Some(1));
+                assert_eq!(
+                    app.assigned_surface(ctx, Screen::Video),
+                    AssignedSurface::Music
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+}
+
 #[test]
 fn assigned_video_audio_mode_exit_reports_rebase() {
     let _serial = crate::key_input::lock_test_input();

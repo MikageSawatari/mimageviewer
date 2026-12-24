@@ -26947,11 +26947,11 @@ mod arrow_owner_1212_native_tests {
             crate::key_input::clear_test_frame();
         }
     }
-    #[test]
-    fn arrow_owner_1212_native_volume_and_repeat_priority_do_not_fall_into_seek() {
+    crate::test_parts::in_parts!(arrow_owner_1212_native_volume_and_repeat_priority_do_not_fall_into_seek => volume_repeat_part [volume overlap]);
+    fn volume_repeat_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
-        for overlap in [false, true] {
+        for overlap in crate::test_parts::rows_of([false, true], part, parts) {
             let ctx = egui::Context::default();
             let mut app = super::section1463_close_route_tests::fixture();
             app.keymap = crate::keymap::Keymap::from_ini_str(if overlap {
@@ -27020,16 +27020,20 @@ mod arrow_owner_1212_native_tests {
             assert_eq!(app.fs_video_player(0).unwrap().position(), 100.);
         }
     }
-    #[test]
-    fn arrow_owner_1212_native_rating_repeat_keeps_priority_over_volume_and_seek() {
+    crate::test_parts::in_parts!(arrow_owner_1212_native_rating_repeat_keeps_priority_over_volume_and_seek => rating_repeat_part [item container book]);
+    fn rating_repeat_part(part: usize, parts: usize) {
         let _serial = crate::key_input::lock_test_input();
         let _cleanup = InputCleanup;
         let mut failures = Vec::new();
-        for rating in [
-            KeyAction::RatingItem3,
-            KeyAction::RatingContainer3,
-            KeyAction::RatingBookPreferred3,
-        ] {
+        for rating in crate::test_parts::rows_of(
+            [
+                KeyAction::RatingItem3,
+                KeyAction::RatingContainer3,
+                KeyAction::RatingBookPreferred3,
+            ],
+            part,
+            parts,
+        ) {
             let ctx = egui::Context::default();
             let mut app = super::section1463_close_route_tests::fixture();
             app.keymap = crate::keymap::Keymap::from_ini_str(&format!(
