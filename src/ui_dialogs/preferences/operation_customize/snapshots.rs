@@ -263,6 +263,7 @@ impl OperationCustomizeSnapshot {
         }
         Self { state }
     }
+    #[cfg(test)]
     pub(crate) fn into_state(self) -> PreferencesState {
         self.state
     }

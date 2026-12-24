@@ -60,11 +60,11 @@ fn draw(
                 let intent = operation_customize::contents(ui, state, false);
                 if matches!(scene, Scene::Commands) {
                     scroll = ctx.data(|d| {
-                        let (viewport, _) = d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new(
-                            "operation_scroll_geometry",
-                        ))?;
+                        let (viewport, _) = d.get_temp::<(egui::Rect, egui::Id)>(
+                            egui::Id::unique("operation_scroll_geometry"),
+                        )?;
                         let (offset_y, content_height, _) = d.get_temp::<(f32, f32, f32)>(
-                            egui::Id::new("operation_scroll_sample"),
+                            egui::Id::unique("operation_scroll_sample"),
                         )?;
                         Some(ScrollObservation {
                             viewport,
@@ -498,7 +498,9 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
 
 fn command_edit_rects(ctx: &egui::Context, _shapes: &[ClippedShape]) -> Vec<egui::Rect> {
     let (viewport, _) = ctx
-        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+        })
         .unwrap();
     let rows: Vec<_> = ctx
         .interactive_rects_last_pass()

@@ -430,29 +430,31 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
         h.run_steps(3);
         let sample = || {
             h.ctx
-                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample"))
+                })
                 .unwrap()
         };
         let settled = sample().2;
         let (available, reserve, list) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_height_budget")))
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_height_budget")))
             .unwrap();
         let (content, _, _) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::unique("operation_editor_sample")))
             .unwrap();
         let full_height = h
             .ctx
-            .data(|d| d.get_temp::<f32>(egui::Id::new("operation_editor_outer_height")))
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_editor_outer_height")))
             .unwrap();
         let (_, viewport, measure) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::unique("operation_editor_sample")))
             .unwrap();
         let gap = h
             .ctx
-            .data(|d| d.get_temp::<f32>(egui::Id::new("operation_height_spacing")))
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
             .unwrap();
         let details = format!(
             "available={available}, reserve={reserve}, list={list}, content={content}, viewport={viewport}, outer={full_height}, gap={gap}"
@@ -482,12 +484,16 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
             h.run_steps(1);
             let sample = h
                 .ctx
-                .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample"))
+                })
                 .unwrap();
             assert_eq!(sample.2, settled);
             let editor = h
                 .ctx
-                .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+                .data(|d| {
+                    d.get_temp::<(f32, f32, bool)>(egui::Id::unique("operation_editor_sample"))
+                })
                 .unwrap();
             assert!(!editor.2, "measurement must remain unchanged: {editor:?}");
             assert!(
@@ -514,12 +520,12 @@ fn measured_editor_gives_unused_height_to_list_and_keeps_footer_at_small_sizes()
         h.run();
         let (_, _, viewport) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
             .unwrap();
         assert!(viewport >= ROW_HEIGHT * 2.0);
         let (content, viewport, _) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+            .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::unique("operation_editor_sample")))
             .unwrap();
         assert!(content > viewport);
         assert_eq!(h.get_by_label("  OK  ").rect(), ok);
@@ -606,11 +612,10 @@ macro_rules! stage6_strokes {
 macro_rules! stage8_wheel_reveal {
     ($h:ident,$label:expr) => {{
         let mut reached = false;
-        let mut diagram_wheels = 0;
         for _ in 0..32 {
             let viewport = $h
                 .ctx
-                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("operation_editor_viewport")))
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
                 .unwrap();
             let target = $h.get_by_label($label).rect();
             if viewport.contains_rect(target) {
@@ -620,12 +625,13 @@ macro_rules! stage8_wheel_reveal {
             let diagram = $h
                 .ctx
                 .data(|d| {
-                    d.get_temp::<egui::Rect>(egui::Id::new("operation_keyboard_diagram_viewport"))
+                    d.get_temp::<egui::Rect>(egui::Id::unique(
+                        "operation_keyboard_diagram_viewport",
+                    ))
                 })
                 .unwrap();
             let visible_diagram = viewport.intersect(diagram);
             let point = if visible_diagram.height() > 8.0 && visible_diagram.width() > 8.0 {
-                diagram_wheels += 1;
                 visible_diagram.center()
             } else {
                 viewport.center()
@@ -649,7 +655,6 @@ macro_rules! stage8_wheel_reveal {
             $h.run();
         }
         assert!(reached, "wheel could not reveal {} within 32 steps", $label);
-        diagram_wheels
     }};
 }
 macro_rules! stage5_record {
@@ -821,7 +826,7 @@ fn stage3_closed_editor_reserves_its_real_scroll_chrome() {
     h.run_steps(6);
     let (content, viewport, _) = h
         .ctx
-        .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::new("operation_editor_sample")))
+        .data(|d| d.get_temp::<(f32, f32, bool)>(egui::Id::unique("operation_editor_sample")))
         .unwrap();
     assert!(content <= viewport + 0.5, "{content} > {viewport}");
 }
@@ -1844,7 +1849,7 @@ fn current_key_chips_keep_all_five_long_chords_on_one_line() {
                 "long_chords",
                 false,
                 false,
-                &[Cell::new("", 1.0).kind(CellKind::Keys(&values))],
+                &[Cell::new("", 1.0).kind(CellKind::WarningKeys(&values, &[]))],
             );
         },
     );
@@ -4077,7 +4082,7 @@ fn selected_cells_use_selection_foreground_for_suffixes_and_key_frames() {
             &[
                 Cell::new("name", 0.5).suffix(Some("suffix")),
                 Cell::new("weak", 0.2).kind(CellKind::RightWeak),
-                Cell::new("", 0.3).kind(CellKind::Keys(&keys)),
+                Cell::new("", 0.3).kind(CellKind::WarningKeys(&keys, &[])),
             ],
         );
     });
@@ -4293,7 +4298,9 @@ fn closing_key_editor_changing_operation_and_input_cancel_capture() {
     );
     let viewport = h
         .ctx
-        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+        })
         .unwrap()
         .0;
     h.query_all_by_label_contains("操作を選ぶ: ")
@@ -4517,7 +4524,7 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
     );
     let (offset, content, viewport) = h
         .ctx
-        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
         .unwrap();
     assert!(offset >= 0.0 && offset <= (content - viewport).max(0.0));
     for transition in [0, 1, 2] {
@@ -4536,7 +4543,7 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
         h.run(); // The unchanged four-step budget must cover every transition.
         let (offset, content, viewport) = h
             .ctx
-            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+            .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
             .unwrap();
         assert!(
             offset >= 0.0 && offset <= (content - viewport).max(0.0),
@@ -4890,7 +4897,9 @@ fn operation_scrollbar_drag_keeps_its_position_on_following_frames() {
     let mut h = actual_dialog!();
     let (rect, _) = h
         .ctx
-        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+        })
         .unwrap();
     let pos = egui::pos2(rect.right() + 13.0, rect.top() + 4.0);
     h.event(egui::Event::PointerMoved(pos));
@@ -4914,20 +4923,22 @@ fn operation_scrollbar_drag_keeps_its_position_on_following_frames() {
     h.run();
     let before = h
         .ctx
-        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
         .unwrap()
         .0;
     assert!(before > 0.0);
     h.run_steps(2);
     let after = h
         .ctx
-        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::new("operation_scroll_sample")))
+        .data(|d| d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample")))
         .unwrap()
         .0;
     assert_eq!(after, before);
     let (_, id) = h
         .ctx
-        .data(|d| d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::new("operation_scroll_geometry")))
+        .data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+        })
         .unwrap();
     assert_eq!(
         egui::scroll_area::State::load(&h.ctx, id)
@@ -5984,10 +5995,37 @@ fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_ho
         let s = h.state().operation_customize_state.as_ref().unwrap();
         (s.key_edit().inputs.clone(), s.settings.keymap.clone())
     };
-    let mut diagram_wheels = stage8_wheel_reveal!(h, "Ctrl");
+    stage8_wheel_reveal!(h, "Ctrl");
+    // The wheel must move the editor even while it is over the sideways-scrolling diagram.
+    let before_wheel = h.get_by_label("Ctrl").rect().top();
+    let moved = [-80.0, 80.0].into_iter().any(|delta| {
+        let diagram = h
+            .ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique("operation_keyboard_diagram_viewport"))
+            })
+            .unwrap();
+        let viewport = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
+            .unwrap();
+        h.hover_at(viewport.intersect(diagram).center());
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        });
+        h.run_steps(8);
+        h.run();
+        (h.get_by_label("Ctrl").rect().top() - before_wheel).abs() > 1.0
+    });
+    assert!(moved, "the diagram swallowed the vertical wheel");
+    stage8_wheel_reveal!(h, "Ctrl");
     h.get_by_label("Ctrl").click();
     h.run();
-    diagram_wheels += stage8_wheel_reveal!(h, "F15");
+    stage8_wheel_reveal!(h, "F15");
     h.get_by_label("F15").click();
     h.run();
     assert_eq!(
@@ -5999,11 +6037,7 @@ fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_ho
             .source,
         Some(Chord::ctrl(KeyName::F15))
     );
-    diagram_wheels += stage8_wheel_reveal!(h, "選んだキーを追加");
-    assert!(
-        diagram_wheels > 0,
-        "must also wheel over the horizontal diagram"
-    );
+    stage8_wheel_reveal!(h, "選んだキーを追加");
     h.get_by_label("選んだキーを追加").click();
     h.run();
     let s = h.state().operation_customize_state.as_ref().unwrap();

@@ -11004,7 +11004,6 @@ mod tests {
     use crate::ring_shortcut::{RightDragMode, RingActionId, RingShortcutContext};
     use crate::ui_dialogs::preferences::operation_customize;
     use eframe::egui;
-    use std::sync::Arc;
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -12205,10 +12204,6 @@ mod tests {
             );
         }
     }
-}
-#[cfg(test)]
-mod spread_step_assignment_tests {
-    use super::*;
 }
 
 fn draw_plane_view_lens_setting(ui: &mut egui::Ui, value: &mut crate::plane_view::PlaneLensKind) {

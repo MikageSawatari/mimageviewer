@@ -373,11 +373,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
-            egui::Id::new("operation_height_budget"),
+            egui::Id::unique("operation_height_budget"),
             (ui.available_height(), reserve, list_height),
         );
         d.insert_temp(
-            egui::Id::new("operation_height_spacing"),
+            egui::Id::unique("operation_height_spacing"),
             ui.spacing().item_spacing.y,
         )
     });
@@ -511,11 +511,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     #[cfg(test)]
     ui.ctx().data_mut(|data| {
         data.insert_temp(
-            egui::Id::new("operation_scroll_geometry"),
+            egui::Id::unique("operation_scroll_geometry"),
             (output.inner_rect, output.id),
         );
         data.insert_temp(
-            egui::Id::new("operation_scroll_sample"),
+            egui::Id::unique("operation_scroll_sample"),
             (
                 output.state.unclamped_offset().y,
                 output.content_size.y,
@@ -537,7 +537,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         // Reserve the same text width with or without a solid scrollbar. Height
         // changes therefore cannot change wrapping and feed back into themselves.
         let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
-        let editor_top = ui.cursor().top();
         let output = egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: egui::scroll_area::DragScroll::Always,
@@ -552,9 +551,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 ui.set_width(content_width);
                 editor(ui, state, &target)
             });
-        let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
+        // `inner_rect` is the space offered before auto-shrink, so it must not enter
+        // this sum: it would feed the previous reservation back into the next one.
         let outer_height =
-            ((output.content_size.y + chrome) * pixels_per_point).ceil() / pixels_per_point;
+            ((output.content_size.y + ui.spacing().item_spacing.y) * pixels_per_point).ceil()
+                / pixels_per_point;
         let measure = state
             .operation_view
             .editor_height
@@ -565,16 +566,19 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         }
         #[cfg(test)]
         ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::new("operation_editor_outer_height"), outer_height);
             d.insert_temp(
-                egui::Id::new("operation_editor_viewport"),
+                egui::Id::unique("operation_editor_outer_height"),
+                outer_height,
+            );
+            d.insert_temp(
+                egui::Id::unique("operation_editor_viewport"),
                 output.inner_rect,
             );
         });
         #[cfg(test)]
         ui.ctx().data_mut(|d| {
             d.insert_temp(
-                egui::Id::new("operation_editor_sample"),
+                egui::Id::unique("operation_editor_sample"),
                 (output.content_size.y, output.inner_rect.height(), measure),
             )
         });
@@ -1273,7 +1277,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     #[cfg(test)]
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(
-                            egui::Id::new("operation_keyboard_diagram_viewport"),
+                            egui::Id::unique("operation_keyboard_diagram_viewport"),
                             diagram.inner_rect,
                         );
                     });

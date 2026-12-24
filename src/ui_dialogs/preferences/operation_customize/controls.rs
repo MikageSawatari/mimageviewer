@@ -482,6 +482,7 @@ pub(crate) fn update_mouse_gesture_recording(
     recorder.points.push(pos);
 }
 
+#[cfg(test)]
 pub(crate) fn mouse_gesture_duplicate_label(
     settings: &RingShortcutSettings,
     context: RightDragContext,

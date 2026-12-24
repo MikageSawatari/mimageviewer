@@ -41,6 +41,7 @@ impl OperationEdit {
             None
         }
     }
+    #[cfg(test)]
     pub fn proposal_mut(&mut self) -> Option<&mut model::Proposal> {
         if let Self::Confirmation(p) = self {
             Some(p)
@@ -102,6 +103,7 @@ pub(crate) fn open_key_edit(state: &mut PreferencesState, action: KeyAction) {
         source: None,
     });
 }
+#[cfg(test)]
 pub(crate) fn open_selected_key_edit(state: &mut PreferencesState) {
     if let Some(controls::OperationOverviewTarget::Key(action)) =
         state.operation_view.selected.clone()

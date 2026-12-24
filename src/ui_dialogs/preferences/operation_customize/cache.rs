@@ -87,7 +87,7 @@ impl PreferencesState {
                     }
                     static NEXT: std::sync::atomic::AtomicU64 =
                         std::sync::atomic::AtomicU64::new(1);
-                    egui::Id::new((
+                    egui::Id::unique((
                         "operation_gesture_identity",
                         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                     ))

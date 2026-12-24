@@ -4,7 +4,9 @@ use crate::assigned_route as route;
 use crate::keymap::{KeyAction, OperationScreenId as Screen};
 mod cache;
 mod edit;
-pub(crate) use edit::{OperationEdit, close_edit, open_key_edit, open_selected_key_edit};
+#[cfg(test)]
+pub(crate) use edit::open_selected_key_edit;
+pub(crate) use edit::{OperationEdit, close_edit, open_key_edit};
 mod behavior;
 mod by_input;
 pub(in crate::ui_dialogs::preferences) mod by_operation;
@@ -341,7 +343,6 @@ enum CellKind<'a> {
     Text,
     Weak,
     RightWeak,
-    Keys(&'a [String]),
     WarningKeys(&'a [String], &'a [String]),
 }
 #[derive(Clone, Copy)]
@@ -396,7 +397,7 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
         } else {
             ui.visuals().weak_text_color()
         };
-        if let CellKind::Keys(keys) | CellKind::WarningKeys(keys, _) = c.kind {
+        if let CellKind::WarningKeys(keys, _) = c.kind {
             let mut kx = area.left();
             for key in keys {
                 let warning =
@@ -549,7 +550,7 @@ fn table_row(
             cells
                 .iter()
                 .map(|c| match c.kind {
-                    CellKind::Keys(keys) | CellKind::WarningKeys(keys, _) => keys.join(" / "),
+                    CellKind::WarningKeys(keys, _) => keys.join(" / "),
                     _ => c
                         .suffix
                         .map(|suffix| format!("{} / {}", c.text, suffix))
