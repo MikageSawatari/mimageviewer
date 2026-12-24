@@ -11801,8 +11801,14 @@ mod tests {
                     fresh.chord_labels(action)
                 );
             }
-            assert_eq!(cache.keymap.warnings(), fresh.warnings());
+            // The dialog shows conflicts from this list, not from the log strings.
             assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
+            let parse = crate::keymap::Keymap::for_assignment_preview(&state.settings.keymap);
+            assert_eq!(cache.keymap.warnings(), parse.warnings());
+            assert_eq!(
+                fresh.warnings().len(),
+                cache.keymap.warnings().len() + cache.conflicts.len()
+            );
             assert!(Arc::ptr_eq(&cache, &{
                 state.refresh_operation_revision();
                 state.command_keymap()
@@ -11836,6 +11842,12 @@ mod tests {
         let mutated = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&reset, &mutated));
         assert!(!mutated.conflicts.is_empty());
+        assert!(
+            mutated
+                .conflicts
+                .iter()
+                .any(|c| c.action == action && c.reserved_kind.is_some())
+        );
         state.settings.keymap.overrides.clear(); // Existing reset-all path.
         let cleared = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&mutated, &cleared));

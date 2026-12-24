@@ -108,6 +108,23 @@ pub fn inventory(
         });
         result.push((action, reason));
     }
+    // The Grid/Fs command families describe the same command in different contexts.
+    // Keep the receiver for this screen; do not duplicate it as an unavailable alias.
+    let family = |key: KeyAction| {
+        key.ini_name()
+            .strip_prefix("Grid")
+            .or_else(|| key.ini_name().strip_prefix("Fs"))
+            .unwrap_or(key.ini_name())
+    };
+    let selectable_families: Vec<_> = result
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .filter_map(|(a, _)| row_owner::key(a, screen))
+        .map(family)
+        .collect();
+    result.retain(|(a, r)| {
+        r.is_ok() || !matches!(a,RingActionId::Key(k) if selectable_families.contains(&family(*k)))
+    });
     result
 }
 pub fn draw(

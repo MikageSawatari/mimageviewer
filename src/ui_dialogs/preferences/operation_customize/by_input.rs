@@ -390,13 +390,14 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
         }
         Input::Gestures => {
             let mut screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
-            egui::ComboBox::from_id_salt("gesture_profile_screen")
+            let combo = egui::ComboBox::from_id_salt("gesture_profile_screen")
                 .selected_text(screen.label())
                 .show_ui(ui, |ui| {
                     for s in model::screens(state.assignment_screens) {
                         ui.selectable_value(&mut screen, s, s.label());
                     }
                 });
+            access(&combo.response, "ジェスチャを管理する画面");
             if state.operation_view.input_screen != Some(screen) {
                 edit::switch_candidate_target(state, Input::Gestures, Some(screen));
             }
@@ -1007,10 +1008,9 @@ fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
     ui.strong(format!("{}のリング (8方向)", screen.label()));
     let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-    egui::Grid::new(("ring_overview", screen))
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (i, &direction) in RingDirection::all().iter().enumerate() {
+    for pair in RingDirection::all().chunks(2) {
+        ui.horizontal(|ui| {
+            for &direction in pair {
                 let input = Input::Ring(direction);
                 let text = format!(
                     "{}: {}",
@@ -1042,11 +1042,9 @@ fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     let screen = state.operation_view.input_screen;
                     edit::switch_candidate_target(state, input, screen);
                 }
-                if i % 2 == 1 {
-                    ui.end_row();
-                }
             }
         });
+    }
 }
 
 fn unregistered_selection(state: &mut PreferencesState) -> Option<Input> {

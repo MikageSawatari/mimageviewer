@@ -144,11 +144,13 @@ fn d2_eight_new_actions_have_catalog_candidates_categories_and_one_owner() {
             );
         h.run();
         // The Explorer image alias has a shorter name; Video uses the new Key ID.
-        h.get_by_label(&candidates::assignment_name(
+        let name = candidates::assignment_name(
             screen,
             false,
             action.label_for_context(route::legacy_context(screen)),
-        ));
+        );
+        assert_eq!(h.get_all_by_label(&name).count(), 1);
+        h.get_by_label(&name);
     }
 }
 
@@ -886,7 +888,15 @@ fn stage3_long_key_is_available_in_real_five_columns_and_editor() {
         .unwrap()
         .hover();
     h.run_steps(40);
-    h.get_by_label(key);
+    let tooltip = h
+        .query_all_by_label(key)
+        .filter(|n| n.accesskit_node().children().next().is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tooltip.len(),
+        1,
+        "the hover tooltip must contain the complete long chord"
+    );
     // Hover and editor are the complete-value paths when a chip is truncated.
     h.get_by_label("キーを追加").click();
     h.run();
@@ -1677,7 +1687,7 @@ fn current_rows_keep_lazy_tooltips_and_accessible_full_descriptions() {
     ctx.run_ui(Default::default(), |ui| by_operation::draw(ui, &mut s))
         .drop_without_applying_deltas();
     assert_eq!(controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.get()), 0);
-    let h = actual_dialog!();
+    let mut h = actual_dialog!();
     let mut count = 0;
     for node in h.query_all_by_label_contains("操作を選ぶ:") {
         let label = node.accesskit_node().label().unwrap();
@@ -1693,14 +1703,43 @@ fn current_rows_keep_lazy_tooltips_and_accessible_full_descriptions() {
                     )
             })
             .unwrap();
-        assert_eq!(
-            node.accesskit_node().description().as_deref(),
-            Some(controls::key_action_detail_label(action))
-        );
+        let description = node.accesskit_node().description().unwrap();
+        assert!(description.contains(controls::key_action_detail_label(action)));
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        let map = Keymap::from_settings(&s.settings.keymap);
+        let keys = map.chord_labels(action).join(" / ");
+        if !keys.is_empty() {
+            assert!(description.contains(&format!("キー: {keys}")));
+        }
+        assert!(!description.contains("マウス:  /"));
+        assert!(!description.ends_with("マウス: "));
+        assert!(!description.ends_with("ジェスチャ: "));
+        assert!(!description.ends_with("リング: "));
         count += 1;
     }
     assert!(count > 0);
     assert!(controls::COMMAND_ROW_TOOLTIP_BUILDS.with(|c| c.get()) > 0);
+    {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.operation_view.filters.command_filter =
+            crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+        s.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::CopyFiles;
+        s.settings.ring_shortcuts.mouse_gestures_grid.bindings = vec![MouseGestureBinding::new(
+            vec![D::Up],
+            RingActionId::CopyFiles,
+        )];
+        s.settings.ring_shortcuts.grid.slots[0] = RingActionId::CopyFiles;
+    }
+    h.run();
+    let node = h.get_by_label(&format!(
+        "操作を選ぶ: 一覧 / {}",
+        crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles)
+    ));
+    let description = node.accesskit_node().description().unwrap();
+    assert!(description.contains(controls::key_action_detail_label(KeyAction::GridCopyFiles)));
+    for name in ["キー: ", "マウス: ", "ジェスチャ: ", "リング: "] {
+        assert!(description.contains(name), "{description}");
+    }
 }
 
 #[test]
@@ -4172,7 +4211,8 @@ fn closing_key_editor_changing_operation_and_input_cancel_capture() {
     h.get_by_label("キーを追加").click();
     h.run();
     assert!(!h.state().operation_edit.capturing());
-    open_selected_key_edit(h.state_mut());
+    h.get_by_label("キーを追加").click();
+    h.run();
     h.state_mut().key_edit_mut().capture = Some(1);
     let name = crate::keymap::compact_key_action_label(KeyAction::GlobalOpenFolder);
     h.get_by_label(&format!("操作を選ぶ: 全体共通 / {name}"))
@@ -5846,14 +5886,22 @@ fn stage5_diagram_validation_preserves_the_buffer_before_rejecting_a_modified_ho
         let s = h.state().operation_customize_state.as_ref().unwrap();
         (s.key_edit().inputs.clone(), s.settings.keymap.clone())
     };
-    h.get_by_label("Ctrl").scroll_to_me();
+    // The diagram scrolls sideways inside the editor, so show all of it at once.
+    h.set_size(egui::vec2(1400.0, 1700.0));
     h.run();
     h.get_by_label("Ctrl").click();
     h.run();
-    h.get_by_label("F15").scroll_to_me();
-    h.run();
     h.get_by_label("F15").click();
     h.run();
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .key_edit()
+            .source,
+        Some(Chord::ctrl(KeyName::F15))
+    );
     h.get_by_label("選んだキーを追加").scroll_to_me();
     h.run();
     h.get_by_label("選んだキーを追加").click();

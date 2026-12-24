@@ -78,6 +78,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
     state.operation_view.cache.in_operation_render = true;
     let filters = edit::Filters::read(state);
     let previous_key = state.operation_edit.key_action();
+    let previous_input = (
+        state.operation_view.input.clone(),
+        state.operation_view.input_screen,
+    );
     if matches!(&state.operation_edit, OperationEdit::Keys(k) if k.original != state.settings.keymap)
     {
         close_edit(state);
@@ -106,6 +110,14 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
                 .id_salt("operation_behavior")
                 .show(ui, |ui| behavior::draw(ui, state));
         }
+    }
+    if previous_input
+        != (
+            state.operation_view.input.clone(),
+            state.operation_view.input_screen,
+        )
+    {
+        ui.ctx().request_repaint();
     }
     filters.finish(state, previous_key);
     edit::capture(ui.ctx(), state, blocked);

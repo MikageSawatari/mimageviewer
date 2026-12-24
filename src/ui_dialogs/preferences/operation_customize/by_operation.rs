@@ -491,11 +491,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     Cell::new(&ring, 0.16),
                 ],
             );
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(format!(
-                    "キー: {keys} / マウス: {mouse} / ジェスチャ: {gestures} / リング: {ring}"
-                ))
-            });
             let clicked = response.clicked();
             let hover = match &r.target {
                 Target::Key(k) => controls::key_action_detail_label(*k),
@@ -503,7 +498,22 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     controls::ring_action_detail_label(action, *context)
                 }
             };
-            controls::command_row_tooltip(response, hover).on_hover_ui(|ui| {
+            let response = controls::command_row_tooltip(response, hover);
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                let mut description = vec![hover.to_owned()];
+                for (name, value) in [
+                    ("キー", &keys),
+                    ("マウス", &mouse),
+                    ("ジェスチャ", &gestures),
+                    ("リング", &ring),
+                ] {
+                    if !value.is_empty() {
+                        description.push(format!("{name}: {value}"));
+                    }
+                }
+                node.set_description(description.join(" / "));
+            });
+            response.on_hover_ui(|ui| {
                 ui.label(context);
                 if !warning.is_empty() {
                     ui.label(&warning);
@@ -596,7 +606,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .max_width(editor_width)
             .min_scrolled_height(0.0)
             .max_height(ui.available_height().max(0.0))
-            .auto_shrink([false, false])
+            .auto_shrink([false, true])
             .show(ui, |ui| editor(ui, state, &target));
         if let Some(mut geometry) = geometry {
             let chrome = ui.cursor().top() - editor_top - output.inner_rect.height();
@@ -1311,8 +1321,12 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         })
                         .id_salt("operation_keyboard_diagram")
                         .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
-                    if let Some(chord) = state.key_edit().source {
-                        if ui.button("選んだキーを追加").clicked() {
+                    let source = state.key_edit().source;
+                    if ui
+                        .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))
+                        .clicked()
+                    {
+                        if let Some(chord) = source {
                             edit::append_diagram_chord(state, *k, chord);
                         }
                     }

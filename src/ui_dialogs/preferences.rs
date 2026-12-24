@@ -8435,21 +8435,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work() {
-        check_preferences_context_menu_layout_at_pixels_per_point(1.0);
+    crate::test_parts::in_parts!(preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work => context_menu_layout_at_unit_scale [default_width minimum_width]);
+    fn context_menu_layout_at_unit_scale(part: usize, parts: usize) {
+        check_preferences_context_menu_layout_at_pixels_per_point(1.0, part, parts);
     }
 
-    #[test]
-    fn preferences_context_menu_layout_fractional_scale_fit_and_controls_work() {
+    crate::test_parts::in_parts!(preferences_context_menu_layout_fractional_scale_fit_and_controls_work => context_menu_layout_at_fractional_scale [default_width minimum_width]);
+    fn context_menu_layout_at_fractional_scale(part: usize, parts: usize) {
         // A one-row Galley can round taller than the combo at 1.4; the old
         // height comparison then moved even these short inline notes below it.
         // Keep the full scene/width matrix: fractional text rounding affects
         // inline notes, adjacent rows and control alignment through the same path.
-        check_preferences_context_menu_layout_at_pixels_per_point(1.4);
+        check_preferences_context_menu_layout_at_pixels_per_point(1.4, part, parts);
     }
 
-    fn check_preferences_context_menu_layout_at_pixels_per_point(pixels_per_point: f32) {
+    fn check_preferences_context_menu_layout_at_pixels_per_point(
+        pixels_per_point: f32,
+        part: usize,
+        parts: usize,
+    ) {
         use crate::context_menu_model::{
             ContextMenuItemId, ContextMenuLayoutSettings, ContextMenuParentId,
             ContextMenuPreviewItemState, ContextMenuPreviewScenario, ContextMenuSeparatorBefore,
@@ -8483,7 +8487,7 @@ mod tests {
             }
         }
 
-        for width in [720.0, PREFERENCES_MIN_WIDTH] {
+        for width in crate::test_parts::rows_of([720.0, PREFERENCES_MIN_WIDTH], part, parts) {
             // Fix the actual production Window before opening the page. Checking
             // only content against a Window that already grew would miss this bug.
             let mut harness =
