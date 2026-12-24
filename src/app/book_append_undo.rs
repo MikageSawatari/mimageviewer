@@ -514,6 +514,7 @@ mod tests {
             rx,
             shelf_scope: None,
             intent: BookOpIntent::Append {
+                origin: crate::books::BookAppendOrigin::User,
                 operation_id: receipt.operation_id,
                 source_context: receipt.source_context,
                 accepted_revision: receipt.accepted_revision,

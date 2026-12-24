@@ -183,12 +183,13 @@ mod gpu_tests {
     }
 
     #[test]
-    fn c3_export_dialog_resolves_books_root_once_on_open_and_never_per_frame() {
+    fn c3_export_dialog_resolves_books_root_only_on_open_and_never_per_frame() {
         use crate::app::main_drop::take_books_root_resolutions_for_test;
         let mut app = super::super::tests::app();
-        app.settings.book_root = None;
+        app.settings.book_root = Some(app.tmp.path().join("isolated-shelf"));
         let render = render_state();
         let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
         let edit = ready(&app, &render, &ctx);
         let mut s = session(edit);
         take_books_root_resolutions_for_test();
@@ -203,12 +204,68 @@ mod gpu_tests {
         app.open_loop_anim_export_dialog(&mut s, &ctx);
         ctx.end_pass().drop_without_applying_deltas();
         assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
-        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert_eq!(take_books_root_resolutions_for_test(), 2);
         for _ in 0..3 {
             ctx.begin_pass(Default::default());
             app.handle_loop_anim_export_dialog(&mut s, &ctx);
             ctx.end_pass().drop_without_applying_deltas();
             assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+            assert_eq!(take_books_root_resolutions_for_test(), 0);
+        }
+        // Keep the delayed-read regression in this existing GPU fixture.
+        // Release the first AppTestEnv before acquiring the next isolated profile.
+        drop(s);
+        drop(app);
+        let mut app = super::super::tests::app();
+        let root = app.tmp.path().join("isolated-shelf-file");
+        std::fs::write(&root, b"not a directory").unwrap();
+        app.settings.book_root = Some(root);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let edit = ready(&app, &render, &ctx);
+        let mut s = session(edit);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.book_op_pending = Some(crate::books::BookOpPending {
+            rx,
+            shelf_scope: None,
+            intent: crate::books::BookOpIntent::Unrelated,
+        });
+        take_books_root_resolutions_for_test();
+        ctx.begin_pass(Default::default());
+        app.open_loop_anim_export_dialog(&mut s, &ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(matches!(s.phase, LoopAnimPhase::ExportDialog { .. }));
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        assert_eq!(
+            app.book_export_choices().names,
+            Err("本の一覧を読み込んでいます")
+        );
+        app.book_op_pending = None;
+        ctx.begin_pass(Default::default());
+        app.handle_loop_anim_export_dialog(&mut s, &ctx);
+        ctx.end_pass().drop_without_applying_deltas();
+        assert!(matches!(
+            app.book_op_pending.as_ref().unwrap().intent,
+            crate::books::BookOpIntent::List { .. }
+        ));
+        assert_eq!(take_books_root_resolutions_for_test(), 1);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while app.book_op_pending.is_some() {
+            app.poll_book_op_pending(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(app.book_list_read_failed());
+        take_books_root_resolutions_for_test();
+        for _ in 0..3 {
+            ctx.begin_pass(Default::default());
+            app.handle_loop_anim_export_dialog(&mut s, &ctx);
+            ctx.end_pass().drop_without_applying_deltas();
+            assert!(app.book_op_pending.is_none());
+            assert_eq!(
+                app.book_export_choices().names,
+                Err("本の一覧を読み込めませんでした")
+            );
             assert_eq!(take_books_root_resolutions_for_test(), 0);
         }
     }
@@ -237,7 +294,7 @@ mod gpu_tests {
             frozen_phase: 0.375,
             edit,
             operation: exporting::Operation {
-                job,
+                job: job.into(),
                 allocation_bytes,
                 options,
                 completed: 0,
@@ -972,19 +1029,34 @@ mod gpu_tests {
         let folder = app.tmp.path().join("exports");
         let submission = export_dialog::Submission {
             options: options.clone(),
-            naming: crate::anim_export_ui::Naming {
-                destination: crate::anim_export_ui::Destination::Folder {
-                    path: folder.clone(),
+            output: crate::loop_anim::export::LoopAnimOutput::New {
+                naming: crate::anim_export_ui::Naming {
+                    destination: crate::anim_export_ui::Destination::Folder {
+                        path: folder.clone(),
+                    },
+                    template: "out".into(),
+                    overwrite: crate::export_batch::OverwritePolicy::Rename,
                 },
-                template: "out".into(),
-                overwrite: crate::export_batch::OverwritePolicy::Rename,
             },
             source: crate::anim_export_ui::SourceNaming::from_path(
                 app.tmp.path().join("source.png"),
             ),
-            replace_origin: None,
         };
+        let shelf_owner = |app: &App| {
+            app.book_op_pending.as_ref().map(|pending| {
+                (
+                    std::mem::discriminant(&pending.intent),
+                    pending.shelf_scope.as_ref().map(|scope| scope.root.clone()),
+                )
+            })
+        };
+        let before_owner = shelf_owner(&app);
         app.start_loop_anim_export(&mut s, &ctx, submission);
+        assert_eq!(
+            shelf_owner(&app),
+            before_owner,
+            "ordinary export cannot replace the shelf list owner"
+        );
         assert!(
             matches!(s.phase, LoopAnimPhase::Exporting { frozen_phase, .. } if frozen_phase == frozen)
         );

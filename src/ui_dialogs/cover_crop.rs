@@ -107,6 +107,24 @@ impl Drop for CoverCropDialog {
 
 #[cfg(test)]
 impl CoverCropDialog {
+    pub(crate) fn dialog_stability_fixture(ctx: &egui::Context, failed: bool) -> Self {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_cover_crop_sender"), tx));
+        Self {
+            generation: 1249,
+            container: crate::data_dir::get().join("book"),
+            cancel: Arc::new(AtomicBool::new(false)),
+            placement: WindowPlacement::Initial,
+            phase: if failed {
+                Phase::Failed("固定の検査エラー".into())
+            } else {
+                Phase::Loading(rx)
+            },
+        }
+    }
+    pub(crate) fn dialog_stability_fail(&mut self) {
+        self.phase = Phase::Failed("固定の検査エラー".into());
+    }
     pub(crate) fn finish_worker_for_test(&self) {
         if let Phase::Loading(rx) = &self.phase {
             let _ = rx
@@ -482,6 +500,18 @@ fn prepare_cover(
     result
 }
 
+fn cover_crop_location_hint(location: &crate::thumb_loader::ReadLocation) -> Result<&Path, String> {
+    use crate::thumb_loader::ReadLocation;
+    match location {
+        ReadLocation::File(path) => Ok(path.as_path()),
+        ReadLocation::ArchiveEntry { entry, .. } => Ok(Path::new(entry)),
+        ReadLocation::PdfPage { .. } => Ok(Path::new("page.png")),
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            Err("画像ではないため範囲を指定できません".into())
+        }
+    }
+}
+
 fn prepare_cover_inner(
     container: &BookCoverContainer,
     source: Option<FolderPin>,
@@ -510,12 +540,7 @@ fn prepare_cover_inner(
     if !cover.persistent_source.supports_cover_crop() {
         return Err("この代表画像は範囲を指定できません".into());
     }
-    let hint = match &cover.location {
-        ReadLocation::File(path) => path.as_path(),
-        ReadLocation::ArchiveEntry { entry, .. } => Path::new(entry),
-        ReadLocation::PdfPage { .. } => Path::new("page.png"),
-        _ => return Err("画像ではないため範囲を指定できません".into()),
-    };
+    let hint = cover_crop_location_hint(&cover.location)?;
     if crate::raw_format::is_raw_path(hint) {
         return Err("RAW 画像は範囲を指定できません".into());
     }
@@ -584,7 +609,7 @@ fn prepare_cover_inner(
             .map_err(|error| error.to_string())?
             .image
         }
-        _ => {
+        ReadLocation::File(_) | ReadLocation::ArchiveEntry { .. } => {
             let source = match &cover.location {
                 ReadLocation::File(path) => crate::image_decode::Source::Path(path),
                 ReadLocation::ArchiveEntry { entry, .. } => crate::image_decode::Source::Bytes {
@@ -594,7 +619,10 @@ fn prepare_cover_inner(
                         .ok_or("書庫の画像を読み込めませんでした")?,
                     hint: entry,
                 },
-                _ => unreachable!(),
+                ReadLocation::Video(_) => return Err("画像ではないため範囲を指定できません".into()),
+                ReadLocation::PdfPage { .. }
+                | ReadLocation::ChildCached
+                | ReadLocation::Unreadable { .. } => unreachable!(),
             };
             crate::image_decode::decode(
                 source,
@@ -604,6 +632,9 @@ fn prepare_cover_inner(
             )
             .map_err(|error| error.to_string())?
             .oriented(source)
+        }
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            return Err("画像ではないため範囲を指定できません".into());
         }
     };
     let auto_crop = cover
@@ -644,7 +675,9 @@ fn prepare_cover_inner(
                         cover.signature.size as i64,
                         target_px,
                     ),
-                    _ => None,
+                    ReadLocation::Video(_)
+                    | ReadLocation::ChildCached
+                    | ReadLocation::Unreadable { .. } => None,
                 }
                 .is_some()
             });
@@ -711,10 +744,11 @@ fn prepare_cover_inner(
                     )
                 })
             }
-            _ => Ok(crate::cover_auto_sample::page_aspect_from_sizes_report(
-                &[],
-                0,
-            )),
+            ReadLocation::Video(_)
+            | ReadLocation::ChildCached
+            | ReadLocation::Unreadable { .. } => Ok(
+                crate::cover_auto_sample::page_aspect_from_sizes_report(&[], 0),
+            ),
         };
         if let Ok(Err(reason)) = &sample {
             crate::logger::log(format!(
@@ -765,7 +799,10 @@ fn prepare_cover_inner(
                             Some(cancel),
                         )
                     }
-                    _ => unreachable!(),
+                    ReadLocation::Video(_) => {
+                        return Err("画像ではないため範囲を指定できません".into());
+                    }
+                    ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => unreachable!(),
                 }
             };
             Ok(match analysis {

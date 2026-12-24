@@ -491,6 +491,7 @@ fn task_window_diag_handler_popup_overlap_clears_after_settled() {
                                         transcript_disabled_reason: None,
                                         transcript_progress_available: false,
                                         video_selected: false,
+                                        video_upscale_disabled_reason: None,
                                     },
                                 );
                                 if command == Some(MenuCommandId::VideoShowUpscaleTasks) {

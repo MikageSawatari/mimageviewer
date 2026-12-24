@@ -10,6 +10,35 @@ enum Purpose {
     FolderContext,
     CompositionGuide,
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_image_folder_zip(&mut self, ctx: &egui::Context, result: bool) {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_image_zip_sender"), tx));
+        self.image_folder_zip_operation = Some(Box::new(Operation {
+            owner: self.projected_viewer_context_id(),
+            purpose: Purpose::FolderContext,
+            completion: Completion::List {
+                folder: self.current_folder.clone(),
+            },
+            source: crate::data_dir::get().join("source"),
+            destination: crate::data_dir::get().join("source.zip"),
+            control: Arc::new(zip::ConversionControl::default()),
+            _lease: None,
+            exit: Exit::None,
+            last_wait: None,
+            phase: if result {
+                Phase::Result {
+                    message: "検査用の完了結果".into(),
+                    success: true,
+                }
+            } else {
+                Phase::Preparing(rx)
+            },
+        }));
+    }
+}
 enum Completion {
     List { folder: Option<PathBuf> },
     Viewer,

@@ -1132,6 +1132,9 @@ mod everything_close_return;
 mod everything_select_1691;
 
 #[cfg(windows)]
+#[path = "tests/dialog_stability/mod.rs"]
+mod dialog_stability;
+#[cfg(windows)]
 #[path = "tests/typing/mod.rs"]
 mod typing;
 
@@ -46898,7 +46901,7 @@ mod favorite_adjustment_defaults_tests {
     }
 
     #[test]
-    fn compiled_book_folder_ignores_non_images_and_keeps_numeric_order() {
+    fn compiled_book_folder_keeps_image_video_pages_in_numeric_order() {
         use crate::grid_item::GridItem;
 
         let mut app = setup_app();
@@ -46907,27 +46910,145 @@ mod favorite_adjustment_defaults_tests {
         std::fs::create_dir_all(book.join("subdir")).expect("create test book dirs");
         std::fs::write(book.join("10_page.jpg"), b"jpg").expect("write image 10");
         std::fs::write(book.join("2_page.jpg"), b"jpg").expect("write image 2");
-        std::fs::write(book.join("bonus.mp4"), b"video").expect("write video");
-        std::fs::write(book.join("archive.zip"), b"zip").expect("write zip");
-        std::fs::write(book.join("scan.pdf"), b"pdf").expect("write pdf");
         app.settings.book_root = Some(root);
         app.settings.sort_order = crate::settings::SortOrder::DateDesc;
+        app.load_folder_and_finish_for_test(book.clone());
+        let image_book_recipe = app.projection_recipe.clone();
+        assert!(!app.auto_tag_listing_available());
+        std::fs::write(book.join("bonus.mp4"), b"video").expect("write video");
+        std::fs::write(book.join("3_page.miv.mkv"), b"video").expect("write video page");
+        std::fs::write(book.join("3_page.jpg"), b"jpg").expect("write companion image page");
+        std::fs::write(book.join("audio.mp3"), b"audio").expect("write excluded audio");
+        std::fs::write(book.join("archive.zip"), b"zip").expect("write zip");
+        std::fs::write(book.join("scan.pdf"), b"pdf").expect("write pdf");
 
-        app.load_folder_and_finish_for_test(book);
+        app.load_folder_and_finish_for_test(book.clone());
+        assert_eq!(app.projection_recipe, image_book_recipe);
+        assert!(!app.auto_tag_listing_available());
 
         let names: Vec<String> = app
             .items
             .iter()
             .map(|item| match item {
-                GridItem::Image(path) => path
+                GridItem::Image(path) | GridItem::Video(path) => path
                     .file_name()
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
                     .to_string(),
-                _ => panic!("本棚内では画像以外を表示しない"),
+                _ => panic!("本棚内では画像と動画のページだけを表示する"),
             })
             .collect();
-        assert_eq!(names, vec!["2_page.jpg", "10_page.jpg"]);
+        assert_eq!(
+            names,
+            vec![
+                "bonus.mp4",
+                "2_page.jpg",
+                "3_page.jpg",
+                "3_page.miv.mkv",
+                "10_page.jpg"
+            ]
+        );
+        app.select_after_load = Some("3_page.miv.mkv".into());
+        app.load_folder_and_finish_for_test(book);
+        assert_eq!(
+            app.selected,
+            Some(3),
+            "cursor resolves in the same mixed numeric page list"
+        );
+    }
+
+    #[test]
+    fn compiled_video_keeps_fixed_standard_scope_and_db_only_tags_but_can_rotate() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("books");
+        let book = root.join("sample");
+        std::fs::create_dir_all(&book).unwrap();
+        let image = book.join("1.jpg");
+        let video = book.join("2.mp4");
+        app.settings.book_root = Some(root);
+        app.current_folder = Some(book);
+        app.items = vec![GridItem::Image(image), GridItem::Video(video)];
+        app.thumbnails = vec![ThumbnailState::Pending, ThumbnailState::Pending];
+        assert!(app.idx_is_compiled_book_page(0));
+        assert!(app.idx_is_compiled_book_page(1));
+        assert_eq!(
+            app.adjustment_standard_for_idx(1),
+            AdjustmentStandard::BookPageFixed
+        );
+        assert!(matches!(
+            app.resolve_adjust_scope(1),
+            crate::ui_fullscreen::AdjustScope::PageOverride
+        ));
+        assert!(app.adjust_container_path_for_idx(1).is_none());
+        assert!(
+            app.tag_target_for_index(1, false)
+                .unwrap()
+                .tag_sidecar
+                .is_none()
+        );
+        // Video color/LUT settings remain shared by all videos, not page overrides.
+        assert!(app.page_adjustment_target_for_idx(1).is_none());
+        assert!(
+            app.set_image_rotation(0, crate::rotation_db::Rotation::Cw90)
+                .is_err()
+        );
+        assert!(
+            app.set_image_rotation(1, crate::rotation_db::Rotation::Cw90)
+                .is_ok()
+        );
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::Cw90);
+        app.rotate_image_ccw(1);
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::None);
+        app.rotate_image_cw(1);
+        assert_eq!(app.get_rotation(1), crate::rotation_db::Rotation::Cw90);
+    }
+
+    #[test]
+    fn compiled_video_barriers_prevent_remote_image_spreads_across_video_pages() {
+        let items = vec![
+            GridItem::Image("1.jpg".into()),
+            GridItem::Video("2.mp4".into()),
+            GridItem::Image("3.jpg".into()),
+        ];
+        let groups = crate::ui_fullscreen::build_remote_spread_page_groups_with_media_boundaries(
+            &items,
+            crate::settings::SpreadMode::Rtl,
+            &[false; 3],
+            false,
+            false,
+            Default::default(),
+            true,
+            None,
+            &HashMap::new(),
+            true,
+        );
+        assert!(groups.iter().all(|group| group.indices.len() == 1));
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|group| group.indices.iter().copied())
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn compiled_mixed_image_book_exit_predicate_preserves_ordinary_folder_boundary() {
+        let mut app = setup_app();
+        let root = app.tmp.path().join("books");
+        let book = root.join("sample");
+        app.settings.book_root = Some(root);
+        app.current_folder = Some(book.clone());
+        app.items = vec![
+            GridItem::Image(book.join("1.jpg")),
+            GridItem::Video(book.join("2.mp4")),
+        ];
+        assert!(app.items_are_image_only_folder_pages());
+        app.items = vec![GridItem::Video(book.join("2.mp4"))];
+        assert!(!app.items_are_image_only_folder_pages());
+        app.items.push(GridItem::Image(book.join("1.jpg")));
+        app.current_folder = Some(app.tmp.path().join("ordinary"));
+        assert!(!app.items_are_image_only_folder_pages());
     }
 
     fn wait_for_book_op(app: &mut App, ctx: &egui::Context) {
@@ -48209,8 +48330,10 @@ mod favorite_adjustment_defaults_tests {
         let root = dir.join("books");
         let p0 = dir.join("post_p0.jpg");
         let p1 = dir.join("post_p1.jpg");
+        let video = dir.join("post_p2.mp4");
         std::fs::write(&p0, b"member-0").expect("write member 0");
         std::fs::write(&p1, b"member-1").expect("write member 1");
+        std::fs::write(&video, b"video-member").unwrap();
         app.settings.book_root = Some(root.clone());
         app.settings.active_book_name = "target".to_string();
 
@@ -48230,6 +48353,13 @@ mod favorite_adjustment_defaults_tests {
                 sort_meta: crate::settings::ListingSortMetadata::new(0, Some(8)),
                 is_video: false,
             },
+            StackMember {
+                path: video.clone(),
+                mtime: 0,
+                size: Some(12),
+                sort_meta: crate::settings::ListingSortMetadata::new(0, Some(12)),
+                is_video: true,
+            },
         ];
         let sv = StackView::build(
             dir.clone(),
@@ -48239,16 +48369,26 @@ mod favorite_adjustment_defaults_tests {
             '_',
             crate::settings::SortOrder::FileName,
         );
-        let (items, _metas) = sv.materialize_aggregated();
+        let (items, metas) = sv.materialize_aggregated();
         assert!(
-            matches!(items[0], GridItem::Stack { .. }),
-            "集約 items[0] はスタックセル"
+            items
+                .iter()
+                .any(|item| matches!(item, GridItem::Stack { .. })),
+            "画像は Stack セルにまとまる"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item, GridItem::Video(path) if path == &video)),
+            "同じ prefix の動画も単独の Video セルになる"
         );
         app.items = items;
+        app.image_metas = metas;
         app.thumbnails = vec![ThumbnailState::Pending; app.items.len()];
         app.stack_view = Some(std::sync::Arc::new(sv));
         app.stack_showing_flat = false;
         app.selected = Some(0);
+        app.checked = (0..app.items.len()).collect();
         app.rebuild_visible_indices();
         let ctx = egui::Context::default();
         app.add_grid_selection_to_active_book(&ctx);
@@ -48260,9 +48400,14 @@ mod favorite_adjustment_defaults_tests {
             .collect::<Vec<_>>();
         assert_eq!(
             outputs.len(),
-            2,
-            "スタックの全メンバー (2 枚) が本へ追加される"
+            3,
+            "チェックした画像 Stack と単独 Video の全ページが本へ追加される"
         );
+        let copied_video = outputs
+            .iter()
+            .find(|path| path.extension().is_some_and(|ext| ext == "mp4"))
+            .unwrap();
+        assert_eq!(std::fs::read(copied_video).unwrap(), b"video-member");
     }
 
     #[test]
@@ -48418,7 +48563,7 @@ mod favorite_adjustment_defaults_tests {
         assert!(!root.join("target").exists(), "一部だけ追加してしまわない");
         assert_eq!(
             app.fs_feedback_toast.as_ref().map(|toast| toast.0.as_str()),
-            Some("画像・ページ以外が選ばれているため追加できません")
+            Some("画像・動画・ページ以外が選ばれているため追加できません")
         );
     }
 
@@ -59657,6 +59802,7 @@ mod pipeline_cache_refactor_tests {
                 job_id: 0,
                 key: ai_key,
                 retained_key: None,
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch: 0,
                 source_size: edit_pixels.resolution(),
                 image: egui::ColorImage::filled([4, 4], egui::Color32::from_rgb(140, 130, 120)),
@@ -62761,6 +62907,7 @@ mod pipeline_cache_refactor_tests {
             job_id,
             cancel: Arc::clone(&cancel),
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             allow_retained_orphan: false,
             cancel_on_drop: true,
@@ -62888,6 +63035,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key: ready_key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::BLACK]),
@@ -62917,6 +63065,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key: unknown_key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
@@ -62978,6 +63127,7 @@ mod pipeline_cache_refactor_tests {
                 job_id: 44,
                 cancel: Arc::clone(&cancel),
                 retained_key: Some(retained_key),
+                retained_source_stamp: crate::app::RetainedSourceStamp(None),
                 retained_epoch,
                 allow_retained_orphan: true,
                 cancel_on_drop: true,
@@ -63036,6 +63186,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: app.retained_final_ai_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -63097,6 +63248,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 1,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: app.retained_final_ai_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -63164,6 +63316,7 @@ mod pipeline_cache_refactor_tests {
             job_id: 0,
             key,
             retained_key: Some(retained_key.clone()),
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: stale_epoch,
             source_size: retained_key.edit_size,
             image: egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]),
@@ -66243,6 +66396,386 @@ ar{n}.png"
         );
         assert!(app.fs_page_load_state(left).is_display_ready());
         assert!(app.fs_page_load_state(right).is_display_ready());
+    }
+
+    #[test]
+    fn retained_pdf_raster_and_final_ai_require_listing_source_stamp() {
+        for stamp in [None, Some((10, 20))] {
+            for final_ai in [false, true] {
+                let mut app = setup_app();
+                enable_pdf_final_ai_params(&mut app);
+                let idx = push_pdf_page(&mut app, "C:/books/stamped.pdf", 0);
+                app.image_metas = vec![stamp];
+                let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+                let key = pdf_final_ai_key(&app, idx, [4, 6]);
+                if final_ai {
+                    store_matching_pdf_final_ai(&mut app, idx, [4, 6], pixels);
+                } else {
+                    assert!(app.insert_retained_pdf_page_raster(idx, [4, 6], pixels));
+                }
+                app.fullscreen_idx = Some(idx);
+                app.close_fullscreen();
+                app.bump_items_generation();
+                let key = FinalAiKey {
+                    edit_key: dummy_edit_key(&app, idx),
+                    ..key
+                };
+                for current in [stamp, Some((11, 20)), Some((10, 21)), None, stamp] {
+                    app.image_metas[idx] = current;
+                    let hit = if final_ai {
+                        app.lookup_retained_final_ai(idx, key, [4, 6]).is_some()
+                    } else {
+                        app.lookup_retained_pdf_page_raster(idx, 6, "source_stamp_test")
+                            .is_some()
+                    };
+                    assert_eq!(
+                        hit,
+                        RetainedSourceStamp(stamp).matches(RetainedSourceStamp(current)),
+                        "final_ai={final_ai} {stamp:?} -> {current:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_image_and_zip_ai_require_listing_source_stamp() {
+        for zip in [false, true] {
+            for stamp in [None, Some((10, 20))] {
+                let mut app = setup_app();
+                enable_pdf_final_ai_params(&mut app);
+                let idx = push_image(&mut app, "C:/books/stamped.png");
+                if zip {
+                    app.items[idx] = GridItem::ZipImage {
+                        zip_path: PathBuf::from("C:/books/stamped.zip"),
+                        entry_name: "page.png".into(),
+                    };
+                }
+                app.image_metas = vec![stamp];
+                let key = pdf_final_ai_key(&app, idx, [4, 6]);
+                assert!(app.insert_retained_final_ai(
+                    idx,
+                    key,
+                    [4, 6],
+                    Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+                ));
+                let retained_key = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+                app.retained_final_ai_cache
+                    .get_mut(&retained_key)
+                    .unwrap()
+                    .canonical_dims = Some(crate::page_dims::CanonicalPageDimensions::new(40, 60));
+                app.fullscreen_idx = Some(idx);
+                app.close_fullscreen();
+                app.bump_items_generation();
+                let key = FinalAiKey {
+                    edit_key: dummy_edit_key(&app, idx),
+                    ..key
+                };
+                for current in [stamp, Some((11, 20)), Some((10, 21)), None, stamp] {
+                    app.image_metas[idx] = current;
+                    assert_eq!(
+                        app.canonical_source_dimensions(idx).is_some(),
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
+                    );
+
+                    assert_eq!(
+                        app.lookup_retained_final_ai(idx, key, [4, 6]).is_some(),
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
+                    );
+                    assert_eq!(
+                        app.retained_final_ai_matches_current(idx, app.effective_params(idx))
+                            .is_some(),
+                        RetainedSourceStamp(stamp.map(|(m, n)| (m, if zip { 0 } else { n })))
+                            .matches(app.retained_source_stamp_for(idx))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_stamp_unknown_and_bookmark_rows_preserve_cross_listing_reuse() {
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        let idx = push_image(&mut app, "C:/books/unknown.png");
+        app.image_metas = vec![Some((10, 20))];
+        let known = app.retained_source_stamp_for(idx);
+        let key = pdf_final_ai_key(&app, idx, [4, 6]);
+        assert!(app.insert_retained_final_ai(
+            idx,
+            key,
+            [4, 6],
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+        ));
+        for meta in [None, Some((0, 0))] {
+            app.image_metas[idx] = meta;
+            assert_eq!(
+                app.retained_source_stamp_for(idx),
+                RetainedSourceStamp(None)
+            );
+            assert_ne!(app.retained_source_stamp_for(idx), known);
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_some());
+        }
+        app.image_metas[idx] = Some((999, 20));
+        app.top_level_grid_view
+            .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
+        assert_eq!(
+            app.retained_source_stamp_for(idx),
+            RetainedSourceStamp(None)
+        );
+        assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retained_stamp_uses_projected_context_listing_kind() {
+        let mut app = setup_app();
+        push_image(&mut app, "C:/books/context.png");
+        app.image_metas = vec![Some((10, 20))];
+        let known = app.retained_source_stamp_for(0);
+        let other = app.build_window_context_for_test(122500, |owner| {
+            owner.items = vec![GridItem::Image(PathBuf::from("C:/books/context.png"))];
+            owner.image_metas = vec![Some((999, 20))];
+            owner
+                .top_level_grid_view
+                .replace_surface(top_level_grid_view::TopLevelGridSurface::Bookmarks);
+        });
+        app.with_viewer_context(other, |owner| {
+            assert_eq!(
+                owner.retained_source_stamp_for(0),
+                RetainedSourceStamp(None)
+            );
+        })
+        .unwrap();
+        assert_eq!(app.retained_source_stamp_for(0), known);
+    }
+
+    #[test]
+    fn retained_zip_ai_matches_real_archive_and_rating_listings_by_outer_mtime() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let zip_path = temp.path().join("book.zip");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("page.jpg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"image bytes").unwrap();
+        zip.finish().unwrap();
+        let original = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let set_time = |time| {
+            std::fs::File::options()
+                .write(true)
+                .open(&zip_path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(time))
+                .unwrap()
+        };
+        set_time(original);
+        let row = crate::rating_db::RatingRow {
+            key: crate::adjustment_db::zip_entry_key(&zip_path, "page.jpg"),
+            stars: 5,
+            rated_at_ms: None,
+            source_path: Some(zip_path.to_string_lossy().into_owned()),
+            kind: Some(crate::rating_db::RatingItemKind::ZipImage),
+            entry_name: Some("page.jpg".into()),
+            page_num: None,
+            dir_prefix: None,
+            archive_format: None,
+            zipdir_is_archive: None,
+            zipdir_representative: None,
+        };
+        let listings = || {
+            let entries = crate::zip_loader::enumerate_image_entries(&zip_path).unwrap();
+            let tree = crate::zip_tree::ZipTree::build(zip_path.clone(), entries);
+            let normal = book_materialization::materialize_archive_level(
+                &tree,
+                &[],
+                crate::settings::SortOrder::default(),
+                None,
+            );
+            let mut rows = vec![crate::rating_view::rating_row_to_view_row(&row).unwrap()];
+            let rated = crate::rating_view::sort_and_materialize_rows(
+                &mut rows,
+                crate::rating_view::RatingViewSort::default(),
+                &crate::settings::GridDisplayOrder::default(),
+            );
+            [normal, rated]
+        };
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        let initial = listings();
+        assert_ne!(
+            initial[0].1, initial[1].1,
+            "fixture uses entry size versus archive size"
+        );
+        app.install_new_items(initial[0].0.clone(), initial[0].1.clone());
+        let key = pdf_final_ai_key(&app, 0, [4, 6]);
+        assert!(app.insert_retained_final_ai(
+            0,
+            key,
+            [4, 6],
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE))
+        ));
+        for (items, metas) in initial {
+            app.install_new_items(items, metas);
+            let key = pdf_final_ai_key(&app, 0, [4, 6]);
+            assert!(app.lookup_retained_final_ai(0, key, [4, 6]).is_some());
+        }
+        set_time(original + std::time::Duration::from_secs(2));
+        for (items, metas) in listings() {
+            app.install_new_items(items, metas);
+            let key = pdf_final_ai_key(&app, 0, [4, 6]);
+            assert!(app.lookup_retained_final_ai(0, key, [4, 6]).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_ai_book_name_swap_does_not_restore_previous_page() {
+        let mut app = setup_app();
+        enable_pdf_final_ai_params(&mut app);
+        for (name, stamp, color) in [
+            ("A", (10, 20), egui::Color32::BLACK),
+            ("B", (10, 30), egui::Color32::WHITE),
+        ] {
+            let idx = push_image(&mut app, &format!("C:/books/{name}.png"));
+            app.image_metas.push(Some(stamp));
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            assert!(app.insert_retained_final_ai(
+                idx,
+                key,
+                [4, 6],
+                Arc::new(egui::ColorImage::filled([4, 6], color))
+            ));
+        }
+        app.image_metas.swap(0, 1);
+        app.bump_items_generation();
+        for idx in 0..2 {
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_ai_late_job_keeps_captured_stamp_and_preserves_newer_entry() {
+        for pdf in [false, true] {
+            let mut app = setup_app();
+            enable_pdf_final_ai_params(&mut app);
+            let idx = if pdf {
+                push_pdf_page(&mut app, "C:/books/job.pdf", 0)
+            } else {
+                push_image(&mut app, "C:/books/job.png")
+            };
+            app.image_metas = vec![Some((10, 20))];
+            let key = pdf_final_ai_key(&app, idx, [4, 6]);
+            let captured = app.retained_final_ai_key_for(idx, key, [4, 6]).unwrap();
+            let stamp = app.retained_source_stamp_for(idx);
+            let epoch = app.retained_final_ai_epoch;
+            let old = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::BLACK));
+            let new = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+            app.image_metas[idx] = Some((11, 20));
+            assert!(
+                app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured.clone(),
+                    stamp,
+                    epoch,
+                    Arc::clone(&old),
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
+            assert!(app.insert_retained_final_ai(idx, key, [4, 6], Arc::clone(&new)));
+            assert!(
+                !app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured.clone(),
+                    stamp,
+                    epoch,
+                    Arc::clone(&old),
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
+            assert!(Arc::ptr_eq(
+                &app.lookup_retained_final_ai(idx, key, [4, 6])
+                    .unwrap()
+                    .pixels,
+                &new
+            ));
+            app.items[idx] = if pdf {
+                GridItem::PdfPage {
+                    pdf_path: PathBuf::from("C:/books/other.pdf"),
+                    page_num: 0,
+                    content_type: None,
+                }
+            } else {
+                GridItem::Image(PathBuf::from("C:/books/other.png"))
+            };
+            assert!(
+                app.insert_retained_final_ai_with_key_and_dimensions_and_sana(
+                    idx,
+                    captured,
+                    stamp,
+                    epoch,
+                    old,
+                    true,
+                    None,
+                    Default::default(),
+                    None
+                )
+            );
+            assert!(app.lookup_retained_final_ai(idx, key, [4, 6]).is_none());
+        }
+    }
+
+    #[test]
+    fn retained_pdf_raster_listing_change_retires_pending_and_queued_results() {
+        let mut app = setup_app();
+        let idx = push_pdf_page(&mut app, "C:/books/raster.pdf", 0);
+        app.image_metas = vec![Some((10, 20))];
+        let generation = app.items_generation;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        app.fs_pending.insert(
+            idx,
+            FsPendingValue::new(Arc::clone(&cancel), rx, 0, FsLoadPurpose::Prefetch),
+        );
+        let result = || FsLoadResult::Static {
+            ci: egui::ColorImage::filled([4, 6], egui::Color32::WHITE),
+            source_dims: [4, 6],
+            animation: StaticAnimationState::Still,
+        };
+        assert!(app.enqueue_fs_upload_result_for_generation(
+            generation,
+            idx,
+            result(),
+            0,
+            FsLoadPurpose::Prefetch,
+            None
+        ));
+        let items = app.items.clone();
+        app.install_new_items(items, vec![Some((11, 20))]);
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(app.fs_pending.is_empty());
+        assert!(app.fs_upload_backlog.is_empty());
+        assert!(tx.send(result()).is_err());
+        assert!(!app.enqueue_fs_upload_result_for_generation(
+            generation,
+            idx,
+            result(),
+            0,
+            FsLoadPurpose::Prefetch,
+            None
+        ));
+        app.poll_prefetch(&egui::Context::default(), PollPrefetchOrigin::TopLevel);
+        assert!(app.retained_pdf_page_cache.is_empty());
     }
 
     #[test]
@@ -92416,6 +92949,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     job_id: 7,
                     cancel: Arc::clone(&cancel),
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,
@@ -92639,6 +93173,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     job_id: 99,
                     cancel,
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,
@@ -92653,6 +93188,7 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
             job_id: 99,
             key,
             retained_key: None,
+            retained_source_stamp: crate::app::RetainedSourceStamp(None),
             retained_epoch: 0,
             source_size: [1, 1],
             image: egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),

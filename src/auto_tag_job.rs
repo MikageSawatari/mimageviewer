@@ -1013,3 +1013,25 @@ pub(crate) fn auto_tag_summary(progress: &AutoTagProgress) -> String {
     }
     summary
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_auto_tag_progress(&mut self, ctx: &egui::Context) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (worker, commands, events) = AutoTagWorker::test_channels(cancel.clone());
+        drop(commands); // The fixture has no queued command and one captured in-flight item.
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_auto_tag_progress"), events));
+        let mut job = AutoTagJob::new(worker, cancel, AutoTagTargets::default());
+        job.in_flight.push_back(CaptionTarget::Image(
+            crate::data_dir::get().join("fixture.png"),
+        ));
+        job.progress.total = 1;
+        self.auto_tag = Some(Box::new(AutoTagActivity::Running(Box::new(job))));
+        self.show_auto_tag_progress = true;
+    }
+    pub(crate) fn dialog_stability_auto_tag_clock(&mut self) {
+        if let Some(AutoTagActivity::Running(job)) = self.auto_tag.as_deref_mut() {
+            job.started_at = std::time::Instant::now();
+        }
+    }
+}

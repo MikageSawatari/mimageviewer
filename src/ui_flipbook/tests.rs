@@ -659,7 +659,7 @@ fn flipbook_export_job_is_cancelled_by_every_session_close_reason() {
         export::open(&mut session, Instant::now());
         let (job, _events, cancel) = DepthExportJob::controlled_for_test();
         session.export.as_mut().unwrap().phase = export::Phase::Running {
-            job,
+            job: job.into(),
             completed: 0,
             total: 480,
             stopping: false,

@@ -198,6 +198,62 @@ impl Drop for CombineDialogState {
 }
 
 impl CombineDialogState {
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_draft(kind: u8, band: bool) -> Self {
+        let mut options = CombineOptions::default();
+        options.layout = match kind {
+            1 => CombineLayout::Grid,
+            2 => CombineLayout::JustifiedRows,
+            _ => CombineLayout::Row,
+        };
+        if kind == 3 {
+            options.line_size = LineSize::None;
+        }
+        options.labels.placement = if band {
+            LabelPlacement::Band
+        } else {
+            LabelPlacement::Overlay
+        };
+        Self {
+            request: 0,
+            options,
+            items: (0..2)
+                .map(|id| DialogItem {
+                    id,
+                    source_directory: crate::data_dir::get(),
+                    spec: CombineItemSpec {
+                        composition_identity: None,
+                        annotation_space: None,
+                        source: CombineSourceRef::File {
+                            path: crate::data_dir::get().join(format!("{id}.png")),
+                        },
+                        label_override: None,
+                    },
+                    name: format!("{id}.png"),
+                    status: ItemStatus::Loaded((32, 32)),
+                })
+                .collect(),
+            pending: VecDeque::new(),
+            reopened: None,
+            worker: None,
+            selected_item_id: Some(0),
+            dragging: None,
+            preview: None,
+            generation: 0,
+            requested: None,
+            validation: RefCell::new(None),
+            layout_searches: Default::default(),
+            spec_builds: Default::default(),
+            render_error: None,
+            error: None,
+            split_text: String::new(),
+            custom_ratio_text: None,
+            folder_text: String::new(),
+            name: "fixture".into(),
+            preset: Default::default(),
+        }
+    }
+
     fn replacement_path(&self) -> Option<&Path> {
         self.reopened
             .as_ref()

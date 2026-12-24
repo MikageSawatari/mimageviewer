@@ -294,6 +294,7 @@ impl App {
             && (matches!(intent,EverythingIntent::Return) || self.global_search.source == SearchSource::Everything)
             && *request_run == self.global_search.run_sequence
             && *context == self.virtual_list_context_id() && *generation == self.items_generation
+            && policy.book_root == self.settings.book_root
             && policy.file_type_visibility == self.settings.file_type_visibility
             && policy.archive_file_handling == self.settings.archive_file_handling
             && policy.epub_file_handling == self.settings.epub_file_handling
@@ -764,4 +765,21 @@ impl App {
             self.cancel_everything_search();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn everything_running_rejects_changed_bookshelf_snapshot() {
+    let mut app = crate::app::setup_app_for_test();
+    let ctx = egui::Context::default();
+    let original = app.tmp.path().join("custom-shelf");
+    app.settings.book_root = Some(original.clone());
+    let _cancel = tests::start_fake_run(&mut app, &ctx, "page");
+    assert!(app.everything_running_is_current());
+    app.settings.book_root = Some(app.tmp.path().join("changed-shelf"));
+    assert!(!app.everything_running_is_current());
+    app.settings.book_root = Some(original);
+    assert!(app.everything_running_is_current());
+    app.settings.book_root = None;
+    assert!(!app.everything_running_is_current());
 }

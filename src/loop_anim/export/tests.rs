@@ -465,20 +465,22 @@ mod gpu_tests {
                 doc: Arc::new(recipe.doc.clone()),
                 gpu: resources,
                 options: recipe.export.clone(),
-                naming: Naming {
-                    destination: Destination::Folder {
-                        path: temp.path().to_owned(),
+                output: LoopAnimOutput::New {
+                    naming: Naming {
+                        destination: Destination::Folder {
+                            path: temp.path().to_owned(),
+                        },
+                        template: "out".into(),
+                        overwrite: OverwritePolicy::Replace,
                     },
-                    template: "out".into(),
-                    overwrite: OverwritePolicy::Replace,
                 },
                 source: SourceNaming::from_path(source),
-                replace_origin: None,
                 data_dir: temp.path().to_owned(),
                 device: gpu.device,
                 queue: gpu.queue,
             },
             lease,
+            None,
         )
         .unwrap();
         let (progress, outcome) = wait_terminal(&job);

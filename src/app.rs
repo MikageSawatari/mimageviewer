@@ -924,10 +924,18 @@ pub(crate) use subfolder_expansion::{
 pub(crate) mod book_append_producer_tests;
 pub(crate) mod book_append_refresh;
 mod book_append_undo;
+mod book_export;
+pub(crate) use book_export::BOOK_EXPORT_SUCCESS_NOTICE;
+#[cfg(test)]
+mod book_export_stage3b_tests;
+#[cfg(test)]
+mod book_partial_append_tests;
 pub(crate) mod book_shelf;
 #[cfg(test)]
 mod book_shelf_tests;
 mod book_structural_op;
+#[cfg(test)]
+mod book_video_completion_tests;
 use book_structural_op::BookStructuralOp;
 mod startup_list_restore;
 pub(crate) mod top_level_grid_view;
@@ -1055,7 +1063,8 @@ pub(crate) use grid_paint::{
     ThumbnailHitAreas, draw_cell, draw_cell_with_display_image_and_video_preview,
     draw_cell_with_hit_areas, draw_cell_with_hit_areas_and_display_image_and_video_preview,
     draw_cut_badge, draw_drop_hover_snapshot_cells, draw_grid_drop_target, draw_spread_pair_cursor,
-    grid_tag_badge_hit_rect, layout_cell_overlays, primary_grid_tag_for_badge, tq_draw_preview,
+    grid_tag_badge_hit_rect, layout_cell_overlays, layout_cell_overlays_with_settings,
+    primary_grid_tag_for_badge, tq_draw_preview,
 };
 pub(crate) use grid_paint::{audio_thumbnail_indicator_parts, paint_audio_thumbnail_indicator};
 use metadata_ops::{
@@ -11813,6 +11822,16 @@ pub(crate) struct FinalAiKey {
     pub(crate) bg: u8,
 }
 
+/// Listing metadata only; capturing a retained source must not perform source I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RetainedSourceStamp(pub(crate) Option<(i64, i64)>);
+
+impl RetainedSourceStamp {
+    fn matches(self, current: Self) -> bool {
+        !matches!((self.0, current.0), (Some(stored), Some(now)) if stored != now)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct RetainedFinalAiKey {
     pub(crate) raw_source: Option<(RawSourceIdentity, crate::raw::RawBrightness)>,
@@ -11834,6 +11853,7 @@ pub(crate) struct FinalAiEntry {
 }
 
 pub(crate) struct RetainedFinalAiEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) sana_input: sana_colorize::SanaInputHandle,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) pixels: Arc<egui::ColorImage>,
@@ -11875,6 +11895,7 @@ pub(crate) struct PdfPageMetadataSnapshot {
 }
 
 pub(crate) struct RetainedPdfPageEntry {
+    pub(crate) source_stamp: RetainedSourceStamp,
     pub(crate) canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
     pub(crate) metadata: Option<PdfPageMetadataSnapshot>,
     pub(crate) kind: RetainedPdfPageCacheKind,
@@ -12106,6 +12127,7 @@ pub(crate) struct FinalAiPending {
     pub(crate) job_id: u64,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) allow_retained_orphan: bool,
     pub(crate) cancel_on_drop: bool,
@@ -12127,6 +12149,7 @@ pub(crate) enum FinalAiResult {
         key: FinalAiKey,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         retained_key: Option<RetainedFinalAiKey>,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         source_size: [usize; 2],
         image: egui::ColorImage,
@@ -12181,6 +12204,7 @@ pub(crate) struct AiJob {
     pub(crate) priority: AiJobPriority,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) retained_key: Option<RetainedFinalAiKey>,
+    pub(crate) retained_source_stamp: RetainedSourceStamp,
     pub(crate) retained_epoch: u64,
     pub(crate) runtime: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub(crate) manager: Arc<crate::ai::model_manager::ModelManager>,
@@ -12931,6 +12955,7 @@ impl FinalCompositeDropTracker {
 pub(crate) struct FinalCompositeCache {
     entries: std::collections::HashMap<FinalCompositeKey, FinalCompositeEntry>,
     dropped: FinalCompositeDropTracker,
+    next_sequence: u64,
     // Travels with this context's existing cache owner, never the shared service.
     ai_colorize_display_unit: std::cell::RefCell<sana_colorize::AiColorizeDisplayUnitPriority>,
 }
@@ -12940,8 +12965,10 @@ impl FinalCompositeCache {
     pub(crate) fn insert(
         &mut self,
         key: FinalCompositeKey,
-        entry: FinalCompositeEntry,
+        mut entry: FinalCompositeEntry,
     ) -> Option<FinalCompositeEntry> {
+        self.next_sequence += 1;
+        entry.sequence = self.next_sequence;
         if entry.complete && sana_colorize::new_material_supersedes_held(&entry.ai_colorize, true) {
             self.retain_with_drop_reason("final_material_superseded", |old, held| {
                 !held.colorize_input_only
@@ -12950,6 +12977,25 @@ impl FinalCompositeCache {
             });
         }
         self.entries.insert(key, entry)
+    }
+
+    /// All parameter substitutes share this cache-owned ordering.
+    fn newest_matching(
+        &self,
+        mut eligible: impl FnMut(&FinalCompositeKey, &FinalCompositeEntry) -> bool,
+    ) -> Option<(FinalCompositeKey, &FinalCompositeEntry)> {
+        self.entries
+            .iter()
+            .filter(|(key, entry)| eligible(key, entry))
+            .max_by_key(|(_, entry)| entry.sequence)
+            .map(|(key, entry)| (*key, entry))
+    }
+
+    fn touch(&mut self, key: FinalCompositeKey) {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            self.next_sequence += 1;
+            entry.sequence = self.next_sequence;
+        }
     }
 
     fn retain_with_drop_reason(
@@ -13098,6 +13144,8 @@ struct RetainedColorizeInput {
 }
 
 pub(crate) struct FinalCompositeEntry {
+    /// Assigned exclusively by this context's FinalCompositeCache.
+    pub(crate) sequence: u64,
     /// Retained inference input whose key differs from the current normal
     /// rendition. Reclassified on every final-stage parameter change/save.
     pub(crate) colorize_input_only: bool,
@@ -13193,6 +13241,7 @@ impl FinalCompositeEntry {
         let display_basis =
             normal_raster_material_basis(texture.resolution(), source_size, canonical_dims, true);
         Self {
+            sequence: 0,
             colorize_input_only: false,
             canonical_dims,
             ai_colorize_conditions: None,
@@ -17036,6 +17085,37 @@ fn migrate_media_memory_for_rename<T>(
     }
 }
 
+/// Filesystem page swaps must read every source before replacing any destination.
+/// Empty sources also replace stale destination records: memory describes the new file.
+fn remap_book_video_memory<V>(values: &mut HashMap<String, V>, mappings: &[(String, String)]) {
+    let captured: Vec<_> = mappings
+        .iter()
+        .map(|(from, to)| (to.clone(), values.remove(from)))
+        .collect();
+    for (to, _) in &captured {
+        values.remove(to);
+    }
+    for (to, value) in captured {
+        if let Some(value) = value {
+            values.insert(to, value);
+        }
+    }
+}
+
+fn book_video_path_mappings(
+    mappings: &[crate::books::BookPathMapping],
+) -> Vec<crate::books::BookPathMapping> {
+    mappings
+        .iter()
+        .filter(|mapping| {
+            !crate::folder_tree::path_eq(&mapping.from, &mapping.to)
+                && crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.from).as_str())
+        })
+        .cloned()
+        .collect()
+}
+
 /// bundle が削除 / リネーム対象 path を「表示中 / 再生中」か。判定対象は現在表示
 /// アイテム (fullscreen_idx)・bundle の current_folder (フォルダ / コンテナ自体の削除)・
 /// fs_cache 内の VideoPlayer (再生中 handle)。含まれるだけのアイテムは対象外。
@@ -19033,6 +19113,8 @@ pub struct App {
     /// 進行中の Append 元に、ファイルへ未焼き込みの編集が含まれるか。
     /// Append 成功後の警告トーストを 1 回に集約するため、単一 book worker と同じ寿命で保持する。
     pub(crate) show_book_manager: bool,
+    pub(crate) book_video_append_confirmation:
+        Option<crate::ui_fullscreen::BookVideoAppendConfirmation>,
     pub(crate) book_manager_new_name: String,
     pub(crate) book_manager_rename_name: String,
     pub(crate) book_manager_rename_inputs: std::collections::BTreeMap<String, String>,
@@ -23192,6 +23274,7 @@ impl App {
             book_append_undo_revision: 0,
             book_append_operation_sequence: 0,
             show_book_manager: false,
+            book_video_append_confirmation: None,
             book_manager_new_name: String::new(),
             book_manager_rename_name: String::new(),
             book_manager_rename_inputs: std::collections::BTreeMap::new(),
@@ -26409,6 +26492,7 @@ impl App {
             self.show_rotation_reset_confirm => "rotation_reset_confirm",
             self.folder_order_reset_dialog_visible() => "folder_order_reset",
             self.reading_history_clear_dialog_visible() => "reading_history_clear_confirm",
+            self.book_video_append_confirmation.is_some() => "book_video_append_confirm",
             self.pdf_password_dialog_path().is_some() => "pdf_password",
             self.show_about_dialog => "about",
             self.show_update_dialog => "update",
@@ -30471,12 +30555,13 @@ impl App {
                     );
                     let _ = sender.send(result);
                 }
-                let scan = folder_scan::scan_directory_with_visibility_cancel(
+                let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                     &worker_folder,
                     include_convertible_archives,
                     include_epub,
                     show_hidden_files,
                     &file_type_visibility,
+                    folder_scan::FolderFilenamePolicy::for_path(&worker_folder, &listing_settings),
                     Some(&worker_cancel),
                 )
                 .ok()
@@ -32925,6 +33010,7 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let worker_path = candidate_source.to_path_buf();
+        let filename_books_root = self.settings.book_root.clone();
         let repaint = self.edit_preview_repaint_ctx.clone();
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
@@ -32965,12 +33051,18 @@ impl App {
                 } else {
                     std::fs::metadata(&worker_path).and_then(|metadata| {
                         if metadata.is_dir() {
-                            let mut scan = folder_scan::scan_directory_with_visibility_cancel(
+                            let mut scan = folder_scan::scan_directory_with_filename_policy_cancel(
                                 &worker_path,
                                 include_convertible,
                                 include_epub,
                                 show_hidden,
                                 &file_type_visibility,
+                                folder_scan::FolderFilenamePolicy::with_root(
+                                    &worker_path,
+                                    &filename_books_root
+                                        .clone()
+                                        .unwrap_or_else(crate::books::default_books_root),
+                                ),
                                 Some(&worker_cancel),
                             )?;
                             folder_scan::collect_folder_listing_metadata_facts(
@@ -51465,12 +51557,23 @@ impl App {
 
     fn close_page_overview_if_reader_order_changed(&mut self) {
         let changed = self.page_overview.session().is_some_and(|session| {
-            session.view().projection.reader_order().as_slice()
-                != crate::ui_helpers::still_image_display_indices(
-                    &self.items,
-                    self.viewer_sequence_order(),
-                )
-                .as_slice()
+            let images = crate::ui_helpers::still_image_display_indices(
+                &self.items,
+                self.viewer_sequence_order(),
+            );
+            let projection = &session.view().projection;
+            projection.reader_order().as_slice() != images.as_slice()
+                || if self.current_context_is_compiled_book() {
+                    projection.counted_order().as_slice()
+                        != crate::ui_helpers::counted_page_display_indices(
+                            &self.items,
+                            self.viewer_sequence_order(),
+                            true,
+                        )
+                        .as_slice()
+                } else {
+                    projection.counted_order().as_slice() != images.as_slice()
+                }
         });
         if changed {
             self.close_page_overview();
@@ -55598,6 +55701,9 @@ impl App {
         #[cfg(windows)]
         self.video_resume_thumb_last_request
             .retain(|key, _| !matches_key(key));
+        #[cfg(windows)]
+        self.video_resume_preview_cache
+            .retain(|entry| !matches_key(&entry.path_key));
     }
 
     /// delete worker が hard purge 済みの path に合わせて、DB を再読込せず App-global の
@@ -58336,6 +58442,74 @@ impl App {
         migrate_key_map_for_rename(&mut self.video_resume_thumb_last_request, &old_k, &new_k);
     }
 
+    /// Close old video surfaces before adopting their final saved playback state.
+    /// The worker supplies original-to-final paths, including swaps as one batch.
+    fn complete_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        mappings: &[crate::books::BookPathMapping],
+    ) {
+        let videos = book_video_path_mappings(mappings);
+        self.complete_changed_book_video_moves(ctx, &videos);
+    }
+
+    /// A folder rename supplies its exact affected videos, including case-only
+    /// folder renames that normalize to the same playback key.
+    fn complete_changed_book_video_moves(
+        &mut self,
+        ctx: &egui::Context,
+        videos: &[crate::books::BookPathMapping],
+    ) {
+        let old_paths: Vec<_> = videos.iter().map(|mapping| mapping.from.clone()).collect();
+        self.release_viewer_surfaces_for_removed_paths(ctx, &old_paths, "book_video_paths_changed");
+        let keys: Vec<_> = videos
+            .iter()
+            .map(|mapping| {
+                (
+                    crate::adjustment_db::normalize_path(&mapping.from),
+                    crate::adjustment_db::normalize_path(&mapping.to),
+                )
+            })
+            .filter(|(from, to)| from != to)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        remap_book_video_memory(&mut self.settings.video_resume_positions, &keys);
+        let mut watched: HashMap<_, _> = self
+            .settings
+            .video_watched_to_end
+            .drain()
+            .map(|key| (key, ()))
+            .collect();
+        remap_book_video_memory(&mut watched, &keys);
+        self.settings.video_watched_to_end = watched.into_keys().collect();
+        remap_book_video_memory(&mut self.settings.video_audio_track_choices, &keys);
+        #[cfg(windows)]
+        {
+            let affected: HashSet<_> = keys
+                .iter()
+                .flat_map(|(from, to)| [from.as_str(), to.as_str()])
+                .collect();
+            self.video_resume_thumb_last_request
+                .retain(|key, _| !affected.contains(key.as_str()));
+            self.video_resume_preview_cache
+                .retain(|entry| !affected.contains(entry.path_key.as_str()));
+        }
+    }
+
+    fn clear_book_video_copy_destinations(&mut self, mappings: &[crate::books::BookPathMapping]) {
+        let paths: Vec<_> = mappings
+            .iter()
+            .filter(|mapping| {
+                crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                    .contains(&path_extension_lower(&mapping.to).as_str())
+            })
+            .map(|mapping| mapping.to.clone())
+            .collect();
+        self.purge_video_resume_positions_for_removed_paths(&paths);
+    }
+
     /// 起動時と後続 idle 時に delete purge journal を worker で再実行する。
     /// journal の path は「Shell 削除成功済み」の証跡だが、再作成された同名ファイルの
     /// 新メタを消さないよう、孤児整理と同じ親到達可能 + path 不在の条件も再確認する。
@@ -59392,9 +59566,10 @@ impl App {
             container_kind,
             page_identity,
             page_index_hint: crate::ui_helpers::image_reading_position(
-                &crate::ui_helpers::still_image_display_indices(
+                &crate::ui_helpers::counted_page_display_indices(
                     &self.items,
                     self.current_reader_order(),
+                    self.current_context_is_compiled_book(),
                 ),
                 idx,
             )? - 1,
@@ -59573,8 +59748,15 @@ impl App {
             match event {
                 crate::book_bookmarks::BookBookmarkEvent::MigrationJournalRecovered {
                     affected_operations,
+                    retained_errors,
                 } => {
-                    if affected_operations > 0 {
+                    if !retained_errors.is_empty() {
+                        let message = crate::book_bookmarks::format_abandoned_recovery_notices(
+                            &retained_errors,
+                        );
+                        crate::logger::log(&message);
+                        self.show_feedback_warning(message);
+                    } else if affected_operations > 0 {
                         crate::logger::log(format!(
                             "book structural journal recovered: {affected_operations}"
                         ));
@@ -61756,7 +61938,8 @@ impl App {
     }
 
     pub(crate) fn request_book_list_refresh(&mut self) {
-        if self.book_op_pending.is_some()
+        if self.book_video_append_confirmation.is_some()
+            || self.book_op_pending.is_some()
             || self.book_structural_op.is_some()
             || self.book_order_saving()
         {
@@ -61850,21 +62033,40 @@ impl App {
         sources: Vec<crate::books::BookPageSource>,
         skipped_containers: usize,
     ) {
+        let scope = self.shelf_scope();
+        self.start_book_append_to_named_with_scope(
+            ctx,
+            scope,
+            book_name,
+            sources,
+            skipped_containers,
+        );
+    }
+
+    pub(crate) fn start_book_append_to_named_with_scope(
+        &mut self,
+        ctx: &egui::Context,
+        scope: book_shelf::ShelfScope,
+        book_name: String,
+        sources: Vec<crate::books::BookPageSource>,
+        skipped_containers: usize,
+    ) -> bool {
         if sources.is_empty() {
             self.show_feedback_warning("追加するページがありません".to_string());
-            return;
+            return false;
         }
-        if self.book_op_pending.is_some() {
+        if self.book_op_pending.is_some() || self.book_video_append_confirmation.is_some() {
             self.show_feedback_warning("製本処理中です".into());
-            return;
+            return false;
         }
         if !self.admit_book_append_followup_mutation() {
-            return;
+            return false;
         }
         self.book_append_operation_sequence =
             self.book_append_operation_sequence.wrapping_add(1).max(1);
-        let root = self.book_root_path();
+        let root = scope.root.clone();
         let intent = crate::books::BookOpIntent::Append {
+            origin: crate::books::BookAppendOrigin::User,
             operation_id: self.book_append_operation_sequence,
             source_context: self.projected_viewer_context_id(),
             accepted_revision: self.book_append_undo_revision,
@@ -61895,7 +62097,7 @@ impl App {
             .local_adjust_write_handle
             .as_ref()
             .map(|handle| handle.enqueue_fence());
-        self.start_book_op(ctx, "book-append", intent, move || {
+        self.start_book_op_with_scope(ctx, "book-append", intent, scope, move || {
             if let Some(fence) = local_adjust_fence {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))
@@ -61916,7 +62118,7 @@ impl App {
                 stores,
                 Some(&raw),
             )
-        });
+        })
     }
 
     pub(crate) fn start_book_reorder_flush(
@@ -62127,6 +62329,21 @@ impl App {
                 f,
             );
         }
+        let scope = self.shelf_scope();
+        self.start_book_op_with_scope(ctx, thread_name, intent, scope, f)
+    }
+
+    fn start_book_op_with_scope<F>(
+        &mut self,
+        ctx: &egui::Context,
+        thread_name: &'static str,
+        intent: crate::books::BookOpIntent,
+        scope: book_shelf::ShelfScope,
+        f: F,
+    ) -> bool
+    where
+        F: FnOnce() -> Result<crate::books::BookOpResult, String> + Send + 'static,
+    {
         if self.book_structural_op.is_some() || self.book_order_saving() {
             return false;
         }
@@ -62147,7 +62364,7 @@ impl App {
         self.book_op_pending = Some(crate::books::BookOpPending {
             rx,
             intent,
-            shelf_scope: Some(self.shelf_scope()),
+            shelf_scope: Some(scope),
         });
         match std::thread::Builder::new()
             .name(thread_name.into())
@@ -62280,6 +62497,55 @@ impl App {
     ) -> bool {
         let shelf_current = scope.is_none_or(|scope| self.shelf_scope_current(scope));
         match result {
+            Ok(crate::books::BookOpResult::LoopAnimExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                let mut append = append;
+                let effects = append
+                    .as_mut()
+                    .map(|summary| std::mem::take(&mut summary.metadata_copy.store_mutations))
+                    .unwrap_or_default();
+                if append.is_none() {
+                    self.loop_anim_index_stale = true;
+                }
+                let mut result = self.apply_loop_anim_export_outcome_with_effects(outcome, effects);
+                if result.published.is_some() && result.notice.is_empty() {
+                    result.notice = book_export::BOOK_EXPORT_SUCCESS_NOTICE.to_owned();
+                    self.show_feedback_toast(result.notice.clone());
+                }
+                let _ = applied.send(
+                    crate::loop_anim::export::LoopAnimExportOutcome::BookApplied {
+                        path: result.published,
+                        notice: result.notice,
+                    },
+                );
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
+                }
+            }
+            Ok(crate::books::BookOpResult::FlipbookExport {
+                append,
+                outcome,
+                applied,
+            }) => {
+                self.loop_anim_index_stale = true;
+                self.complete_flipbook_book_export(outcome, applied);
+                if let Some(summary) = append {
+                    return self.complete_book_op_result(
+                        ctx,
+                        Ok(crate::books::BookOpResult::Append(*summary)),
+                        intent,
+                        scope,
+                    );
+                }
+            }
             Ok(crate::books::BookOpResult::ShelfUpdated { result, shelf }) => {
                 // Legacy operation consumers invalidate their list. Keep its last
                 // complete value until the same worker's new snapshot is adopted,
@@ -62299,6 +62565,9 @@ impl App {
                 self.finish_book_order_write(ctx, result)
             }
             Ok(crate::books::BookOpResult::Append(summary)) => {
+                self.apply_content_identity_store_mutations(
+                    summary.metadata_copy.store_mutations.clone(),
+                );
                 if [
                     &summary.metadata_copy.adjusted,
                     &summary.metadata_copy.local_adjusted,
@@ -62355,9 +62624,26 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                let video_paths: Vec<_> = result
+                    .succeeded
+                    .iter()
+                    .filter(|path| {
+                        crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                            .contains(&path_extension_lower(path).as_str())
+                    })
+                    .cloned()
+                    .collect();
+                self.release_viewer_surfaces_for_removed_paths(
+                    ctx,
+                    &video_paths,
+                    "book_append_undo",
+                );
+                self.purge_video_resume_positions_for_removed_paths(&result.succeeded);
                 self.finish_book_append_undo(result);
             }
             Ok(crate::books::BookOpResult::Transfer(summary)) => {
+                self.complete_book_video_moves(ctx, &summary.edit_moves);
+                self.clear_book_video_copy_destinations(&summary.edit_copies);
                 self.apply_book_page_edit_moves_with_journal(
                     &summary.edit_moves,
                     summary.bookmark_migration_journal_id.as_deref(),
@@ -62411,9 +62697,11 @@ impl App {
                 source_folder,
                 target_folder,
                 edit_moves,
+                video_moves,
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_changed_book_video_moves(ctx, &video_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -62450,8 +62738,12 @@ impl App {
             Ok(crate::books::BookOpResult::Deleted {
                 name,
                 path,
+                video_paths,
+                leftover,
                 metadata,
             }) => {
+                self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
+                self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);
                 self.purge_shared_metadata_for_removed_paths(std::slice::from_ref(&path), &[]);
                 self.with_owner_viewer_context(self.viewer_context_main(), |app| {
@@ -62491,6 +62783,12 @@ impl App {
                 }
                 self.pending_reload = true;
                 self.show_feedback_toast(format!("本を削除しました: {name}"));
+                if let Some((path, reason)) = leftover {
+                    self.show_feedback_warning(format!(
+                        "本は削除しましたが、ファイルが残っています: {}: {reason}",
+                        path.display()
+                    ));
+                }
             }
             Ok(crate::books::BookOpResult::Reordered {
                 folder,
@@ -62500,6 +62798,7 @@ impl App {
                 bookmark_migration_journal_id,
                 metadata,
             }) => {
+                self.complete_book_video_moves(ctx, &edit_moves);
                 self.adopt_book_store_summary(metadata);
                 self.apply_book_page_edit_moves_with_journal(
                     &edit_moves,
@@ -62522,6 +62821,11 @@ impl App {
                 ));
             }
             Err(err) => {
+                // Earlier pages may already be published with copied recipes.
+                // Rebuild the index even though Append has no success summary.
+                if matches!(intent, crate::books::BookOpIntent::Append { .. }) {
+                    self.loop_anim_index_stale = true;
+                }
                 if matches!(intent, crate::books::BookOpIntent::ShelfOrder) {
                     self.finish_book_order_write(
                         ctx,
@@ -67139,6 +67443,7 @@ impl App {
     /// 次のユーザー操作で即座に古い探索を畳めるようにする。
     fn spawn_folder_nav(&mut self, current: PathBuf, forward: bool, mode: FolderNavMode) {
         let skip_limit = self.settings.folder_skip_limit;
+        let filename_books_root = self.settings.book_root.clone();
         // Phase 4 (spec §8): `folder_tree::*_dfs` は内部で `Settings::load()` を呼ばず
         // 呼び出し側から `FolderTreeOptions` を受ける形に変更済み。ここで一度だけ
         // 値をスナップショットして worker thread に move する。
@@ -67358,7 +67663,7 @@ impl App {
             } else if let Some(o) = outcome.as_ref() {
                 if o.path.is_dir() {
                     let scan_t0 = std::time::Instant::now();
-                    let scan = folder_scan::scan_directory_with_visibility_cancel(
+                    let scan = folder_scan::scan_directory_with_filename_policy_cancel(
                         &o.path,
                         tree_opts
                             .archive_policy
@@ -67366,6 +67671,12 @@ impl App {
                         tree_opts.include_epub,
                         show_hidden_files,
                         &tree_opts.file_type_visibility,
+                        folder_scan::FolderFilenamePolicy::with_root(
+                            &o.path,
+                            &filename_books_root
+                                .clone()
+                                .unwrap_or_else(crate::books::default_books_root),
+                        ),
                         Some(&cancel_w),
                     );
                     if crate::perf::is_enabled() {
@@ -69277,8 +69588,29 @@ impl App {
         }
     }
 
-    fn grid_items_are_image_only_folder_pages(items: &[GridItem]) -> bool {
-        !items.is_empty() && items.iter().all(|item| matches!(item, GridItem::Image(_)))
+    fn grid_items_are_image_only_folder_pages(&self, items: &[GridItem]) -> bool {
+        use crate::file_type_visibility::FileTypeCategory;
+        let compiled = self.current_folder.as_deref().is_some_and(|path| {
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            )
+        });
+        crate::books::folder_is_image_book(
+            compiled,
+            items.iter().any(|item| {
+                !matches!(
+                    item,
+                    GridItem::Image(_) | GridItem::Video(_) | GridItem::Audio(_)
+                )
+            }),
+            items.iter().filter_map(|item| match item {
+                GridItem::Image(_) => Some(FileTypeCategory::Image),
+                GridItem::Video(_) => Some(FileTypeCategory::Video),
+                GridItem::Audio(_) => Some(FileTypeCategory::Audio),
+                _ => None,
+            }),
+        )
     }
 
     /// Classify a completed physical directory scan with the same boundary used by
@@ -69286,23 +69618,26 @@ impl App {
     ///
     /// Unsupported files are absent from `ScannedDir` and therefore retain the historical
     /// behavior. Recognized child containers, video, or audio make an ordinary folder mixed.
-    /// A direct compiled-book folder intentionally ignores non-image entries during load, so
-    /// the classifier mirrors that exception as well.
+    /// A direct compiled-book folder remains an image book with at least one image,
+    /// irrespective of its video/audio inventory.
     fn scanned_folder_is_image_book(&self, path: &Path, scan: &ScannedDir) -> bool {
-        if crate::books::is_direct_book_folder(&self.book_root_path(), path) {
-            return scan
-                .all_media
-                .iter()
-                .any(|entry| entry.kind == crate::app::folder_scan::ScanMediaKind::Image);
-        }
-        crate::app::folder_scan::is_image_only_book_contents(
+        use crate::file_type_visibility::FileTypeCategory;
+        crate::books::folder_is_image_book(
+            crate::books::is_direct_book_folder(
+                crate::books::books_root_for_display(&self.settings),
+                path,
+            ),
             !scan.folders.is_empty(),
-            &scan.all_media,
+            scan.all_media.iter().map(|entry| match entry.kind {
+                folder_scan::ScanMediaKind::Image => FileTypeCategory::Image,
+                folder_scan::ScanMediaKind::Video => FileTypeCategory::Video,
+                folder_scan::ScanMediaKind::Audio => FileTypeCategory::Audio,
+            }),
         )
     }
 
     fn items_are_image_only_folder_pages(&self) -> bool {
-        Self::grid_items_are_image_only_folder_pages(&self.items)
+        self.grid_items_are_image_only_folder_pages(&self.items)
     }
 
     /// ZIP/PDF コンテナ内、または opt-in の画像のみ通常フォルダ内のフルスクリーンで、
@@ -71467,13 +71802,15 @@ impl App {
         let Some(key) = self.current_book_resume_key() else {
             return;
         };
+        // A shuffled playback keeps the saved position in the listing order. Compiled books are
+        // never shuffled, so the listing order here always counts still images only.
         let indices = if self.slideshow_shuffle_active() {
             Arc::new(crate::ui_helpers::still_image_display_indices(
                 &self.items,
                 self.current_reader_order(),
             ))
         } else {
-            self.get_still_image_indices()
+            self.get_counted_page_indices()
         };
         let meter =
             crate::ui_fullscreen::image_reading_position(&indices, idx).and_then(|ordinal| {
@@ -71617,6 +71954,15 @@ impl App {
         self.last_reading_history_touch = Some((key, now));
     }
 
+    pub(crate) fn current_context_is_compiled_book(&self) -> bool {
+        matches!(
+            self.projection_recipe,
+            book_materialization::ProjectionRecipe::Book(
+                book_materialization::BookScope::CompiledFolder(_)
+            )
+        )
+    }
+
     fn current_reading_history_page_position(&self, idx: usize) -> Option<(i64, i64)> {
         if let book_composition_runtime::ViewerBookComposition::Accepted {
             layout: crate::book_composition::CompositionProjectionOutcome::Composed(projection),
@@ -71628,21 +71974,19 @@ impl App {
                 projection.resolved.visible_pages.len() as i64,
             ));
         }
-        let mut page_count = 0_i64;
-        let mut page_pos = None;
+        let compiled = self.current_context_is_compiled_book();
+        let mut total = 0_i64;
+        let mut position = None;
         for &candidate in self.current_reader_order() {
-            let item = self.items.get(candidate)?;
-            if !item.has_page_data() {
+            if !crate::ui_helpers::is_counted_page(self.items.get(candidate)?, compiled) {
                 return None;
             }
-            page_count += 1;
+            total += 1;
             if candidate == idx {
-                page_pos = Some(page_count);
+                position = Some(total);
             }
         }
-        page_pos
-            .map(|pos| (pos, page_count))
-            .filter(|(_, count)| *count > 0)
+        position.map(|position| (position, total))
     }
 
     fn reading_history_target_for_page(
@@ -86475,7 +86819,9 @@ impl App {
 
     /// 指定 idx の画像を時計回りに 90° 回転する。
     pub(crate) fn rotate_image_cw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86487,7 +86833,9 @@ impl App {
 
     /// 指定 idx の画像を反時計回りに 90° 回転する。
     pub(crate) fn rotate_image_ccw(&mut self, idx: usize) {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return;
         }
@@ -86503,7 +86851,9 @@ impl App {
         idx: usize,
         rotation: crate::rotation_db::Rotation,
     ) -> Result<(), String> {
-        if self.idx_is_compiled_book_page(idx) {
+        if matches!(self.items.get(idx), Some(GridItem::Image(_)))
+            && self.idx_is_compiled_book_page(idx)
+        {
             self.show_feedback_warning("本のページは回転できません".to_string());
             return Err("本のページは回転できません".to_string());
         }
@@ -88235,6 +88585,7 @@ impl App {
     /// アイドルフレームを早期終了していたが、フィルタ変更で bbox 不変 × 内部構成変化 の
     /// ケースを取り逃す不具合があり廃止した)。
     pub(crate) fn enqueue_visible_tag_prewarms(&mut self) {
+        let books_root = std::cell::OnceCell::new();
         if self.book_structural_op.is_some() {
             return;
         }
@@ -88276,10 +88627,6 @@ impl App {
             if idx >= self.items.len() {
                 continue;
             }
-            if self.idx_is_compiled_book_page(idx) {
-                self.tag_prewarm_queued.insert(idx);
-                continue;
-            }
             // idx ベースで dedup: 処理済み idx は cache_key 文字列を組み立てずスキップ。
             if self.tag_prewarm_queued.contains(&idx) {
                 continue;
@@ -88301,6 +88648,16 @@ impl App {
             let read_rating = self.settings.write_rating_to_xmp
                 && self.rating_cache.get(&idx).copied().unwrap_or(0) == 0;
             if !read_rating {
+                self.tag_prewarm_queued.insert(idx);
+                continue;
+            }
+            // XMP ratings may be imported into the DB. Resolve the current root
+            // only for eligible reads, at most once for this enqueue call.
+            if crate::books::is_compiled_book_page(
+                books_root.get_or_init(|| self.book_root_path()),
+                p,
+                crate::file_type_visibility::FileTypeCategory::Image,
+            ) {
                 self.tag_prewarm_queued.insert(idx);
                 continue;
             }
@@ -91134,8 +91491,7 @@ impl App {
             return;
         };
         let Some(metadata) = self
-            .retained_pdf_page_cache
-            .get(&key)
+            .retained_pdf_entry_for(idx, &key)
             .and_then(|entry| entry.metadata)
         else {
             return;
@@ -93972,6 +94328,20 @@ impl App {
         })
     }
 
+    /// Colorize work and its status share the actual continuous source window.
+    pub(crate) fn colorize_prefetch_plan(&mut self, current_idx: usize) -> Option<AiPrefetchPlan> {
+        let plan = self.ai_prefetch_plan(current_idx)?;
+        Some(self.filter_colorize_prefetch_plan(plan))
+    }
+
+    pub(crate) fn filter_colorize_prefetch_plan(&self, mut plan: AiPrefetchPlan) -> AiPrefetchPlan {
+        if !self.reading_flow.is_paged() {
+            plan.targets
+                .retain(|(_, idx)| self.fs_vertical_cache_keep_set.contains(idx));
+        }
+        plan
+    }
+
     /// AI 先読み対象の item_idx を距離順・同距離では前方優先で返す。
     pub(crate) fn ai_prefetch_targets(&mut self, current_idx: usize) -> Vec<usize> {
         self.ai_prefetch_plan(current_idx)
@@ -94328,7 +94698,11 @@ impl App {
         } else {
             self.vram_pool_budget().fullscreen_watermarks().low_texels
         };
-        for idx in self.ai_prefetch_targets(current_idx) {
+        for (_, idx) in self
+            .colorize_prefetch_plan(current_idx)
+            .into_iter()
+            .flat_map(|plan| plan.targets)
+        {
             let in_prepare_band = continuous_prepare_set.is_some_and(|set| set.contains(&idx));
             let admission = should_prefetch_final_effect(
                 reading_is_paged,
@@ -94660,14 +95034,17 @@ impl App {
             return Some(size);
         }
         if let Some(size) = self.final_ai_pending.iter().find_map(|(key, pending)| {
-            (key.edit_key == edit_key)
-                .then(|| {
-                    pending
-                        .retained_key
-                        .as_ref()
-                        .map(|retained| retained.edit_size)
-                })
-                .flatten()
+            (key.edit_key == edit_key
+                && pending
+                    .retained_source_stamp
+                    .matches(self.retained_source_stamp_for(idx)))
+            .then(|| {
+                pending
+                    .retained_key
+                    .as_ref()
+                    .map(|retained| retained.edit_size)
+            })
+            .flatten()
         }) {
             return Some(size);
         }
@@ -94686,17 +95063,25 @@ impl App {
         }
         let edit_key = self.current_edit_result_key(idx);
         let item_key = self.metadata_cache_key(idx)?;
-        self.retained_final_ai_cache.keys().find_map(|retained| {
-            if retained.item_key != item_key {
-                return None;
-            }
-            let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
-            (self
-                .retained_final_ai_key_for(idx, key, retained.edit_size)
-                .as_ref()
-                == Some(retained))
-            .then_some((key, retained.edit_size))
-        })
+        self.retained_final_ai_cache
+            .iter()
+            .find_map(|(retained, entry)| {
+                if !entry
+                    .source_stamp
+                    .matches(self.retained_source_stamp_for(idx))
+                {
+                    return None;
+                }
+                if retained.item_key != item_key {
+                    return None;
+                }
+                let key = self.final_ai_key_for_pixels(edit_key, retained.edit_size, params)?;
+                (self
+                    .retained_final_ai_key_for(idx, key, retained.edit_size)
+                    .as_ref()
+                    == Some(retained))
+                .then_some((key, retained.edit_size))
+            })
     }
 
     // ── 画像補正 ──────────────────────────────────────────────────
@@ -96253,12 +96638,16 @@ impl App {
     fn cancel_final_ai_pending_for_retained_key(
         &mut self,
         retained_key: &RetainedFinalAiKey,
+        source_stamp: RetainedSourceStamp,
         reason: &str,
     ) -> usize {
         let keys: Vec<FinalAiKey> = self
             .final_ai_pending
             .iter()
-            .filter(|(_, pending)| pending.retained_key.as_ref() == Some(retained_key))
+            .filter(|(_, pending)| {
+                pending.retained_key.as_ref() == Some(retained_key)
+                    && source_stamp.matches(pending.retained_source_stamp)
+            })
             .map(|(key, _)| *key)
             .collect();
         let mut cancelled = 0usize;
@@ -97613,6 +98002,7 @@ impl App {
         resource: &crate::gpu_lanczos::FullscreenPaintResource,
     ) {
         let texture = resource.source_texture();
+        self.observe_displayed_final_composite(idx, texture.id());
         let comic_complete = self
             .current_comic_composite_texture(idx)
             .is_some_and(|comic| comic.id() == texture.id());
@@ -98201,10 +98591,20 @@ impl App {
                 entry.source_size[1] as f32,
             ));
         }
-        self.final_composite_cache.iter().find_map(|(key, entry)| {
-            (*key == self.final_composite_key_for_pixels(edit_key, entry.source_size, params))
-                .then(|| egui::vec2(entry.source_size[0] as f32, entry.source_size[1] as f32))
-        })
+        let mut params_hash = None;
+        self.final_composite_cache
+            .newest_matching(|key, entry| {
+                key.edit_key == edit_key
+                    && key.params_hash
+                        == *params_hash.get_or_insert_with(|| {
+                            self.final_composite_params_hash_for_page(idx, params)
+                        })
+                    && key.bg
+                        == self
+                            .final_ai_key_for_pixels(edit_key, entry.source_size, params)
+                            .map_or(0, |ai| ai.bg)
+            })
+            .map(|(_, entry)| egui::vec2(entry.source_size[0] as f32, entry.source_size[1] as f32))
     }
 
     pub(crate) fn resident_texture_options(
@@ -98579,6 +98979,56 @@ impl App {
             .sum()
     }
 
+    pub(crate) fn retained_source_stamp_for(&self, idx: usize) -> RetainedSourceStamp {
+        if matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Bookmarks
+        ) || (matches!(
+            self.top_level_grid_view.surface(),
+            top_level_grid_view::TopLevelGridSurface::Snapshot
+        ) && matches!(
+            self.top_level_grid_view.return_to(),
+            Some(top_level_grid_view::TopLevelGridRestore::Bookmarks(_))
+        )) {
+            return RetainedSourceStamp(None);
+        }
+        let meta = self
+            .image_metas
+            .get(idx)
+            .copied()
+            .flatten()
+            .filter(|meta| *meta != (0, 0));
+        RetainedSourceStamp(match self.items.get(idx) {
+            Some(GridItem::ZipImage { .. }) => meta.map(|(mtime, _)| (mtime, 0)),
+            Some(GridItem::Image(_) | GridItem::PdfPage { .. }) => meta,
+            _ => None,
+        })
+    }
+
+    fn retained_pdf_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedPdfPageKey,
+    ) -> Option<&RetainedPdfPageEntry> {
+        self.retained_pdf_page_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
+    }
+
+    fn retained_ai_entry_for(
+        &self,
+        idx: usize,
+        key: &RetainedFinalAiKey,
+    ) -> Option<&RetainedFinalAiEntry> {
+        self.retained_final_ai_cache.get(key).filter(|entry| {
+            entry
+                .source_stamp
+                .matches(self.retained_source_stamp_for(idx))
+        })
+    }
+
     fn retained_final_ai_key_for(
         &self,
         idx: usize,
@@ -98649,7 +99099,7 @@ impl App {
             return None;
         }
         let key = self.retained_pdf_page_key_for(idx)?;
-        let entry = self.retained_pdf_page_cache.get(&key)?;
+        let entry = self.retained_pdf_entry_for(idx, &key)?;
         let RetainedPdfPageCacheKind::FinalAi {
             edit_size,
             color_ai_hash,
@@ -98690,6 +99140,7 @@ impl App {
         source_dims: [usize; 2],
         pixels: Arc<egui::ColorImage>,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let Some(key) = self.retained_pdf_page_key_for(idx) else {
             return false;
         };
@@ -98744,6 +99195,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims: Some(crate::page_dims::CanonicalPageDimensions::new(
                         source_dims[0] as u32,
                         source_dims[1] as u32,
@@ -98791,7 +99243,7 @@ impl App {
         self.adopt_retained_pdf_page_metadata(idx);
         let dimensions = self
             .retained_pdf_page_key_for(idx)
-            .and_then(|key| self.retained_pdf_page_cache.get(&key))
+            .and_then(|key| self.retained_pdf_entry_for(idx, &key))
             .and_then(|entry| match &entry.kind {
                 RetainedPdfPageCacheKind::Raster { pixels, .. } => {
                     Some((pixels.resolution()[0] as f32, pixels.resolution()[1] as f32))
@@ -98842,7 +99294,7 @@ impl App {
             return None;
         };
 
-        let Some(entry) = self.retained_pdf_page_cache.get(&key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &key) else {
             self.log_retained_pdf_page_raster_miss(
                 idx,
                 &key.item_key,
@@ -98988,7 +99440,7 @@ impl App {
             return None;
         }
         let page_key = self.retained_pdf_page_key_for(idx)?;
-        let Some(entry) = self.retained_pdf_page_cache.get(&page_key) else {
+        let Some(entry) = self.retained_pdf_entry_for(idx, &page_key) else {
             return None;
         };
         let (entry_edit_size, color_ai_hash, bg, output_size) = match &entry.kind {
@@ -99106,9 +99558,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             pixels,
             used_upscale,
             canonical_dims,
@@ -99121,6 +99575,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
@@ -99142,6 +99597,17 @@ impl App {
                  index_now_means={} - stored under computed_for",
                 key.item_key, current.item_key,
             ));
+        }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_pdf_page_cache
+                .get(&key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
         }
         let Some((max_entries, max_bytes)) = self.retained_final_ai_budget() else {
             self.clear_retained_pdf_page_cache("retained_pdf_page_budget_disabled");
@@ -99175,7 +99641,9 @@ impl App {
         let output_size = pixels.resolution();
         // Orphan AI jobs retain the metadata already filed under their computed
         // source key; they never borrow metadata from the current index's new page.
-        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key) {
+        let metadata = if self.retained_pdf_page_key_for(idx).as_ref() == Some(&key)
+            && retained_source_stamp.matches(current_stamp)
+        {
             self.current_pdf_page_metadata_snapshot(idx)
         } else {
             None
@@ -99183,6 +99651,7 @@ impl App {
         .or_else(|| {
             self.retained_pdf_page_cache
                 .get(&key)
+                .filter(|entry| entry.source_stamp.matches(retained_source_stamp))
                 .and_then(|entry| entry.metadata)
         });
         let replaced = self
@@ -99190,6 +99659,7 @@ impl App {
             .insert(
                 key,
                 RetainedPdfPageEntry {
+                    source_stamp: retained_source_stamp,
                     canonical_dims,
                     metadata,
                     kind: RetainedPdfPageCacheKind::FinalAi {
@@ -100136,9 +100606,11 @@ impl App {
         canonical_dims: Option<crate::page_dims::CanonicalPageDimensions>,
         info: crate::ai::upscale_selection::AiResultInfo,
     ) -> bool {
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
             idx,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             pixels,
             used_upscale,
@@ -100152,6 +100624,7 @@ impl App {
         &mut self,
         idx: usize,
         retained_key: RetainedFinalAiKey,
+        retained_source_stamp: RetainedSourceStamp,
         retained_epoch: u64,
         pixels: Arc<egui::ColorImage>,
         used_upscale: bool,
@@ -100185,10 +100658,22 @@ impl App {
             ));
             return false;
         }
+        let current_stamp = self.retained_source_stamp_for(idx);
+        if self.metadata_cache_key(idx).as_ref() == Some(&retained_key.item_key)
+            && current_stamp.0.is_some()
+            && !retained_source_stamp.matches(current_stamp)
+            && self
+                .retained_final_ai_cache
+                .get(&retained_key)
+                .is_some_and(|entry| entry.source_stamp == current_stamp)
+        {
+            return false;
+        }
         if matches!(self.items.get(idx), Some(GridItem::PdfPage { .. })) {
             let stored = self.insert_retained_pdf_final_ai_with_dimensions_and_sana(
                 idx,
                 retained_key.clone(),
+                retained_source_stamp,
                 Arc::clone(&pixels),
                 used_upscale,
                 canonical_dims,
@@ -100196,7 +100681,11 @@ impl App {
                 sana_input,
             );
             if stored {
-                self.cancel_final_ai_pending_for_retained_key(&retained_key, "pdf_retained_store");
+                self.cancel_final_ai_pending_for_retained_key(
+                    &retained_key,
+                    retained_source_stamp,
+                    "pdf_retained_store",
+                );
             }
             return stored;
         }
@@ -100241,6 +100730,7 @@ impl App {
             .insert(
                 retained_key,
                 RetainedFinalAiEntry {
+                    source_stamp: retained_source_stamp,
                     sana_input,
                     info,
                     canonical_dims,
@@ -100253,8 +100743,11 @@ impl App {
             .is_some();
         self.prune_retained_cross_session_cache_to_budget(max_entries, max_bytes);
         if self.retained_final_ai_cache.contains_key(&retained_key_log) {
-            let cancelled_pending =
-                self.cancel_final_ai_pending_for_retained_key(&retained_key_log, "retained_store");
+            let cancelled_pending = self.cancel_final_ai_pending_for_retained_key(
+                &retained_key_log,
+                retained_source_stamp,
+                "retained_store",
+            );
             crate::logger::log(format!(
                 "[AI] Retained final AI store idx={idx} item={} source={}x{} output={}x{} \
                  bytes={bytes} entries={} total_bytes={} max_entries={max_entries} \
@@ -100293,6 +100786,7 @@ impl App {
             );
         }
         let retained_key = self.retained_final_ai_key_for(idx, key, edit_size)?;
+        self.retained_ai_entry_for(idx, &retained_key)?;
         self.retained_final_ai_clock = self.retained_final_ai_clock.wrapping_add(1);
         let (pixels, used_upscale, info, sana_input, bytes, output_size) = {
             let entry = self.retained_final_ai_cache.get_mut(&retained_key)?;
@@ -100317,7 +100811,11 @@ impl App {
             self.retained_final_ai_cache.len(),
             self.retained_final_ai_cache_bytes(),
         ));
-        self.cancel_final_ai_pending_for_retained_key(&retained_key, "retained_hit");
+        self.cancel_final_ai_pending_for_retained_key(
+            &retained_key,
+            self.retained_source_stamp_for(idx),
+            "retained_hit",
+        );
         Some(FinalAiEntry {
             sana_input,
             info,
@@ -100371,8 +100869,7 @@ impl App {
                 return false;
             };
             return self
-                .retained_pdf_page_cache
-                .get(&page_key)
+                .retained_pdf_entry_for(idx, &page_key)
                 .is_some_and(|entry| match &entry.kind {
                     RetainedPdfPageCacheKind::FinalAi {
                         edit_size: entry_edit_size,
@@ -100388,7 +100885,7 @@ impl App {
                 });
         }
         self.retained_final_ai_key_for(idx, key, edit_size)
-            .is_some_and(|retained_key| self.retained_final_ai_cache.contains_key(&retained_key))
+            .is_some_and(|retained_key| self.retained_ai_entry_for(idx, &retained_key).is_some())
     }
 
     fn prune_retained_cross_session_cache_to_budget(&mut self, max_entries: usize, max_bytes: u64) {
@@ -100858,6 +101355,7 @@ impl App {
             && priority == AiJobPriority::Display
             && retained_key.is_some()
             && self.retained_final_ai_budget().is_some();
+        let retained_source_stamp = self.retained_source_stamp_for(idx);
         let retained_epoch = self.retained_final_ai_epoch;
         self.final_ai_job_seq = self.final_ai_job_seq.wrapping_add(1);
         let job_id = self.final_ai_job_seq;
@@ -100876,6 +101374,7 @@ impl App {
                 job_id,
                 cancel: Arc::clone(&cancel),
                 retained_key: retained_key.clone(),
+                retained_source_stamp,
                 retained_epoch,
                 allow_retained_orphan,
                 cancel_on_drop: true,
@@ -100917,6 +101416,7 @@ impl App {
                 priority,
                 cancel,
                 retained_key,
+                retained_source_stamp,
                 retained_epoch,
                 runtime,
                 manager,
@@ -101321,6 +101821,7 @@ impl App {
                     self.final_composite_cache.insert(
                         key,
                         FinalCompositeEntry {
+                            sequence: 0,
                             colorize_input_only: false,
                             ai_colorize_conditions,
                             colorize_applicability: Some(timing.colorize_applicability),
@@ -101914,6 +102415,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                sequence: 0,
                 colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
@@ -102269,6 +102771,7 @@ impl App {
         self.final_composite_cache.insert(
             final_key,
             FinalCompositeEntry {
+                sequence: 0,
                 colorize_input_only: false,
                 ai_colorize_conditions: None,
                 colorize_applicability: None,
@@ -102511,13 +103014,117 @@ impl App {
             .flatten()
             .find(|(_, entry)| eligible(entry))
             .or_else(|| {
-                self.final_composite_cache.iter().find_map(|(key, entry)| {
-                    (!entry.colorize_input_only
+                self.final_composite_cache.newest_matching(|key, entry| {
+                    !entry.colorize_input_only
                         && self.edit_key_describes_current_page(&key.edit_key, idx)
-                        && eligible(entry))
-                    .then_some((*key, entry))
+                        && eligible(entry)
                 })
             })
+    }
+
+    /// Mutable display owners report the material they selected; readers stay pure.
+    pub(crate) fn observe_displayed_final_composite(
+        &mut self,
+        idx: usize,
+        texture: egui::TextureId,
+    ) {
+        // Most textures do not belong to a final entry (raw/proxy/edit). Reject
+        // those, and unrelated pages, before hashing any adjustment parameters.
+        let candidate = self.final_composite_cache.newest_matching(|key, entry| {
+            self.edit_key_describes_current_page(&key.edit_key, idx)
+                && entry.texture.id() == texture
+        });
+        let key = candidate.and_then(|(key, entry)| {
+            if !entry.colorize_input_only {
+                Some(key)
+            } else {
+                self.current_final_composite_candidates(idx)
+                    .into_iter()
+                    .flatten()
+                    .find(|(current, _)| *current == key)
+                    .map(|(key, _)| key)
+            }
+        });
+        if let Some(key) = key {
+            self.final_composite_cache.touch(key);
+        }
+    }
+
+    /// Operation completion is independent of persistence. No invalidation or AI restart.
+    pub(crate) fn finish_adjustment_composites(&mut self, pages: impl IntoIterator<Item = usize>) {
+        let pages: HashSet<_> = pages
+            .into_iter()
+            .filter(|idx| {
+                *idx < self.items.len()
+                    && sana_colorize::AiColorizeConditions::from_params(self.effective_params(*idx))
+                        .is_some()
+            })
+            .collect();
+        let retained = self.select_retained_colorize_inputs(pages.iter().map(|&idx| {
+            (
+                idx,
+                sana_colorize::AiColorizeConditions::from_params(self.effective_params(idx)),
+            )
+        }));
+        // Protect both current parameter identities, independent of completion,
+        // ticket state and the temporary post-filter bypass used by edit views.
+        let identities: HashMap<_, _> = pages
+            .iter()
+            .map(|&idx| {
+                let params = self.effective_params(idx);
+                (
+                    idx,
+                    (
+                        self.current_edit_result_key(idx),
+                        self.final_composite_params_hash_for_page_with_bypass(idx, params, false),
+                        self.final_composite_params_hash_for_page_with_bypass(idx, params, true),
+                    ),
+                )
+            })
+            .collect();
+        let current: HashSet<_> = self
+            .final_composite_cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let &(edit_key, normal, bypass) = identities.get(&key.edit_key.idx)?;
+                (key.edit_key == edit_key
+                    && (key.params_hash == normal || key.params_hash == bypass)
+                    && key.bg
+                        == self
+                            .final_ai_key_for_pixels(
+                                edit_key,
+                                entry.source_size,
+                                self.effective_params(key.edit_key.idx),
+                            )
+                            .map_or(0, |ai| ai.bg))
+                .then_some(*key)
+            })
+            .collect();
+        self.final_composite_cache
+            .retain_with_drop_reason("adjustment_finished", |key, entry| {
+                if !pages.contains(&key.edit_key.idx) {
+                    return true;
+                }
+                if current.contains(key) {
+                    return true;
+                }
+                retained.get(&key.edit_key.idx).is_some_and(|selected| {
+                    if selected.key != *key {
+                        return false;
+                    }
+                    entry.colorize_input_only = !selected.current;
+                    true
+                })
+            });
+    }
+
+    pub(crate) fn finish_standard_adjustment_composites(&mut self) {
+        let pages: HashSet<_> = self
+            .final_composite_cache
+            .keys()
+            .map(|key| key.edit_key.idx)
+            .collect();
+        self.finish_adjustment_composites(pages);
     }
 
     pub(crate) fn final_composite_texture_is_complete(
@@ -102745,7 +103352,7 @@ impl App {
             })
             .or_else(|| {
                 let key = self.retained_pdf_page_key_for(idx)?;
-                self.retained_pdf_page_cache.get(&key)?.canonical_dims
+                self.retained_pdf_entry_for(idx, &key)?.canonical_dims
             })
             .or_else(|| {
                 let item_key = self.metadata_cache_key(idx)?;
@@ -102757,6 +103364,9 @@ impl App {
                         let current =
                             self.final_ai_key_for_pixels(edit_key, key.edit_size, params)?;
                         (key.item_key == item_key
+                            && entry
+                                .source_stamp
+                                .matches(self.retained_source_stamp_for(idx))
                             && key.raw_source.is_none()
                             && key.color_ai_hash == current.color_ai_hash
                             && key.bg == current.bg)
@@ -103311,6 +103921,7 @@ impl App {
                     key,
                     canonical_dims,
                     retained_key,
+                    retained_source_stamp,
                     retained_epoch,
                     source_size,
                     image,
@@ -103336,6 +103947,7 @@ impl App {
                         self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                             key.edit_key.idx,
                             retained_key,
+                            retained_source_stamp,
                             retained_epoch,
                             Arc::clone(&pixels),
                             used_upscale,
@@ -103353,6 +103965,7 @@ impl App {
                             self.insert_retained_final_ai_with_key_and_dimensions_and_sana(
                                 idx,
                                 retained_key,
+                                retained_source_stamp,
                                 self.retained_final_ai_epoch,
                                 Arc::clone(&pixels),
                                 used_upscale,
@@ -106092,7 +106705,7 @@ impl App {
     }
 
     /// Select one usable Applied input per page against normal (non-bypass)
-    /// params: exact, first unmarked display fallback, then minimum marked key.
+    /// params: exact, newest unmarked display fallback, then newest marked input.
     fn select_retained_colorize_inputs(
         &self,
         pages: impl IntoIterator<Item = (usize, Option<sana_colorize::AiColorizeConditions>)>,
@@ -106100,8 +106713,7 @@ impl App {
         let conditions: HashMap<_, _> = pages.into_iter().collect();
         let mut hashes = HashMap::new();
         let mut selected: HashMap<usize, RetainedColorizeInput> = HashMap::new();
-        // No cache mutation occurs between this scan and retain, preserving the
-        // iteration order used by the display fallback for unmarked candidates.
+        // Publication/display sequence is owned by the context cache.
         for (key, entry) in self.final_composite_cache.iter() {
             let idx = key.edit_key.idx;
             let Some(&conditions) = conditions.get(&idx) else {
@@ -106133,8 +106745,7 @@ impl App {
                 if entry.colorize_input_only != held_entry.colorize_input_only {
                     return !entry.colorize_input_only;
                 }
-                entry.colorize_input_only
-                    && (key.params_hash, key.bg) < (held.key.params_hash, held.key.bg)
+                entry.sequence > held_entry.sequence
             });
             if replace {
                 selected.insert(idx, RetainedColorizeInput { key: *key, current });
@@ -107830,7 +108441,7 @@ impl App {
         if let Some((key, size)) = self.retained_final_ai_matches_current(fs_idx, params) {
             let result = if matches!(self.items.get(fs_idx), Some(GridItem::PdfPage { .. })) {
                 self.retained_pdf_page_key_for(fs_idx)
-                    .and_then(|key| self.retained_pdf_page_cache.get(&key))
+                    .and_then(|key| self.retained_pdf_entry_for(fs_idx, &key))
                     .and_then(|entry| match &entry.kind {
                         RetainedPdfPageCacheKind::FinalAi {
                             used_upscale, info, ..
@@ -107839,7 +108450,7 @@ impl App {
                     })
             } else {
                 self.retained_final_ai_key_for(fs_idx, key, size)
-                    .and_then(|key| self.retained_final_ai_cache.get(&key))
+                    .and_then(|key| self.retained_ai_entry_for(fs_idx, &key))
                     .map(|entry| (entry.used_upscale, entry.info))
             };
             if let Some((used_upscale, info)) = result {
@@ -112949,6 +113560,7 @@ impl App {
         self.show_ref_board_manager(ctx);
         self.show_ref_board_settings(ctx);
         self.show_reading_history_clear_confirm_dialog(ctx);
+        self.show_book_video_append_confirm_dialog(ctx);
         self.show_cover_crop_dialog(ctx);
         let context_nav = self.show_context_menu(ctx);
         self.render_main_dialogs_after_context(ctx, main_viewer_blocked);
@@ -117423,6 +118035,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
     let manager = &job.manager;
     let cancel = &job.cancel;
     let retained_key = job.retained_key.clone();
+    let retained_source_stamp = job.retained_source_stamp;
     let retained_epoch = job.retained_epoch;
 
     let (source, models) = crate::ai::final_pipeline::prepare_final_ai(
@@ -117484,6 +118097,7 @@ fn run_final_ai_job(job: &AiJob) -> FinalAiResult {
             job_id,
             key,
             retained_key,
+            retained_source_stamp,
             retained_epoch,
             source_size: output.source_size,
             image: output.image,
@@ -120800,11 +121414,13 @@ impl App {
         idx: usize,
     ) -> Option<crate::gpu_lanczos::FullscreenPaintResource> {
         let _ = self.ensure_final_composite_texture_impl(ctx, idx)?;
-        let edit_key = self.current_edit_result_key(idx);
-        let params = self.effective_params(idx);
-        let (_, entry) = self.final_composite_cache.iter().find(|(key, entry)| {
-            **key == self.final_composite_key_for_pixels(edit_key, entry.source_size, params)
-        })?;
+        let (key, _) = self
+            .current_final_composite_candidates(idx)
+            .into_iter()
+            .flatten()
+            .max_by_key(|(_, entry)| entry.sequence)?;
+        self.final_composite_cache.touch(key);
+        let entry = &self.final_composite_cache[&key];
         Some(self.fs_resource_for_accepted_texture(
             idx,
             entry.texture.clone(),

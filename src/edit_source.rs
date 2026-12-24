@@ -400,6 +400,7 @@ pub(crate) fn caption_rotation_key(
             page_num: *page,
             content_type: None,
         },
+        ReadLocation::Video(_) => return None,
         ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => return None,
     };
     page_key_for_grid_item(&item)

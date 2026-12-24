@@ -7756,6 +7756,16 @@ fn draw_book_reorder_insert_indicator(ui: &egui::Ui, x: f32, rect: egui::Rect) {
     painter.line_segment([egui::pos2(x - cap, y1), egui::pos2(x + cap, y1)], stroke);
 }
 
+fn book_reorder_path_is_video(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS
+                .iter()
+                .any(|video| ext.eq_ignore_ascii_case(video))
+        })
+}
+
 fn details_text_is_right_aligned(align: egui::Align2) -> bool {
     matches!(
         align,
@@ -12073,9 +12083,9 @@ impl App {
                                                     egui::Button::new(&book_add_selection_menu_label),
                                                 )
                                                 .hover_tip(if has_selection {
-                                                    "選択中またはチェック済みの画像・ページを追加先の本へ追加"
+                                                    "選択中またはチェック済みの画像・動画・ページを追加先の本へ追加"
                                                 } else {
-                                                    "追加する画像・ページを選択してください"
+                                                    "追加する画像・動画・ページを選択してください"
                                                 });
                                             if add_resp.clicked() && self.grid_item_input_allowed() {
                                                 self.add_grid_selection_to_active_book(ctx);
@@ -12416,6 +12426,8 @@ impl App {
                                     transcript_disabled_reason: self.transcript_creation_disabled_reason(false),
                                     transcript_progress_available: self.transcript_job.is_some(),
                                     video_selected: self.grid_item_input_allowed() && selected_video_path.is_some(),
+                                    video_upscale_disabled_reason: selected_video_path.as_deref()
+                                        .and_then(|path| self.video_upscale_menu_disabled_reason(path)),
                                 };
                                 crate::ui_tools_menu::draw_with_ref_board(ui, &resolved_top_menu.commands, &self.keymap, state, &self.ref_board_service)
                             });
@@ -13083,7 +13095,7 @@ impl App {
             .items
             .iter()
             .filter_map(|item| match item {
-                GridItem::Image(path)
+                GridItem::Image(path) | GridItem::Video(path)
                     if path
                         .parent()
                         .is_some_and(|parent| crate::folder_tree::path_eq(parent, &folder)) =>
@@ -13101,6 +13113,20 @@ impl App {
                 _ => None,
             })
             .collect();
+        let sort = crate::settings::SortOrder::Numeric;
+        let meta = crate::settings::ListingSortMetadata::new(0, None);
+        let mut keyed = entries
+            .into_iter()
+            .map(|entry| {
+                let key = sort.name_key(&entry.display_name);
+                (entry, key)
+            })
+            .collect::<Vec<_>>();
+        keyed.sort_by(|(_, left), (_, right)| sort.compare_listing_keys(left, meta, right, meta));
+        let entries = keyed
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect::<Vec<_>>();
         if entries.is_empty() {
             self.show_feedback_warning("並べ替えできるページがありません".to_string());
             return;
@@ -13190,7 +13216,10 @@ impl App {
                     ui.label(format!("「{name}」を削除します。"));
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new("この本に入っているページ画像も削除されます。").weak(),
+                        egui::RichText::new(
+                            "この本に入っているページ (画像・動画) もすべて削除されます",
+                        )
+                        .weak(),
                     );
                     ui.add_space(8.0);
                     ui.separator();
@@ -13357,7 +13386,7 @@ impl App {
             .map(|state| state.thumb_textures.clone())
             .unwrap_or_default();
         for (idx, item) in self.items.iter().enumerate() {
-            let GridItem::Image(path) = item else {
+            let (GridItem::Image(path) | GridItem::Video(path)) = item else {
                 continue;
             };
             let texture = self.thumb_adjust_tex.get(&idx).cloned().or_else(|| {
@@ -13853,6 +13882,19 @@ impl App {
                                                         ui.visuals().weak_text_color(),
                                                     );
                                                 }
+                                                if texture.is_some()
+                                                    && book_reorder_path_is_video(&entry.path)
+                                                {
+                                                    crate::ui_helpers::draw_play_icon(
+                                                        ui.painter(),
+                                                        image_rect.center(),
+                                                        (image_rect
+                                                            .width()
+                                                            .min(image_rect.height())
+                                                            * 0.18)
+                                                            .max(10.0),
+                                                    );
+                                                }
                                                 ui.painter().text(
                                                     rect.left_bottom() + egui::vec2(6.0, -5.0),
                                                     egui::Align2::LEFT_BOTTOM,
@@ -14015,6 +14057,10 @@ impl App {
             }
         }
         if !missing_thumb_requests.is_empty()
+            && self.book_structural_op.is_none()
+            && save_request.is_none()
+            && transfer_request.is_none()
+            && !close
             && let Some(state) = self.book_reorder.as_mut()
         {
             if state.thumb_rx.is_none() || state.thumb_tx.is_none() {
@@ -14045,11 +14091,20 @@ impl App {
                         .spawn(move || {
                             let image =
                                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    crate::thumb_loader::decode_image_for_thumb(
-                                        &path,
-                                        BOOK_REORDER_THUMB_DECODE_PX,
-                                        &raw_executor,
-                                    )
+                                    let is_video = book_reorder_path_is_video(&path);
+                                    if is_video {
+                                        Ok(crate::video_thumb::get_video_thumbnail(
+                                            &path,
+                                            BOOK_REORDER_THUMB_DECODE_PX as i32,
+                                        )
+                                        .0)
+                                    } else {
+                                        crate::thumb_loader::decode_image_for_thumb(
+                                            &path,
+                                            BOOK_REORDER_THUMB_DECODE_PX,
+                                            &raw_executor,
+                                        )
+                                    }
                                 })) {
                                     Ok(Ok(image)) => image,
                                     Ok(Err(error)) => {
@@ -14740,9 +14795,9 @@ egui::ComboBox::from_id_salt("toolbar_book_target_combo")
                     let add_resp = ui
                         .add_enabled(has_book_add_target, egui::Button::new("追加"))
                         .hover_tip(if has_book_add_target {
-                            "選択中またはチェック済みの画像・ページを追加先の本へ追加"
+                            "選択中またはチェック済みの画像・動画・ページを追加先の本へ追加"
                         } else {
-                            "追加する画像・ページを選択してください"
+                            "追加する画像・動画・ページを選択してください"
                         });
                     if add_resp.clicked() {
                         toolbar_book_add = true;
@@ -21848,7 +21903,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                 let is_cut = self.items[idx]
                     .drag_source_path()
                     .is_some_and(|path| self.cut_clipboard.contains(path));
-                let overlay = crate::app::layout_cell_overlays(
+                let overlay = crate::app::layout_cell_overlays_with_settings(
                     ui.painter(),
                     rect,
                     crate::thumb_overlay_layout::EditBadgeFlags {
@@ -21881,6 +21936,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                     self.settings.thumb_show_type_icon,
                     is_cut,
+                    Some(&self.settings),
                 );
                 let rotation = self.grid_tile_rotation(idx);
                 let resume = self.thumbnail_resume_meter(idx);
@@ -25722,7 +25778,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 let is_cut = self.items[idx].drag_source_path()
                                     .is_some_and(|path| self.cut_clipboard.contains(path));
                                 let initially_cut = is_cut;
-                                let mut overlay_layout = crate::app::layout_cell_overlays(
+                                let mut overlay_layout = crate::app::layout_cell_overlays_with_settings(
                                     ui.painter(),
                                     cell_rect,
                                     edit_flags,
@@ -25747,6 +25803,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                     crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                     self.settings.thumb_show_type_icon,
                                     is_cut,
+                                    Some(&self.settings),
                                 );
 
                                 let selected_before = self.selected == Some(idx);
@@ -25858,7 +25915,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 let is_cut = self.items[idx].drag_source_path()
                                     .is_some_and(|path| self.cut_clipboard.contains(path));
                                 if self.checked.contains(&idx) != is_checked || is_cut != initially_cut {
-                                    overlay_layout = crate::app::layout_cell_overlays(
+                                    overlay_layout = crate::app::layout_cell_overlays_with_settings(
                                         ui.painter(),
                                         cell_rect,
                                         edit_flags,
@@ -25883,6 +25940,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         crate::thumb_overlay_layout::ThumbnailNameStyle::from_settings(&self.settings),
                                         self.settings.thumb_show_type_icon,
                                         is_cut,
+                                        Some(&self.settings),
                                     );
                                 }
 
@@ -30007,6 +30065,121 @@ mod book_reorder_drag_tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn book_reorder_reuses_loaded_video_thumbnail_and_keeps_filename() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let path = app.tmp.path().join("0001_clip.mp4");
+        let texture = ctx.load_texture(
+            "book-video-fixture",
+            egui::ColorImage::filled([2, 2], egui::Color32::BLUE),
+            Default::default(),
+        );
+        app.items = vec![GridItem::Video(path.clone())];
+        app.thumbnails = vec![ThumbnailState::loaded_raster(
+            texture,
+            crate::thumb_loader::ThumbLoadOrigin::SourceIntrinsic,
+            false,
+            360,
+            crate::source_coverage::SourceCoverage::FullSource,
+            Some((2, 2)),
+            None,
+        )];
+        let mut state = reorder_state(&["clip"], &[]);
+        state.entries[0] = crate::books::BookPageEntry {
+            path,
+            display_name: "0001_clip.mp4".into(),
+        };
+        app.book_reorder = Some(Box::new(state));
+        let output = ctx.run_pass(Default::default(), |ctx| app.draw_book_reorder(ctx));
+        let state = app.book_reorder.as_ref().unwrap();
+        assert_eq!(state.entries[0].display_name, "0001_clip.mp4");
+        assert!(
+            state.thumb_pending_keys.is_empty(),
+            "reuse must not launch an image decoder"
+        );
+        assert!(state.thumb_rx.is_none());
+        drop(crate::test_ui::headless_paint_output(output));
+    }
+
+    #[test]
+    fn video_only_book_cover_reorder_paints_existing_play_mark_only_on_video_pages() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let video = app.tmp.path().join("0001_clip.MP4");
+        let image = app.tmp.path().join("0002_still.png");
+        let missing_video = app.tmp.path().join("0003_unavailable.MP4");
+        let texture = ctx.load_texture(
+            "book-reorder-video-mark-fixture",
+            egui::ColorImage::filled([2, 2], egui::Color32::BLUE),
+            Default::default(),
+        );
+        let mut state = reorder_state(&[], &[]);
+        state.entries = vec![
+            crate::books::BookPageEntry {
+                path: video.clone(),
+                display_name: "0001_clip.MP4".into(),
+            },
+            crate::books::BookPageEntry {
+                path: image.clone(),
+                display_name: "0002_still.png".into(),
+            },
+            crate::books::BookPageEntry {
+                path: missing_video.clone(),
+                display_name: "0003_unavailable.MP4".into(),
+            },
+        ];
+        state
+            .thumb_failed
+            .insert(crate::search_index_db::normalize_path(&missing_video));
+        for path in [&video, &image] {
+            state.thumb_textures.insert(
+                crate::search_index_db::normalize_path(path),
+                texture.clone(),
+            );
+        }
+        app.book_reorder = Some(Box::new(state));
+        for pass in 0..4 {
+            let output = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1500.0, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.draw_book_reorder(ctx),
+            );
+            // A window's first pass only measures its contents and paints nothing.
+            for index in 0..if pass < 2 { 0 } else { 3usize } {
+                let rect = ctx.data(|data| {
+                    data.get_temp::<egui::Rect>(egui::Id::unique(("book_reorder_test_rect", index)))
+                        .unwrap()
+                });
+                let inner = rect.shrink2(egui::vec2(6.0, 18.0));
+                let radius = (inner.width().min(inner.height()) * 0.18).max(10.0);
+                let marks = output
+                    .shapes
+                    .iter()
+                    .filter(|shape| {
+                        matches!(&shape.shape, egui::Shape::Circle(circle)
+                        if circle.center == inner.center() && circle.radius == radius)
+                    })
+                    .count();
+                assert_eq!(marks, if index == 0 { 1 } else { 0 });
+            }
+            assert!(
+                app.book_reorder
+                    .as_ref()
+                    .unwrap()
+                    .thumb_pending_keys
+                    .is_empty()
+            );
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

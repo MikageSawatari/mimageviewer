@@ -893,6 +893,7 @@ mod tests {
                     bg: 0,
                 },
                 crate::app::RetainedFinalAiEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     sana_input: None,
                     info: Default::default(),
                     canonical_dims: None,
@@ -905,6 +906,7 @@ mod tests {
             app.retained_pdf_page_cache.insert(
                 crate::app::RetainedPdfPageKey { item_key },
                 crate::app::RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: crate::app::RetainedPdfPageCacheKind::Raster {

@@ -505,6 +505,55 @@ function Test-MivTypingSource {
     return $false
 }
 
+function Read-MivDialogInventory {
+    param([string] $RepoRoot)
+    $path = Join-Path $RepoRoot 'src/app/tests/dialog_stability/construction_sites.rs'
+    if (-not [IO.File]::Exists($path)) { return $null }
+    $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($table in @(@('SITES', 'Site'), @('CONTENT_FILES', 'ContentFile'))) {
+        $name = $table[0]; $type = $table[1]
+        $blocks = [regex]::Matches($text, ('(?ms)^const ' + $name + ': &\[' + $type + '\] = &\[\s*\r?\n(.*?)^\];'))
+        if ($blocks.Count -ne 1) { throw "Invalid dialog inventory table: $name" }
+        $body = $blocks[0].Groups[1].Value
+        $string = '"(?:[^"\\\r\n]|\\.)*"'
+        $middle = if ($name -eq 'SITES') { 'function: "[A-Za-z_][A-Za-z0-9_]*", count: [1-9][0-9]*, ' } else { '' }
+        $pattern = '^\s*' + $type + ' \{ file: "(?<file>src/[A-Za-z0-9_./-]+\.rs)", ' + $middle + 'cases: &\[(?<cases>(?:"[a-z][a-z0-9_]*"(?:, "[a-z][a-z0-9_]*")*)?)\], reason: (?<reason>' + $string + ') \},\s*$'
+        $count = 0
+        foreach ($line in ($body -split '\r?\n')) {
+            if (-not $line.Trim() -or $line.TrimStart().StartsWith('//')) { continue }
+            $match = [regex]::Match($line, $pattern)
+            if (-not $match.Success) { throw "Unreadable dialog inventory row in $name : $line" }
+            $cases = @([regex]::Matches($match.Groups['cases'].Value, '"([a-z][a-z0-9_]*)"') | ForEach-Object { $_.Groups[1].Value })
+            if (($name -eq 'CONTENT_FILES' -or -not $cases.Count) -and $match.Groups['reason'].Value -eq '""') { throw "Missing dialog inventory reason: $line" }
+            $rows.Add([pscustomobject]@{ File = $match.Groups['file'].Value; Cases = $cases })
+            $count++
+        }
+        $declared = [regex]::Matches($body, ('\b' + $type + '\s*\{')).Count
+        if ($count -eq 0 -or $count -ne $declared) { throw "Incomplete dialog inventory: $name ($count / $declared)" }
+    }
+    # The root registration is the single source for the everyday 17 cases.
+    $root = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/app/tests/dialog_stability/mod.rs'), [Text.Encoding]::UTF8)
+    $registrations = [regex]::Matches($root, '(?ms)^case_tests!\s*\{(.*?)^\}')
+    if ($registrations.Count -ne 1) { throw 'Invalid stage 1 dialog registration' }
+    $stage1 = @([regex]::Matches($registrations[0].Groups[1].Value, '(?m)^\s*dialog_stability_([a-z][a-z0-9_]*) => "([a-z][a-z0-9_]*)",?\s*$') | ForEach-Object {
+        if ($_.Groups[1].Value -cne $_.Groups[2].Value) { throw 'Mismatched stage 1 dialog registration' }
+        $_.Groups[2].Value
+    })
+    if ($stage1.Count -ne 17) { throw 'Expected 17 stage 1 dialog registrations' }
+    return [pscustomobject]@{ Rows = $rows.ToArray(); Stage1 = $stage1 }
+}
+
+function Get-MivDialogCases {
+    param($Inventory, [string] $Path)
+    if ($null -eq $Inventory -or $Path -match '(^|/)(tests/|tests\.rs$)|_tests\.rs$') { return @() }
+    $owners = @($Path)
+    if ($Path -match '^src/ui_dialogs/([^/]+)/.+\.rs$') { $owners += 'src/ui_dialogs/' + $Matches[1] + '.rs' }
+    $cases = @($Inventory.Rows | Where-Object { $owners -ccontains $_.File } | ForEach-Object { $_.Cases })
+    if ($Path -in @('src/ui_dialogs/mod.rs', 'src/ui_dialogs/modal_backdrop.rs', 'src/ui_dialogs/measured_footer.rs')) { $cases += $Inventory.Stage1 }
+    return @($cases | Sort-Object -Unique)
+}
+
 function Get-MivFocusedPlan {
     param([string] $RepoRoot, [string[]] $Paths)
     $meta = Invoke-MivTool 'cargo' @('metadata', '--no-deps', '--format-version', '1') $RepoRoot
@@ -513,14 +562,43 @@ function Get-MivFocusedPlan {
     $entries = New-Object 'System.Collections.Generic.List[object]'
     $broad = New-Object 'System.Collections.Generic.List[string]'
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $entryByKey = @{}
+    $dialogInventory = Read-MivDialogInventory $RepoRoot
+    $dialogCases = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $dialogFilters = New-Object 'System.Collections.Generic.List[string]'
     foreach ($original in $Paths) {
         $path = $original.Replace('\', '/') -replace '^\./', ''
         $absolute = [IO.Path]::GetFullPath((Join-Path $RepoRoot $path))
         if (-not $absolute.StartsWith(($RepoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)) { throw "Path outside repository: $original" }
+        $pathDialogs = @(Get-MivDialogCases $dialogInventory $path)
+        $dialogCovered = $pathDialogs.Count -gt 0
+        foreach ($dialogCase in $pathDialogs) { [void] $dialogCases.Add($dialogCase) }
+        if ($path -match '^src/app/tests/dialog_stability/') {
+            $dialogCommon = 'test(/^app::tests::dialog_stability::/) - test(/^app::tests::dialog_stability::cases_stage2_/) - test(/^app::tests::dialog_stability::cases_preferences::/)'
+            if ($seen.Add('dialog-stability-common')) {
+                $dialogFilters.Add($dialogCommon)
+            }
+            if ($path -match '^src/app/tests/dialog_stability/(cases_[^/.]+)(?:/|\.rs$)') {
+                $caseModule = $Matches[1]
+                # cases_a/b declare fixtures; their tests are the root stage 1
+                # registrations. Helper children (preferences/controls, etc.)
+                # select the owning cases module, not an empty helper filter.
+                if ($caseModule -notin @('cases_a', 'cases_b')) {
+                    $caseFilter = 'test(/^app::tests::dialog_stability::' + $caseModule + '::/)'
+                    if ($seen.Add($caseFilter)) {
+                        $dialogFilters.Add($caseFilter)
+                    }
+                }
+            }
+            continue
+        }
         if (Test-MivTypingSource $path $absolute) {
             $typingFilter = 'test(/(^|::)typing_/)'
             if ($seen.Add('typing-1832')) {
-                $entries.Add([pscustomobject]@{ Path = $path; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $typingFilter })
+                $entry = [pscustomobject]@{ Path = $path; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $typingFilter; AllowEmptyLegacy = $dialogCovered }
+                $entries.Add($entry); $entryByKey['typing-1832'] = $entry
+            } else {
+                $entryByKey['typing-1832'].AllowEmptyLegacy = $entryByKey['typing-1832'].AllowEmptyLegacy -and $dialogCovered
             }
             # The probe and facet debounce/cache module have no inline tests.
             # Their coverage belongs to the common typing family.
@@ -533,8 +611,12 @@ function Get-MivFocusedPlan {
                 if ($packageName -eq 'mimageviewer') { $selection += '--lib' }
                 if ($packageName -eq 'help-index') { $selection += @('--features', 'help-index/build') }
                 $filter = if ($packageName -eq 'mimageviewer') { 'test(/help_/)' } else { 'all()' }
-                if ($seen.Add(($selection -join '|') + '|' + $filter)) {
-                    $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter })
+                $key = ($selection -join '|') + '|' + $filter
+                if ($seen.Add($key)) {
+                    $entry = [pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter; AllowEmptyLegacy = $dialogCovered }
+                    $entries.Add($entry); $entryByKey[$key] = $entry
+                } else {
+                    $entryByKey[$key].AllowEmptyLegacy = $entryByKey[$key].AllowEmptyLegacy -and $dialogCovered
                 }
             }
             continue
@@ -568,7 +650,35 @@ function Get-MivFocusedPlan {
             $broad.Add($path); continue
         } else { $broad.Add($path); continue }
         $key = ($selection -join '|') + '|' + $filter
-        if ($seen.Add($key)) { $entries.Add([pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter }) }
+        if ($seen.Add($key)) {
+            $entry = [pscustomobject]@{ Path = $path; Selection = $selection; Filter = $filter; AllowEmptyLegacy = $dialogCovered }
+            $entries.Add($entry); $entryByKey[$key] = $entry
+        } else {
+            # Every changed path sharing this filter needs replacement coverage.
+            $entryByKey[$key].AllowEmptyLegacy = $entryByKey[$key].AllowEmptyLegacy -and $dialogCovered
+        }
     }
-    return [pscustomobject]@{ Entries = $entries.ToArray(); BroadPaths = $broad.ToArray() }
+    if ($dialogCases.Count) {
+        $names = @($dialogCases | Sort-Object)
+        $filter = 'test(/(^|::)dialog_stability_(' + ($names -join '|') + ')$/)'
+        $dialogFilters.Add($filter)
+        # A nonempty union alone cannot prove every selected case has a wrapper.
+        # Keep wrapper/run-target and COVERAGE/content-table checks in this same
+        # required entry, including when the legacy module has zero tests.
+        foreach ($inventoryTest in @(
+            'construction::dialog_stability_content_files_and_case_tests_match',
+            'inventory::dialog_stability_routine_and_release_cases_match',
+            'inventory::dialog_stability_inventory_case_references_exist',
+            'inventory::dialog_stability_inventory_matches_source'
+        )) {
+            $dialogFilters.Add('test(/^app::tests::dialog_stability::' + $inventoryTest + '$/)')
+        }
+    }
+    if ($dialogFilters.Count) {
+        # A single union also deduplicates shared-renderer + harness changes.
+        $filter = (@($dialogFilters | ForEach-Object { '(' + $_ + ')' }) -join ' | ')
+        $entries.Add([pscustomobject]@{ Path = 'dialog construction inventory'; Selection = @('-p', 'mimageviewer', '--lib'); Filter = $filter; AllowEmptyLegacy = $false })
+    }
+    Write-Host "[test-focused] dialog inventory selected cases: $($dialogCases.Count)"
+    return [pscustomobject]@{ Entries = $entries.ToArray(); BroadPaths = $broad.ToArray(); DialogCaseCount = $dialogCases.Count }
 }

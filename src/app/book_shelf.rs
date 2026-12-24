@@ -53,6 +53,11 @@ impl App {
         rx
     }
     pub(crate) fn shelf_scope(&self) -> ShelfScope {
+        #[cfg(test)]
+        assert!(
+            self.settings.book_root.is_some(),
+            "テストに本棚の場所を渡してください"
+        );
         ShelfScope {
             root: self.book_root_path(),
             epoch: self.book_shelf.epoch,

@@ -1034,7 +1034,13 @@ impl ThumbnailEngine {
         source_address: &RemoteAddress,
         settings: &crate::settings::Settings,
     ) -> Result<Option<ResolvedPath>, ThumbnailResponse> {
-        if !settings.skip_image_if_video_exists || !settings.video_thumb_use_sidecar_image {
+        if !settings.skip_image_if_video_exists
+            || !settings.video_thumb_use_sidecar_image
+            || video.logical.parent().is_some_and(|parent| {
+                !crate::app::folder_scan::FolderFilenamePolicy::for_path(parent, settings)
+                    .video_sidecar_images(settings)
+            })
+        {
             return Ok(None);
         }
         source_address.validate_syntax().map_err(|error| {
@@ -2201,6 +2207,31 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn compiled_video_source_hint_cannot_replace_its_thumbnail_with_image_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("custom-books");
+        let book = root.join("one");
+        std::fs::create_dir_all(&book).unwrap();
+        let video = book.join("2.mp4");
+        let image = book.join("2.png");
+        std::fs::write(&video, b"video").unwrap();
+        std::fs::write(&image, b"image").unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(root);
+        settings.skip_image_if_video_exists = true;
+        settings.video_thumb_use_sidecar_image = true;
+        let engine = ThumbnailEngine::new(settings);
+        let resolved = resolve_existing(video.to_string_lossy().as_ref()).unwrap();
+        let hint = RemoteAddress::file(image.to_string_lossy().into_owned());
+        assert!(
+            engine
+                .resolve_media_sidecar(&resolved, &hint, &engine.settings)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

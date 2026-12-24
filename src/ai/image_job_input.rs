@@ -86,7 +86,9 @@ pub(crate) fn decode_cover(
         ReadLocation::PdfPage { .. } => render_book_pdf(cover, cancel)
             .map(|image| crate::capture::rotate_dynamic_image(image, angle))
             .map_err(|error| error.to_string()),
-        _ => Err("unreadable book cover".into()),
+        ReadLocation::Video(_) | ReadLocation::ChildCached | ReadLocation::Unreadable { .. } => {
+            Err("unreadable book cover".into())
+        }
     }
 }
 

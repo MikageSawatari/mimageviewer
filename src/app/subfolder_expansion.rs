@@ -219,6 +219,7 @@ const SUBFOLDER_SORT_PROGRESS_INTERVAL: usize = 16_384;
 
 #[derive(Clone)]
 pub(crate) struct SubfolderExpansionOptions {
+    books_root: Option<PathBuf>,
     pub(crate) file_type_visibility: crate::file_type_visibility::FileTypeVisibility,
     skip_image_if_video_exists: bool,
     skip_duplicate_images: bool,
@@ -235,6 +236,7 @@ pub(crate) struct SubfolderExpansionOptions {
 impl From<&crate::settings::Settings> for SubfolderExpansionOptions {
     fn from(settings: &crate::settings::Settings) -> Self {
         Self {
+            books_root: settings.book_root.clone(),
             file_type_visibility: settings.file_type_visibility.clone(),
             skip_image_if_video_exists: settings.skip_image_if_video_exists,
             skip_duplicate_images: settings.skip_duplicate_images,
@@ -602,6 +604,10 @@ fn scan_subfolder_expansion(
     io_sem: &crate::io_semaphore::GlobalIoSemaphore,
     tx: &mpsc::Sender<SubfolderExpansionEvent>,
 ) -> Option<SubfolderExpansionResult> {
+    let mut options = options;
+    if options.books_root.is_none() {
+        options.books_root = Some(crate::books::default_books_root());
+    }
     let roots = normalize_expansion_roots(&root, roots);
     let mut result = SubfolderExpansionResult {
         file_type_visibility: options.file_type_visibility.clone(),
@@ -877,7 +883,17 @@ fn classify_snapshot_directory_into(
                 .allows_physical_file(&entry.path)
     });
     media.retain(|entry| entry.kind != super::folder_scan::ScanMediaKind::Audio);
-    if options.skip_image_if_video_exists && options.video_thumb_use_sidecar_image {
+    let books_root = options
+        .books_root
+        .clone()
+        .unwrap_or_else(crate::books::default_books_root);
+    let filename_conventions =
+        super::folder_scan::FolderFilenamePolicy::with_root(dir, &books_root)
+            .allow_upscale_derivatives();
+    if filename_conventions
+        && options.skip_image_if_video_exists
+        && options.video_thumb_use_sidecar_image
+    {
         for (video, image) in super::folder_scan::AuxiliaryMediaCandidates::capture(
             &media,
             &options.file_type_visibility,
@@ -897,8 +913,10 @@ fn classify_snapshot_directory_into(
             .file_type_visibility
             .allows_physical_file(&entry.path)
     });
-    super::folder_scan::filter_upscaled_video_pairs_fast(&mut media, &entry_file_names_ci);
-    apply_duplicate_filters_to_media(&mut media, options);
+    if filename_conventions {
+        super::folder_scan::filter_upscaled_video_pairs_fast(&mut media, &entry_file_names_ci);
+    }
+    apply_duplicate_filters_to_media(&mut media, options, filename_conventions);
     result.image_only_book = super::folder_scan::is_image_only_book_contents(
         has_book_container || has_visible_audio,
         &media,
@@ -976,8 +994,9 @@ fn classify_snapshot_directory_into(
 fn apply_duplicate_filters_to_media(
     media: &mut Vec<super::folder_scan::ScannedMediaEntry>,
     options: &SubfolderExpansionOptions,
+    filename_conventions: bool,
 ) {
-    if options.skip_image_if_video_exists {
+    if filename_conventions && options.skip_image_if_video_exists {
         super::folder_scan::filter_video_image_duplicates(media, false);
     }
     if options.skip_duplicate_images {
@@ -4377,6 +4396,7 @@ mod tests {
 
     fn test_scan_options(image_folder_books: bool) -> SubfolderExpansionOptions {
         SubfolderExpansionOptions {
+            books_root: None,
             file_type_visibility: Default::default(),
             skip_image_if_video_exists: false,
             skip_duplicate_images: false,
@@ -4415,6 +4435,26 @@ mod tests {
             options,
             SubfolderExpansionDepthChoice::Unlimited.max_depth(),
         )
+    }
+
+    #[test]
+    fn compiled_expansion_preserves_named_video_pages_and_disables_sidecars() {
+        let shelf = tempfile::tempdir().unwrap();
+        let book = shelf.path().join("Book");
+        std::fs::create_dir(&book).unwrap();
+        for name in ["page.jpg", "page.mp4", "page.miv.mkv", "page.miv.json"] {
+            std::fs::write(book.join(name), b"fixture").unwrap();
+        }
+        let mut options = test_scan_options(false);
+        options.books_root = Some(shelf.path().to_path_buf());
+        options.skip_image_if_video_exists = true;
+        let result = scan_test_root(&book, options.clone());
+        assert_eq!(result.entries.len(), 3);
+        assert!(result.video_thumb_overrides.is_empty());
+        options.books_root = Some(shelf.path().join("elsewhere"));
+        let result = scan_test_root(&book, options);
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].path, book.join("page.miv.mkv"));
     }
 
     #[test]
@@ -4843,6 +4883,7 @@ mod tests {
             root.clone(),
             vec![a.clone(), b.clone()],
             SubfolderExpansionOptions {
+                books_root: None,
                 file_type_visibility: Default::default(),
                 skip_image_if_video_exists: false,
                 skip_duplicate_images: false,
@@ -5233,6 +5274,7 @@ mod tests {
             };
         let mut media = vec![entry(a.clone(), 1, 10), entry(b.clone(), 2, 20)];
         let options = SubfolderExpansionOptions {
+            books_root: None,
             file_type_visibility: Default::default(),
             skip_image_if_video_exists: false,
             skip_duplicate_images: true,
@@ -5245,15 +5287,15 @@ mod tests {
             image_ext_priority: vec!["jpg".into(), "png".into()],
             scan_filter: SubfolderExpansionScanFilter::default(),
         };
-        apply_duplicate_filters_to_media(&mut media, &options);
+        apply_duplicate_filters_to_media(&mut media, &options, true);
 
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].path, a);
 
         let mut parent_a = vec![entry(a.clone(), 1, 10)];
         let mut parent_b = vec![entry(b.clone(), 2, 20)];
-        apply_duplicate_filters_to_media(&mut parent_a, &options);
-        apply_duplicate_filters_to_media(&mut parent_b, &options);
+        apply_duplicate_filters_to_media(&mut parent_a, &options, true);
+        apply_duplicate_filters_to_media(&mut parent_b, &options, true);
         assert_eq!(parent_a[0].path, a);
         assert_eq!(parent_b[0].path, b);
     }

@@ -2473,6 +2473,174 @@ impl PreferencesState {
         )
     }
 
+    /// Assemble a draft without discovery tasks; real App frames still draw every page.
+    #[cfg(test)]
+    pub(crate) fn for_dialog_stability(settings: &Settings, page: PreferencesPage) -> Self {
+        let mut state = Self::for_trt_ui_test(settings);
+        state.selected = page;
+        // pages.rs:555 and audio_output.rs:93 otherwise enumerate real system resources.
+        state.ui_font_catalog_started = true;
+        state.ui_font_preview_ready_key = Some(ui_font_settings_key(&state.settings.ui_font));
+        state.audio_output_devices =
+            audio_output::DeviceList::Ready(vec![crate::video::audio_device::OutputDeviceInfo {
+                id: "dialog-stability-output".into(),
+                label: "検査用出力".into(),
+                mix_rate: Some(48000),
+                exclusive_rates: vec![44100, 48000],
+                exclusive_default_rate: Some(48000),
+                is_default: true,
+            }])
+            .into();
+        state.gpu_vendor = Some(crate::gpu_info::GpuVendor::Nvidia);
+        // operation_script.rs:53 otherwise opens consent before the checkbox changes.
+        state.settings.operation_script_notice_confirmed = true;
+        if page == PreferencesPage::BakeStage {
+            // Cumulative cells start at the deepest stage: selecting Edits has
+            // a deterministic changed witness in the next cell of that row.
+            state.settings.bake_stage_book = crate::bake_stage::BakeStage::DisplayAdjust;
+            state.settings.bake_stage_export = crate::bake_stage::BakeStage::DisplayAdjust;
+            state.settings.bake_stage_export_batch = crate::bake_stage::BakeStage::DisplayAdjust;
+            state.settings.bake_stage_external_tool = crate::bake_stage::BakeStage::DisplayAdjust;
+            state.settings.bake_stage_clipboard = crate::bake_stage::BakeStage::DisplayAdjust;
+        }
+        // Explicit source-control partitions can reach dependent controls without
+        // relying on a gate assigned to a different partition.
+        if page == PreferencesPage::Thumbnail {
+            state.settings.thumb_cover_auto_crop = true;
+            state.settings.details_name_colors.enabled = true;
+        }
+        if page == PreferencesPage::SusiePlugins {
+            // pages.rs:14532 gates the draft parallel checkbox on enabled.
+            state.settings.susie_enabled = true;
+        }
+        if page == PreferencesPage::ContextMenuLayout {
+            for &item in crate::context_menu_model::ContextMenuItemId::ALL {
+                state.settings.context_menu_layout.set_visible(item, true);
+            }
+        }
+        if page == PreferencesPage::Video {
+            // audio_output.rs:222: rate exists only in exclusive mode. Synthetic
+            // Ready devices above keep this draft selection free of enumeration.
+            state.settings.audio_output_mode = crate::settings::AudioOutputMode::WasapiExclusive;
+            // controls::for_page ends rate sampling at None, before mode radios.
+            state.settings.audio_output_sample_rate = None;
+            state.settings.video_speed_cycle = crate::video::clock::PLAYBACK_SPEED_CHOICES.to_vec();
+            for showing in crate::video::seek_strip_layout::SEEK_STRIP_SHOWING_ORDER {
+                state.settings.video_seek_strip_cycle.set(showing, true);
+            }
+        }
+        if page == PreferencesPage::SpreadMode {
+            state.settings.fullscreen_specified_scale.width.enabled = true;
+            state.settings.fullscreen_specified_scale.height.enabled = true;
+            // Unit samples finish at percent before their gate is disabled.
+            state.settings.fullscreen_specified_scale.width.value =
+                crate::settings::SpecifiedScaleAxis::PercentTenths(800);
+            state.settings.fullscreen_specified_scale.height.value =
+                crate::settings::SpecifiedScaleAxis::PercentTenths(800);
+            state.settings.still_seek_strip_visible = true;
+            // pages.rs:11923: the parent disables height. All five presets are
+            // sampled, ending at Smallest so no post-gate combo return is needed.
+            state.settings.still_seek_strip_height =
+                crate::settings::StillSeekStripHeight::Smallest;
+            state.settings.fullscreen_fit_cycle_excluded.clear();
+        }
+        if page == PreferencesPage::ExifDisplay {
+            state.exif_collapsed_groups = crate::exif_reader::TagGroup::ordered()
+                .iter()
+                .copied()
+                .collect();
+            state.settings.exif_hidden_tags.clear();
+        }
+        if page == PreferencesPage::MenuLayout {
+            for &top in crate::keymap::TopMenuId::ALL {
+                state
+                    .menu_expanded
+                    .insert(top, top == crate::keymap::TopMenuId::File);
+            }
+        }
+        #[cfg(windows)]
+        if page == PreferencesPage::Vst3 {
+            state.vst3_discovered = vec![crate::video::dsp::DiscoveredPlugin {
+                path: PathBuf::from("dialog-stability-instrument.vst3"),
+                display_name: "検査用 Instrument".into(),
+                audio_input_buses: Some(0),
+                audio_output_buses: Some(1),
+                event_input_buses: Some(1),
+                event_output_buses: Some(0),
+                audio_input_channels: Some(0),
+                audio_output_channels: Some(2),
+                usable_audio_effect: Some(false),
+                probe_error: None,
+            }];
+        }
+        if page == PreferencesPage::ExternalTools {
+            let mut tool = crate::external_tool::ExternalTool::defaults_for_viewing();
+            tool.name = "検査用ツール".into();
+            tool.launch = crate::external_tool::ExternalToolLaunch::Executable(PathBuf::from(
+                "dialog-stability-tool.exe",
+            ));
+            state.external_tool_selected = Some(tool.id);
+            // ensure_external_tool_editor_loaded would schedule a path-check worker.
+            state.external_tool_editor_loaded_for = Some(tool.id);
+            state.external_tool_executable_input = "dialog-stability-tool.exe".into();
+            state.settings.external_tools = vec![tool];
+        }
+        state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_group(&mut self, kind: &str, index: usize) {
+        match kind {
+            "exif" => {
+                self.exif_collapsed_groups = crate::exif_reader::TagGroup::ordered()
+                    .iter()
+                    .copied()
+                    .collect();
+                self.settings.exif_hidden_tags.clear();
+            }
+            "exif-open" => {
+                self.exif_collapsed_groups = crate::exif_reader::TagGroup::ordered()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, group)| (i != index).then_some(*group))
+                    .collect();
+                self.settings.exif_hidden_tags.clear();
+            }
+            "menu" => {
+                for (i, &top) in crate::keymap::TopMenuId::ALL.iter().enumerate() {
+                    self.menu_expanded.insert(top, i == index);
+                }
+            }
+            "context" => {
+                for (i, &parent) in crate::context_menu_model::ContextMenuParentId::ALL
+                    .iter()
+                    .enumerate()
+                {
+                    self.context_menu_expanded.insert(parent, i == index);
+                }
+            }
+            _ => panic!("unknown preferences fixture group"),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirmation(&mut self, name: &str) {
+        match name {
+            "folder_background" => self.folder_background_confirmation = Some(vec![false]),
+            "script_enable" => {
+                self.operation_script_confirmation = Some(operation_script::Confirmation::Enable)
+            }
+            "script_reset" => {
+                self.operation_script_confirmation = Some(operation_script::Confirmation::Reset)
+            }
+            "trt_delete" => self.trt_cache_delete_confirm_open = true,
+            "editing_delete" => self.editing_addon_delete_confirm_open = true,
+            "audio_clear" => self.audio_normalize_clear_confirm_open = true,
+            "favorite_clear" => self.favorite_view_state_clear_confirm_open = true,
+            _ => panic!("unknown inert preferences confirmation"),
+        }
+    }
+
     /// 成功の通知から既存の同期表示初期化へ戻らない。UI は結果を poll するだけ。
     pub(super) fn refresh_trt_sizes(&mut self, ctx: &egui::Context) -> Result<(), String> {
         self.trt_sizes_pending = None;
@@ -3616,6 +3784,7 @@ impl App {
             let old_thumb_container_icon_kinds = self.settings.thumb_container_icon_kinds;
             let old_rating_sort_unrated_position = self.settings.rating_sort_unrated_position;
             let old_show_hidden_files = self.settings.show_hidden_files;
+            let old_books_root = self.settings.books_root_path();
             let file_type_visibility_changed =
                 self.settings.file_type_visibility != state.settings.file_type_visibility;
             let folder_thumb_layout_changed =
@@ -3967,6 +4136,7 @@ impl App {
             );
             let duplicate_settings_changed = old_dup != new_dup;
             let file_visibility_changed = old_show_hidden_files != self.settings.show_hidden_files;
+            let books_root_changed = old_books_root != self.settings.books_root_path();
             let grid_display_order_changed =
                 old_grid_display_order != self.settings.grid_display_order;
             let rating_sort_position_changed = old_rating_sort_unrated_position
@@ -3977,7 +4147,7 @@ impl App {
                 || folder_thumb_layout_changed
             {
                 self.apply_file_type_visibility_change(ctx);
-            } else if duplicate_settings_changed || file_visibility_changed {
+            } else if duplicate_settings_changed || file_visibility_changed || books_root_changed {
                 self.reload_current_folder_preserving_override();
             } else if grid_display_order_changed || rating_sort_position_changed {
                 self.apply_sort_change_reload();
@@ -6410,6 +6580,48 @@ mod tests {
             operation_id: 1,
             source_context: app.virtual_list_context_id(),
             accepted_revision: app.book_append_undo_revision,
+        }
+    }
+
+    #[test]
+    fn compiled_book_preferences_root_change_reloads_only_after_effective_change() {
+        for change_root in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let parent = app.tmp.path().join("new-shelf");
+            let folder = parent.join("book");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("1.png"),
+                include_bytes!("../../testdata/rating-sort/01-one.png"),
+            )
+            .unwrap();
+            std::fs::write(folder.join("2.mp4"), b"video fixture").unwrap();
+            app.load_folder_and_finish_for_test(folder.clone());
+            assert!(!app.current_context_is_compiled_book());
+            assert!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_none()
+            );
+            let mut edited = app.settings.preferences_snapshot();
+            edited.book_root = Some(if change_root {
+                parent.clone()
+            } else {
+                app.settings.books_root_path()
+            });
+            app.install_headless_preferences_state(edited);
+            app.apply_preferences_dialog(&egui::Context::default());
+            assert_eq!(
+                app.top_level_grid_view
+                    .history_navigation_transition()
+                    .is_some(),
+                change_root,
+            );
+            if change_root {
+                assert_eq!(app.settings.books_root_path(), parent);
+                app.finish_physical_navigation_for_test();
+                assert!(app.current_context_is_compiled_book());
+            }
         }
     }
 

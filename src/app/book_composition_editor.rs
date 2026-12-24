@@ -42,6 +42,42 @@ pub(crate) struct EditorSession {
     seed: Option<PageIdentity>,
     old_order: Vec<PageIdentity>,
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_composition_editor(&mut self) {
+        let scope =
+            BookScopeKey::document(&crate::data_dir::get().join("composition.cbz")).unwrap();
+        let input = self.editor_source_input(
+            scope.clone(),
+            PageDomain::ArchiveLevel {
+                prefix: String::new(),
+            },
+        );
+        self.composition_editor_operations.owner = Some(CompositionEditorOwner {
+            context_id: self.projected_viewer_context_id(),
+            scope,
+            request_id: 1249,
+        });
+        self.composition_editor = CompositionEditorState::Editing(Box::new(EditorSession::new(
+            input,
+            Err("固定の検査エラー".into()),
+            false,
+        )));
+    }
+    pub(crate) fn dialog_stability_composition_confirmation(&mut self, remove: bool) {
+        self.dialog_stability_composition_editor();
+        if let CompositionEditorState::Editing(session) = &mut self.composition_editor {
+            // Display DTO only: no prepared source, worker, or actionable save exists.
+            session.view.phase = ui::EditorPhase::Editing;
+            session.ui.confirmation = if remove {
+                ui::EditorConfirmation::Remove
+            } else {
+                ui::EditorConfirmation::Reload
+            };
+        }
+    }
+}
 impl std::fmt::Debug for EditorSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditorSession")

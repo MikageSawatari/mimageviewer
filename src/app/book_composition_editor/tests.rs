@@ -121,6 +121,7 @@ fn section1373_composition_save_remove_admission_rejects_busy_without_mutation()
                     crate::books::BookOpIntent::SourceMutation
                 } else {
                     crate::books::BookOpIntent::Append {
+                        origin: crate::books::BookAppendOrigin::User,
                         operation_id: receipt.operation_id,
                         source_context: receipt.source_context,
                         accepted_revision: receipt.accepted_revision,

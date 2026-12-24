@@ -211,6 +211,7 @@ mod ai_size_limit_context_tests {
                     bg: key.bg,
                 },
                 RetainedFinalAiEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     sana_input: None,
                     canonical_dims: None,
                     pixels: entry.pixels.clone(),
@@ -225,6 +226,7 @@ mod ai_size_limit_context_tests {
                     item_key: format!("{item_key}/pdf-final"),
                 },
                 RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: RetainedPdfPageCacheKind::FinalAi {
@@ -245,6 +247,7 @@ mod ai_size_limit_context_tests {
                     item_key: format!("{item_key}/pdf-raster"),
                 },
                 RetainedPdfPageEntry {
+                    source_stamp: crate::app::RetainedSourceStamp(None),
                     canonical_dims: None,
                     metadata: None,
                     kind: RetainedPdfPageCacheKind::Raster {
@@ -385,6 +388,7 @@ mod ai_size_limit_context_tests {
                     job_id: 1969,
                     cancel: ai_cancel.clone(),
                     retained_key: None,
+                    retained_source_stamp: crate::app::RetainedSourceStamp(None),
                     retained_epoch: 0,
                     allow_retained_orphan: false,
                     cancel_on_drop: true,

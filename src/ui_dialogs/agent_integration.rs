@@ -1565,3 +1565,54 @@ mod backdrop_tests {
         );
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_agent_registration(
+        &mut self,
+        ctx: &egui::Context,
+        writing: bool,
+    ) {
+        let mut state = AgentIntegrationState::new();
+        state.detection = DetectionState::Failed("fixture".into());
+        let base = crate::data_dir::get();
+        state.operation = Some(if writing {
+            let (tx, rx) = mpsc::channel();
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_agent_write"), tx));
+            RegistrationOperation::Writing {
+                target: AppTarget::ClaudeDesktop,
+                rx,
+            }
+        } else {
+            RegistrationOperation::Confirming {
+                env: backend::RegistrationEnvironment {
+                    local_app_data: None,
+                    app_data: None,
+                    user_profile: None,
+                    codex_home: None,
+                    launcher_exe: None,
+                    current_exe: base.join("fixture.exe"),
+                    data_dir: base.clone(),
+                    working_dir: base.clone(),
+                },
+                request: backend::WriteRequest {
+                    target: AppTarget::ClaudeDesktop,
+                    path: base.join("fixture.json"),
+                    action: Action::Register,
+                    command: backend::RegistrationCommand {
+                        command: "fixture.exe".into(),
+                        args: vec![],
+                    },
+                    change: backend::RegistrationChange::Add,
+                },
+                opened_frame: 0,
+            }
+        });
+        self.agent_integration_dialog = Some(Box::new(state));
+    }
+    pub(crate) fn dialog_stability_agent_main(&mut self) {
+        let mut state = AgentIntegrationState::new();
+        state.detection = DetectionState::Failed("fixture".into());
+        self.agent_integration_dialog = Some(Box::new(state));
+    }
+}

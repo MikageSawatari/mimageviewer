@@ -73,6 +73,40 @@ pub(super) struct SavedGroupOpenTransition {
     phase: SavedGroupOpenPhase,
 }
 
+#[cfg(test)]
+impl App {
+    /// Construct a connected, inert scan at the navigation owner without starting a book scan.
+    pub(crate) fn dialog_stability_saved_group(&mut self, ctx: &egui::Context) {
+        self.current_folder = Some(crate::data_dir::get());
+        let source = self
+            .smart_folder_source_lease()
+            .expect("fixture source lease");
+        let (tx, receiver) = mpsc::channel();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("late_saved_group_sender"),
+                Arc::new(std::sync::Mutex::new(tx)),
+            )
+        });
+        self.saved_group_open = Some(Box::new(SavedGroupOpenTransition {
+            id: 1,
+            action: KeyAction::GridBookNext,
+            source: SavedGroupOpenSource::Plain(source),
+            current_book: None,
+            current_collection: None,
+            requested_collection_target: None,
+            lease: crate::collection_store::CollectionReadLease::dormant(
+                crate::collection_store::CollectionReadScope::app_global("dialog_stability"),
+            ),
+            phase: SavedGroupOpenPhase::ScanningBook {
+                path: crate::data_dir::get().join("検証用の本"),
+                receiver,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        }));
+    }
+}
+
 impl Drop for SavedGroupOpenTransition {
     fn drop(&mut self) {
         if let SavedGroupOpenPhase::ScanningBook { cancel, .. } = &self.phase {
@@ -252,6 +286,8 @@ impl App {
         let include_convertible = !self.settings.archive_file_handling_ignores_convertible();
         let include_epub = !self.settings.epub_file_handling_ignores_epub();
         let show_hidden = self.settings.show_hidden_files;
+        let books_root = self.settings.book_root.clone();
+        let user_visibility = self.settings.file_type_visibility.clone();
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -259,11 +295,24 @@ impl App {
         std::thread::Builder::new()
             .name("saved-book-open-scan".into())
             .spawn(move || {
-                let result = super::folder_scan::scan_directory_with_convertible_archives_cancel(
+                let filename_policy = super::folder_scan::FolderFilenamePolicy::with_root(
+                    &worker_path,
+                    &books_root.unwrap_or_else(crate::books::default_books_root),
+                );
+                // Compiled entry eligibility follows visible pages. Ordinary entry
+                // inventory keeps the released order of visibility projection.
+                let visibility = if filename_policy.is_compiled() {
+                    user_visibility
+                } else {
+                    Default::default()
+                };
+                let result = super::folder_scan::scan_directory_with_filename_policy_cancel(
                     &worker_path,
                     include_convertible,
                     include_epub,
                     show_hidden,
+                    &visibility,
+                    filename_policy,
                     Some(&worker_cancel),
                 );
                 let _ = sender.send(result);
@@ -921,6 +970,113 @@ mod tests {
         assert!(
             !fixtures.contains(concat!("std::thread::", "sleep(")),
             "saved-group fixtures must receive worker completion before polling"
+        );
+    }
+
+    #[test]
+    fn saved_book_worker_keeps_hidden_video_in_ordinary_entrance_inventory() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("ordinary");
+        std::fs::create_dir(&folder).unwrap();
+        let image = folder.join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("mp4".into());
+        let lease = crate::collection_store::CollectionReadLease::new(
+            crate::collection_store::CollectionReadScope::viewer(
+                "saved_group",
+                app.collection_grid_context_id().serial(),
+                app.top_level_grid_view.generation(),
+            ),
+            Instant::now(),
+            "book_list",
+        );
+        let mut transition = super::SavedGroupOpenTransition {
+            id: 1,
+            action: KeyAction::GridOpenBook1,
+            source: super::SavedGroupOpenSource::Plain(app.smart_folder_source_lease().unwrap()),
+            current_book: None,
+            current_collection: None,
+            requested_collection_target: None,
+            lease,
+            phase: SavedGroupOpenPhase::WaitingBookList,
+        };
+        app.start_saved_book_scan(&mut transition, folder.clone())
+            .unwrap();
+        let SavedGroupOpenPhase::ScanningBook { receiver, .. } = &transition.phase else {
+            panic!("saved-book scan worker")
+        };
+        let scan = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.all_media.len(), 2);
+        assert!(!app.scanned_folder_is_image_book(&folder, &scan));
+        let listing = super::super::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(listing.items, [crate::grid_item::GridItem::Image(image)]);
+    }
+
+    #[test]
+    fn compiled_saved_book_worker_excludes_hidden_image_before_entrance() {
+        let mut app = crate::app::setup_app_for_test();
+        let folder = app.tmp.path().join("books").join("Book");
+        std::fs::create_dir_all(&folder).unwrap();
+        let image = folder.join("page.png");
+        std::fs::write(&image, b"image").unwrap();
+        std::fs::write(folder.join("clip.mp4"), b"video").unwrap();
+        app.settings.book_root = Some(app.tmp.path().join("books"));
+        app.settings
+            .file_type_visibility
+            .excluded_extensions
+            .insert("png".into());
+        let lease = crate::collection_store::CollectionReadLease::new(
+            crate::collection_store::CollectionReadScope::viewer(
+                "saved_group",
+                app.collection_grid_context_id().serial(),
+                app.top_level_grid_view.generation(),
+            ),
+            Instant::now(),
+            "book_list",
+        );
+        let mut transition = super::SavedGroupOpenTransition {
+            id: 1,
+            action: KeyAction::GridOpenBook1,
+            source: super::SavedGroupOpenSource::Plain(app.smart_folder_source_lease().unwrap()),
+            current_book: None,
+            current_collection: None,
+            requested_collection_target: None,
+            lease,
+            phase: SavedGroupOpenPhase::WaitingBookList,
+        };
+        app.start_saved_book_scan(&mut transition, folder.clone())
+            .unwrap();
+        let SavedGroupOpenPhase::ScanningBook { receiver, .. } = &transition.phase else {
+            panic!("saved-book scan worker")
+        };
+        let scan = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(scan.all_media.len(), 1);
+        assert!(!app.scanned_folder_is_image_book(&folder, &scan));
+        let listing = super::super::folder_scan::materialize_local_folder_listing(
+            &folder,
+            scan,
+            &app.settings,
+            crate::folder_order::FolderOrderListingInput::from_read(Ok(None)),
+        );
+        assert_eq!(
+            listing.items,
+            [crate::grid_item::GridItem::Video(folder.join("clip.mp4"))]
         );
     }
 

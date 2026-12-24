@@ -1,5 +1,15 @@
 # 表示パイプライン (サムネイル / フルスクリーン)
 
+## 動画だけの製本フォルダの絵 (§1.1200)
+
+画像の自動選択が見つからず、要求されたフォルダ自身が本棚直下の本で認識可能な画像がない場合だけ、表示対象の最初の動画を選ぶ。
+候補は並べ替えと共有する全ページの列挙を Numeric 順にし、番号なしの動画も含む。隠した画像がある場合も動画は選ばない。
+再帰選択・固定表紙の優先順位は維持する。画像用の `ReadLocation::File` と区別し、既存のフォルダサムネイル worker で
+Windows の代表画像を1枚取得して、完成ラスタの既存の縮小・保存・送信経路へ渡す。4枚並びでも1枚のままとする。
+回転・表紙の自動切り抜き・画像を要求する AI 等の読み手には渡さない。取得失敗は保存せず、既存の画像なしの終端から古い版の絵の返却かフォルダの印へ進む。
+新しさは画像と同じ秒単位の証明で判定し、動画だけの再照合は加えない。取り消しは列挙後・取得前と既存の worker の区切りで確認する。
+新しい worker・待ち行列・保存形式は追加しない。設計の正本は [動画ページ計画 §18](book-video-pages-1200-plan.md#18-動画だけの本の絵と並べ替えの窓の動画の印)。
+
 ## 表示だけの色覚シミュレーション (§1.931)
 
 App 共通の ON/OFF と Settings の型・程度から `cvd_sim` が 2 行列と法線を生成する。
@@ -2224,6 +2234,11 @@ fs_load ワーカーが `clamp_dynamic_for_gpu` を掛ける直前に記録し�
 元画像ホールドのキー・フォーカス・モーダル・ナビゲーション抑止は共通のフレーム観測で解決する。
 通常経路の元画像表示と final pipeline bypass は比較 Off のときだけ有効にする。
 比較中は通常経路を迂回せず、準備済み pair の両側の元画像版を選択する（下の比較規則を参照）。
+
+final composite の表示照会は完全一致を優先する。不一致なら、既存のページ同一性・素材・complete の条件を満たす印のない entry のうち、
+cache 所有の公開・表示番号が最新のものを選ぶ (`newest_matching`)。AI 着色の代役と Reuse も、既存の推論条件・bg・texture 検査を保ったまま同じ番号順を使う。
+過去の完全一致へ戻って表示した場合は mutable な描画選択で番号を更新し、再変更後はその絵を代役にする。読み取り専用の照会は番号を変えない。
+操作終了時の整理は保存と独立に行い、現在値の通常版・bypass 版を状態によらず残し、条件に合う着色済みの代役をページごとに最大 1 枚残す。それ以外の古い素材は完成・未完成・着色待ち・仕上げ中を問わず消す。詳細は [着色計画 §15.8](ai-colorize-1020-plan.md#158-最終段の値の変更中の代役-11194-2026-12-22)。
 
 AI 待ちの `complete=false` final composite も表示専用の候補である。final AI が到着しても
 同一 `FinalCompositeKey` の entry は消さず、AI 後の final-effect worker が完成するまで
@@ -4599,7 +4614,13 @@ AI を含む段では各エントリの合成中に AI も実行する。焼き�
   だけを受け取る。
 - **AI 結果の保持 LRU**: 完了済みの final AI pixels は `retained_final_ai_cache` にも
   `metadata_cache_key(idx) + edit_size + color_ai_hash + bg` で保持する。entry には
-  smart sharpen 判定用の `used_upscale` も保持する。通常の
+  smart sharpen 判定用の `used_upscale` も保持する。キーに stamp は含めず、entry と AI job に
+  `RetainedSourceStamp` を持たせる。両方が既知で異なるときだけ再利用せず、片方が不明なら使う。
+  一覧情報だけで ZIP は外側 ZIP の更新時刻、画像・PDF は更新時刻と大きさを採用する。
+  `None`・`Some((0, 0))`・ブックマーク一覧由来の日時は不明。追加 I/O はない。
+  遅い AI 結果は開始時の stamp を使い、現在の既知 stamp の結果を古い既知 stamp で置換しない。
+  検索 ZIP 絞り込み・ブックマーク一覧だけの閲覧は従来どおり古い絵が出る場合がある。
+  時刻は秒単位で、一覧の再読込みまでは古い値を使う。通常の
   `final_ai_cache` は fullscreen keep-set や `close_fullscreen()` で消えるが、保持 LRU は
   `retained_final_ai_cache_max_entries` / `retained_final_ai_cache_max_mib` の範囲で残る。
   再表示時は `final_ai_cache` miss の後に保持 LRU を参照し、ヒットした entry を live cache

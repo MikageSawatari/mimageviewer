@@ -37,6 +37,21 @@ pub(crate) struct DestinationResolution {
 }
 
 impl DestinationResolution {
+    #[cfg(test)]
+    pub(crate) fn assert_state_unchanged_for_test(&self, work: impl FnOnce()) {
+        // Hold the owner stable against an already-running resolver worker.
+        // Guarded UI access must return from TLS before touching this mutex.
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let snapshot = || match &*state {
+            DestinationState::NotStarted => (0, None),
+            DestinationState::Resolving => (1, None),
+            DestinationState::Ready(result) => (2, Some(result.clone())),
+        };
+        let before = snapshot();
+        work();
+        assert_eq!(snapshot(), before);
+    }
+
     pub(crate) fn resolved(&self) -> Option<PathBuf> {
         match &*self.state.lock().unwrap_or_else(|p| p.into_inner()) {
             DestinationState::Ready(Ok(path)) => Some(path.clone()),
@@ -122,10 +137,18 @@ fn destination_resolution() -> &'static Arc<DestinationResolution> {
 }
 
 pub(crate) fn default_destination() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = crate::capture::output_dir_override_for_test() {
+        return Some(path.join("clipboard"));
+    }
     destination_resolution().resolved()
 }
 
 pub(crate) fn start_default_destination_resolution(ctx: &egui::Context) {
+    #[cfg(test)]
+    if crate::capture::output_dir_override_for_test().is_some() {
+        return;
+    }
     let ctx = ctx.clone();
     destination_resolution().start(
         || crate::capture::default_output_dir().join("clipboard"),
@@ -901,6 +924,19 @@ mod tests {
 
     #[test]
     fn default_destination_is_resolved_once_off_caller_and_shared_with_save_waiters() {
+        destination_resolution().assert_state_unchanged_for_test(|| {
+            let previous = crate::capture::output_dir_override_for_test();
+            {
+                let _guard =
+                    crate::capture::override_output_dir_for_test(PathBuf::from("fixture-capture"));
+                start_default_destination_resolution(&egui::Context::default());
+                assert_eq!(
+                    default_destination(),
+                    Some(PathBuf::from("fixture-capture").join("clipboard"))
+                );
+            }
+            assert_eq!(crate::capture::output_dir_override_for_test(), previous);
+        });
         let resolver = Arc::new(DestinationResolution::default());
         let caller = std::thread::current().id();
         let (entered, entry) = mpsc::channel();

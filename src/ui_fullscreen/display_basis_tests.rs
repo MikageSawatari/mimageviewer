@@ -1624,6 +1624,7 @@ fn retain_pdf_metadata_snapshot(app: &mut App, idx: usize) {
     app.retained_pdf_page_cache.insert(
         key,
         crate::app::RetainedPdfPageEntry {
+            source_stamp: crate::app::RetainedSourceStamp(None),
             canonical_dims: Some(CanonicalPageDimensions::new(600, 800)),
             metadata: Some(crate::app::PdfPageMetadataSnapshot {
                 selection_dims: None,

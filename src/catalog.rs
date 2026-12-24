@@ -2397,6 +2397,41 @@ impl CatalogDb {
         Ok(())
     }
 
+    /// A successful file mutation must discard rebuildable facts, even when
+    /// the replacement has exactly the same size and modification timestamp.
+    pub(crate) fn invalidate_video_file(&self, path: &Path) -> rusqlite::Result<()> {
+        let Some(filename) = path.file_name().and_then(|name| name.to_str()) else {
+            return Ok(());
+        };
+        let conn = self.phase()?;
+        let tx = conn.unchecked_transaction()?;
+        for table in ["thumbnails", "page_dims", "video_meta"] {
+            let present: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if present {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE filename = ?1"),
+                    [filename],
+                )?;
+            }
+        }
+        let has_media_tags: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_tags')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_media_tags {
+            tx.execute(
+                "DELETE FROM media_tags WHERE source_key = ?1",
+                [crate::path_key::normalize_keep_drive(path)],
+            )?;
+        }
+        tx.commit()
+    }
+
     pub(crate) fn delete_exact_keys(&self, filenames: &[String]) -> rusqlite::Result<()> {
         let conn = self.phase()?;
         let tx = conn.unchecked_transaction()?;

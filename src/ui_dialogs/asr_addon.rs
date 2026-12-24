@@ -35,6 +35,12 @@ pub(crate) struct AsrSetup {
 }
 
 impl AsrSetup {
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_prepare(&mut self) {
+        self.addon.set_status_for_test(AddonStatus::Missing);
+        // check() only creates asr-gpu-probe for Unchecked; keep a fixed result.
+        self.gpu = Probe::Ready(Err("fixture: GPU probe not requested".into()));
+    }
     pub(crate) fn help_reserved(&self) -> bool {
         matches!(&self.dialog, Some(Dialog::Downloading(targets)) if !targets.paths.is_empty())
     }
@@ -627,4 +633,20 @@ pub(super) fn draw_footer_regression_fixture(ctx: &egui::Context) {
         &InstallProgress::Idle,
         AddonOperation::None,
     );
+}
+
+// No probe, scan, installation, or deletion is started by these display fixtures.
+#[cfg(test)]
+impl AsrSetup {
+    pub(crate) fn dialog_stability_fixture(&mut self, phase: usize) {
+        self.dialog_stability_prepare();
+        self.dialog = Some(match phase {
+            0 => Dialog::Confirm(TranscriptTargets::default()),
+            1 => Dialog::Unsupported(NO_GPU.into()),
+            2 => Dialog::Downloading(TranscriptTargets::default()),
+            3 => Dialog::Done,
+            4 => Dialog::Error("fixture".into()),
+            _ => Dialog::Cancelled,
+        });
+    }
 }

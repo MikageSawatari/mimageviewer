@@ -420,6 +420,9 @@ fn directory_names(root: &Path) -> Result<(RootPresence, Vec<String>), String> {
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("本棚の項目を読み取れません: {error}"))?;
+        if crate::fs_entry::is_internal_app_entry_name(&entry.file_name()) {
+            continue;
+        }
         if entry
             .file_type()
             .map_err(|error| format!("本棚の項目種別を読み取れません: {error}"))?
@@ -646,6 +649,35 @@ mod tests {
         for name in names {
             fs::create_dir_all(root.join(name)).unwrap();
         }
+    }
+
+    #[test]
+    fn book_delete_staging_is_excluded_from_order_reads_writes_and_conflicts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let staging = ".miv-book-delete-83eba13c-8930-4db5-963f-00853373ead9";
+        let similar = ".miv-book-delete-holiday";
+        folders(root, &["A", similar]);
+        let before = read_snapshot(root).unwrap();
+        folders(root, &[staging]);
+        let after = read_snapshot(root).unwrap();
+        assert_eq!(before.token(), after.token());
+        assert!(after.rows.iter().all(|row| row.name != staging));
+        assert!(after.rows.iter().any(|row| row.name == similar));
+        let token = write_order(
+            root,
+            before.token().unwrap(),
+            &BookOrderPolicy::Manual(vec!["A".into(), similar.into()]),
+        )
+        .unwrap();
+        fs::remove_dir(root.join(staging)).unwrap();
+        write_order(root, &token, &BookOrderPolicy::Name).unwrap();
+        let before = read_snapshot(root).unwrap();
+        folders(root, &["B"]);
+        assert!(matches!(
+            write_order(root, before.token().unwrap(), &BookOrderPolicy::Name),
+            Err(BookOrderWriteError::Conflict)
+        ));
     }
 
     fn save(root: &Path, names: &[&str]) -> BookOrderToken {

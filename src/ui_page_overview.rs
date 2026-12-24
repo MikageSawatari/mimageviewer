@@ -388,10 +388,10 @@ fn draw_dark_page_overview(
     let current = input
         .current_items_indices
         .first()
-        .and_then(|&idx| view.projection.ordinal_for_item(idx));
+        .and_then(|&idx| view.projection.page_number_for_item(idx));
     let position = current.map_or_else(
-        || format!("全 {} ページ", view.projection.len()),
-        |ordinal| format!("現在 {} / {}", ordinal + 1, view.projection.len()),
+        || format!("全 {} ページ", view.projection.page_total()),
+        |number| format!("現在 {} / {}", number, view.projection.page_total()),
     );
     truncated_text(
         ui,
@@ -552,7 +552,12 @@ fn draw_dark_page_overview(
                 egui::pos2(cell.left() + 5.0, cell.bottom() - 36.0),
                 egui::pos2(cell.right() - 5.0, cell.bottom() - 19.0),
             ),
-            &format!("{}", ordinal + 1),
+            &format!(
+                "{}",
+                view.projection
+                    .page_number(ordinal)
+                    .expect("projected page")
+            ),
             ui.visuals().text_color(),
             12.0,
         );
@@ -921,6 +926,59 @@ mod tests {
                 modifiers: Default::default(),
             }],
         )
+    }
+
+    #[test]
+    fn compiled_book_overview_paints_counted_header_and_cell_badges() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut view = view(2);
+        view.projection = Arc::new(
+            PageOverviewProjection::with_counted_order(
+                Arc::clone(view.projection.metadata()),
+                Arc::new(vec![0, 1]),
+                Arc::new(vec![3, 0, 4, 1, 5]),
+            )
+            .unwrap(),
+        );
+        for _ in 0..2 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(720.0, 500.0))),
+                    ..Default::default()
+                },
+                |root_ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        draw_page_overview(
+                            ui,
+                            PageOverviewRenderInput {
+                                view: &view,
+                                title: "book",
+                                current_items_indices: &[0],
+                                thumbnails: None,
+                                direction: PageOverviewDirection::LeftToRight,
+                                input_enabled: false,
+                            },
+                        );
+                    });
+                },
+            );
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        Some(text.galley.job.text.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert!(texts.contains(&"\u{73fe}\u{5728} 2 / 5"));
+            assert!(texts.contains(&"2"));
+            assert!(texts.contains(&"4"));
+            output.drop_without_applying_deltas();
+        }
     }
 
     #[test]

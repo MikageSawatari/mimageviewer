@@ -485,6 +485,34 @@ fn slideshow_shuffle_resume_and_history_keep_list_ordinal_while_hud_uses_random(
 }
 
 #[test]
+fn compiled_book_random_folder_overview_uses_playback_order_and_meter_uses_list() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 4);
+    let folder = app.tmp.path().join("images");
+    app.current_folder = Some(folder.clone());
+    app.projection_recipe = book_materialization::ProjectionRecipe::Book(
+        book_materialization::BookScope::ImageFolder(folder),
+    );
+    app.fullscreen_idx = Some(2);
+    app.begin_slideshow_playback(2);
+    let projection = app.prepared_page_overview_projection().unwrap();
+    assert_eq!(
+        projection.reader_order().as_slice(),
+        app.viewer_sequence_order()
+    );
+    assert_eq!(projection.page_number_for_item(2), Some(1));
+    assert_eq!(app.fullscreen_page_number_label(2), Some("1 / 4".into()));
+    app.record_book_resume(2);
+    assert_eq!(
+        app.last_book_resume.as_ref().unwrap().2,
+        crate::book_resume_db::ReadingMeterValue::new(3, 4)
+    );
+    app.retire_slideshow_playback();
+    let stopped = app.prepared_page_overview_projection().unwrap();
+    assert_eq!(stopped.page_number_for_item(2), Some(3));
+}
+
+#[test]
 fn slideshow_shuffle_remove_current_chooses_old_random_next_or_previous_identity() {
     // This only removes rows from memory; no filesystem deletion is requested.
     for remove_tail in [false, true] {

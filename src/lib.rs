@@ -238,6 +238,7 @@ pub mod bake_stage;
 pub(crate) mod book_append_undo;
 pub mod book_bookmarks;
 pub mod book_composition;
+pub(crate) mod book_export;
 mod book_fs_journal;
 pub mod book_order;
 pub mod book_resume_db;
@@ -351,8 +352,8 @@ mod ui_flipbook;
 mod ui_loop_anim;
 #[doc(hidden)]
 pub use ui_flipbook::{
-    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_snapshot_fixture,
-    draw_flipbook_snapshot_fixture,
+    draw_flipbook_ai_snapshot_fixture, draw_flipbook_export_book_snapshot_fixture,
+    draw_flipbook_export_snapshot_fixture, draw_flipbook_snapshot_fixture,
 };
 mod image_folder_zip;
 mod image_folder_zip_job;

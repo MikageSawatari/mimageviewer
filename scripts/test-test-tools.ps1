@@ -594,6 +594,204 @@ try {
     [IO.File]::WriteAllText($typingLibPath, $typingLibBefore, $utf8)
     [IO.File]::Delete((Join-Path $fixture $typingProbePath))
 }
+# Dialog mappings are read from the real Rust inventory format, never duplicated
+# as a second product-path table. Fixtures keep these checks independent of App.
+$dialogDirectory = Join-Path $fixture 'src/app/tests/dialog_stability'
+[void] [IO.Directory]::CreateDirectory($dialogDirectory)
+$dialogSitesPath = Join-Path $dialogDirectory 'construction_sites.rs'
+$dialogRootPath = Join-Path $dialogDirectory 'mod.rs'
+$dialogRoot = "case_tests! {`n"
+foreach ($dialogNumber in 0..16) { $dialogRoot += "    dialog_stability_shared_$dialogNumber => `"shared_$dialogNumber`",`n" }
+$dialogRoot += "}`n"
+[IO.File]::WriteAllText($dialogRootPath, $dialogRoot, $utf8)
+$dialogSites = @'
+const SITES: &[Site] = &[
+    Site { file: "src/foo.rs", function: "draw", count: 1, cases: &["alpha"], reason: "" },
+    Site { file: "src/ui_dialogs/example.rs", function: "draw", count: 1, cases: &["beta", "gamma"], reason: "" },
+    Site { file: "src/ui_dialogs/example/reopen.rs", function: "draw", count: 1, cases: &["delta"], reason: "" },
+    Site { file: "src/ui_dialogs/unavailable.rs", function: "draw", count: 1, cases: &[], reason: "GPU fixture is unavailable" },
+    Site { file: "src/app.rs", function: "draw", count: 1, cases: &["alpha"], reason: "" },
+    Site { file: "src/ui_dialogs/mod.rs", function: "draw_notice", count: 1, cases: &["migration"], reason: "" },
+];
+const CONTENT_FILES: &[ContentFile] = &[
+    ContentFile { file: "src/anim_export_ui.rs", cases: &["alpha", "gamma"], reason: "shared content" },
+];
+'@
+[IO.File]::WriteAllText($dialogSitesPath, $dialogSites, $utf8)
+$dialogInventory = Read-MivDialogInventory $fixture
+Assert-That ($dialogInventory.Rows.Count -eq 7 -and $dialogInventory.Stage1.Count -eq 17) 'dialog inventory did not read every row'
+foreach ($sample in @(
+    @{ Path = 'src/foo.rs'; Names = @('alpha') },
+    @{ Path = 'src/ui_dialogs/example.rs'; Names = @('beta', 'gamma') },
+    @{ Path = 'src/ui_dialogs/example/options.rs'; Names = @('beta', 'gamma') },
+    @{ Path = 'src/ui_dialogs/example/reopen.rs'; Names = @('beta', 'delta', 'gamma') },
+    @{ Path = 'src/anim_export_ui.rs'; Names = @('alpha', 'gamma') },
+    @{ Path = 'src/unrelated.rs'; Names = @() },
+    @{ Path = 'src/ui_dialogs/unavailable.rs'; Names = @() },
+    @{ Path = 'src/ui_dialogs/example/unit_tests.rs'; Names = @() },
+    @{ Path = 'src/ui_dialogs/example/tests.rs'; Names = @() },
+    @{ Path = 'src/ui_dialogs/example/tests/nested.rs'; Names = @() }
+)) {
+    $names = @(Get-MivDialogCases $dialogInventory $sample.Path)
+    Assert-That (($names -join '|') -ceq ($sample.Names -join '|')) "dialog mapping mismatch: $($sample.Path)"
+}
+foreach ($shared in @('mod.rs', 'modal_backdrop.rs', 'measured_footer.rs')) {
+    $sharedCases = @(Get-MivDialogCases $dialogInventory ('src/ui_dialogs/' + $shared))
+    $expected = if ($shared -eq 'mod.rs') { 18 } else { 17 }
+    Assert-That ($sharedCases.Count -eq $expected) "shared dialog renderer lost stage 1 or its own construction: $shared"
+    if ($shared -eq 'mod.rs') { Assert-That ($sharedCases -contains 'migration') 'shared mod early-return hid its own dialog' }
+}
+$sharedOwnPlan = Get-MivFocusedPlan $fixture @('src/ui_dialogs/mod.rs', 'src/ui_dialogs/modal_backdrop.rs')
+Assert-That ($sharedOwnPlan.DialogCaseCount -eq 18) 'focused shared selection omitted a directly inventoried dialog or duplicated stage 1'
+# Check the two external content-renderer omissions against the checked-in
+# table as well as the synthetic CONTENT_FILES row above.
+$productDialogInventory = Read-MivDialogInventory $repo
+if ($null -ne $productDialogInventory) {
+    $mangaCases = @(Get-MivDialogCases $productDialogInventory 'src/ui_mangajanai.rs')
+    $helperCases = @(Get-MivDialogCases $productDialogInventory 'src/ui_helpers.rs')
+    $moduleCases = @(Get-MivDialogCases $productDialogInventory 'src/ui_dialogs/mod.rs')
+    Assert-That ($mangaCases -contains 'about' -and $mangaCases -contains 'preferences_manga_addon') 'external manga credits do not select their dialog bodies'
+    Assert-That ($helperCases -contains 'stats' -and $helperCases -contains 'collection_reorder' -and $helperCases -contains 'preferences_video') 'external shared controls do not select their dialog bodies'
+    Assert-That ($moduleCases -contains 'mouse_nav_migration_prompt') 'shared product mod omitted its own migration dialog'
+}
+$dialogSharedPlan = Get-MivFocusedPlan $fixture @('src/ui_dialogs/measured_footer.rs', 'src/ui_dialogs/modal_backdrop.rs', 'src/app/tests/dialog_stability/probe.rs')
+Assert-That ($dialogSharedPlan.DialogCaseCount -eq 17 -and @($dialogSharedPlan.Entries | Where-Object { $_.Path -eq 'dialog construction inventory' }).Count -eq 1) 'shared stage 1 and harness selections did not form one deduplicated filter union'
+$dialogPlan = Get-MivFocusedPlan $fixture @('src/foo.rs', 'src/ui_dialogs/example.rs', 'src/ui_dialogs/example/options.rs', 'src/anim_export_ui.rs')
+Assert-That ($dialogPlan.DialogCaseCount -eq 3 -and @($dialogPlan.Entries | Where-Object { $_.Path -eq 'dialog construction inventory' }).Count -eq 1) 'dialog cases were not deduplicated across files'
+Assert-That (@($dialogPlan.Entries | Where-Object { $_.Filter -eq 'test(~foo::)' }).Count -eq 1) 'dialog mapping replaced the existing module filter'
+$dialogInventoryTests = @(
+    @{ Module = 'construction'; Name = 'dialog_stability_content_files_and_case_tests_match' },
+    @{ Module = 'inventory'; Name = 'dialog_stability_routine_and_release_cases_match' },
+    @{ Module = 'inventory'; Name = 'dialog_stability_inventory_case_references_exist' },
+    @{ Module = 'inventory'; Name = 'dialog_stability_inventory_matches_source' }
+)
+$dialogEntry = @($dialogPlan.Entries | Where-Object { $_.Path -eq 'dialog construction inventory' })[0]
+foreach ($inventoryTest in $dialogInventoryTests) {
+    $requiredFilter = 'test(/^app::tests::dialog_stability::' + $inventoryTest.Module + '::' + $inventoryTest.Name + '$/)'
+    Assert-That ($dialogEntry.Filter.Contains($requiredFilter)) "dialog entry omitted required inventory check: $($inventoryTest.Name)"
+    $inventorySource = [IO.File]::ReadAllText((Join-Path $repo ('src/app/tests/dialog_stability/' + $inventoryTest.Module + '.rs')), [Text.Encoding]::UTF8)
+    Assert-That ($inventorySource.Contains('fn ' + $inventoryTest.Name + '(')) "selected inventory check does not exist in product source: $($inventoryTest.Name)"
+}
+# A merged legacy filter is optional only if every represented path is covered.
+foreach ($dedupPaths in @(
+    @('src/foo/mod.rs', 'src/foo.rs'),
+    @('src/foo.rs', 'src/foo/mod.rs')
+)) {
+    $dedupPlan = Get-MivFocusedPlan $fixture $dedupPaths
+    $dedupLegacy = @($dedupPlan.Entries | Where-Object { $_.Filter -eq 'test(~foo::)' })
+    Assert-That ($dedupLegacy.Count -eq 1 -and -not $dedupLegacy[0].AllowEmptyLegacy) 'deduplication hid an uncovered changed path'
+}
+$coveredPlan = Get-MivFocusedPlan $fixture @('src/anim_export_ui.rs')
+Assert-That ($coveredPlan.Entries[0].AllowEmptyLegacy -and -not $coveredPlan.Entries[1].AllowEmptyLegacy) 'empty permission leaked into the dialog entry'
+$dialogBroad = Get-MivFocusedPlan $fixture @('src/app.rs')
+Assert-That ($dialogBroad.BroadPaths -contains 'src/app.rs' -and $dialogBroad.DialogCaseCount -eq 1) 'dialog selection weakened a broad path'
+$dialogBroadRun = Run-Script 'test-focused.ps1' @('-Path', 'src/app.rs', '-PlanOnly')
+Assert-That ($dialogBroadRun.ExitCode -eq 2) 'dialog mapping changed broad exit 2'
+$dialogHarness = Get-MivFocusedPlan $fixture @('src/app/tests/dialog_stability/probe.rs', 'src/app/tests/dialog_stability/cases_stage2_example.rs')
+Assert-That ($dialogHarness.Entries.Count -eq 1 -and $dialogHarness.Entries[0].Filter.Contains('cases_preferences::') -and $dialogHarness.Entries[0].Filter.Contains('cases_stage2_example::')) 'harness changes omitted everyday/self tests or their changed cases module'
+$dialogHelpers = Get-MivFocusedPlan $fixture @('src/app/tests/dialog_stability/cases_preferences/controls.rs', 'src/app/tests/dialog_stability/cases_preferences/children.rs')
+Assert-That ($dialogHelpers.Entries.Count -eq 1 -and $dialogHelpers.Entries[0].Filter.Contains('(test(/^app::tests::dialog_stability::cases_preferences::/))')) 'case helper children selected empty helper filters or duplicated the owner module'
+$dialogStage1 = Get-MivFocusedPlan $fixture @('src/app/tests/dialog_stability/cases_a.rs', 'src/app/tests/dialog_stability/cases_b.rs')
+Assert-That ($dialogStage1.Entries.Count -eq 1) 'stage 1 fixture files selected empty per-file filters instead of root registrations'
+foreach ($broken in @(
+    $dialogSites.Replace('Site { file: "src/foo.rs", function: "draw", count: 1, cases: &["alpha"], reason: "" },', 'Site { bad },'),
+    $dialogSites.Replace('cases: &["alpha"]', 'cases: &["invalid-name"]'),
+    $dialogSites.Replace('reason: "GPU fixture is unavailable"', 'reason: ""'),
+    $dialogSites.Replace('ContentFile { file:', 'ContentFile { unknown:'),
+    "const SITES: &[Site] = &[`n];`nconst CONTENT_FILES: &[ContentFile] = &[`n];`n"
+)) {
+    [IO.File]::WriteAllText($dialogSitesPath, $broken, $utf8)
+    $refused = $false
+    try { [void] (Get-MivFocusedPlan $fixture @('src/foo.rs')) } catch { $refused = $true }
+    Assert-That $refused 'broken dialog inventory was silently accepted'
+}
+[IO.File]::WriteAllText($dialogSitesPath, $dialogSites, $utf8)
+# Parse and execute the case/inventory union with nextest, like the typing probe.
+$dialogLibBefore = [IO.File]::ReadAllText((Join-Path $fixture 'src/lib.rs'), [Text.Encoding]::UTF8)
+$dialogFixtureTests = @'
+#[test] fn dialog_stability_alpha() {}
+#[test] fn dialog_stability_gamma() {}
+#[test] fn not_dialog_stability_alpha() { panic!(); }
+#[test] fn dialog_stability_alpha_suffix() { panic!(); }
+mod app {
+    mod tests {
+        mod dialog_stability {
+            // Stand in for the product wrapper/COVERAGE/content-table checks.
+            // Build declaration text so the expectation itself cannot match.
+            fn assert_dialog_wrappers() {
+                const COVERAGE: &[&str] = &["alpha", "gamma"];
+                let source = include_str!("lib.rs");
+                for case in COVERAGE {
+                    let declaration = format!("#[test] fn dialog_stability_{}() {{}}", case);
+                    assert!(source.contains(&declaration), "missing dialog wrapper: {}", case);
+                }
+            }
+            mod construction {
+                #[test] fn dialog_stability_content_files_and_case_tests_match() { super::assert_dialog_wrappers(); }
+            }
+            mod inventory {
+                #[test] fn dialog_stability_routine_and_release_cases_match() { super::assert_dialog_wrappers(); }
+                #[test] fn dialog_stability_inventory_case_references_exist() { super::assert_dialog_wrappers(); }
+                #[test] fn dialog_stability_inventory_matches_source() { super::assert_dialog_wrappers(); }
+            }
+        }
+    }
+}
+'@
+try {
+    [IO.File]::AppendAllText((Join-Path $fixture 'src/lib.rs'), "`n$dialogFixtureTests`n", $utf8)
+    $dialogRun = Run-Script 'test-focused.ps1' @('-Path', 'src/foo.rs')
+    Assert-That ($dialogRun.ExitCode -eq 0 -and $dialogRun.StdOut.Contains('dialog inventory selected cases: 1') -and $dialogRun.StdOut.Contains('PASS: 5 tests') -and $dialogRun.StdOut.Contains('PASS: 2 tests')) 'dialog union did not select its registered fixture and four inventory checks plus existing module tests'
+    # No mod declaration or inline test exists for this content renderer.
+    # The empty legacy entry must not stop two cases and four inventory checks.
+    $emptyLegacy = Run-Script 'test-focused.ps1' @('-Path', 'src/anim_export_ui.rs')
+    Assert-That ($emptyLegacy.ExitCode -eq 0 -and $emptyLegacy.StdOut.Contains('[test-focused] ZERO: src/anim_export_ui.rs') -and $emptyLegacy.StdOut.Contains('PASS: 6 tests')) 'empty legacy module prevented additive dialog cases/inventory checks from running'
+    # Keep alpha runnable while gamma alone loses its wrapper. A positive case
+    # count must not mask the registration/COVERAGE failures in the same entry.
+    $partialLibPath = Join-Path $fixture 'src/lib.rs'
+    $partialLibBefore = [IO.File]::ReadAllText($partialLibPath, [Text.Encoding]::UTF8)
+    try {
+        $partialLib = $partialLibBefore.Replace('#[test] fn dialog_stability_gamma() {}', '')
+        Assert-That ($partialLib -cne $partialLibBefore -and $partialLib.Contains('#[test] fn dialog_stability_alpha() {}')) 'partial wrapper fixture did not remove gamma alone'
+        [IO.File]::WriteAllText($partialLibPath, $partialLib, $utf8)
+        $partialDialog = Run-Script 'test-focused.ps1' @('-Path', 'src/anim_export_ui.rs')
+        Assert-That ($partialDialog.ExitCode -ne 0 -and $partialDialog.StdOut.Contains('[test-focused] ZERO: src/anim_export_ui.rs') -and -not $partialDialog.StdOut.Contains('FAIL: zero matches: dialog construction inventory')) 'one missing wrapper was accepted or mistaken for empty coverage'
+        $partialRun = Get-ChildItem (Join-Path $fixture 'target/test-focused/runs') -Directory | Sort-Object Name -Descending | Select-Object -First 1
+        $partialSummary = Get-MivJUnitSummary (Join-Path $partialRun.FullName 'junit.xml')
+        Assert-That ($partialSummary.Passed -eq 1 -and $partialSummary.Failed -eq 4 -and $partialSummary.Executed -eq 5) 'partial coverage did not run the surviving case and fail all four inventory checks'
+    } finally { [IO.File]::WriteAllText($partialLibPath, $partialLibBefore, $utf8) }
+    $allEmptyEntry = Join-Path $fixture 'target/all-empty-focused.ps1'
+    $allEmptyWrapper = (Join-Path $PSScriptRoot 'test-focused.ps1').Replace("'", "''")
+    $allEmptyRepo = $fixture.Replace("'", "''")
+    [IO.File]::WriteAllText($allEmptyEntry, "& '$allEmptyWrapper' -RepoRoot '$allEmptyRepo' -Path @('src/no_inline_a.rs', 'src/no_inline_b.rs')`nexit `$LASTEXITCODE`n", $utf8)
+    $allEmpty = Invoke-MivTool 'powershell.exe' @('-NoProfile', '-NonInteractive', '-File', $allEmptyEntry) $repo
+    Assert-That ($allEmpty.ExitCode -eq 4 -and $allEmpty.StdOut.Contains('FAIL: zero matches: src/no_inline_a.rs')) 'an uncovered empty entry did not fail immediately'
+    [IO.File]::WriteAllText($allEmptyEntry, "& '$allEmptyWrapper' -RepoRoot '$allEmptyRepo' -Path @('src/foo.rs', 'src/no_inline_a.rs')`nexit `$LASTEXITCODE`n", $utf8)
+    $uncoveredEmpty = Invoke-MivTool 'powershell.exe' @('-NoProfile', '-NonInteractive', '-File', $allEmptyEntry) $repo
+    Assert-That ($uncoveredEmpty.ExitCode -eq 4 -and $uncoveredEmpty.StdOut.Contains('PASS:') -and $uncoveredEmpty.StdOut.Contains('FAIL: zero matches: src/no_inline_a.rs')) 'another successful entry masked an uncovered empty entry'
+    # Even when its legacy entry is covered, the dialog entry itself is required.
+    $dialogLibPath = Join-Path $fixture 'src/lib.rs'
+    $dialogLibWithTests = [IO.File]::ReadAllText($dialogLibPath, [Text.Encoding]::UTF8)
+    try {
+        [IO.File]::WriteAllText($dialogLibPath, $dialogLibBefore, $utf8)
+        $emptyDialog = Run-Script 'test-focused.ps1' @('-Path', 'src/anim_export_ui.rs')
+        Assert-That ($emptyDialog.ExitCode -eq 4 -and $emptyDialog.StdOut.Contains('FAIL: zero matches: dialog construction inventory')) 'empty dialog coverage was treated as an optional legacy filter'
+    } finally { [IO.File]::WriteAllText($dialogLibPath, $dialogLibWithTests, $utf8) }
+    # An actual failed test is not a zero-match entry and still fails promptly.
+    $dialogFooPath = Join-Path $fixture 'src/foo.rs'
+    $dialogFooBefore = [IO.File]::ReadAllText($dialogFooPath, [Text.Encoding]::UTF8)
+    try {
+        [IO.File]::WriteAllText($dialogFooPath, '#[test] fn alpha() { panic!("deliberate failure"); }', $utf8)
+        $actualFailure = Run-Script 'test-focused.ps1' @('-Path', 'src/foo.rs')
+        Assert-That ($actualFailure.ExitCode -ne 0 -and -not $actualFailure.StdOut.Contains('ZERO: src/foo.rs')) 'failed tests were treated as an empty legacy entry'
+    } finally { [IO.File]::WriteAllText($dialogFooPath, $dialogFooBefore, $utf8) }
+} finally {
+    [IO.File]::WriteAllText((Join-Path $fixture 'src/lib.rs'), $dialogLibBefore, $utf8)
+    [IO.File]::Delete($dialogSitesPath)
+    [IO.File]::Delete($dialogRootPath)
+}
+Assert-That ($null -eq (Read-MivDialogInventory $fixture)) 'absent fixture inventory was not treated as no mappings'
+Write-Host '[test-test-tools] dialog inventory: strict rows, child/content/shared mappings, additive integrity checks, partial wrapper failure, deduplication, broad exit and nextest regex PASS'
 $docs = Run-Script 'test-focused.ps1' @('-Path', 'docs/example.md')
 Assert-That ($docs.ExitCode -eq 2 -and $docs.StdOut.Contains('docs/example.md')) 'unmapped documentation was silently dropped'
 # Use a PS entry script for array arguments (powershell.exe -File does not bind

@@ -1022,3 +1022,18 @@ mod help_new_request_tests {
         }
     }
 }
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_transcript_progress(&mut self, ctx: &egui::Context) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (worker, commands, events) = TranscriptWorker::test_channels(cancel.clone());
+        drop(commands); // No queued command; a fixed current item is never completed.
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("ds_transcript_progress"), events));
+        let mut job = TranscriptJob::new(worker, cancel);
+        job.current = Some(crate::data_dir::get().join("fixture.mp4").into());
+        job.progress.total = 1;
+        self.transcript_job = Some(Box::new(job));
+        self.show_transcript_progress = true;
+    }
+}

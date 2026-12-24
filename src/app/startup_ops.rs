@@ -2883,13 +2883,15 @@ impl App {
         };
         self.retire_folder_order_for_listing();
         self.items = reader_items;
-        // A direct audio/video exception makes the reader a mixed ordinary list. The saved
-        // grid recipe is restored by the existing DirectMedia snapshot on return.
+        // Ordinary media exceptions retain their list recipe. A video page in a
+        // compiled book keeps the compiled-book owner and fixed numeric order.
         if self.projection_recipe.extracted_surface().is_none()
             && matches!(
                 self.items[target_idx],
                 GridItem::Video(_) | GridItem::Audio(_)
             )
+            && !(matches!(self.items[target_idx], GridItem::Video(_))
+                && crate::books::is_direct_book_folder(&self.book_root_path(), &origin_path))
         {
             self.projection_recipe = super::book_materialization::ProjectionRecipe::OrdinaryList;
         }
@@ -3117,8 +3119,15 @@ fn direct_media_insertion_index(
     target: &DirectMediaPrepared,
 ) -> usize {
     use crate::settings::GridItemDisplayKind as K;
+    let target_folder = target.requested_path().and_then(Path::parent);
+    let compiled = target_folder.is_some_and(|folder| {
+        crate::books::is_direct_book_folder(&settings.books_root_path(), folder)
+    });
+    let display_order = target_folder
+        .map(|folder| super::book_materialization::physical_grid_display_order(settings, folder))
+        .unwrap_or_else(|| settings.grid_display_order.clone());
     let row = |item: &GridItem| {
-        settings.grid_display_order.row_for(match item {
+        display_order.row_for(match item {
             GridItem::Folder(_) => K::Folder,
             GridItem::ZipFile(_)
             | GridItem::PdfFile(_)
@@ -3129,7 +3138,11 @@ fn direct_media_insertion_index(
         })
     };
     let target_row = row(&target.item);
-    let sort = crate::rating_sort::ListingOrderRequest::from_settings(settings);
+    let sort = if compiled {
+        crate::rating_sort::ListingOrderRequest::Standard(crate::settings::SortOrder::Numeric)
+    } else {
+        crate::rating_sort::ListingOrderRequest::from_settings(settings)
+    };
     let target_name = sort.standard_fallback().name_key(&target.item.name());
     let listing_meta = |meta: Option<(i64, i64)>| match meta {
         Some((mtime, size)) => crate::settings::ListingSortMetadata::new(mtime, Some(size)),
@@ -5630,6 +5643,38 @@ mod tests {
             )
             .direct_media
             .is_none()
+        );
+    }
+
+    #[test]
+    fn direct_compiled_video_insertion_keeps_numeric_mixed_page_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("books");
+        let book = root.join("one");
+        let mut settings = crate::settings::Settings::default();
+        settings.book_root = Some(root);
+        settings.sort_order = crate::settings::SortOrder::RatingDesc;
+        let siblings = vec![
+            GridItem::Image(book.join("1.jpg")),
+            GridItem::Image(book.join("10.jpg")),
+        ];
+        let prepared = DirectMediaPrepared {
+            item: GridItem::Video(book.join("2.mp4")),
+            metadata: None,
+            rating: crate::rating_sort::RatingSortKey::supported(0).unwrap(),
+            rating_generation: 0,
+            rotation: crate::rotation_db::Rotation::None,
+            tags: Default::default(),
+        };
+        assert_eq!(
+            direct_media_insertion_index(
+                &siblings,
+                &[None, None],
+                &HashMap::new(),
+                &settings,
+                &prepared
+            ),
+            1
         );
     }
 

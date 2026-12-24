@@ -89,6 +89,43 @@ pub(crate) struct EpubConvertState {
 }
 
 impl EpubConvertState {
+    /// Worker-free confirmation with a connected receiver owned by the test context.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_confirm(app: &App, ctx: &egui::Context) -> Box<Self> {
+        let (tx, rx) = mpsc::channel();
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("late_epub_sender"),
+                std::sync::Arc::new(std::sync::Mutex::new(tx)),
+            )
+        });
+        let path = crate::data_dir::get().join("検証用.epub");
+        Box::new(Self {
+            src_owner: crate::pdf_loader::LeasedEpubPath::try_new(path.clone()).unwrap(),
+            src_path: path.clone(),
+            continuation: EpubOpenContinuation::Direct {
+                owner: OpenRequestOwner::Navigation,
+                restore_intent: crate::app::StartupListIntent::ExplicitList,
+            },
+            surface_generation: app.top_level_grid_view.generation(),
+            smart_transition_sequence: app.smart_folder_transition_sequence,
+            open_restore: EpubOpenRestore {
+                logical: path,
+                address_before: None,
+                adoption: None,
+            },
+            deferred_fullscreen: None,
+            phase: EpubConvertPhase::Confirm(EpubInspectSummary {
+                layout: "fixed".into(),
+                direction: "ltr".into(),
+                spine_count: 12,
+                sibling_pdf_exists: false,
+            }),
+            suppress_confirm_next_time: false,
+            cancel: CancelToken::new().unwrap(),
+            rx,
+        })
+    }
     pub(crate) fn retire_fullscreen_reopen(&mut self) -> bool {
         self.deferred_fullscreen.take().is_some()
     }

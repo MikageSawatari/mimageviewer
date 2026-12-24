@@ -25,6 +25,20 @@ pub(crate) struct LoopAnimSession(Box<Session>);
 /// One cancelled session owns all resources until every worker terminal arrives.
 pub(crate) struct LoopAnimTail(Box<Session>);
 
+/// Modal lifecycle fixture without textures, GPU resources, or source workers.
+#[cfg(test)]
+pub(crate) fn loop_anim_modal_for_test() -> LoopAnimSession {
+    LoopAnimSession(Box::new(Session {
+        phase: LoopAnimPhase::Loading(Loading::Failed(String::new())),
+        ui: tests::state(),
+        underlay: [0; 3],
+        uploaded_frame: None,
+        autosave: None,
+        origin: LoopAnimOrigin::New,
+        export_options: Default::default(),
+    }))
+}
+
 struct Session {
     phase: LoopAnimPhase,
     ui: LoopAnimUiState,
@@ -33,6 +47,61 @@ struct Session {
     autosave: Option<crate::loop_anim::autosave::LoopAnimAutosave>,
     origin: LoopAnimOrigin,
     export_options: LoopAnimExportOptions,
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn dialog_stability_loop_draft(&mut self) {
+        let path = crate::data_dir::get().join("dialog-loop.png");
+        let source = LoopAnimSource {
+            source: CombineSourceRef::File { path: path.clone() },
+            composition_identity: None,
+            annotation_space: None,
+        };
+        self.loop_anim = Some(LoopAnimSession(Box::new(Session {
+            phase: LoopAnimPhase::ChooseDraft {
+                reason: "固定の構成エラー".into(),
+                plan: LoadPlan {
+                    request: OpenRequest {
+                        source,
+                        index: None,
+                        long_edge: 1280,
+                    },
+                    candidate: None,
+                    replace_draft: false,
+                    origin: LoopAnimOrigin::New,
+                    export_options: None,
+                    snapshot: opening::Snapshot::Capture(
+                        crate::ui_dialogs::image_combine::resolver::SourcePreparation {
+                            page_key: path.display().to_string(),
+                            page_params: None,
+                        },
+                    ),
+                },
+            },
+            ui: LoopAnimUiState {
+                selected_layer: None,
+                camera_settings_open: false,
+                pending_settings_scroll: None,
+                playback: Playback::Paused(0.),
+                aspect: AspectRatio::Source,
+                canvas_mode: CanvasMode::Effect,
+                zoom: 1.,
+                pan: egui::Vec2::ZERO,
+                path: vec![],
+                line_input: None,
+                ripple_drag: None,
+                short_space: None,
+                mask: MaskUi::default(),
+                view_drag: None,
+            },
+            underlay: [20, 30, 40],
+            uploaded_frame: None,
+            autosave: None,
+            origin: LoopAnimOrigin::New,
+            export_options: LoopAnimExportOptions::default(),
+        })));
+    }
 }
 
 #[derive(Clone)]

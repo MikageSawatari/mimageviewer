@@ -57,6 +57,60 @@ fn load_reopen(
 }
 
 impl App {
+    /// Fixed reopen snapshots: no recipe read, existence check, worker or native picker.
+    #[cfg(test)]
+    pub(crate) fn dialog_stability_combine_reopen(&mut self, ctx: &egui::Context, missing: bool) {
+        self.image_combine
+            .index
+            .set_keys_for_test(Default::default());
+        let request = self.image_combine.request_sequence;
+        self.image_combine.session = Some(if missing {
+            let spec = |i: usize| CombineItemSpec {
+                composition_identity: None,
+                annotation_space: None,
+                source: CombineSourceRef::File {
+                    path: crate::data_dir::get().join(format!("source-{i:03}.png")),
+                },
+                label_override: None,
+            };
+            let found = spec(0);
+            let prepared = resolver::SourcePreparation {
+                page_key: resolver::source_page_key(&found.source),
+                page_params: None,
+            };
+            // Recipe validation accepts at most 100 sources: one found and 99 missing.
+            let absent: Vec<_> = (1..100).map(spec).collect();
+            let mut items = vec![found.clone()];
+            items.extend(absent.iter().cloned());
+            CombineSession::ReopenMissing(Box::new(ReopenLoaded {
+                request,
+                output: crate::data_dir::get().join("combined.png"),
+                has_edits: false,
+                recipe: CombineRecipe {
+                    v: 1,
+                    options: Default::default(),
+                    format: CombineFormat::Png,
+                    items,
+                },
+                found: vec![(found, Ok(prepared))],
+                missing: absent,
+            }))
+        } else {
+            let (tx, rx) = mpsc::channel();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("combine_reopen_inert_sender"),
+                    Arc::new(std::sync::Mutex::new(tx)),
+                )
+            });
+            CombineSession::ReopenLoading(Box::new(ReopenRequest {
+                request,
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx,
+            }))
+        });
+    }
+
     /// Check count before looking at any page keys or expanding stack members.
     fn image_combine_reopen_index(&self, clicked: Option<usize>, folder: bool) -> Option<usize> {
         let idx = if self.checked.is_empty() {

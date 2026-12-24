@@ -1321,6 +1321,7 @@ fn original_material_orphan_ai_carries_capture_dimensions_without_current_index_
         key,
         canonical_dims: Some(captured),
         retained_key: Some(retained_key),
+        retained_source_stamp: crate::app::RetainedSourceStamp(None),
         retained_epoch,
         source_size: [4, 6],
         image: egui::ColorImage::filled([8, 12], egui::Color32::WHITE),

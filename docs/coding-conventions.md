@@ -77,6 +77,7 @@
   同じ段の中は以前の順を保ち、`Order` の境目は越えない。HUD の再表示は操作中のパネルを追い越さない。
   常に親の直上を保つ確認は、表示中毎 pass `set_sublayer(parent, child)` を登録する
   (同じ `Order`、入れ子にしない)。窓ごとの開き直し用 `move_to_top` は追加しない。
+  中に一覧・メニューを持つ窓を毎 pass `move_to_top` せず、背景パネルとの順だけを直す共通の関数を使う。
 - **閉じるボタン**: `.open(&mut open)` でタイトルバーに × ボタンが付く。
   `open` が `false` になったら `show_*` フラグを落とす。
 - **親の窓の上に子のダイアログを出すとき** (§1.1120): 親の Window に `.enabled(false)` を付けない
@@ -95,6 +96,14 @@
   同じ renderer に、実測時は本文前、表示時は本文後の状態を渡す。
   計測は入力・フォーカス・Tab・probe に参加させず、副作用は表示時の intent だけで実行する。
   操作行の実矩形は親へ伝え、折り返さない行の幅も窓へ反映する。
+- **窓を勝手に動かさない** (§1.1249): 描き直し・マウスの移動だけで、窓も部品も動かさない。前のフレームの大きさを
+  次のフレームの高さの計算に戻すと、差が積もって少しずつ伸びる (上の `MeasuredFooter`)。
+  中央に置く窓 (`egui::Modal`、`Align2::CENTER_CENTER` の anchor / pivot) は、中身の高さが変わると増えた分の
+  半分だけ上へ動き、押した選択肢やボタンがマウスの下からずれる。選択や状態 (数えている間 → 結果など) で中身が
+  変わる窓は、一番高い状態の高さを先に確保するか、変わる部分を高さの決まった領域に入れる。それができない窓は、
+  中央に置かず `default_pos()` で上端を固定し、下へ伸ばす。
+  共通の検査は `src/app/tests/dialog_stability/`、決まりと例外の扱いは
+  [dialog-stability-test-plan.md](dialog-stability-test-plan.md)。新しい窓は、そこの一覧へケースか理由を足す。
 - **背面への wheel / key 伝播防止**: モーダル相当の表示状態は `App::common_modal_dialog_open`
   へ追加し、main / fullscreen で別々の一覧を持たない。`App::process_scroll` は描画済みの
   `Order::Middle` / `Foreground` layer がポインタ直下にある場合も背面グリッドの wheel を

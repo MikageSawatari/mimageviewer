@@ -94,7 +94,10 @@ pub(crate) fn ordered_decode<T: Send>(
                         if decode_cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        let result = load(step, &decode_cancel);
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            load(step, &decode_cancel)
+                        }))
+                        .unwrap_or_else(|_| Err("画像の読み込みが異常終了しました".to_owned()));
                         if decode_cancel.load(Ordering::Relaxed) {
                             break;
                         }
@@ -262,6 +265,24 @@ mod tests {
     use super::*;
     use image::AnimationDecoder;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn anim_export_parallel_decode_returns_failure_when_first_frame_panics() {
+        let result = ordered_decode(
+            8,
+            2,
+            &AtomicBool::new(false),
+            |step, _| -> Result<u32, String> {
+                if step == 0 {
+                    panic!("injected first-frame decode panic");
+                }
+                Ok(step)
+            },
+            |_, _| Ok(()),
+        );
+        assert!(matches!(result, Err(ExportFailure::Failed(reason))
+            if reason == "画像の読み込みが異常終了しました"));
+    }
 
     #[test]
     fn anim_export_generic_mp4_gif_keep_frames_timing_and_publication_policies() {

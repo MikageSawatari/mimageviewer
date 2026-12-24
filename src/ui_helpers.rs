@@ -9,9 +9,57 @@
 
 use std::path::Path;
 
+use crate::grid_item::GridItem;
 use eframe::egui;
 
-use crate::grid_item::GridItem;
+/// Raise a child window only when a known visible background panel overtakes it.
+/// Unknown foreground areas (including menus) retain their ownership and order.
+pub(crate) fn maintain_window_above_background_panels(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    background_panels: &[egui::Id],
+) -> bool {
+    if egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let needs_raise = ctx.memory(|memory| {
+        let mut found = false;
+        let mut panel_above = false;
+        for candidate in memory.layer_ids() {
+            if candidate == layer {
+                found = true;
+                continue;
+            }
+            if found
+                && candidate.order == egui::Order::Foreground
+                && memory.areas().is_visible(&candidate)
+            {
+                if !background_panels.contains(&candidate.id) {
+                    return false;
+                }
+                panel_above = true;
+            }
+        }
+        panel_above
+    });
+    if needs_raise {
+        ctx.move_to_top(layer);
+    }
+    needs_raise
+}
+
+/// Keep this modal window's open popup above it even while its title bar moves.
+/// Call after drawing the background popup owners and then the window. A popup
+/// already owned by another surface must remain that surface's direct child.
+pub(crate) fn own_window_popup(ctx: &egui::Context, window_layer: egui::LayerId) {
+    if let Some(popup) = egui::Popup::current_open_id_for(ctx, ctx.viewport_id()) {
+        let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup);
+        let parent = ctx.memory(|memory| memory.areas().parent_layer(popup_layer));
+        if parent.is_none_or(|parent| parent == window_layer) {
+            ctx.set_sublayer(window_layer, popup_layer);
+        }
+    }
+}
 
 pub(crate) mod panel_slider;
 pub(crate) use panel_slider::PanelSlider;
@@ -3283,7 +3331,7 @@ pub fn draw_format_rows(ui: &mut egui::Ui, rows: &[(&str, u64, f64)]) {
 // アイテムナビゲーション
 // -----------------------------------------------------------------------
 
-/// One-based still-image position shared by the HUD and bookmark hints.
+/// One-based position in the supplied page order, shared by labels and bookmark hints.
 pub(crate) fn image_reading_position(image_indices: &[usize], idx: usize) -> Option<usize> {
     image_indices
         .iter()
@@ -3307,16 +3355,39 @@ pub fn still_image_display_indices(items: &[GridItem], display_order: &[usize]) 
                 .iter()
                 .copied()
                 .filter(|&i| {
-                    matches!(
-                        items.get(i),
-                        Some(GridItem::Image(_))
-                            | Some(GridItem::ZipImage { .. })
-                            | Some(GridItem::PdfPage { .. })
-                    )
+                    items
+                        .get(i)
+                        .is_some_and(|item| is_counted_page(item, false))
                 })
                 .collect()
         },
     )
+}
+
+/// Shared eligibility for page numbers and page-history contexts.
+pub(crate) fn is_counted_page(item: &GridItem, is_compiled_book: bool) -> bool {
+    item.has_page_data() || (is_compiled_book && matches!(item, GridItem::Video(_)))
+}
+
+/// Page-number order: compiled books count images and videos; other contexts retain
+/// their still-image numbering. Navigation continues to use the still-image order.
+pub(crate) fn counted_page_display_indices(
+    items: &[GridItem],
+    display_order: &[usize],
+    is_compiled_book: bool,
+) -> Vec<usize> {
+    if !is_compiled_book {
+        return still_image_display_indices(items, display_order);
+    }
+    display_order
+        .iter()
+        .copied()
+        .filter(|&idx| {
+            items
+                .get(idx)
+                .is_some_and(|item| is_counted_page(item, is_compiled_book))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3880,6 +3951,79 @@ pub fn draw_centered_elided_label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_popup_keeps_existing_background_parent_when_export_opens() {
+        let ctx = egui::Context::default();
+        let background = egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("background_controls"),
+        );
+        let window = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("export_window"));
+        let popup = egui::Id::unique("background_speed_popup");
+        let popup_layer = egui::LayerId::new(egui::Order::Foreground, popup);
+        for pass in 0..5 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    // Production order: draw the background and register its
+                    // popup before drawing the newly requested export window.
+                    egui::Area::new(background.id)
+                        .order(background.order)
+                        .fixed_pos(egui::pos2(20.0, 20.0))
+                        .show(ui.ctx(), |ui| {
+                            let response = ui.button("Speed");
+                            if pass == 1 {
+                                egui::Popup::open_id(ui.ctx(), popup);
+                            }
+                            let shown = egui::Popup::menu(&response).id(popup).show(|ui| {
+                                let _ = ui.button("12 fps");
+                            });
+                            if shown.is_some() {
+                                ui.ctx().set_sublayer(background, popup_layer);
+                            }
+                        });
+                    if pass >= 2 {
+                        egui::Area::new(window.id)
+                            .order(window.order)
+                            .fixed_pos(egui::pos2(200.0, 100.0))
+                            .show(ui.ctx(), |ui| {
+                                ui.label("Export settings");
+                            });
+                        assert_eq!(
+                            egui::Popup::current_open_id_for(&ctx, ctx.viewport_id()),
+                            Some(popup)
+                        );
+                        own_window_popup(&ctx, window);
+                        // Checking both child sets before end_pass is independent
+                        // of HashMap iteration order: the old helper adds a second
+                        // parent even if parent_layer happens to return background.
+                        ctx.memory(|memory| {
+                            let areas = memory.areas();
+                            assert_eq!(areas.parent_layer(popup_layer), Some(background));
+                            assert_eq!(areas.child_layers(background).count(), 1);
+                            assert_eq!(areas.child_layers(window).count(), 0);
+                        });
+                    }
+                },
+            );
+            output.drop_without_applying_deltas();
+            if pass >= 2 {
+                ctx.memory(|memory| {
+                    let layers = memory.layer_ids().collect::<Vec<_>>();
+                    let position = |layer| layers.iter().position(|id| *id == layer).unwrap();
+                    assert!(position(background) < position(popup_layer));
+                    assert!(position(popup_layer) < position(window));
+                });
+            }
+        }
+    }
 
     #[test]
     fn snapshot_texture_assets_survive_local_drop_without_name_or_context_aliasing() {
@@ -4927,6 +5071,50 @@ mod tests {
                 Some(AdjacentStep { idx, wrapped: true })
             );
         }
+    }
+
+    #[test]
+    fn compiled_book_counted_pages_follow_filtered_order_without_changing_navigation() {
+        let items = manual_nav_wrap_mixed_items();
+        let order = [3, 0, 5, 4, 2, 1, 999];
+        assert_eq!(
+            counted_page_display_indices(&items, &order, true),
+            vec![5, 4, 2, 1]
+        );
+        assert_eq!(
+            counted_page_display_indices(&items, &order, false),
+            vec![5, 4, 1]
+        );
+        assert_eq!(still_image_display_indices(&items, &order), vec![5, 4, 1]);
+        assert_eq!(
+            image_reading_position(&counted_page_display_indices(&items, &order, true), 1),
+            Some(4)
+        );
+        assert_eq!(
+            counted_page_display_indices(&items, &[2, 1], true),
+            vec![2, 1]
+        );
+        assert!(counted_page_display_indices(&items, &[0, 3, 999], true).is_empty());
+        let virtual_items = vec![
+            GridItem::ZipImage {
+                zip_path: "/a/book.zip".into(),
+                entry_name: "1.png".into(),
+            },
+            GridItem::PdfPage {
+                pdf_path: "/a/book.pdf".into(),
+                page_num: 0,
+                content_type: None,
+            },
+            GridItem::Video("/a/3.mp4".into()),
+        ];
+        assert_eq!(
+            counted_page_display_indices(&virtual_items, &[2, 0, 1], true),
+            vec![2, 0, 1]
+        );
+        assert_eq!(
+            counted_page_display_indices(&virtual_items, &[2, 0, 1], false),
+            vec![0, 1]
+        );
     }
 
     #[test]

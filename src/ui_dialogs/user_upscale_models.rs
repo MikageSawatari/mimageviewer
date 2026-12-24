@@ -55,6 +55,31 @@ pub(crate) struct UserUpscaleUi {
 
 impl App {
     #[cfg(all(test, windows))]
+    pub(crate) fn dialog_stability_user_model(&mut self, kind: u8) {
+        // The product draws this child only from show_preferences_dialog, after its visibility gate.
+        self.pref_state = Some(Box::new(
+            super::preferences::PreferencesState::for_dialog_stability(
+                &self.settings,
+                super::preferences::PreferencesPage::General,
+            ),
+        ));
+        self.open_preferences_page(super::preferences::PreferencesPage::General);
+        let mut snapshot = crate::ai::user_upscale_registry::snapshot_for_test("検証用モデル");
+        let id = snapshot.items[0].id;
+        if kind == 0 {
+            snapshot.operation = RegistryOperation::Inspecting;
+        }
+        self.user_upscale.registry = Some(UserUpscaleRegistry::for_typing_test(snapshot));
+        self.user_upscale.name = "検証用モデル".into();
+        self.user_upscale.memo = "固定のメモ".into();
+        self.user_upscale.dialog = Some(match kind {
+            0 => Dialog::Add(TextInputDialogState::Closed),
+            1 => Dialog::Rename(id, TextInputDialogState::AwaitingFocus),
+            2 => Dialog::Delete(id),
+            _ => panic!("unknown user-model fixture"),
+        });
+    }
+    #[cfg(all(test, windows))]
     pub(crate) fn prepare_user_model_typing_for_test(&mut self, ctx: &egui::Context) {
         self.prepare_user_model_name_open_for_test(ctx, false);
         self.user_upscale.name.clear();

@@ -17,6 +17,7 @@ pub(crate) struct ToolsMenuState<'a> {
     pub transcript_disabled_reason: Option<&'a str>,
     pub transcript_progress_available: bool,
     pub video_selected: bool,
+    pub video_upscale_disabled_reason: Option<&'a str>,
 }
 
 fn group(command: MenuCommandId) -> Option<u8> {
@@ -105,9 +106,10 @@ pub(crate) fn draw_with_ref_board(
             MenuCommandId::ToolsShowTranscriptProgress => {
                 (!state.transcript_progress_available).then_some("作成中の文字起こしはありません")
             }
-            MenuCommandId::VideoRegisterUpscale | MenuCommandId::VideoDeleteUpscale => {
-                (!state.video_selected).then_some("一覧で動画ファイルを選択してください")
-            }
+            MenuCommandId::VideoRegisterUpscale | MenuCommandId::VideoDeleteUpscale => (!state
+                .video_selected)
+                .then_some("一覧で動画ファイルを選択してください")
+                .or(state.video_upscale_disabled_reason),
             MenuCommandId::VideoShowUpscaleTasks => None,
             _ => unreachable!("Tools group checked above"),
         };
@@ -154,6 +156,7 @@ mod tests {
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -198,6 +201,7 @@ mod tests {
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -228,6 +232,7 @@ mod tests {
                     transcript_disabled_reason: None,
                     transcript_progress_available: false,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -336,6 +341,7 @@ mod tests {
                             transcript_disabled_reason: None,
                             transcript_progress_available: false,
                             video_selected: false,
+                            video_upscale_disabled_reason: None,
                         },
                         &service,
                     ) {
@@ -405,6 +411,7 @@ mod tests {
                         .then_some(crate::context_menu_model::TRANSCRIPT_NO_TARGET_REASON),
                     transcript_progress_available: progress,
                     video_selected: video,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -447,6 +454,46 @@ mod tests {
     }
 
     #[test]
+    fn compiled_video_tools_menu_disables_registration_and_artifact_delete_only() {
+        let mut harness = harness(
+            ToolsMenuState {
+                convert_enabled: false,
+                combine_disabled_reason: None,
+                flipbook_disabled_reason: None,
+                combine_reopen_disabled_reason: None,
+                caption_disabled_reason: None,
+                auto_tag_disabled_reason: None,
+                caption_progress_available: false,
+                auto_tag_progress_available: false,
+                transcript_disabled_reason: None,
+                transcript_progress_available: false,
+                video_selected: true,
+                video_upscale_disabled_reason: Some("本の中の動画はアップスケールできません"),
+            },
+            true,
+        );
+        harness.run();
+        let keymap = Keymap::from_settings(&KeymapSettings::default());
+        for command in [
+            MenuCommandId::VideoRegisterUpscale,
+            MenuCommandId::VideoDeleteUpscale,
+        ] {
+            assert!(
+                harness
+                    .get_by_label(&keymap.menu_command_label(command))
+                    .accesskit_node()
+                    .is_disabled()
+            );
+        }
+        assert!(
+            !harness
+                .get_by_label(&keymap.menu_command_label(MenuCommandId::VideoShowUpscaleTasks))
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
     fn tools_menu_snapshot_dark_and_light() {
         let mut snapshots = egui_kittest::SnapshotResults::default();
         for dark in [true, false] {
@@ -463,6 +510,7 @@ mod tests {
                     transcript_disabled_reason: None,
                     transcript_progress_available: true,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 dark,
             );
@@ -493,6 +541,7 @@ mod tests {
                     transcript_disabled_reason: enabled.then_some("文字起こしの対象なし"),
                     transcript_progress_available: !enabled,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -524,6 +573,7 @@ mod tests {
                     transcript_disabled_reason: (!transcript).then_some("文字起こしの対象なし"),
                     transcript_progress_available: transcript,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
@@ -562,6 +612,7 @@ mod tests {
                     transcript_disabled_reason: None,
                     transcript_progress_available: !available,
                     video_selected: false,
+                    video_upscale_disabled_reason: None,
                 },
                 true,
             );
