@@ -1396,6 +1396,15 @@ impl Default for PageTurnPresentation {
 }
 
 impl PageTurnPresentation {
+    pub(crate) fn has_pending_page_move(&self) -> bool {
+        matches!(
+            self.state,
+            PresentationState::Offered { .. }
+                | PresentationState::Turning { .. }
+                | PresentationState::Completing { .. }
+        )
+    }
+
     /// Page destinations retired with the current animation or its accepted continuation.
     pub(crate) fn owns_cancelled_page_target(&self, idx: usize) -> bool {
         match &self.state {

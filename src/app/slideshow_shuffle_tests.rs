@@ -18,6 +18,42 @@ fn sequence_items(app: &App) -> Vec<GridItem> {
 }
 
 #[test]
+fn slideshow_random_to_list_without_pending_move_keeps_existing_deadline() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 4);
+    app.begin_slideshow_playback(0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    app.slideshow_next_at = deadline;
+    app.settings.slideshow_order = SlideshowOrder::List;
+    app.refresh_slideshow_sequence();
+    assert!(app.slideshow_playing);
+    assert!(!app.slideshow_shuffle_active());
+    assert_eq!(app.slideshow_next_at, deadline);
+    assert_eq!(app.viewer_sequence_order(), app.current_reader_order());
+}
+
+#[test]
+fn slideshow_random_empty_filtered_folder_has_no_fallback_but_explicit_and_list_keep_it() {
+    let ctx = egui::Context::default();
+    let mut app = ready_pages(&ctx, 3);
+    app.visible_indices.clear();
+    app.rebuild_details_order();
+    assert_eq!(
+        app.slideshow_folder_entry_candidate(Some(0), true, false),
+        None
+    );
+    assert_eq!(
+        app.slideshow_folder_entry_candidate(Some(0), true, true),
+        Some(0)
+    );
+    app.settings.slideshow_order = SlideshowOrder::List;
+    assert_eq!(
+        app.slideshow_folder_entry_candidate(Some(0), true, false),
+        Some(0)
+    );
+}
+
+#[test]
 fn slideshow_shuffle_retire_and_user_stop_preserve_folder_repeats() {
     for order in [SlideshowOrder::Random, SlideshowOrder::List] {
         let ctx = egui::Context::default();

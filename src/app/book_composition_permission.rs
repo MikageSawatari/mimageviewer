@@ -1141,24 +1141,41 @@ impl App {
         matches!(&self.book_composition_permission.open, OpenPermission::Checking { intent, .. } | OpenPermission::Ready { intent, .. } | OpenPermission::Resuming { intent, .. } if matches!(&intent.route, BookTargetRoute::Slideshow { .. }))
     }
 
-    pub(crate) fn cancel_shuffle_page_permission(&mut self) -> Option<usize> {
+    /// One context/route classification is shared by timer admission and cancellation.
+    fn shuffle_page_permission(&self) -> Option<(&OpenIntent, bool)> {
         let context = self.spread_shift_context_id().serial();
-        let target = match &self.book_composition_permission.open {
+        let intent = match &self.book_composition_permission.open {
             OpenPermission::Checking { intent, .. }
             | OpenPermission::Ready { intent, .. }
             | OpenPermission::Resuming { intent, .. }
-                if intent.context_id == context
-                    && matches!(
-                        intent.route,
-                        BookTargetRoute::FullscreenNavigation { .. }
-                            | BookTargetRoute::ContinuousSeek { .. }
-                            | BookTargetRoute::Slideshow { .. }
-                    ) =>
+                if intent.context_id == context =>
             {
-                Some((intent.idx, intent.items_generation))
+                intent
             }
-            _ => None,
+            _ => return None,
         };
+        let manual = match intent.route {
+            BookTargetRoute::FullscreenNavigation { .. }
+            | BookTargetRoute::ContinuousSeek { .. } => true,
+            BookTargetRoute::Slideshow { .. } => false,
+            _ => return None,
+        };
+        Some((intent, manual))
+    }
+
+    pub(crate) fn has_manual_shuffle_page_permission(&self) -> bool {
+        self.shuffle_page_permission()
+            .is_some_and(|(_, manual)| manual)
+    }
+
+    pub(crate) fn has_shuffle_page_permission(&self) -> bool {
+        self.shuffle_page_permission().is_some()
+    }
+
+    pub(crate) fn cancel_shuffle_page_permission(&mut self) -> Option<usize> {
+        let target = self
+            .shuffle_page_permission()
+            .map(|(intent, _)| (intent.idx, intent.items_generation));
         if target.is_some() {
             self.book_composition_permission.open = OpenPermission::Idle;
         }

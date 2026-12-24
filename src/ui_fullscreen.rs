@@ -15045,6 +15045,24 @@ impl App {
             .filter(|sequence| !sequence.blocks_new_target())
             .and_then(|sequence| sequence.previous.clone())
             .or_else(|| self.capture_fs_navigation_display_unit(ctx, fs_idx));
+        self.install_fs_folder_navigation_sequence(previous, chrome);
+    }
+
+    pub(crate) fn begin_fs_folder_navigation_sequence_from_previous(
+        &mut self,
+        _ctx: &egui::Context,
+        fs_idx: usize,
+        previous: Option<FsDisplayUnitHoldover>,
+    ) {
+        let chrome = self.capture_fs_navigation_chrome(fs_idx);
+        self.install_fs_folder_navigation_sequence(previous, chrome);
+    }
+
+    fn install_fs_folder_navigation_sequence(
+        &mut self,
+        previous: Option<FsDisplayUnitHoldover>,
+        chrome: FsNavigationChromeContinuation,
+    ) {
         self.finish_superseded_fs_navigation_diagnostic();
         self.fs_holdover_tex = Some(Box::new(FsHoldover::NavigationSequence(
             FsNavigationSequence {
@@ -48808,6 +48826,13 @@ impl App {
     /// フォルダ末尾に到達したら `slideshow_end_action` 設定に従って
     /// ループ / 次フォルダ / 停止する。
     pub(crate) fn advance_slideshow(&mut self, ctx: &egui::Context, cur: usize) {
+        if self.slideshow_shuffle_active()
+            && (self.has_manual_shuffle_page_permission()
+                || self.has_collection_manual_shuffle_navigation())
+        {
+            self.schedule_next_slideshow_from_now();
+            return;
+        }
         if self.document_open_modal_admission_blocked() || self.has_book_slideshow_continuation() {
             return;
         }
@@ -48915,9 +48940,15 @@ impl App {
         self.stop_projected_slideshow_for_presentation_close()
     }
 
-    /// Stop playback in place, cancelling only page moves owned by this viewer.
-    pub(crate) fn stop_slideshow_by_user(&mut self) -> bool {
+    /// Discard moves resolved using the active shuffle, leaving outer navigation owned.
+    pub(crate) fn cancel_active_shuffle_page_moves(&mut self) -> bool {
+        let mut cancelled = false;
         if self.slideshow_shuffle_active() {
+            cancelled = self.has_collection_manual_shuffle_navigation()
+                || self.has_collection_slideshow_navigation_intent()
+                || self.has_shuffle_page_permission()
+                || self.sidecar_restore_deferred_fullscreen_wait_active()
+                || self.page_turn_presentation.has_pending_page_move();
             let manual = self.cancel_collection_manual_shuffle_navigation();
             let permission = self.cancel_shuffle_page_permission();
             let sidecar = self.cancel_shuffle_sidecar_page_open();
@@ -48935,7 +48966,14 @@ impl App {
                     crate::app::FsNavigationSequenceFinish::Superseded,
                 );
             }
+            self.cancel_collection_slideshow_navigation_intent();
         }
+        cancelled
+    }
+
+    /// Stop playback in place, cancelling only page moves owned by this viewer.
+    pub(crate) fn stop_slideshow_by_user(&mut self) -> bool {
+        self.cancel_active_shuffle_page_moves();
         self.stop_projected_slideshow_playback()
     }
 
@@ -49288,20 +49326,7 @@ impl App {
         idx: usize,
         history_trigger: crate::app::HistoryTrigger,
     ) {
-        #[cfg(windows)]
-        if self.main_music_vst_shell_covers_view() {
-            // Retire the old shown viewport before open_fullscreen drops the presenter.
-            // The next item's first paint then owns the existing Visible+Focus path.
-            self.exit_music_vst_shell(ctx);
-        }
-        let mut fs_navigation_perf = None;
-        self.open_fullscreen_from_fs_navigation_with_contract(
-            ctx,
-            idx,
-            history_trigger,
-            crate::fs_page_load_scheduler::FsPageLoadContract::Sequential,
-            &mut fs_navigation_perf,
-        );
+        let _ = self.open_fullscreen_from_fs_navigation_with_admission(ctx, idx, history_trigger);
     }
 
     fn open_fullscreen_from_fs_navigation_with_admission(
@@ -49310,6 +49335,12 @@ impl App {
         idx: usize,
         history_trigger: crate::app::HistoryTrigger,
     ) -> crate::app::ActionAdmission {
+        #[cfg(windows)]
+        if self.main_music_vst_shell_covers_view() {
+            // Retire the old shown viewport before open_fullscreen drops the presenter.
+            // The next item's first paint then owns the existing Visible+Focus path.
+            self.exit_music_vst_shell(ctx);
+        }
         let mut perf = None;
         self.open_fullscreen_from_fs_navigation_with_contract_and_landing_with_admission(
             ctx,

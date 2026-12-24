@@ -176,7 +176,7 @@ impl SnapshotArchiveCacheOpen {
 
 enum SnapshotArchiveCacheDestination {
     Entry {
-        resume_slideshow: bool,
+        resume_slideshow: SnapshotSlideshowResume,
         history_trigger: crate::app::HistoryTrigger,
     },
     Grid,
@@ -2311,6 +2311,13 @@ impl App {
         path: PathBuf,
         destination: SnapshotArchiveCacheDestination,
     ) -> bool {
+        let handed_off = matches!(
+            &destination,
+            SnapshotArchiveCacheDestination::Entry {
+                resume_slideshow: SnapshotSlideshowResume::HandedOff,
+                ..
+            }
+        );
         let Some(snapshot) = self.snapshot.as_ref() else {
             return false;
         };
@@ -2330,7 +2337,12 @@ impl App {
             path,
             super::ClassifiedOpenContinuation::SnapshotArchiveCacheOnly(request),
         ) {
-            super::OpenAdmission::Accepted => true,
+            super::OpenAdmission::Accepted => {
+                if handed_off {
+                    self.retire_slideshow_playback();
+                }
+                true
+            }
             super::OpenAdmission::Refused(reason) => {
                 self.show_open_admission_refusal(reason);
                 false
@@ -2366,11 +2378,13 @@ impl App {
                 SnapshotArchiveCacheDestination::Entry {
                     resume_slideshow,
                     history_trigger,
-                } if self.fullscreen_idx.is_some() || *resume_slideshow => {
+                } if self.fullscreen_idx.is_some()
+                    || !matches!(resume_slideshow, SnapshotSlideshowResume::No) =>
+                {
                     Some(super::PhysicalHistoryDfsContinuation {
                         target: None,
                         queued_steps: 0,
-                        mode: if *resume_slideshow {
+                        mode: if !matches!(resume_slideshow, SnapshotSlideshowResume::No) {
                             super::FolderNavMode::SlideshowNext
                         } else {
                             super::FolderNavMode::Fullscreen {
@@ -2379,7 +2393,7 @@ impl App {
                         },
                         history_trigger: *history_trigger,
                         restore_video_tile: false,
-                        resume_slideshow: *resume_slideshow,
+                        resume_slideshow: !matches!(resume_slideshow, SnapshotSlideshowResume::No),
                         fullscreen: true,
                     })
                 }
@@ -2388,7 +2402,12 @@ impl App {
             let reading = dfs.is_some();
             if self.start_snapshot_archive_cache_transition(path, cached, navigation, dfs) {
                 if reading {
-                    self.accept_snapshot_navigation(Some(ctx), true);
+                    if let SnapshotArchiveCacheDestination::Entry {
+                        resume_slideshow, ..
+                    } = request.destination
+                    {
+                        self.accept_snapshot_archive_navigation(ctx, resume_slideshow);
+                    }
                 }
             } else if request.opens_entry() {
                 self.release_fs_nav_lock();
@@ -2400,10 +2419,10 @@ impl App {
                 resume_slideshow,
                 history_trigger,
             } => {
-                self.accept_snapshot_navigation(Some(ctx), true);
+                self.accept_snapshot_archive_navigation(ctx, resume_slideshow);
                 match self.snapshot_load_and_open(
                     cached,
-                    resume_slideshow,
+                    !matches!(resume_slideshow, SnapshotSlideshowResume::No),
                     None,
                     history_trigger,
                     Some(super::OpenPathKind::File),
@@ -2430,6 +2449,23 @@ impl App {
                     | super::FolderOpenOutcome::Refused(_) => {}
                 }
             }
+        }
+    }
+
+    fn accept_snapshot_archive_navigation(
+        &mut self,
+        ctx: &egui::Context,
+        resume: SnapshotSlideshowResume,
+    ) {
+        if matches!(resume, SnapshotSlideshowResume::HandedOff)
+            && let Some(fs_idx) = self.fullscreen_idx
+            && let Some(super::FsHoldover::FolderNavigation(previous, _)) =
+                self.fs_holdover_tex.as_deref()
+        {
+            let previous = previous.clone();
+            self.begin_fs_folder_navigation_sequence_from_previous(ctx, fs_idx, previous);
+        } else {
+            self.accept_snapshot_navigation(Some(ctx), true);
         }
     }
 
@@ -2537,10 +2573,10 @@ impl App {
                 search_origin,
             );
             if accepted {
+                self.accept_snapshot_navigation(ctx, true);
                 if resume_slideshow && self.slideshow_shuffle_active() {
                     self.retire_slideshow_playback();
                 }
-                self.accept_snapshot_navigation(ctx, true);
             }
             return accepted;
         }
@@ -2556,10 +2592,10 @@ impl App {
             super::MainListRequestStage::Admission,
         ) {
             super::OpenAdmission::Accepted => {
+                self.accept_snapshot_navigation(ctx, true);
                 if resume_slideshow && self.slideshow_shuffle_active() {
                     self.retire_slideshow_playback();
                 }
-                self.accept_snapshot_navigation(ctx, true);
                 true
             }
             super::OpenAdmission::Refused(reason) => {
@@ -2786,7 +2822,10 @@ impl App {
                     entry_idx,
                     path,
                     SnapshotArchiveCacheDestination::Entry {
-                        resume_slideshow,
+                        resume_slideshow: SnapshotSlideshowResume::for_admission(
+                            resume_slideshow,
+                            self.slideshow_shuffle_active(),
+                        ),
                         history_trigger,
                     },
                 ))
@@ -3713,10 +3752,25 @@ impl App {
                 .and_then(|index| snapshot.items.get(index))
                 .is_some_and(|entry| is_still(entry.kind))
         {
-            return snapshot
-                .items
-                .iter()
-                .rposition(|entry| is_still(entry.kind));
+            let visible = self
+                .current_folder
+                .as_ref()
+                .filter(|path| {
+                    snapshot_key_from_path(path) == snapshot_key_from_path(&snapshot.origin)
+                })
+                .map(|_| {
+                    self.visible_indices
+                        .iter()
+                        .filter_map(|&idx| self.items.get(idx))
+                        .filter_map(snapshot_key_from_grid_item)
+                        .collect::<std::collections::HashSet<_>>()
+                });
+            return snapshot.items.iter().rposition(|entry| {
+                is_still(entry.kind)
+                    && visible
+                        .as_ref()
+                        .is_none_or(|visible| visible.contains(&entry.key))
+            });
         }
         owner
     }
@@ -4007,6 +4061,84 @@ mod tests {
         landed_child_pages.sort();
         assert_eq!(landed_child_pages, child_pages);
         assert_eq!(app.current_folder.as_ref(), Some(&child));
+    }
+
+    #[test]
+    fn snapshot_video_only_child_stops_random_but_list_opens_video() {
+        use crate::settings::SlideshowOrder;
+        for order in [SlideshowOrder::Random, SlideshowOrder::List] {
+            let mut app = test_app_with_items(Vec::new());
+            let root = app.tmp.path().join("video-only-snapshot");
+            let child = root.join("child");
+            std::fs::create_dir_all(&child).unwrap();
+            let image = root.join("A.png");
+            image::RgbImage::new(2, 3).save(&image).unwrap();
+            let video = child.join("V.mp4");
+            std::fs::write(&video, []).unwrap();
+            app.items = vec![GridItem::Image(image), GridItem::Folder(child.clone())];
+            app.visible_indices = vec![0, 1];
+            app.thumbnails = vec![ThumbnailState::Pending; 2];
+            app.current_folder = Some(root);
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            app.fullscreen_idx = Some(0);
+            app.settings.slideshow_order = order;
+            app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+            app.begin_slideshow_playback(0);
+            let ctx = egui::Context::default();
+            app.advance_slideshow(&ctx, 0);
+            app.finish_snapshot_entry_scan_for_test();
+            assert_eq!(app.current_folder.as_ref(), Some(&child));
+            if order == SlideshowOrder::Random {
+                assert!(!app.slideshow_playing);
+                assert_eq!(app.fullscreen_idx, None);
+                assert!(!app.fs_nav_is_locked());
+                assert!(app.fs_holdover_tex.is_none());
+            } else {
+                assert!(app.fullscreen_idx.is_some_and(
+                    |idx| matches!(&app.items[idx], GridItem::Video(path) if path == &video)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn random_snapshot_filtered_root_exits_after_last_visible_still() {
+        let mut app = test_app_with_items(Vec::new());
+        let root = app.tmp.path().join("filtered-snapshot");
+        let child = root.join("Folder1");
+        std::fs::create_dir_all(&child).unwrap();
+        let a = root.join("A.png");
+        let b = root.join("B.png");
+        let page = child.join("page.png");
+        for path in [&a, &b, &page] {
+            image::RgbImage::new(2, 3).save(path).unwrap();
+        }
+        app.items = vec![
+            GridItem::Image(a),
+            GridItem::Folder(child.clone()),
+            GridItem::Image(b),
+        ];
+        app.visible_indices = vec![0, 1, 2];
+        app.thumbnails = vec![ThumbnailState::Pending; 3];
+        app.current_folder = Some(root);
+        app.activate_snapshot(SnapshotSourceLabel::Mixed);
+        drain_snapshot_identity_preparation(&mut app);
+        // The retained rows include B, while the current root's filter exposes A/Folder1.
+        app.visible_indices = vec![0, 1];
+        app.settings.slideshow_order = crate::settings::SlideshowOrder::Random;
+        app.settings.slideshow_end_action = crate::settings::SlideshowEndAction::NextFolder;
+        app.fullscreen_idx = Some(0);
+        app.begin_slideshow_playback(0);
+        assert_eq!(app.snapshot_slideshow_outer_anchor(Some(0)), Some(0));
+        app.advance_slideshow(&egui::Context::default(), 0);
+        app.finish_snapshot_entry_scan_for_test();
+        assert_eq!(app.current_folder.as_ref(), Some(&child));
+        assert!(
+            matches!(app.fullscreen_idx.and_then(|idx| app.items.get(idx)),
+            Some(GridItem::Image(path)) if path == &page)
+        );
     }
 
     #[test]
@@ -4906,6 +5038,74 @@ mod tests {
         format: crate::archive_converter::ArchiveFormat,
     ) -> (PathBuf, PathBuf) {
         snapshot_convertible_cache_fixture_with_pages(app, format, &["page.png"])
+    }
+
+    #[test]
+    fn random_snapshot_zip_history_and_cache_keep_single_page_texture_through_handoff() {
+        use crate::app::FsHoldover;
+        use crate::settings::{SlideshowOrder, SpreadMode};
+        for converted in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app =
+                crate::ui_fullscreen::page_turn_submission_tests::ready_app(&ctx, SpreadMode::Ltr);
+            app.active_quick_folder_slot = None;
+            app.settings.detached_viewer_open_images_in_window = false;
+            app.settings.page_turn_animation_enabled = false;
+            let format = crate::archive_converter::ArchiveFormat::SevenZ;
+            let (source, cached) = snapshot_convertible_cache_fixture(&app, format);
+            let root = app.tmp.path().to_path_buf();
+            let pages = [root.join("A.png"), root.join("B.png")];
+            for page in &pages {
+                image::RgbImage::new(2, 3).save(page).unwrap();
+            }
+            app.items = vec![
+                GridItem::Image(pages[0].clone()),
+                GridItem::Image(pages[1].clone()),
+                if converted {
+                    GridItem::ConvertibleArchive {
+                        path: source,
+                        format,
+                    }
+                } else {
+                    GridItem::ZipFile(cached.clone())
+                },
+            ];
+            app.visible_indices = vec![0, 1, 2];
+            app.thumbnails = vec![ThumbnailState::Pending; 3];
+            app.current_folder = Some(root);
+            app.activate_snapshot(SnapshotSourceLabel::Mixed);
+            drain_snapshot_identity_preparation(&mut app);
+            app.settings.slideshow_order = SlideshowOrder::Random;
+            app.fullscreen_idx = Some(0);
+            app.begin_slideshow_playback(0);
+            let current = *app.viewer_sequence_order().last().unwrap();
+            app.fullscreen_idx = Some(current);
+            let expected = app.capture_fs_display_unit(current).unwrap().pages[0]
+                .texture
+                .id();
+            assert!(app.try_start_slideshow_next_folder(&ctx, current));
+            assert!(!app.slideshow_playing);
+            let assert_hold = |app: &App| {
+                let hold = app
+                    .fs_holdover_tex
+                    .as_deref()
+                    .expect("accepted move retains pixels");
+                let previous = match hold {
+                    FsHoldover::FolderNavigation(previous, _) => previous.as_ref(),
+                    FsHoldover::NavigationSequence(sequence) => sequence.previous.as_ref(),
+                    _ => panic!("navigation owner"),
+                }
+                .unwrap();
+                assert_eq!(previous.pages.len(), 1, "converted={converted}");
+                assert_eq!(hold.primary_texture_id(), expected, "converted={converted}");
+            };
+            assert_hold(&app);
+            drain_snapshot_archive_classification(&mut app);
+            assert_hold(&app);
+            drain_snapshot_archive_adoption(&mut app);
+            assert_hold(&app);
+            assert_eq!(app.current_folder.as_ref(), Some(&cached));
+        }
     }
 
     fn snapshot_convertible_cache_fixture_with_pages(

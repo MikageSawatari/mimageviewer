@@ -170,12 +170,16 @@ impl App {
         }
         if self.settings.slideshow_order == crate::settings::SlideshowOrder::List {
             if self.slideshow_shuffle.is_some() {
+                let cancelled = self.cancel_active_shuffle_page_moves();
                 let previous = self
                     .slideshow_shuffle_active()
                     .then(|| self.viewer_sequence_order().to_vec());
                 self.slideshow_shuffle = None;
                 if let Some(previous) = previous {
                     self.adopt_slideshow_sequence_change(&previous, previous_mode);
+                }
+                if cancelled {
+                    self.schedule_next_slideshow_from_now();
                 }
             }
             return;
@@ -384,6 +388,5 @@ impl App {
         )
         .first()
         .copied()
-        .or(fallback)
     }
 }
