@@ -21,100 +21,79 @@ pub(super) struct Exception {
     pub reason: &'static str,
 }
 
+const fn annotation_hover(component: &'static str, position: f32, size: f32) -> Exception {
+    Exception {
+        case: "text_add_annotation",
+        rule: "2",
+        component,
+        screen: None,
+        limit: Limit { position, size },
+        amount: "メイン PC の出力 (af1ae8744 の代表 113 件): 赤 dh -2; 線太さの行 dy -2; 下のボタン dy -1; 窓 dh -1。両画面で同じ",
+        operation: "hover Button:赤#0 (the selected color)",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        opening_growth: None,
+        reason: "ui_text.rs:1933-1937 overrides the selected button's stroke after the default style compensated its hover stroke.",
+    }
+}
+
+const fn command_list_width(case: &'static str) -> Exception {
+    Exception {
+        case,
+        rule: "opening",
+        component: "window",
+        screen: Some("1093x614@1.5"),
+        limit: Limit {
+            position: 0.0,
+            size: 0.65625,
+        },
+        amount: "メイン PC の出力 (af1ae8744 の代表 113 件): dw +0.65625 at frame 3",
+        operation: "open",
+        backlog: "§1.1249 (利用者の判断待ち)",
+        opening_growth: None,
+        reason: "The window becomes one physical pixel wider while opening. The source line is not identified yet.",
+    }
+}
+
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
-    // sample.log prints deltas for these six identities. The other 26 are
-    // named but compacted away: keep them unexpected until measured.
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "window",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "GenericContainer:#0",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "GenericContainer:#1",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "GenericContainer:#2",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "GenericContainer:#5",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
-    Exception {
-        case: "text_add_annotation",
-        rule: "2",
-        component: "GenericContainer:#6",
-        screen: None,
-        limit: Limit {
-            position: 0.0,
-            size: 1.0,
-        },
-        amount: "メイン PC の出力 (8b086bd47 の代表81件): both screens [0,0,0,-1], first frame 73, 4 affected frames",
-        operation: "hover Button:赤#0 (grid point and button center)",
-        backlog: "§1.1249",
-        opening_growth: None,
-        reason: "ui_text.rs:1933-1937 overrides the selected palette button stroke after default ButtonStyle compensates its hover stroke; the containing layout shrinks.",
-    },
+    // Hovering the selected palette button shrinks it by 2pt, so every later row and the window move.
+    annotation_hover("window", 0.0, 1.0),
+    annotation_hover("GenericContainer:#0", 0.0, 1.0),
+    annotation_hover("GenericContainer:#1", 0.0, 1.0),
+    annotation_hover("GenericContainer:#2", 0.0, 1.0),
+    annotation_hover("GenericContainer:#5", 0.0, 1.0),
+    annotation_hover("GenericContainer:#6", 0.0, 1.0),
+    annotation_hover("Button:キャンセル#0", 1.0, 0.0),
+    annotation_hover("Button:ピンク#0", 1.0, 0.0),
+    annotation_hover("Button:太#0", 2.0, 0.0),
+    annotation_hover("Button:極太#0", 2.0, 0.0),
+    annotation_hover("Button:標準#0", 2.0, 0.0),
+    annotation_hover("Button:橙#0", 1.0, 0.0),
+    annotation_hover("Button:細#0", 2.0, 0.0),
+    annotation_hover("Button:緑#0", 1.0, 0.0),
+    annotation_hover("Button:赤#0", 0.0, 2.0),
+    annotation_hover("Button:追加#0", 1.0, 0.0),
+    annotation_hover("Button:青#0", 1.0, 0.0),
+    annotation_hover("Button:黄#0", 1.0, 0.0),
+    annotation_hover("ColorWell:Color#0", 2.0, 0.0),
+    annotation_hover("GenericContainer:#10", 2.0, 0.0),
+    annotation_hover("GenericContainer:#11", 2.0, 0.0),
+    annotation_hover("GenericContainer:#12", 2.0, 0.0),
+    annotation_hover("GenericContainer:#13", 1.0, 0.0),
+    annotation_hover("GenericContainer:#14", 1.0, 0.0),
+    annotation_hover("GenericContainer:#15", 1.0, 0.0),
+    annotation_hover("GenericContainer:#16", 0.0, 1.0),
+    annotation_hover("GenericContainer:#17", 0.0, 1.0),
+    annotation_hover("GenericContainer:#9", 0.0, 2.0),
+    annotation_hover("Label:(3.0 px)#0", 2.0, 0.0),
+    annotation_hover("Label:カスタム:#0", 2.0, 0.0),
+    annotation_hover("Label:線太さ#0", 2.0, 0.0),
+    annotation_hover("Window:注釈を追加#0", 0.0, 1.0),
+    // One physical pixel at 150%. The four parts open the same page on the small screen.
+    command_list_width("operation_customize_commands_small_idle"),
+    command_list_width("operation_customize_commands_small_hover"),
+    command_list_width("operation_customize_commands_small_survey"),
+    command_list_width("operation_customize_commands_small_actions"),
     // preferences/pages.rs:1240-1270: Single removes the first-column threshold label.
     Exception {
         case: "preferences_external_tools",
@@ -917,16 +896,17 @@ pub(super) fn classify(
             }
         }
     }
-    // Annotation's compact table hid 26 numeric deltas in the representative
-    // sample. Keep signed peak per axis for every remaining identity.
-    let mut annotation_peaks = BTreeMap::<_, [f32; 4]>::new();
-    for finding in unexpected
-        .findings
-        .iter()
-        .filter(|f| f.case == "text_add_annotation")
-    {
-        let peak = annotation_peaks
-            .entry((&finding.screen, &finding.rule, &finding.component))
+    // The compact table shows only the first few parts. Print the signed peak per
+    // axis for every remaining identity.
+    let mut peaks = BTreeMap::<_, [f32; 4]>::new();
+    for finding in &unexpected.findings {
+        let peak = peaks
+            .entry((
+                &finding.case,
+                &finding.screen,
+                &finding.rule,
+                &finding.component,
+            ))
             .or_insert([0.0; 4]);
         for (previous, current) in peak.iter_mut().zip(finding.delta) {
             if !current.is_finite() || current.abs() > previous.abs() {
@@ -934,9 +914,9 @@ pub(super) fn classify(
             }
         }
     }
-    for ((screen, rule, component), delta) in annotation_peaks {
+    for ((case, screen, rule, component), delta) in peaks {
         eprintln!(
-            "unregistered-peak case=text_add_annotation screen={screen} rule={rule} component={component} delta={delta:?}"
+            "unregistered-peak case={case} screen={screen} rule={rule} component={component} delta={delta:?}"
         );
     }
     // Keep compact tables while exposing every omitted identity for the next run.
