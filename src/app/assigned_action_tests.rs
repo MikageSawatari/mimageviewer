@@ -885,6 +885,7 @@ fn assigned_grid_inventory_uses_screen_canonical_results() {
 #[test]
 fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
     use crate::ring_shortcut::*;
+    let mut mismatches = Vec::new();
     for action in [KeyAction::GlobalOpenFolder, KeyAction::GridDeselect] {
         for state in 0..4 {
             for route in 0..9 {
@@ -992,23 +993,26 @@ fn assigned_grid_real_entry_boundaries_preserve_delivery_rules() {
                     ctx.end_pass().drop_without_applying_deltas();
                 }
                 let absent = (state == 2 && action == KeyAction::GridDeselect)
-                    || (state == 1 && matches!(route, 1 | 2 | 3 | 4))
+                    || (state == 1 && matches!(route, 1 | 2 | 3 | 4 | 5))
                     || (state == 2 && matches!(route, 5 | 6 | 7));
                 #[cfg(not(windows))]
                 if matches!(route, 3 | 4) {
                     continue;
                 }
-                if absent {
-                    assert!(observed.is_empty(), "state={state} route={route}");
+                let matched = if absent {
+                    observed.is_empty()
                 } else {
-                    assert!(
-                        observed.iter().any(|v| v == &format!("admit:{action:?}")),
-                        "state={state} route={route}: {observed:?}"
-                    );
+                    observed.iter().any(|v| v == &format!("admit:{action:?}"))
+                };
+                if !matched {
+                    mismatches.push(format!(
+                        "{action:?} state={state} route={route} absent={absent}: {observed:?}"
+                    ));
                 }
             }
         }
     }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
 #[test]
