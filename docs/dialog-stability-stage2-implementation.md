@@ -1,5 +1,13 @@
 # §1.1249 段2 実装引継ぎ (2026-12-24)
 
+## review3の残り2件（未実行）
+
+subfolder_expansion.rs:203～206は固定プリセットからCustomDaysへ切替時に30へ戻す。初期45日では保てないため、日付ComboのCustomDays期待値へSpinButton「日付:」の出現を加え、固定30日の選択では不在も確認する。vendor/eguiのDragValueはWidgetInfo::drag_valueでSpinButtonを作り、製品:231～243の入力はCustomDaysだけに描かれる。
+combo_display_errorsは通常の表示重複を全Comboで拒否し、同表示をWithControlで区別する場合も1つの表示単独期待と1つの部品付き期待までに限定する。自己テストdialog_stability_selftest_combo_display_overlap_and_witnessで重複拒否と両方向の誤選択を確認するコードを追加した。
+除外属性の適用先追跡は削除し、配下の全.rsのコード中属性を一律に検査する短いattribute_errorsへ置き換えた。ignoreで始まる中身、cfg( / cfg_attr(で始まりcfg(test)でない中身を拒否する。例外は理由つきconst一覧の1件（mod.rs先頭の#![cfg(windows)]）だけ。実コードに他の例外が要るcfgは見つからなかった。
+wrapper_run_errorsは元の2引数へ戻し、suite_rootの引き回しを削除。自己テストdialog_stability_test_exclusion_attributes_are_rejectedはignoreの前/後/macro内、cfg(feature)、cfg_attr(test,ignore)の拒否とcfg(test)・コメント・文字列の許可、例外のファイル/先頭限定を確認する1件へ縮めた。
+cargo・テスト・fmt・commit・製品起動は未実施。コンパイルと実際の日付入力ノードの照合・属性検出は未確認。
+
 ## 4e84f175fのメインPC全86件成功後の時間分割（未実行）
 
 60秒超のspread_mode（65.3秒）、spread_mode_part2（67.0秒）、context_menu_layout_part3（62.1秒）を既存Stage::Completeで画面別に分け、各_small wrapper・COVERAGE・CONTENT_FILESを追加。

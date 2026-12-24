@@ -493,17 +493,22 @@ pub(super) fn cases() -> Vec<Case> {
     // a run crossing local midnight must fail rather than accept another date.
     let today = crate::settings::FacetCalendarDate::today_local();
     subfolder.combo_displays = vec![
-        ("ComboBox:日付:#0", "日数を指定", "30日以内"),
+        // :203-206 resets a non-custom preset to 30; :231-243 alone draws this input.
+        (
+            "ComboBox:日付:#0",
+            "日数を指定",
+            ComboExpected::WithControl("30日以内", Role::SpinButton, "日付:"),
+        ),
         (
             "ComboBox:日付:#0",
             "期間を指定",
-            label(
+            ComboExpected::Value(label(
                 crate::settings::FacetDatePreset::Range {
                     start: Some(today),
                     end: Some(today),
                 }
                 .label(),
-            ),
+            )),
         ),
     ];
 

@@ -4,13 +4,16 @@ pub(super) fn combo_display<'a>(case: &Case, name: &str, item: &'a str) -> &'a s
     case.combo_displays
         .iter()
         .find(|(control, sample, _)| *control == name && *sample == item)
-        .map_or(item, |(_, _, display)| *display)
+        .map_or(item, |(_, _, expected)| match expected {
+            ComboExpected::Value(value) | ComboExpected::WithControl(value, _, _) => *value,
+        })
 }
 pub(super) fn record_combo_sample(
     case: &Case,
     name: &str,
     item: &str,
     actual: Option<&str>,
+    snapshot: &probe::Snapshot,
     samples: &mut HashSet<(String, String)>,
 ) -> Result<(), String> {
     let expected = combo_display(case, name, item);
@@ -19,12 +22,34 @@ pub(super) fn record_combo_sample(
             "combo selected wrong value {name}: sample={item:?} expected={expected:?} actual={actual:?}"
         ));
     }
+    // Equal labels need the custom input present, or absent for the plain preset.
+    for &(control, sample, expectation) in &case.combo_displays {
+        if control != name {
+            continue;
+        }
+        if let ComboExpected::WithControl(value, role, text) = expectation {
+            if value != expected {
+                continue;
+            }
+            let present = snapshot
+                .widgets
+                .iter()
+                .chain(&snapshot.invisible)
+                .any(|widget| widget.role == role && widget.text == text);
+            if present != (sample == item) {
+                return Err(format!(
+                    "combo witness mismatch {name}: sample={item:?} {role:?}:{text} present={present}"
+                ));
+            }
+        }
+    }
     samples.insert((name.to_owned(), item.to_owned()));
     Ok(())
 }
 pub(super) fn combo_display_errors(case: &Case) -> Vec<String> {
     let mut seen = HashSet::new();
-    case.combo_displays
+    let mut errors: Vec<_> = case
+        .combo_displays
         .iter()
         .filter_map(|&(name, item, display)| {
             let choice = case.choices.iter().find(|choice| choice.name() == name);
@@ -36,11 +61,40 @@ pub(super) fn combo_display_errors(case: &Case) -> Vec<String> {
                         _ => false,
                     }
             });
-            (!valid || display.is_empty() || item == display || !seen.insert((name, item))).then(
-                || format!("invalid combo display declaration {name}: {item:?} -> {display:?}"),
-            )
+            let empty = match display {
+                ComboExpected::Value(value) => value.is_empty() || item == value,
+                ComboExpected::WithControl(value, _, text) => value.is_empty() || text.is_empty(),
+            };
+            (!valid || empty || !seen.insert((name, item))).then(|| {
+                format!("invalid combo display declaration {name}: {item:?} -> {display:?}")
+            })
         })
-        .collect()
+        .collect();
+    for choice in &case.choices {
+        let ChoiceAction::Combo(items) = choice.action else {
+            continue;
+        };
+        let name = choice.name();
+        let mut displays = HashSet::new();
+        for item in items {
+            let expected = case
+                .combo_displays
+                .iter()
+                .find(|(control, sample, _)| *control == name && sample == item)
+                .map_or(ComboExpected::Value(*item), |(_, _, expected)| *expected);
+            // A WithControl has the opposite presence requirement to Value.
+            let key = match expected {
+                ComboExpected::Value(value) => (value, false),
+                ComboExpected::WithControl(value, _, _) => (value, true),
+            };
+            if !displays.insert(key) {
+                errors.push(format!(
+                    "overlapping combo display {name}: {item:?} -> {expected:?}"
+                ));
+            }
+        }
+    }
+    errors
 }
 pub(super) fn set_frame_time(input: &mut egui::RawInput, frame: u64) {
     let time = Some(frame as f64 / 60.0);

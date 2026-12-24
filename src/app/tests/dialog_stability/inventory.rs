@@ -63,7 +63,8 @@ fn case_test_names(source: &str) -> Vec<String> {
         }
         result
     }
-    let emitted_test = regex::Regex::new(r"#\[\s*test\s*\]\s*fn\s*\$(\w+)").unwrap();
+    let emitted_test =
+        regex::Regex::new(r"#\[\s*test\s*\]\s*(?:#\[[^\]]*\]\s*)*fn\s*\$(\w+)").unwrap();
     let binding = regex::Regex::new(r"\$(\w+)\s*:\s*(?:ident|literal|expr)\b").unwrap();
     let argument = regex::Regex::new(r"^(dialog_stability_\w+)(?:\s*=>\s*)?$").unwrap();
     for definition in definitions.captures_iter(&code) {
@@ -166,6 +167,45 @@ fn run_argument(source: &str) -> Option<&str> {
     let open = calls[0].get(1).unwrap().start();
     Some(source[open + 1..delimiter_end(&code, open)].trim())
 }
+
+// Only the suite entry needs a platform gate; test executables imply cfg(test).
+const ALLOWED_ATTRIBUTES: &[(&str, &str, &str)] = &[(
+    "mod.rs",
+    "#![cfg(windows)]",
+    "Windows-only suite, matching app/tests.rs",
+)];
+
+fn attribute_errors(file: &str, source: &str) -> Vec<String> {
+    let code = super::super::typing::source_code_only_for_inventory(source);
+    let attributes = regex::Regex::new(r"#!?\s*(\[)").unwrap();
+    let mut errors = Vec::new();
+    for attribute in attributes.captures_iter(&code) {
+        let start = attribute.get(0).unwrap().start();
+        let open = attribute.get(1).unwrap().start();
+        let close = delimiter_end(&code, open);
+        let body: String = code[open + 1..close]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let forbidden = body.starts_with("ignore")
+            || ((body.starts_with("cfg(") || body.starts_with("cfg_attr(")) && body != "cfg(test)");
+        let full: String = code[start..=close]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let allowed = code[..start].trim().is_empty()
+            && ALLOWED_ATTRIBUTES
+                .iter()
+                .any(|&(path, expected, _)| path == file && expected == full);
+        if forbidden && !allowed {
+            errors.push(format!(
+                "{file}: forbidden attribute at byte {start}: {full}"
+            ));
+        }
+    }
+    errors
+}
+
 fn wrapper_run_errors(source: &str, cases: &[&str]) -> Vec<String> {
     let code = super::super::typing::source_code_only_for_inventory(source);
     let mut errors = Vec::new();
@@ -194,7 +234,7 @@ fn wrapper_run_errors(source: &str, cases: &[&str]) -> Vec<String> {
         );
     }
     let definitions = regex::Regex::new(r"macro_rules!\s+(\w+)\s*([\{\(\[])").unwrap();
-    let emitted = regex::Regex::new(r"#\[\s*test\s*\]\s*fn\s*\$(\w+)").unwrap();
+    let emitted = regex::Regex::new(r"#\[\s*test\s*\]\s*(?:#\[[^\]]*\]\s*)*fn\s*\$(\w+)").unwrap();
     let binding = regex::Regex::new(r"\$(\w+)\s*:\s*(?:ident|literal|expr)\b").unwrap();
     for definition in definitions.captures_iter(&code) {
         let open = definition.get(2).unwrap().start();
@@ -295,6 +335,31 @@ pub(super) fn case_run_target_errors(cases: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn dialog_stability_test_exclusion_attributes_are_rejected() {
+    for source in [
+        "#[ignore] #[test] fn before() {}",
+        "#[test] #[ignore = \"manual\"] fn after() {}",
+        "macro_rules! tests { () => { #[ignore] #[test] fn generated() {} }; }",
+        "#[cfg(feature = \"optional\")] fn helper() {}",
+        "#[cfg_attr(test, ignore)] fn helper() {}",
+    ] {
+        assert_eq!(attribute_errors("fixture.rs", source).len(), 1);
+    }
+    let safe = r###"
+        // #[ignore] fn commented() {}
+        const EXAMPLE: &str = "#[cfg(feature = \"optional\")] fn literal() {}";
+        #[cfg(test)] fn helper() {}
+    "###;
+    assert!(attribute_errors("fixture.rs", safe).is_empty());
+    assert!(attribute_errors("mod.rs", include_str!("mod.rs")).is_empty());
+    assert_eq!(attribute_errors("other.rs", "#![cfg(windows)]").len(), 1);
+    assert_eq!(
+        attribute_errors("mod.rs", "fn first() {} #![cfg(windows)]").len(),
+        1
+    );
+}
+
+#[test]
 fn dialog_stability_test_declarations_read_all_wrapper_forms() {
     let source = r###"
         // #[test] fn dialog_stability_comment() {}
@@ -389,6 +454,8 @@ pub(super) fn case_test_declarations() -> std::collections::BTreeMap<String, Vec
                 .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/");
+            let exclusions = attribute_errors(&relative, &source);
+            assert!(exclusions.is_empty(), "{exclusions:?}");
             let suffix = relative.strip_suffix(".rs").unwrap();
             let module = if suffix == "mod" {
                 String::new()

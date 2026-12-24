@@ -55,7 +55,7 @@ struct Case {
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
-    combo_displays: Vec<(&'static str, &'static str, &'static str)>,
+    combo_displays: Vec<(&'static str, &'static str, ComboExpected)>,
     screen_exceptions: Vec<(&'static str, String, &'static str)>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
@@ -78,6 +78,11 @@ struct Choice {
     text: &'static str,
     occurrence: usize,
     action: ChoiceAction,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ComboExpected {
+    Value(&'static str),
+    WithControl(&'static str, accesskit::Role, &'static str),
 }
 #[derive(Clone)]
 enum ChoiceAction {
@@ -1316,6 +1321,7 @@ impl Harness {
                         &widget.name(),
                         item,
                         value,
+                        &self.snapshot,
                         &mut self.combo_selected,
                     ) {
                         Ok(()) => {

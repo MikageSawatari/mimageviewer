@@ -70,15 +70,23 @@ fn dialog_stability_selftest_partial_combo_is_not_complete() {
     case.choices = vec![Choice::combo("Mode", &["A", "B"])];
     let name = case.choices[0].name();
     let mut selected = HashSet::new();
-    assert!(record_combo_sample(&case, &name, "A", Some("B"), &mut selected).is_err());
+    let snapshot = probe::Snapshot {
+        rect: None,
+        widgets: vec![],
+        invisible: vec![],
+        hidden: 0,
+    };
+    assert!(record_combo_sample(&case, &name, "A", Some("B"), &snapshot, &mut selected).is_err());
     assert!(selected.is_empty());
-    assert!(record_combo_sample(&case, &name, "A", None, &mut selected).is_err());
-    assert!(record_combo_sample(&case, &name, "A", Some("A"), &mut selected).is_ok());
+    assert!(record_combo_sample(&case, &name, "A", None, &snapshot, &mut selected).is_err());
+    assert!(record_combo_sample(&case, &name, "A", Some("A"), &snapshot, &mut selected).is_ok());
     assert!(selected.contains(&(name.clone(), "A".into())));
     case.combo_displays
-        .push(("ComboBox:Mode#0", "B", "Short B"));
+        .push(("ComboBox:Mode#0", "B", ComboExpected::Value("Short B")));
     assert!(combo_display_errors(&case).is_empty());
-    assert!(record_combo_sample(&case, &name, "B", Some("Short B"), &mut selected).is_ok());
+    assert!(
+        record_combo_sample(&case, &name, "B", Some("Short B"), &snapshot, &mut selected).is_ok()
+    );
     let choice = Choice::combo("Mode", &["A", "B"]);
     let mut coverage = ChoiceCoverage::default();
     coverage.seen.insert(choice.name());
@@ -98,6 +106,77 @@ fn dialog_stability_selftest_invisible_skip_still_requires_reason() {
     assert_eq!(
         choice_reason_errors(&[Choice::skip(accesskit::Role::CheckBox, "absent", " ")]).len(),
         1
+    );
+}
+#[test]
+fn dialog_stability_selftest_combo_display_overlap_and_witness() {
+    let mut case = cases_a::cases().remove(0);
+    case.choices = vec![Choice::combo("日付:", &["30日以内", "日数を指定"])];
+    let name = "ComboBox:日付:#0";
+    case.combo_displays = vec![(name, "日数を指定", ComboExpected::Value("30日以内"))];
+    assert!(
+        combo_display_errors(&case)
+            .iter()
+            .any(|error| error.contains("overlapping"))
+    );
+    case.combo_displays[0].2 =
+        ComboExpected::WithControl("30日以内", accesskit::Role::SpinButton, "日付:");
+    assert!(combo_display_errors(&case).is_empty());
+    let mut snapshot = probe::Snapshot {
+        rect: None,
+        widgets: vec![],
+        invisible: vec![],
+        hidden: 0,
+    };
+    let mut samples = HashSet::new();
+    assert!(
+        record_combo_sample(
+            &case,
+            name,
+            "日数を指定",
+            Some("30日以内"),
+            &snapshot,
+            &mut samples
+        )
+        .is_err()
+    );
+    assert!(samples.is_empty());
+    assert!(
+        record_combo_sample(
+            &case,
+            name,
+            "30日以内",
+            Some("30日以内"),
+            &snapshot,
+            &mut samples
+        )
+        .is_ok()
+    );
+    let mut input = control();
+    input.role = accesskit::Role::SpinButton;
+    input.text = "日付:".into();
+    snapshot.widgets.push(input);
+    assert!(
+        record_combo_sample(
+            &case,
+            name,
+            "30日以内",
+            Some("30日以内"),
+            &snapshot,
+            &mut samples
+        )
+        .is_err()
+    );
+    assert!(
+        record_combo_sample(
+            &case,
+            name,
+            "日数を指定",
+            Some("30日以内"),
+            &snapshot,
+            &mut samples
+        )
+        .is_ok()
     );
 }
 
