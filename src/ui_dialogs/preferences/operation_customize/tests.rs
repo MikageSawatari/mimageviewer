@@ -1312,6 +1312,61 @@ fn stage2_l_unchanged_actual_frames_rebuild_nothing() {
 }
 
 #[test]
+fn stage9_idle_dialog_requests_no_repaint_at_normal_and_smallest_sizes() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1400.0, 900.0), 1.0),
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(546.5, 307.0), 2.0),
+    ] {
+        // Every painted scene, then the editor whose height changes with its content.
+        for (scene, open_keys) in [
+            ("unassigned", false),
+            ("closed", false),
+            ("many", false),
+            ("many", true),
+            ("replace", false),
+            ("conflict", false),
+            ("operation_video_dark", false),
+            ("input_back_screens_dark", false),
+            ("input_gestures_long_dark", false),
+            ("behavior", false),
+            ("back", false),
+            ("different", false),
+            ("grouped", false),
+            ("ring", false),
+            ("gestures", false),
+            ("keys", false),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            app.operation_customize_state = Some(Box::new(
+                snapshots::OperationCustomizeSnapshot::new(scene).into_state(),
+            ));
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            if open_keys {
+                open_selected_key_edit(h.state_mut().operation_customize_state.as_mut().unwrap());
+                h.run();
+            }
+            for frame in 0..4 {
+                h.run_steps(1);
+                assert!(
+                    !h.ctx.has_requested_repaint(),
+                    "{scene} (keys open: {open_keys}) at {size:?} x{scale} still repaints on idle frame {frame}: {:?}",
+                    h.ctx.repaint_causes()
+                );
+            }
+            h.get_by_label("  OK  ");
+        }
+    }
+}
+
+#[test]
 fn stage2_i_screen_and_input_filters_use_the_same_assignment() {
     use egui_kittest::kittest::Queryable;
     let mut h = actual_dialog!();
