@@ -105840,75 +105840,419 @@ mod tests {
         assert!((whole.visible_height() - 200.0).abs() < 1e-3);
     }
 
-    /// 分割中は同じ元ページの段が 2 つ並ぶので、現在位置は左右まで見て選ぶ。
-    /// `ctx.data` / `ctx.memory` / `ctx.input` は egui Context の RwLock を握ったまま closure を
-    /// 呼ぶ。その中で `ctx` を helper へ渡すと、helper が同じ lock を再帰 read しかねない。
-    /// parking_lot の RwLock は writer が待っていると後続の read を writer の後ろへ並ばせるので、
-    /// **自分が離さない lock を自分で待つ**恒久ハングになる。
-    ///
-    /// 2026-08-26 に `still_touch_chrome_latched` が実機でこれを踏み、フルスクリーン動画の
-    /// シーク中に UI スレッドが固まった。当時この形はコードベース全体でその 1 箇所だけだった。
-    /// 見つけたら、`ctx` を要る値へ先に落としてから closure に入る。
-    /// The older helper-argument audit does not recognize direct Context methods
-    /// or a newline between `ctx` and `.input`. Cover both in the new PlaneView
-    /// adapters and harness, without extending this change to unrelated old tests.
-    #[test]
-    fn plane_context_lock_closures_do_not_read_context_again() {
-        fn recursive_reads(source: &str) -> Vec<usize> {
-            let opener = regex::Regex::new(
-                r"\bctx\s*\.\s*(?:data_mut|data|input_mut|input|memory_mut|memory|options|fonts|output_mut|output)\s*\("
-            ).unwrap();
-            let read = regex::Regex::new(
-                r"\bctx\s*\.\s*(?:data_mut|data|input_mut|input|memory_mut|memory|options|fonts|output_mut|output|viewport_id|cumulative_frame_nr|pixels_per_point)\s*\("
-            ).unwrap();
-            let mut violations = Vec::new();
-            for start in opener.find_iter(source) {
-                if !source[start.end()..].trim_start().starts_with('|') {
+    // `ctx.data` / `ctx.memory` / `ctx.input` は egui Context の RwLock を握ったまま closure を
+    // 呼ぶ。parking_lot の RwLock は writer が待っていると後続の read を writer の後ろへ並ばせるので、
+    // closure の中で同じ ctx を読むと、**自分が離さない lock を自分で待つ**恒久ハングになる。
+    // 2026-08-26 に `still_touch_chrome_latched` が実機でこれを踏み、フルスクリーン動画の
+    // シーク中に UI スレッドが固まった。§1.1264 では検索欄の「×」に、ctx のメソッドを直接呼ぶ
+    // 同じ形が残っていた。見つけたら、`ctx` を要る値へ先に落としてから closure に入る。
+    // Context accessors retain their RwLock guard while calling the closure. Even
+    // read -> read can deadlock when parking_lot has a writer waiting between them.
+    // Fetch Context-derived values before entering the closure instead.
+    // A deliberately syntactic audit: receiver identity is its token path, not alias analysis.
+    // Keep offsets so diagnostics refer to the original source after skipping literals/comments.
+    fn context_audit_tokens(source: &str) -> Vec<(&str, usize)> {
+        let bytes = source.as_bytes();
+        let mut tokens = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            if bytes[i].is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if source[i..].starts_with("//") {
+                i += source[i..].find('\n').unwrap_or(bytes.len() - i);
+                continue;
+            }
+            if source[i..].starts_with("/*") {
+                i += 2;
+                let mut depth = 1;
+                while i < bytes.len() && depth > 0 {
+                    if source[i..].starts_with("/*") {
+                        depth += 1;
+                        i += 2;
+                    } else if source[i..].starts_with("*/") {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += source[i..].chars().next().unwrap().len_utf8();
+                    }
+                }
+                continue;
+            }
+            // Raw strings (including byte/C strings); raw identifiers are not strings.
+            let raw = if matches!(bytes[i], b'b' | b'c') {
+                i + 1
+            } else {
+                i
+            };
+            if bytes.get(raw) == Some(&b'r') {
+                let mut quote = raw + 1;
+                while bytes.get(quote) == Some(&b'#') {
+                    quote += 1;
+                }
+                if bytes.get(quote) == Some(&b'"') {
+                    let end = format!("\"{}", "#".repeat(quote - raw - 1));
+                    i = source[quote + 1..]
+                        .find(&end)
+                        .map_or(bytes.len(), |n| quote + 1 + n + end.len());
+                    tokens.push(("<literal>", start));
                     continue;
                 }
-                let mut depth = 1;
-                let mut end = start.end();
-                for (offset, ch) in source[start.end()..].char_indices() {
-                    match ch {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    if depth == 0 {
-                        end = start.end() + offset;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == b'"' {
+                        i += 1;
                         break;
+                    } else {
+                        i += 1;
                     }
                 }
-                if read.is_match(&source[start.end()..end]) {
-                    violations.push(source[..start.start()].lines().count());
+                tokens.push(("<literal>", start));
+                continue;
+            }
+            // Distinguish character literals from lifetimes/labels.
+            if bytes[i] == b'\'' {
+                let mut end = i + 1;
+                if bytes.get(end) == Some(&b'\\') {
+                    end += 2;
+                    if bytes.get(end) == Some(&b'{') {
+                        end += source[end..].find('}').unwrap_or(0) + 1;
+                    }
+                } else if end < bytes.len() {
+                    end += source[end..].chars().next().unwrap().len_utf8();
+                }
+                if bytes.get(end) == Some(&b'\'') {
+                    i = end + 1;
+                    tokens.push(("<literal>", start));
+                    continue;
                 }
             }
-            violations
+            let ch = source[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            if ch.is_alphanumeric() || ch == '_' {
+                while i < bytes.len() {
+                    let ch = source[i..].chars().next().unwrap();
+                    if !ch.is_alphanumeric() && ch != '_' {
+                        break;
+                    }
+                    i += ch.len_utf8();
+                }
+            }
+            tokens.push((&source[start..i], start));
         }
-        assert!(
-            !recursive_reads(
-                "ctx.data_mut(|data| data.insert_temp(id, ctx.cumulative_frame_nr()))"
-            )
-            .is_empty()
-        );
-        assert!(
-            !recursive_reads(
-                "ctx\n.input(|input| segments(input, ctx.options(|opts| opts.input_options)))"
-            )
-            .is_empty()
-        );
-        assert!(recursive_reads("ctx.data_mut(|data| data.insert_temp(id, frame_nr))").is_empty());
-        for (name, source) in [
-            ("app/plane_view.rs", include_str!("app/plane_view.rs")),
-            (
-                "ui_fullscreen/plane_view_tests.rs",
-                include_str!("ui_fullscreen/plane_view_tests.rs"),
-            ),
+        tokens
+    }
+
+    // Verified against vendor/egui/src/context.rs; Ui derefs to Context (ui.rs).
+    // with_plugin releases the Context guard before invoking user code.
+    fn context_lock_accessor(method: &str) -> bool {
+        matches!(
+            method,
+            "input"
+                | "input_mut"
+                | "input_for"
+                | "input_mut_for"
+                | "data"
+                | "data_mut"
+                | "memory"
+                | "memory_mut"
+                | "output"
+                | "output_mut"
+                | "graphics"
+                | "graphics_mut"
+                | "options"
+                | "options_mut"
+                | "fonts"
+                | "fonts_mut"
+                | "tessellation_options"
+                | "tessellation_options_mut"
+                | "global_style_mut"
+                | "all_styles_mut"
+                | "style_mut_of"
+                | "accesskit_node_builder"
+                | "viewport"
+                | "viewport_for"
+                | "interaction_snapshot"
+        )
+    }
+
+    fn audit_matching(tokens: &[(&str, usize)], start: usize) -> usize {
+        let close = match tokens[start].0 {
+            "(" => ")",
+            "{" => "}",
+            "[" => "]",
+            "<" => ">",
+            _ => panic!("not an opener"),
+        };
+        let mut depth = 1;
+        for i in start + 1..tokens.len() {
+            if tokens[i].0 == tokens[start].0 {
+                depth += 1;
+            }
+            if tokens[i].0 == close {
+                depth -= 1;
+            }
+            if depth == 0 {
+                return i;
+            }
+        }
+        panic!("unclosed delimiter at byte {}", tokens[start].1);
+    }
+
+    // Returns the call's '(' after an optional turbofish.
+    fn audit_call_paren(tokens: &[(&str, usize)], mut i: usize) -> Option<usize> {
+        if tokens.get(i).map(|t| t.0) == Some(":")
+            && tokens.get(i + 1).map(|t| t.0) == Some(":")
+            && tokens.get(i + 2).map(|t| t.0) == Some("<")
+        {
+            i = audit_matching(tokens, i + 2) + 1;
+        }
+        (tokens.get(i).map(|t| t.0) == Some("(")).then_some(i)
+    }
+
+    // ctx, a.b.ctx, ui, a.ui, and ui.ctx(). Normalize the latter to the Ui owner.
+    fn audit_receiver<'a>(
+        tokens: &[(&'a str, usize)],
+        start: usize,
+    ) -> Option<(Vec<&'a str>, bool, usize)> {
+        if start > 0 && tokens[start - 1].0 == "." {
+            return None;
+        }
+        let mut end = start;
+        while end + 2 < tokens.len()
+            && tokens[end + 1].0 == "."
+            && tokens[end + 2]
+                .0
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_')
+        {
+            end += 2;
+        }
+        // Stop at ctx/ui, before the method name consumed by the loop above.
+        for last in (start..=end).rev().step_by(2) {
+            if !matches!(tokens[last].0, "ctx" | "ui") {
+                continue;
+            }
+            if tokens[last].0 == "ctx"
+                && last >= start + 2
+                && tokens[last - 2].0 == "ui"
+                && tokens
+                    .get(last + 1..last + 3)
+                    .is_some_and(|t| t.iter().map(|t| t.0).eq(["(", ")"]))
+            {
+                let owner = tokens[start..last - 1].iter().map(|t| t.0).collect();
+                return Some((owner, false, last + 3));
+            }
+            let owner: Vec<_> = tokens[start..=last].iter().map(|t| t.0).collect();
+            let mut after = last + 1;
+            let mut is_ui = tokens[last].0 == "ui";
+            if is_ui
+                && tokens
+                    .get(after..after + 4)
+                    .is_some_and(|t| t.iter().map(|t| t.0).eq([".", "ctx", "(", ")"]))
+            {
+                after += 4;
+                is_ui = false;
+            }
+            return Some((owner, is_ui, after));
+        }
+        None
+    }
+
+    fn audit_closure(
+        tokens: &[(&str, usize)],
+        mut start: usize,
+        end: usize,
+    ) -> Option<(usize, usize)> {
+        if tokens.get(start).map(|t| t.0) == Some("move") {
+            start += 1;
+        }
+        if tokens.get(start).map(|t| t.0) != Some("|") {
+            return None;
+        }
+        let args_end = (start + 1..end).find(|&i| tokens[i].0 == "|")?;
+        Some((start, args_end))
+    }
+
+    fn audit_body_reenters(
+        tokens: &[(&str, usize)],
+        start: usize,
+        end: usize,
+        owner: &[&str],
+    ) -> bool {
+        for i in start..end {
+            // A nested closure can shadow the receiver too; skip only its body,
+            // so an InputState named ctx is not confused with Context.
+            if tokens[i].0 == "|"
+                && i > 0
+                && matches!(tokens[i - 1].0, "(" | "," | "=" | "{" | ";" | "move")
+            {
+                if let Some((args, args_end)) = audit_closure(tokens, i, end) {
+                    if tokens[args + 1..args_end].iter().any(|t| t.0 == owner[0]) {
+                        let mut body_end = args_end + 1;
+                        if tokens.get(body_end).map(|t| t.0) == Some("{") {
+                            body_end = audit_matching(tokens, body_end) + 1;
+                        } else {
+                            while body_end < end
+                                && !matches!(tokens[body_end].0, "," | ";" | ")" | "]" | "}")
+                            {
+                                if matches!(tokens[body_end].0, "(" | "[" | "{") {
+                                    body_end = audit_matching(tokens, body_end);
+                                }
+                                body_end += 1;
+                            }
+                        }
+                        return audit_body_reenters(tokens, body_end, end, owner);
+                    }
+                }
+            }
+            let Some((inner, is_ui, after)) = audit_receiver(tokens, i) else {
+                continue;
+            };
+            if inner != owner {
+                continue;
+            }
+            if tokens.get(after).map(|t| t.0) == Some(".") {
+                let method = tokens.get(after + 1).map(|t| t.0).unwrap_or("");
+                if audit_call_paren(tokens, after + 2).is_some()
+                    && if is_ui {
+                        context_lock_accessor(method)
+                    } else {
+                        method != "clone"
+                    }
+                {
+                    return true;
+                }
+            } else if matches!(tokens.get(after).map(|t| t.0), Some("," | ")")) {
+                // Retain helper-argument coverage, including non-first and borrowed arguments.
+                return true;
+            }
+        }
+        false
+    }
+
+    fn audit_context_closures(source: &str) -> (usize, Vec<usize>) {
+        let tokens = context_audit_tokens(source);
+        let mut checked = 0;
+        let mut violations = Vec::new();
+        for i in 0..tokens.len() {
+            let Some((owner, _, after)) = audit_receiver(&tokens, i) else {
+                continue;
+            };
+            if tokens.get(after).map(|t| t.0) != Some(".")
+                || !context_lock_accessor(tokens.get(after + 1).map(|t| t.0).unwrap_or(""))
+            {
+                continue;
+            }
+            let Some(paren) = audit_call_paren(&tokens, after + 2) else {
+                continue;
+            };
+            let end = audit_matching(&tokens, paren);
+            // Some accessors take a viewport/theme/id before the closure.
+            let mut arg = paren + 1;
+            while arg < end {
+                if let Some((args, args_end)) = audit_closure(&tokens, arg, end) {
+                    checked += 1;
+                    let shadowed = tokens[args + 1..args_end].iter().any(|t| t.0 == owner[0]);
+                    if !shadowed && audit_body_reenters(&tokens, args_end + 1, end, &owner) {
+                        violations.push(
+                            source[..tokens[i].1]
+                                .bytes()
+                                .filter(|&b| b == b'\n')
+                                .count()
+                                + 1,
+                        );
+                    }
+                    break;
+                }
+                if matches!(tokens[arg].0, "(" | "{" | "[") {
+                    arg = audit_matching(&tokens, arg);
+                }
+                arg += 1;
+            }
+        }
+        (checked, violations)
+    }
+
+    #[test]
+    fn context_lock_audit_examples() {
+        for source in [
+            "ctx.data(|data| data.get_temp::<ClearButton>(clear_button_key(ctx.viewport_id(), owner)))",
+            "ctx\n .input(|input| helper(ctx, input))",
+            "ui.input(|i| ui.ctx().viewport_id())",
+            "ctx.data_mut(|data| data.insert_temp(id, ctx.cumulative_frame_nr()))",
+            "h.ctx.data::<usize>(|data| h.ctx.viewport_id())",
+            "self.ctx.memory(|m| helper(m, &self.ctx))",
+            "response.ctx.options_mut(|o| response.ctx.request_repaint())",
+            "ui.ctx().fonts_mut(|f| ui.ctx().pixels_per_point())",
+            "ctx.input_for(id, |i| ctx.viewport_id())",
+            "ctx.input(|i| { values.map(|ctx| ctx.value()); ctx.viewport_id() })",
+            "ctx.data(|data| helper(data, ctx))",
+            "ctx.data(|data| helper(data, &ctx))",
+        ] {
+            let (count, violations) = audit_context_closures(source);
+            assert!(count > 0 && !violations.is_empty(), "missed: {source}");
+        }
+        for method in [
+            "input",
+            "input_mut",
+            "input_for",
+            "input_mut_for",
+            "data",
+            "data_mut",
+            "memory",
+            "memory_mut",
+            "output",
+            "output_mut",
+            "graphics",
+            "graphics_mut",
+            "options",
+            "options_mut",
+            "fonts",
+            "fonts_mut",
+            "tessellation_options",
+            "tessellation_options_mut",
+            "global_style_mut",
+            "all_styles_mut",
+            "style_mut_of",
+            "accesskit_node_builder",
+            "viewport",
+            "viewport_for",
+            "interaction_snapshot",
+        ] {
+            let source = format!("ctx\n .{method}::<_>(|value| ctx.viewport_id())");
+            let (count, violations) = audit_context_closures(&source);
+            assert_eq!(count, 1, "{method}");
+            assert_eq!(violations.len(), 1, "{method}");
+        }
+        for source in [
+            "let viewport = ctx.viewport_id(); ctx.data(|data| data.get_temp(key(viewport)))",
+            "ui.input(|i| ui.visuals().text_color())",
+            "ctx.data(|ctx| ctx.get_temp(id))",
+            "ui.input(|ui| ui.time)",
+            "ctx.data(|data| other_ctx.viewport_id())",
+            "ctx.data(|data| ctx.clone())",
+            "ctx.with_plugin::<Plugin, _>(|p| ctx.viewport_id())",
+            "ctx.data(|data| { /* ctx.viewport_id() /* nested */ */ data.len() })",
+            "ctx.data(|data| { // ctx.viewport_id()\n data.len() })",
+            "ctx.data(|data| \"ctx.viewport_id()\")",
+            "ctx.data(|data| r###\"ctx.viewport_id()\"###)",
+            "ctx.data(|data| { let c = ')'; data.len() })",
+            "ctx.input(|i| values.map(|ctx| { ctx.value() }))",
+            "ctx.input(|i| values.map(|ctx| ctx.value()))",
+            "/* ctx.data(|d| ctx.viewport_id()) */",
+            "// ctx.data(|d| ctx.viewport_id())",
+            "r##\"ctx.data(|d| ctx.viewport_id())\"##",
         ] {
             assert!(
-                recursive_reads(source).is_empty(),
-                "{name}: recursive Context reads at {:?}",
-                recursive_reads(source)
+                audit_context_closures(source).1.is_empty(),
+                "false positive: {source}"
             );
         }
     }
@@ -105916,11 +106260,8 @@ mod tests {
     #[test]
     fn egui_context_closures_do_not_hand_ctx_to_helpers() {
         fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
+            for entry in std::fs::read_dir(dir).expect("read audited source directory") {
+                let path = entry.expect("read source entry").path();
                 if path.is_dir() {
                     collect(&path, out);
                 } else if path.extension().is_some_and(|ext| ext == "rs") {
@@ -105928,68 +106269,28 @@ mod tests {
                 }
             }
         }
-
         let src_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         collect(&src_dir, &mut files);
         files.sort();
-
-        let openers = [
-            "ctx.data(",
-            "ctx.data_mut(",
-            "ctx.memory(",
-            "ctx.memory_mut(",
-            "ctx.input(",
-            "ctx.input_mut(",
-            "ctx.options(",
-            "ctx.global_style(",
-            "ctx.fonts(",
-            "ctx.output(",
-            "ctx.output_mut(",
-        ];
+        let mut checked = 0;
         let mut violations = Vec::new();
-        for file in &files {
-            let Ok(text) = std::fs::read_to_string(file) else {
-                continue;
-            };
-            for opener in openers {
-                let mut from = 0usize;
-                while let Some(found) = text[from..].find(opener) {
-                    let start = from + found;
-                    let paren = start + opener.len() - 1;
-                    let mut depth = 0usize;
-                    let mut end = paren;
-                    for (offset, ch) in text[paren..].char_indices() {
-                        match ch {
-                            '(' => depth += 1,
-                            ')' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    end = paren + offset;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    let body = &text[paren..end];
-                    if body.contains("(ctx)") || body.contains("(ctx,") {
-                        let line = text[..start].lines().count();
-                        violations.push(format!(
-                            "{}:{line} {opener} closure hands ctx to a helper",
-                            file.display()
-                        ));
-                    }
-                    from = start + opener.len();
-                }
+        for file in files {
+            let source = std::fs::read_to_string(&file).expect("read audited Rust source");
+            let (count, lines) = audit_context_closures(&source);
+            checked += count;
+            for line in lines {
+                violations.push(format!("{}:{line}", file.display()));
             }
         }
+        assert!(checked > 0, "no Context lock closures were audited");
         assert!(
             violations.is_empty(),
-            "egui Context lock is held across these closures:\n{}",
+            "egui Context lock re-entry in closures:\n{}",
             violations.join("\n")
         );
     }
+    /// 分割中は同じ元ページの段が 2 つ並ぶので、現在位置は左右まで見て選ぶ。
     #[test]
     fn a_split_page_needs_the_half_to_pick_its_row() {
         use crate::page_split::PageSlice;
@@ -106874,8 +107175,6 @@ mod tests {
                             }
                         }
                     }
-                    // Keep parentheses balanced in literals: the source scan in
-                    // `egui_context_closures_do_not_hand_ctx_to_helpers` counts raw parens.
                     assert_eq!(
                         build_info_text(None, None, false, Some((&label, displayed)), None),
                         format!("(AI 未適用: {label}、編集中)")
