@@ -57,9 +57,9 @@ const fn animated_opening(
         },
         amount: "w1.log: positive settled width difference, per screen/start",
         operation: "animated opening only",
-        backlog: "?1.1277",
+        backlog: "§1.1277",
         opening_growth: None,
-        reason: "?1.1277",
+        reason: "§1.1277",
     }
 }
 
