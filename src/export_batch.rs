@@ -476,7 +476,7 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
             let _ai_use = ai_runtime_init
                 .trt_worker_lifecycle()
                 .ai_use_tracker()
-                .begin();
+                .hold();
             run_batch_export(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;

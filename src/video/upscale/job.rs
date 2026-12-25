@@ -301,12 +301,12 @@ pub fn preflight(source_path: &Path) -> Result<VideoUpscalePreflight, String> {
 
 /// One scope spans the worker, except at the existing quiescent pause boundary.
 fn video_job_ai_use(tracker: Arc<crate::ai::idle_release::AiUseTracker>) -> impl Fn(bool) {
-    let ai_use = std::cell::RefCell::new(Some(tracker.begin()));
+    let ai_use = std::cell::RefCell::new(Some(tracker.hold()));
     move |paused| {
         if paused {
             ai_use.borrow_mut().take();
         } else {
-            *ai_use.borrow_mut() = Some(tracker.begin());
+            *ai_use.borrow_mut() = Some(tracker.hold());
         }
     }
 }

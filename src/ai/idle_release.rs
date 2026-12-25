@@ -4,6 +4,7 @@ const IDLE: Duration = Duration::from_secs(300);
 #[derive(Default)]
 struct State {
     active: usize,
+    holds: usize,
     last_end: Option<Instant>,
     early: bool,
 }
@@ -13,7 +14,7 @@ enum Decision {
     Release(&'static str),
 }
 fn decide(state: &mut State, now: Instant) -> Decision {
-    if state.active > 0 || state.last_end.is_none() {
+    if state.active > 0 || state.holds > 0 || state.last_end.is_none() {
         return Decision::Sleep(None);
     }
     let deadline = state.last_end.unwrap() + IDLE;
@@ -34,19 +35,40 @@ pub struct AiUseTracker {
 }
 #[must_use]
 pub struct AiUse(Arc<AiUseTracker>);
+#[must_use]
+pub struct AiJobHold(Arc<AiUseTracker>);
+impl Drop for AiJobHold {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.holds -= 1;
+        if state.holds == 0 && state.active == 0 && state.last_end.is_none() {
+            state.early = false;
+        }
+        self.0.changed.notify_one();
+    }
+}
 impl Drop for AiUse {
     fn drop(&mut self) {
         self.0.end(Instant::now());
     }
 }
 impl AiUseTracker {
+    pub fn hold(self: &Arc<Self>) -> AiJobHold {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).holds += 1;
+        AiJobHold(Arc::clone(self))
+    }
+    #[cfg(test)]
+    pub(crate) fn hold_count_for_test(&self) -> usize {
+        self.state.lock().unwrap().holds
+    }
+
     pub fn begin(self: &Arc<Self>) -> AiUse {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).active += 1;
         AiUse(Arc::clone(self))
     }
     pub fn request_early_release(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.active == 0 && state.last_end.is_none() {
+        if state.active == 0 && state.holds == 0 && state.last_end.is_none() {
             return;
         }
         state.early = true;
@@ -54,6 +76,8 @@ impl AiUseTracker {
     }
     pub fn still_idle(&self) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A hold started after the decision may reload its first item. Counting
+        // it here would strand remaining resources with no last_end deadline.
         state.active == 0 && state.last_end.is_none()
     }
     fn end(&self, now: Instant) {
@@ -133,11 +157,7 @@ fn run(
         let Some(owner) = owner.upgrade() else {
             return;
         };
-        let (models, external) = owner.ready_runtime().map_or_else(
-            || (Vec::new(), 0),
-            |runtime| runtime.release_idle_resources(),
-        );
-        let trt_worker = owner.trt_worker_lifecycle().release_idle_worker();
+        let (models, external, trt_worker) = owner.release_idle_resources();
         if !models.is_empty() || external > 0 || trt_worker {
             crate::logger::log(format!(
                 "[AI] idle release: reason={reason} models={models:?} external={external} trt_worker={trt_worker}"
@@ -253,5 +273,86 @@ mod tests {
             drop(tracker.begin());
             assert!(!tracker.still_idle());
         }
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    #[test]
+    fn idle_1308_hold_blocks_due_release_without_extending_deadline() {
+        let tracker = Arc::new(AiUseTracker::default());
+        drop(tracker.begin());
+        let ended = tracker.state.lock().unwrap().last_end.unwrap();
+        let hold = tracker.hold();
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), ended + IDLE),
+            Decision::Sleep(None)
+        );
+        drop(hold);
+        assert_eq!(tracker.state.lock().unwrap().last_end, Some(ended));
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), ended + IDLE),
+            Decision::Release("idle_5min")
+        );
+    }
+    #[test]
+    fn idle_1308_hold_uses_last_inference_end_not_job_end() {
+        let tracker = Arc::new(AiUseTracker::default());
+        let hold = tracker.hold();
+        drop(tracker.begin());
+        let ended = tracker.state.lock().unwrap().last_end.unwrap();
+        drop(hold);
+        assert_eq!(tracker.state.lock().unwrap().last_end, Some(ended));
+        assert_eq!(
+            decide(
+                &mut tracker.state.lock().unwrap(),
+                ended + IDLE - Duration::from_nanos(1)
+            ),
+            Decision::Sleep(Some(ended + IDLE))
+        );
+    }
+    #[test]
+    fn idle_1308_tray_during_overlapping_holds_releases_once_after_last_hold() {
+        let tracker = Arc::new(AiUseTracker::default());
+        drop(tracker.begin());
+        let first = tracker.hold();
+        let last = tracker.hold();
+        tracker.request_early_release();
+        drop(first);
+        assert!(!tracker.consume_release_for_test());
+        drop(last);
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), Instant::now()),
+            Decision::Release("tray")
+        );
+        assert!(!tracker.consume_release_for_test());
+    }
+    #[test]
+    fn idle_1308_unused_holds_clear_tray_without_marking_ai_used() {
+        let tracker = Arc::new(AiUseTracker::default());
+        let hold = tracker.hold();
+        tracker.request_early_release();
+        assert!(tracker.early_requested_for_test());
+        drop(hold);
+        assert!(!tracker.early_requested_for_test());
+        assert!(!tracker.consume_release_for_test());
+        drop(tracker.begin());
+        let ended = tracker.state.lock().unwrap().last_end.unwrap();
+        assert_eq!(
+            decide(&mut tracker.state.lock().unwrap(), ended),
+            Decision::Sleep(Some(ended + IDLE))
+        );
+    }
+    #[test]
+    fn idle_1308_hold_started_after_decision_does_not_stop_remaining_release() {
+        let tracker = Arc::new(AiUseTracker::default());
+        drop(tracker.begin());
+        assert!(tracker.consume_release_for_test());
+        let hold = tracker.hold();
+        assert!(tracker.still_idle());
+        drop(hold);
+        assert!(tracker.still_idle());
+        assert!(!tracker.consume_release_for_test());
     }
 }

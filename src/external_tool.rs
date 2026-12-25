@@ -1924,7 +1924,7 @@ fn start_materialize_launch_worker(
         .name("external-tool-materialize".to_string())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
-            let _ai_use = runtime_init.trt_worker_lifecycle().ai_use_tracker().begin();
+            let _ai_use = runtime_init.trt_worker_lifecycle().ai_use_tracker().hold();
             let completion = run_materialize_launch_operation(
                 operation,
                 &mut session,

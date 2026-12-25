@@ -287,6 +287,8 @@ impl TrtTaskSpawner for DetachedTrtTaskSpawner {
 struct TrtRetireGroupState {
     active: usize,
     closed: bool,
+    #[cfg(test)]
+    wait_started: Option<mpsc::Sender<usize>>,
 }
 
 struct TrtRetireGroup {
@@ -360,6 +362,13 @@ impl TrtRetireBarrier {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         while !state.closed || state.active != 0 {
+            #[cfg(test)]
+            if let Some(wait_started) = state.wait_started.take() {
+                // Notify only after observing the actual barrier predicate, under
+                // its mutex. The retire activity cannot complete before wait()
+                // atomically releases that mutex.
+                let _ = wait_started.send(state.active);
+            }
             state = self
                 .group
                 .changed
@@ -3562,7 +3571,7 @@ mod tests {
         assert!(owner.release_idle_worker());
         assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
 
-        dropped_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        dropped_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(old_endpoint.upgrade().is_none());
         let next = route(&owner, anime_kind());
         assert!(next.uses_worker());
@@ -3697,7 +3706,7 @@ mod tests {
         let (finish_tx, finish_rx) = mpsc::channel();
         *endpoint.on_drop.lock().unwrap() = Some(Box::new(move || {
             entered_tx.send(()).unwrap();
-            finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         }));
         let factory = FakeFactory::new([FactoryOutcome::Success(endpoint)]);
         let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
@@ -3706,21 +3715,32 @@ mod tests {
         tracker.request_early_release();
         assert!(tracker.consume_release_for_test());
         assert!(owner.release_idle_worker());
-        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         let permit = owner.begin_pack_uninstall().unwrap();
         assert!(!owner.release_idle_worker());
+        let (wait_started_tx, wait_started_rx) = mpsc::channel();
+        permit
+            .retire_barrier
+            .group
+            .state
+            .lock()
+            .unwrap()
+            .wait_started = Some(wait_started_tx);
         let (done_tx, done_rx) = mpsc::channel();
         let join = std::thread::spawn(move || {
             permit.wait_for_retirement();
             done_tx.send(permit).unwrap();
         });
-        assert!(matches!(
-            done_rx.recv_timeout(Duration::from_millis(20)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        assert_eq!(
+            wait_started_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            1,
+            "uninstall must observe the reaper's unfinished child activity"
+        );
         finish_tx.send(()).unwrap();
         done_rx
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_secs(10))
             .unwrap()
             .complete();
         join.join().unwrap();

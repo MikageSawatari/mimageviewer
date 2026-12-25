@@ -2083,7 +2083,8 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
                     run: Box::new(move |image, cancel| {
                         // No model/item lease exists in this fake runner: the job
                         // itself must protect decode and the non-AI middle page.
-                        assert_eq!(tracker.active_count_for_test(), 1);
+                        let _inference = tracker.begin();
+                        assert_eq!(tracker.hold_count_for_test(), 1);
                         assert!(!tracker.consume_release_for_test());
                         tracker.request_early_release();
                         assert!(!tracker.consume_release_for_test());
@@ -2123,10 +2124,10 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
         }
         // Receiver disconnection may precede the outer RAII scope's final Drop.
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
-        while tracker.active_count_for_test() != 0 && Instant::now() < deadline {
+        while tracker.hold_count_for_test() != 0 && Instant::now() < deadline {
             std::thread::yield_now();
         }
-        assert_eq!(tracker.active_count_for_test(), 0);
+        assert_eq!(tracker.hold_count_for_test(), 0);
         assert!(tracker.consume_release_for_test());
         assert!(events.iter().any(
             |event| matches!(event, ExportEvent::Completed(success) if success.label == "page1")

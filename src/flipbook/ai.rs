@@ -63,11 +63,11 @@ impl FlipbookAi {
     }
 
     /// Playback keeps its per-frame leases; only an export holds this job scope.
-    pub(crate) fn begin_export_use(&self) -> crate::ai::idle_release::AiUse {
+    pub(crate) fn hold_export_job(&self) -> crate::ai::idle_release::AiJobHold {
         self.runtime_init
             .trt_worker_lifecycle()
             .ai_use_tracker()
-            .begin()
+            .hold()
     }
 }
 

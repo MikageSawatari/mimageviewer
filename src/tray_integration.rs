@@ -782,10 +782,6 @@ mod tests {
         use std::sync::atomic::Ordering;
         for restore_parent in [false, true] {
             let mut app = crate::app::setup_app_for_test();
-            assert!(matches!(
-                app.ai_runtime_init.snapshot(),
-                crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
-            ));
             app.initialized = true;
             app.window_visible = true;
             app.main_hwnd = None;
@@ -823,10 +819,19 @@ mod tests {
                     cursor: None,
                 });
             assert!(matches!(app.items.get(1), Some(GridItem::Image(_))));
-            let cancel = seed_idle_1308_prefetch(&mut app, 1);
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+            app.install_idle_1308_ready_queue_for_test(&ctx);
+            let before_sequence = app.final_ai_job_seq;
+            assert_eq!(app.idle_1308_queued_jobs_for_test(), 0);
+            app.prefetch_final_ai(&ctx, 0);
+            assert!(
+                app.final_ai_job_seq > before_sequence,
+                "positive control: visible prefetch must enqueue the same source material"
+            );
+            assert_eq!(app.idle_1308_queued_jobs_for_test(), 1);
+            let cancel = app.final_ai_pending.values().next().unwrap().cancel.clone();
             let mut backend = eframe::HeadlessEpiIntegration::new(ctx);
             let mut close = idle_1308_hidden_input(0);
             close
@@ -854,7 +859,7 @@ mod tests {
                 })
             );
             let sequence = app.final_ai_job_seq;
-            assert!(app.ai_job_queue.is_none());
+            assert_eq!(app.idle_1308_queued_jobs_for_test(), 1);
             let before_frame = app.frame_counter;
             for frame in 1..=4 {
                 backend
@@ -867,10 +872,10 @@ mod tests {
                     app.final_ai_job_seq, sequence,
                     "hidden frame must not enqueue a new AI job"
                 );
-                assert!(app.ai_job_queue.is_none());
+                assert_eq!(app.idle_1308_queued_jobs_for_test(), 1);
                 assert!(matches!(
                     app.ai_runtime_init.snapshot(),
-                    crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
+                    crate::ai::runtime::AiRuntimeInitSnapshot::Ready(_)
                 ));
             }
             assert!(

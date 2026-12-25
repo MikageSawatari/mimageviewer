@@ -1369,15 +1369,11 @@ fn session_targets_available(
 }
 
 fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<ExportEvent>) {
-    let _ai_use = (request.entries.len() > 1
-        || matches!(&request.composite, ExportComposite::Spread { .. }))
-    .then(|| {
-        request
-            .ai_runtime_init
-            .trt_worker_lifecycle()
-            .ai_use_tracker()
-            .begin()
-    });
+    let _ai_hold = request
+        .ai_runtime_init
+        .trt_worker_lifecycle()
+        .ai_use_tracker()
+        .hold();
     // ローカル AI 利用中であることを worker 終端まで remote の acquire barrier へ見せる。
     let plane_view = matches!(&request.composite, ExportComposite::PlaneView(_));
     if let ExportComposite::PlaneView(frame) = &mut request.composite {

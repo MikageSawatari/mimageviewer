@@ -166,7 +166,7 @@ fn run_request(
     ),
     ExportFailure,
 > {
-    let _ai_use = request.ai.as_ref().map(FlipbookAi::begin_export_use);
+    let _ai_use = request.ai.as_ref().map(FlipbookAi::hold_export_job);
     check_cancel(cancel)?;
     if book.is_none() {
         create_output_directory(&request.directory)?;
@@ -533,7 +533,9 @@ mod tests {
     fn wait_export(
         job: &DepthExportJob,
     ) -> Result<crate::depth_export::DepthExportSummary, String> {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // This checks completion rather than throughput; allow a busy test host
+        // enough time for CPU decoding and encoding.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             match job.try_recv() {
                 Ok(crate::depth_export::DepthExportEvent::Finished(result)) => return result,
@@ -559,7 +561,8 @@ mod tests {
                 Arc::new(AtomicUsize::new(0)),
             );
             let tracker = request.ai.as_ref().unwrap().ai_use_tracker_for_test();
-            assert_eq!(tracker.active_count_for_test(), 0);
+            drop(tracker.begin());
+            assert_eq!(tracker.hold_count_for_test(), 0);
             let cancel = AtomicBool::new(terminal == "cancel");
             let progress_calls = std::sync::atomic::AtomicUsize::new(0);
             let result = run_request(
@@ -567,7 +570,7 @@ mod tests {
                 &cancel,
                 &|_, _| {
                     progress_calls.fetch_add(1, Ordering::Relaxed);
-                    assert_eq!(tracker.active_count_for_test(), 1);
+                    assert_eq!(tracker.hold_count_for_test(), 1);
                     tracker.request_early_release();
                     assert!(!tracker.consume_release_for_test());
                 },
@@ -577,7 +580,7 @@ mod tests {
             if terminal == "success" {
                 assert!(progress_calls.load(Ordering::Relaxed) > 0);
             }
-            assert_eq!(tracker.active_count_for_test(), 0);
+            assert_eq!(tracker.hold_count_for_test(), 0);
             assert!(tracker.consume_release_for_test());
         }
     }

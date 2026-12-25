@@ -2518,13 +2518,14 @@ fn ai_idle_release_video_pause_returns_use_and_resume_reacquires_without_gpu() {
         job.pause.store(true, Ordering::Release);
         let cancel = Arc::new(AtomicBool::new(false));
         let tracker = Arc::new(crate::ai::idle_release::AiUseTracker::default());
+        drop(tracker.begin());
         let worker_tracker = tracker.clone();
         let worker_job = job.clone();
         let worker_cancel = cancel.clone();
         let (paused, waiting) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
             let scope = video_job_ai_use(worker_tracker.clone());
-            assert_eq!(worker_tracker.active_count_for_test(), 1);
+            assert_eq!(worker_tracker.hold_count_for_test(), 1);
             assert!(!worker_tracker.consume_release_for_test());
             let result = pause_at_boundary(&worker_job, &worker_cancel, &|is_paused| {
                 scope(is_paused);
@@ -2533,13 +2534,13 @@ fn ai_idle_release_video_pause_returns_use_and_resume_reacquires_without_gpu() {
                 }
             });
             assert_eq!(
-                worker_tracker.active_count_for_test(),
+                worker_tracker.hold_count_for_test(),
                 usize::from(!cancelled)
             );
             result
         });
         waiting.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(tracker.active_count_for_test(), 0);
+        assert_eq!(tracker.hold_count_for_test(), 0);
         tracker.request_early_release();
         assert!(tracker.consume_release_for_test());
         if cancelled {
@@ -2548,7 +2549,7 @@ fn ai_idle_release_video_pause_returns_use_and_resume_reacquires_without_gpu() {
             job.pause.store(false, Ordering::Release);
         }
         assert_eq!(worker.join().unwrap().is_err(), cancelled);
-        assert_eq!(tracker.active_count_for_test(), 0);
+        assert_eq!(tracker.hold_count_for_test(), 0);
         assert!(!job.paused_idle.load(Ordering::Acquire));
     }
 }

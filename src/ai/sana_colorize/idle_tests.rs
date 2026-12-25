@@ -4,6 +4,121 @@ use super::*;
 const IDLE: Duration = Duration::from_millis(100);
 const GUARD: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy)]
+enum EmptyTrayTarget {
+    ActiveFinished,
+    AdmissionCancelled,
+    QueueAbandoned,
+}
+
+#[test]
+fn ai_colorize_disk_hit_clears_tray_before_immediate_next_request() {
+    empty_tray_target_does_not_affect_next_request(EmptyTrayTarget::ActiveFinished);
+}
+
+#[test]
+fn ai_colorize_admission_cancel_clears_tray_before_immediate_next_request() {
+    empty_tray_target_does_not_affect_next_request(EmptyTrayTarget::AdmissionCancelled);
+}
+
+#[test]
+fn ai_colorize_abandoned_queue_clears_tray_before_immediate_next_request() {
+    empty_tray_target_does_not_affect_next_request(EmptyTrayTarget::QueueAbandoned);
+}
+
+fn empty_tray_target_does_not_affect_next_request(boundary: EmptyTrayTarget) {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        let directory = tempfile::tempdir().unwrap();
+        let h = IdleHarness::with_kind(
+            SANA_SESSION_IDLE_RELEASE,
+            Some(AiColorizeDiskCache::new(directory.path())),
+            kind,
+        );
+        let mut cached_source = (*input(41)).clone();
+        cached_source.kind = kind;
+        let cached_key = h.service.key_for(&cached_source, Default::default());
+        h.service.shared.disk.as_ref().unwrap().store(
+            cached_key,
+            &AiColorizeResult {
+                w: 32,
+                h: 32,
+                rgb: vec![41; 32 * 32 * 3],
+            },
+        );
+        let (published_tx, published) = mpsc::channel();
+        let (continue_publication, continue_rx) = mpsc::channel();
+        let continue_rx = Mutex::new(continue_rx);
+        let context = egui::Context::default();
+        context.set_repaint_observer(move |_| {
+            published_tx.send(()).unwrap();
+            continue_rx.lock().unwrap().recv_timeout(GUARD).unwrap();
+        });
+        let (cleared_tx, cleared) = mpsc::channel();
+        let (resume_worker, resume_rx) = mpsc::channel();
+        h.service.shared.state.lock().unwrap().active_cleared_gate = Some((cleared_tx, resume_rx));
+        let cached = h.submit(
+            41,
+            Some(Waker {
+                context,
+                viewport: egui::ViewportId::ROOT,
+            }),
+        );
+        published.recv_timeout(GUARD).unwrap();
+        // Disk reuse has produced a result without creating any sessions. The
+        // terminal waker holds the worker just before its active=None boundary.
+        h.service.request_early_release();
+        {
+            let state = h.service.shared.state.lock().unwrap();
+            assert!(state.active.is_some() && state.loaded_sessions.is_none());
+            assert!(state.early_release);
+        }
+        continue_publication.send(()).unwrap();
+        cleared.recv_timeout(GUARD).unwrap();
+        assert!(matches!(cached.state(), TicketState::Ready(_)));
+        assert!(!h.service.shared.state.lock().unwrap().early_release);
+
+        if !matches!(boundary, EmptyTrayTarget::ActiveFinished) {
+            let queued = h.submit(42, None);
+            h.service.request_early_release();
+            assert!(h.service.shared.state.lock().unwrap().early_release);
+            match boundary {
+                EmptyTrayTarget::AdmissionCancelled => {
+                    h.service
+                        .set_admission(Admission::Suspended(SuspensionReason::Remote));
+                    assert!(matches!(queued.state(), TicketState::Cancelled(_)));
+                }
+                EmptyTrayTarget::QueueAbandoned => {
+                    drop(queued);
+                    let mut state = h.service.shared.state.lock().unwrap();
+                    // Invoke the worker's actual prune transition under its
+                    // lock while the worker is parked outside that lock.
+                    assert!(pop_next(&mut state, false).is_none());
+                }
+                EmptyTrayTarget::ActiveFinished => unreachable!(),
+            }
+            assert!(!h.service.shared.state.lock().unwrap().early_release);
+            h.service.set_admission(accepting());
+        }
+
+        // Submit before the worker can re-enter its idle/wait loop. The old
+        // implementation carried the empty target's tray flag into this load.
+        let next = h.submit(43, None);
+        resume_worker.send(()).unwrap();
+        h.loaded(Path::new(FIXTURE_MODEL_ROOT));
+        h.started(43);
+        assert!(matches!(
+            h.complete(&next, Finish::Success),
+            TicketState::Ready(_)
+        ));
+        h.waiting(true, true);
+        let state = h.service.shared.state.lock().unwrap();
+        assert!(!state.early_release);
+        assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+        let since = state.loaded_sessions.as_ref().unwrap().idle_since;
+        assert_eq!(session_idle_timeout(&state, since, h.idle), Some(h.idle));
+    }
+}
+
 #[test]
 fn ai_colorize_tray_releases_once_and_next_use_keeps_normal_deadline() {
     for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {

@@ -240,7 +240,7 @@ impl Worker {
             };
             // Keep one use through the drained batch and its final preview, but
             // release it before blocking for the next command (also on return).
-            let _ai_use = self.ai_use_tracker.begin();
+            let _ai_use = self.ai_use_tracker.hold();
             let mut latest = None;
             let mut next = Some(command);
             // Drain only queued requests, preserving Prepare/Remove/Write ordering.

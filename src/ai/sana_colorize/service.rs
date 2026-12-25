@@ -571,6 +571,8 @@ struct State {
     wait_observer: Option<std::sync::mpsc::Sender<WorkerWaitObservation>>,
     #[cfg(test)]
     admission_wait_observer: Option<std::sync::mpsc::Sender<()>>,
+    #[cfg(test)]
+    active_cleared_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
 #[cfg(test)]
@@ -775,6 +777,8 @@ impl SanaColorizeService {
                 wait_observer: None,
                 #[cfg(test)]
                 admission_wait_observer: None,
+                #[cfg(test)]
+                active_cleared_gate: None,
             }),
             changed: Condvar::new(),
             disk,
@@ -1400,6 +1404,14 @@ pub(crate) fn gated_service_for_kind_for_test(
 
 type Transition = (Vec<Weak<TicketSlot>>, Admission, (u64, usize));
 
+/// Clear a one-shot request at the same queue-lock boundary that removes its
+/// last target; a subsequent submit must never inherit an empty request's flag.
+fn clear_empty_early_release(state: &mut State) {
+    if state.loaded_sessions.is_none() && state.active.is_none() && state.queued.is_empty() {
+        state.early_release = false;
+    }
+}
+
 fn transition(state: &mut State, admission: Admission) -> Transition {
     state.admission = admission.clone(); // Reject submissions before touching work.
     state.revision = state
@@ -1419,6 +1431,7 @@ fn transition(state: &mut State, admission: Admission) -> Transition {
     {
         active.stop = RunStop::Admission(admission.clone());
     }
+    clear_empty_early_release(state);
     (slots, admission, (state.revision, cancelled))
 }
 
@@ -1451,6 +1464,7 @@ impl Drop for WorkerExitGuard {
                 }
                 slots.extend(active.subscribers);
             }
+            clear_empty_early_release(&mut state);
             state.worker_exited = true;
             (slots, stamp)
         };
@@ -1539,7 +1553,10 @@ fn pop_next(
         index += 1;
         true
     });
-    let (index, display_order) = selected?;
+    let Some((index, display_order)) = selected else {
+        clear_empty_early_release(state);
+        return None;
+    };
     let priority = if display_order.is_some() {
         Priority::Display
     } else {
@@ -1760,9 +1777,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         idle.begin(Instant::now(), super::telemetry::emit);
                     }
                 }
-                if state.loaded_sessions.is_none() && state.queued.is_empty() {
-                    state.early_release = false;
-                }
+                clear_empty_early_release(&mut state);
                 let timeout = session_idle_timeout(&state, Instant::now(), idle_release);
                 #[cfg(test)]
                 if let Some(observer) = &state.wait_observer {
@@ -2013,11 +2028,23 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         }
         diagnostic_stage(terminal_stage, inferred, backend);
         drop(activity);
-        {
+        let _active_cleared_gate = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             state.active = None;
-        }
+            clear_empty_early_release(&mut state);
+            #[cfg(test)]
+            {
+                state.active_cleared_gate.take()
+            }
+        };
         shared.changed.notify_all();
+        #[cfg(test)]
+        if let Some((entered, resume)) = _active_cleared_gate {
+            let _ = entered.send(());
+            resume
+                .recv_timeout(Duration::from_secs(10))
+                .expect("active-cleared test gate resumed");
+        }
     }
 }
 

@@ -14,6 +14,65 @@ use crate::ui_dialogs::context_menu::DeleteTarget;
 
 #[cfg(windows)]
 impl App {
+    /// Keep the real producer and both priority queues, with no inference consumer.
+    pub(crate) fn install_idle_1308_ready_queue_for_test(&mut self, ctx: &egui::Context) {
+        self.spread_mode = crate::settings::SpreadMode::Single;
+        self.settings.page_turn_animation_enabled = false;
+        self.viewer_navigation_caches.invalidate();
+        self.ai_runtime_init = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(Arc::new(
+            crate::ai::runtime::AiRuntime::empty_for_test(),
+        ));
+        self.ai_job_queue = Some(AiJobQueue {
+            inner: Arc::new((
+                std::sync::Mutex::new(AiJobQueueState {
+                    display: Default::default(),
+                    prefetch: Default::default(),
+                    shutdown: false,
+                }),
+                std::sync::Condvar::new(),
+            )),
+        });
+        for idx in 0..self.items.len() {
+            let pixels = Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::WHITE));
+            let tex = ctx.load_texture(
+                format!("tray-source-{idx}"),
+                pixels.clone(),
+                DISPLAY_IMAGE_TEXTURE_OPTIONS,
+            );
+            self.fs_cache.insert(
+                idx,
+                FsCacheEntry::Static {
+                    pdf_rerender_failures: Vec::new(),
+                    pdf_metadata: None,
+                    tex,
+                    pixels: pixels.clone(),
+                    source_dims: Some([4, 6]),
+                    load_seq: 0,
+                    animation: crate::fs_animation::StaticAnimationState::Still,
+                },
+            );
+            self.edit_result_cache.insert(
+                self.current_edit_result_key(idx),
+                EditResultEntry {
+                    display_basis: normal_raster_material_basis([4, 6], [4, 6], None, false),
+                    pixels,
+                    texture: None,
+                },
+            );
+        }
+        // The displayed page needs no AI, so the real prefetch producer can
+        // admit its neighbor rather than waiting for display completion.
+        let mut params = self.effective_params(0).clone();
+        params.upscale_model = None;
+        params.denoise_model = None;
+        self.adjustment_page_params.insert(0, params);
+    }
+
+    pub(crate) fn idle_1308_queued_jobs_for_test(&self) -> usize {
+        let queue = self.ai_job_queue.as_ref().unwrap().inner.0.lock().unwrap();
+        queue.display.len() + queue.prefetch.len()
+    }
+
     pub(crate) fn build_idle_1308_tray_detached_image_for_test(
         &mut self,
         configure: impl FnOnce(&mut Self),

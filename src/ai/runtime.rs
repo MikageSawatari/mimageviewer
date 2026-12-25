@@ -81,6 +81,7 @@ pub struct AiRuntimeInitOwner {
     changed: Condvar,
     trt_worker_lifecycle: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
     diagnostic_checkpoint: OnceLock<CheckpointPublisher>,
+    repaint: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 enum AiRuntimeInitState {
@@ -116,6 +117,7 @@ impl AiRuntimeInitOwner {
             changed: Condvar::new(),
             trt_worker_lifecycle: crate::ai::trt_worker_lifecycle::TrtWorkerLifecycleOwner::new(),
             diagnostic_checkpoint: OnceLock::new(),
+            repaint: OnceLock::new(),
         })
     }
 
@@ -135,6 +137,23 @@ impl AiRuntimeInitOwner {
         &self,
     ) -> Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner> {
         Arc::clone(&self.trt_worker_lifecycle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_repaint_for_test(&self, repaint: impl Fn() + Send + Sync + 'static) {
+        assert!(self.repaint.set(Arc::new(repaint)).is_ok());
+    }
+
+    pub(super) fn release_idle_resources(&self) -> (Vec<UpscaleModelRef>, usize, bool) {
+        let (models, external) = self.ready_runtime().map_or_else(
+            || (Vec::new(), 0),
+            |runtime| runtime.release_idle_resources(),
+        );
+        let trt = self.trt_worker_lifecycle.release_idle_worker();
+        if trt && let Some(repaint) = self.repaint.get() {
+            repaint();
+        }
+        (models, external, trt)
     }
 
     pub fn snapshot(&self) -> AiRuntimeInitSnapshot {
@@ -216,6 +235,8 @@ impl AiRuntimeInitOwner {
             }
             *state = AiRuntimeInitState::Initializing;
         }
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
+        let _ = self.repaint.set(Arc::clone(&repaint));
         self.changed.notify_all();
         super::idle_release::start(
             Arc::downgrade(self),
@@ -223,7 +244,6 @@ impl AiRuntimeInitOwner {
         );
 
         let owner = Arc::clone(self);
-        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
         let repaint_worker = Arc::clone(&repaint);
         let activity = self.diagnostic_activity();
         let task: Box<dyn FnOnce() + Send> = Box::new(move || {
@@ -334,6 +354,7 @@ impl AiRuntimeInitOwner {
             changed: Condvar::new(),
             trt_worker_lifecycle: runtime.trt_worker_lifecycle.clone(),
             diagnostic_checkpoint: OnceLock::new(),
+            repaint: OnceLock::new(),
         });
         *owner.state.lock().unwrap() = AiRuntimeInitState::Ready(runtime);
         owner
@@ -1882,6 +1903,23 @@ mod tests {
     }
 
     #[test]
+    fn idle_1308_new_hold_after_decision_allows_external_and_worker_release() {
+        let runtime = Arc::new(AiRuntime::attached_trt_for_test());
+        let owner = AiRuntimeInitOwner::ready_for_test(runtime);
+        let tracker = owner.trt_worker_lifecycle().ai_use_tracker();
+        drop(tracker.begin());
+        assert!(tracker.consume_release_for_test());
+        let hold = tracker.hold();
+        let mut cache = ExternalModelCache::new();
+        cache
+            .get_or_load(external_model_key("external.onnx", 1, 0), || Ok::<_, ()>(1))
+            .unwrap();
+        assert_eq!(cache.release_idle(&tracker), 1);
+        assert!(owner.release_idle_resources().2);
+        drop(hold);
+    }
+
+    #[test]
     fn idle_1308_external_release_rechecks_new_completed_use_after_decision() {
         let tracker = Arc::new(super::super::idle_release::AiUseTracker::default());
         let mut cache = ExternalModelCache::new();
@@ -2159,6 +2197,27 @@ mod tests {
         assert_eq!(publisher.active_count_for_test(), 1);
         drop(operation);
         assert_eq!(publisher.active_count_for_test(), 0);
+    }
+
+    #[test]
+    fn idle_1308_repaint_only_after_attached_worker_is_released() {
+        let runtime = Arc::new(AiRuntime::attached_trt_for_test());
+        let owner = AiRuntimeInitOwner::ready_for_test(runtime);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observer = calls.clone();
+        owner.set_idle_repaint_for_test(move || {
+            observer.fetch_add(1, Ordering::SeqCst);
+        });
+        let tracker = owner.trt_worker_lifecycle().ai_use_tracker();
+        let active = tracker.begin();
+        assert!(!owner.release_idle_resources().2);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        drop(active);
+        assert!(tracker.consume_release_for_test());
+        assert!(owner.release_idle_resources().2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!owner.release_idle_resources().2);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

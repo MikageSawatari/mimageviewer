@@ -62078,7 +62078,7 @@ impl App {
             let _ai_use = ai_runtime_init
                 .trt_worker_lifecycle()
                 .ai_use_tracker()
-                .begin();
+                .hold();
             if let Some(fence) = local_adjust_fence {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))

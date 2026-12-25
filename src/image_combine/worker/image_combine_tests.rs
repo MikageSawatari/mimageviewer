@@ -951,14 +951,14 @@ fn image_combine_ai_use_is_zero_while_waiting_and_one_through_command_batch() {
     let (waiting_tx, waiting_rx) = mpsc::channel();
     let waiting_tracker = tracker.clone();
     worker.before_recv = Some(Box::new(move || {
-        assert_eq!(waiting_tracker.active_count_for_test(), 0);
+        assert_eq!(waiting_tracker.hold_count_for_test(), 0);
         waiting_tx.send(()).unwrap();
     }));
     let (seen_tx, seen_rx) = mpsc::channel();
     let (resume_tx, resume_rx) = mpsc::channel();
     let command_tracker = tracker.clone();
     worker.before_command = Some(Box::new(move |command| {
-        assert_eq!(command_tracker.active_count_for_test(), 1);
+        assert_eq!(command_tracker.hold_count_for_test(), 1);
         let name = match command {
             Command::Prepare { id: 0, .. } => "prepare0",
             Command::Prepare { .. } => "prepare1",
@@ -973,13 +973,13 @@ fn image_combine_ai_use_is_zero_while_waiting_and_one_through_command_batch() {
     }));
     let encode_tracker = tracker.clone();
     worker.before_encode = Some(Box::new(move |_| {
-        assert_eq!(encode_tracker.active_count_for_test(), 1)
+        assert_eq!(encode_tracker.hold_count_for_test(), 1)
     }));
     let (tx, commands) = mpsc::channel();
     let (events, results) = mpsc::channel();
     let thread = std::thread::spawn(move || worker.run(commands, events, egui::Context::default()));
     waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(tracker.active_count_for_test(), 0);
+    assert_eq!(tracker.hold_count_for_test(), 0);
     tx.send(Command::Prepare {
         id: 0,
         item: item(0),
@@ -1009,7 +1009,7 @@ fn image_combine_ai_use_is_zero_while_waiting_and_one_through_command_batch() {
         "render"
     );
     waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(tracker.active_count_for_test(), 0);
+    assert_eq!(tracker.hold_count_for_test(), 0);
     assert_eq!(
         results
             .try_iter()
@@ -1033,7 +1033,7 @@ fn image_combine_ai_use_is_zero_while_waiting_and_one_through_command_batch() {
         "write"
     );
     thread.join().unwrap();
-    assert_eq!(tracker.active_count_for_test(), 0);
+    assert_eq!(tracker.hold_count_for_test(), 0);
     assert!(
         terminal
             .try_iter()
@@ -1048,7 +1048,7 @@ fn image_combine_ai_use_returns_on_disconnected_events_and_write_error_or_cancel
         let tracker = worker.ai_use_tracker.clone();
         let command_tracker = tracker.clone();
         worker.before_command = Some(Box::new(move |_| {
-            assert_eq!(command_tracker.active_count_for_test(), 1)
+            assert_eq!(command_tracker.hold_count_for_test(), 1)
         }));
         let (tx, commands) = mpsc::channel();
         let (events, results) = mpsc::channel();
@@ -1077,7 +1077,7 @@ fn image_combine_ai_use_returns_on_disconnected_events_and_write_error_or_cancel
         drop(results);
         // Keep the sender alive: these paths must return without waiting for another command.
         worker.run(commands, events, egui::Context::default());
-        assert_eq!(tracker.active_count_for_test(), 0);
+        assert_eq!(tracker.hold_count_for_test(), 0);
         drop(tx);
     }
 }

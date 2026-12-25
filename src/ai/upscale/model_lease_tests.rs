@@ -1219,3 +1219,30 @@ fn ai_1126_final_denoise_inference_device_loss_preserves_original_failure() {
     assert!(!runtime.is_loaded(DENOISE));
     assert!(!runtime.is_loaded(UPSCALE));
 }
+
+#[test]
+fn idle_1308_model_only_release_does_not_request_repaint() {
+    if isolated("idle_1308_model_only_release_does_not_request_repaint") {
+        return;
+    }
+    let environment = environment();
+    let runtime = Arc::new(AiRuntime::empty_for_test());
+    drop(acquire(&runtime, &environment, X));
+    let owner = crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    owner.set_idle_repaint_for_test(move || {
+        observed.fetch_add(1, Ordering::Relaxed);
+    });
+    assert!(
+        runtime
+            .trt_worker_lifecycle()
+            .ai_use_tracker()
+            .consume_release_for_test()
+    );
+    let (models, external, worker) = owner.release_idle_resources();
+    assert_eq!(models, vec![X.into()]);
+    assert_eq!(external, 0);
+    assert!(!worker);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
