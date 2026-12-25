@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{access, align_wrapping_content, pixel_width, row_owner};
+use super::{access, align_wrapping_content, point_width, row_owner};
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, ModKind, parse_chord_for_action,
@@ -1649,11 +1649,7 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
         let columns = (((width + gap) / (268.0 + gap)).floor() as usize).clamp(1, 3);
-        let cell_width = pixel_width(
-            ui,
-            (width - gap * (columns - 1) as f32) / columns as f32,
-            false,
-        );
+        let cell_width = point_width((width - gap * (columns - 1) as f32) / columns as f32, false);
         for first in (0..3).step_by(columns) {
             ui.horizontal_top(|ui| {
                 for index in first..(first + columns).min(3) {
@@ -1789,8 +1785,7 @@ pub(crate) fn gamepad_button_label(ui: &mut egui::Ui, button: &str, label: &str,
     let text = format!("{button}\n{label}");
     ui.add_sized(
         [
-            pixel_width(
-                ui,
+            point_width(
                 ((ui.max_rect().width() - 8.0) / 3.0).clamp(1.0, 84.0),
                 false,
             ),

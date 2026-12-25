@@ -551,7 +551,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
     let confirmation_open = state.operation_edit.proposal().is_some();
     let key_action = state.operation_edit.key_action();
     let footer_height = if confirmation_open || key_action.is_some() {
@@ -567,6 +566,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     );
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
@@ -1492,14 +1492,11 @@ fn edit_row(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let width = ui.available_width();
-    let gap = pixel_width(ui, 6.0_f32.min(width / 2.0), false);
-    let add_width = pixel_width(ui, 114.0_f32.min(width - 2.0 * gap), false);
-    let name_width = pixel_width(ui, width * 0.30, true).min(pixel_width(
-        ui,
-        width - add_width - 2.0 * gap,
-        false,
-    ));
-    let value_width = pixel_width(ui, width - name_width - add_width - 2.0 * gap, false);
+    let gap = point_width(6.0_f32.min(width / 2.0), false);
+    let add_width = point_width(114.0_f32.min(width - 2.0 * gap), false);
+    let name_width =
+        point_width(width * 0.30, true).min(point_width(width - add_width - 2.0 * gap, false));
+    let value_width = point_width(width - name_width - add_width - 2.0 * gap, false);
     let top = ui.cursor().min;
     let background = ui.painter().add(egui::Shape::Noop);
     ui.allocate_ui_with_layout(

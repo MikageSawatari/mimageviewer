@@ -4398,7 +4398,7 @@ fn painted_row_stride_last_row_and_header_alignment() {
     assert_eq!(h.state().2, Some(99));
     let ctx = egui::Context::default();
     let output = ctx.run_ui(Default::default(), |ui| {
-        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        ui.spacing_mut().scroll = operation_scroll_style();
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, ROW_HEIGHT),
@@ -9430,5 +9430,135 @@ fn add_menu_current_text_requests_confirmation_or_reports_already_assigned_witho
             assert!(s.operation_edit.proposal().is_some());
             h.get_by_label("入れ替える");
         }
+    }
+}
+
+#[test]
+fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() {
+    for scale in [1.0, 1.1, 1.3, 1.7, 2.0] {
+        for theme in [
+            crate::os_theme::ResolvedTheme::Light,
+            crate::os_theme::ResolvedTheme::Dark,
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::os_theme::apply_resolved(&ctx, theme);
+            assert_eq!(
+                ctx.global_style().animation_time,
+                egui::Style::default().animation_time
+            );
+            assert!(ctx.global_style().animation_time > 0.0);
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let size = egui::vec2(1920.0 / scale, 1129.0 / scale);
+            let mut time = 0.0;
+            let mut first = None;
+            for frame in 0..216 {
+                let tab = match (frame / 12) % 3 {
+                    0 => OperationCustomizeTab::Commands,
+                    1 => OperationCustomizeTab::Input,
+                    _ => OperationCustomizeTab::Settings,
+                };
+                if let Some(s) = app.operation_customize_state.as_mut() {
+                    change_tab(s, tab);
+                }
+                let dt = [3.0, 7.0, 11.0, 16.0, 23.0, 41.0][frame % 6] / 1000.0;
+                time += dt;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(time),
+                    predicted_dt: dt as f32,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut out = ctx.run_ui(input, |ui| app.show_operation_customize_dialog(ui.ctx()));
+                out.textures_delta.clear();
+                assert_eq!(ctx.pixels_per_point(), scale);
+                let rect = ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap();
+                assert_eq!(
+                    rect,
+                    *first.get_or_insert(rect),
+                    "{scale}/{theme:?}/{tab:?}/{frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn behavior_content_keeps_the_same_width_with_and_without_a_vertical_bar() {
+    let mut widths = Vec::new();
+    let mut scrolling = Vec::new();
+    for height in [400.0, 3000.0] {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
+        let mut s = state();
+        let mut width = 0.0;
+        let mut scrolls = false;
+        for frame in 0..12 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 3400.0),
+                    )),
+                    time: Some(frame as f64 * 0.023),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Window::new("operation behavior width test")
+                        .default_size(egui::vec2(900.0, height))
+                        .resizable(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.spacing_mut().scroll = operation_scroll_style();
+                            let content_width = scroll_content_width(ui);
+                            let output = egui::ScrollArea::vertical()
+                                .max_height(ui.available_height())
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_max_width(content_width);
+                                    align_wrapping_content(ui);
+                                    width = ui.available_width();
+                                    behavior::draw(ui, &mut s);
+                                });
+                            scrolls = output.content_size.y > output.inner_rect.height();
+                        });
+                },
+            );
+            out.textures_delta.clear();
+        }
+        widths.push(width);
+        scrolling.push(scrolls);
+    }
+    assert_eq!(scrolling, vec![true, false]);
+    assert_eq!(widths[0], widths[1]);
+}
+
+#[test]
+fn operation_scroll_style_has_fixed_solid_sized_floating_bars() {
+    let old = pref_panel_scroll_style();
+    let new = operation_scroll_style();
+    assert!(new.floating);
+    assert_eq!(new.allocated_width(), old.allocated_width());
+    assert_eq!(new.floating_width, old.bar_width);
+    assert_eq!(new.bar_width, old.bar_width);
+    assert_eq!(new.bar_inner_margin, old.bar_inner_margin);
+    assert_eq!(new.bar_outer_margin, old.bar_outer_margin);
+    for opacity in [
+        new.dormant_handle_opacity,
+        new.active_handle_opacity,
+        new.interact_handle_opacity,
+        new.dormant_background_opacity,
+        new.active_background_opacity,
+        new.interact_background_opacity,
+    ] {
+        assert_eq!(opacity, 1.0);
     }
 }

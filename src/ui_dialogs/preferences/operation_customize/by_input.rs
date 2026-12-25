@@ -152,6 +152,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             confirmation(ui, state);
             return;
         }
+        let content_width = scroll_content_width(ui);
         egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: egui::scroll_area::DragScroll::Always,
@@ -165,13 +166,14 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .max_height(ui.available_height())
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_max_width(content_width);
                 align_wrapping_content(ui);
                 right(ui, state);
             });
         return;
     }
     ui.horizontal_top(|ui| {
-        let left = pixel_width(ui, 250.0, true);
+        let left = point_width(250.0, true);
         ui.allocate_ui_with_layout(
             egui::vec2(left, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -181,6 +183,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     if pending {
                         ui.disable();
                     }
+                    let content_width = scroll_content_width(ui);
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
@@ -190,6 +193,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_max_width(content_width);
                             align_wrapping_content(ui);
                             ui.weak("マウスのボタン");
                             for b in [
@@ -226,7 +230,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 });
             },
         );
-        let right_width = pixel_width(ui, width - left - ui.spacing().item_spacing.x, false);
+        let right_width = point_width(width - left - ui.spacing().item_spacing.x, false);
         ui.allocate_ui_with_layout(
             egui::vec2(right_width, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -237,6 +241,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         confirmation(ui, state);
                         return;
                     }
+                    let content_width = scroll_content_width(ui);
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
@@ -250,6 +255,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_max_width(content_width);
                             align_wrapping_content(ui);
                             right(ui, state);
                         });
