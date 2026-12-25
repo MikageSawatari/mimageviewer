@@ -2426,6 +2426,7 @@ impl Harness {
                     last.height() - first.height()
                 );
             }
+            delete_many::hold_after_opening(self, case, report);
         } else {
             if self.animated_clock.is_some() {
                 self.settle_animated_opening(case, report);

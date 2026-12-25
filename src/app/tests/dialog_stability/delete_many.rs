@@ -80,6 +80,41 @@ pub(super) fn prepare_previous(h: &mut Harness, case: &Case) {
     h.diagnostics.clear();
 }
 
+/// Once the list fits, its scroll bar disappears a few frames after the growth stops. Take the
+/// widget baseline after that, but hold the window to its size at visible frame 12 meanwhile.
+/// The rule name is deliberately not covered by the `opening` marks.
+pub(super) fn hold_after_opening(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    let settled = h.snapshot.rect;
+    for _ in 0..16 {
+        h.tick(case, Vec::new(), report);
+        let (Some(before), Some(after)) = (settled, h.snapshot.rect) else {
+            h.issue(case, report, "opening-after", "window missing");
+            return;
+        };
+        let delta = [
+            after.left() - before.left(),
+            after.top() - before.top(),
+            after.width() - before.width(),
+            after.height() - before.height(),
+        ];
+        if delta
+            .iter()
+            .any(|d| !d.is_finite() || d.abs() > settled_size::SETTLED_SIZE_EPSILON)
+        {
+            report.findings.push(probe::Finding {
+                kind: probe::FindingKind::Compare,
+                case: case.name.into(),
+                screen: h.screen.label(),
+                rule: "opening-after".into(),
+                component: "window".into(),
+                delta,
+                frame: h.frame,
+                operation: h.operation.clone(),
+            });
+        }
+    }
+}
+
 pub(super) fn observe_opening(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     if !case.name.starts_with("delete_confirm_many")
         || h.env.delete_targets.len() != 120
