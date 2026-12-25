@@ -941,11 +941,12 @@ fn fixed_editor_keeps_a_nonnegative_viewport_with_no_assignment_screens() {
         .with_size(egui::vec2(1400.0, 900.0))
         .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
     h.run_steps(6);
-    let (_content, viewport) = h
+    let (content, viewport) = h
         .ctx
         .data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("operation_editor_sample")))
         .unwrap();
     assert!(viewport >= 0.0);
+    assert!(content <= viewport + 0.5, "{content} > {viewport}");
 }
 
 #[test]
@@ -9064,4 +9065,141 @@ fn adding_video_play_pause_uses_video_by_default_and_shows_animation_when_image_
             "only the dialog draft changes"
         );
     }
+}
+
+/// The key field edits a copy and writes it back when the response reports a change.
+/// Every edit must reach the draft in the same frame, exactly like a directly bound field.
+#[test]
+fn typing_operation_key_field_copy_matches_a_directly_bound_field() {
+    use egui_kittest::kittest::Queryable;
+    const FIELD: &str = "操作を決めるキーの組み合わせ";
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    }
+    fn text(value: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Text(value.to_owned())]
+    }
+    fn preedit(value: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: value.to_owned(),
+            active_range_chars: None,
+        })]
+    }
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut dialog = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    dialog.run_steps(4);
+    let s = dialog
+        .state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    dialog.run_steps(4);
+    let mut direct = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, value: &mut String| {
+                let response =
+                    crate::ime_focus::add_singleline(ui, value, None, |e| e.desired_width(180.0));
+                access(&response, FIELD);
+            },
+            String::new(),
+        );
+    direct.run_steps(4);
+    dialog.get_by_label(FIELD).click();
+    direct.get_by_label(FIELD).click();
+    dialog.run_steps(3);
+    direct.run_steps(3);
+    let mut seen = Vec::new();
+    for (step, events) in [
+        ("character 1", text("F")),
+        ("character 2", text("2")),
+        ("character 3", text("4")),
+        ("move left", key(egui::Key::ArrowLeft)),
+        ("insert", text("1")),
+        ("backspace", key(egui::Key::Backspace)),
+        ("move to the end", key(egui::Key::End)),
+        ("composition 1", preedit("k")),
+        ("composition 2", preedit("か")),
+        ("composition 3", preedit("かな")),
+        (
+            "commit",
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("かな".into()))],
+        ),
+        ("composition to cancel", preedit("ん")),
+        ("cancelled composition", preedit("")),
+        ("backspace after the commit", key(egui::Key::Backspace)),
+        ("Enter", key(egui::Key::Enter)),
+    ] {
+        for event in events {
+            dialog.event(event.clone());
+            direct.event(event);
+        }
+        for frame in 0..3 {
+            dialog.run_steps(1);
+            direct.run_steps(1);
+            let draft = &dialog
+                .state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .key_input;
+            assert_eq!(draft, direct.state(), "{step}/{frame}");
+            assert_eq!(
+                dialog.get_by_label(FIELD).is_focused(),
+                direct.get_by_label(FIELD).is_focused(),
+                "{step}/{frame}"
+            );
+        }
+        assert!(dialog.state().show_operation_customize, "{step}");
+        seen.push(direct.state().clone());
+    }
+    for expected in [
+        "F",
+        "F2",
+        "F24",
+        "F214",
+        "F24k",
+        "F24か",
+        "F24かな",
+        "F24かなん",
+    ] {
+        assert!(seen.iter().any(|v| v == expected), "{expected}: {seen:?}");
+    }
+    let last = direct.state().clone();
+    dialog.get_by_label(FIELD).click();
+    dialog.run_steps(3);
+    dialog.event(egui::Event::Text("x".into()));
+    dialog.run_steps(2);
+    for event in key(egui::Key::Escape) {
+        dialog.event(event);
+    }
+    dialog.run_steps(3);
+    let app = dialog.state();
+    assert!(app.show_operation_customize);
+    let draft = &app
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .operation_view
+        .key_input;
+    assert_eq!(draft.chars().count(), last.chars().count() + 1);
+    assert!(
+        draft.contains('x'),
+        "Escape must keep the typed text: {draft}"
+    );
 }
