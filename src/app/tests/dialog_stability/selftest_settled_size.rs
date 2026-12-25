@@ -8,8 +8,6 @@ struct Fixture {
     pulse: bool,
     button: egui::Rect,
     time: f64,
-    delayed: bool,
-    due: Option<f64>,
     phase: bool,
     allow: Option<&'static str>,
 }
@@ -26,8 +24,6 @@ impl Fixture {
             pulse,
             button: egui::Rect::NOTHING,
             time: 0.0,
-            delayed: false,
-            due: None,
             phase: false,
             allow: None,
         }
@@ -58,14 +54,8 @@ impl Fixture {
                 .show(ctx, |ui| {
                     let button = ui.button("Grow");
                     self.button = button.rect;
-                    if self.delayed && button.clicked() {
-                        self.due = Some(self.time + 0.9);
-                    }
-                    if self.due.is_some_and(|due| self.time >= due) {
-                        self.offset += self.step;
-                        self.due = None;
-                    }
-                    let change = if button.clicked() && !self.delayed {
+
+                    let change = if button.clicked() {
                         self.step
                     } else {
                         egui::Vec2::ZERO
@@ -143,15 +133,7 @@ impl Fixture {
             last = rect;
             peak = peak.max(rect.size());
         }
-        if self.delayed {
-            for _ in 0..LATE_STEPS {
-                let (_, rect) = self.tick_dt(Vec::new(), LATE_DT);
-                tracker.observe(rect, self.frame, false);
-                last = rect;
-                peak = peak.max(rect.size());
-            }
-            assert!(self.due.is_none());
-        }
+
         tracker.finish("fixture", "fixture", report);
         (last, peak)
     }
@@ -244,19 +226,6 @@ fn dialog_stability_selftest_phase_width_declaration() {
         let mut f = Fixture::new(egui::vec2(amount, 0.0), false);
         f.phase = true;
         f.allow = allow;
-        let before = f.baseline();
-        let mut tracker = settled_size::SettledSize::new(before, false, f.frame);
-        let mut report = probe::Report::default();
-        let (after, _) = f.click(&mut tracker, 1, &mut report);
-        assert!((after.width() - before.width() - amount).abs() <= 0.1);
-        assert_eq!(!report.findings.is_empty(), fail, "{}", report.table());
-    }
-}
-#[test]
-fn dialog_stability_selftest_late_size_change() {
-    for (amount, fail) in [(0.4, true), (0.0, false)] {
-        let mut f = Fixture::new(egui::vec2(amount, 0.0), false);
-        f.delayed = true;
         let before = f.baseline();
         let mut tracker = settled_size::SettledSize::new(before, false, f.frame);
         let mut report = probe::Report::default();

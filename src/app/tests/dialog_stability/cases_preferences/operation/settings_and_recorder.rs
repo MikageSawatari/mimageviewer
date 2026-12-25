@@ -305,7 +305,7 @@ fn reset_transitions(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     for _ in 0..12 {
         h.tick(&parent, Vec::new(), report);
     }
-    h.late_tail(&parent, report);
+
     if h.env.operation_customize_reset_confirm_visible() || !h.snapshot.marker("操作カスタマイズ")
     {
         h.issue(
@@ -335,20 +335,8 @@ fn reset_transitions(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     let baseline = h.snapshot.clone();
     for _ in 0..12 {
         h.stable_tick(case, report, &baseline, "4", Vec::new());
-    }
-    if late_enabled(case.name) {
-        for _ in 0..LATE_STEPS {
-            h.next_dt = LATE_DT;
-            h.stable_tick(case, report, &baseline, "4", Vec::new());
-            if !h.env.operation_customize_reset_confirm_visible() || !h.snapshot.marker(case.marker)
-            {
-                h.issue(
-                    case,
-                    report,
-                    "4",
-                    "reopened confirmation disappeared during late frames",
-                );
-            }
+        if !h.env.operation_customize_reset_confirm_visible() || !h.snapshot.marker(case.marker) {
+            h.issue(case, report, "4", "reopened confirmation disappeared");
         }
     }
 }

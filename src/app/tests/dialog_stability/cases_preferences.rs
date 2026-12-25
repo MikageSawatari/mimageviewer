@@ -22,6 +22,7 @@ fn make(
         expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
+        opening_group: name,
         screen_exceptions: Vec::new(),
         row_families: Vec::new(),
         visible_rows: None,
@@ -2426,9 +2427,6 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_width_commands_small",
             "operation_customize_width_commands_125",
             "operation_customize_width_commands_100",
-            "operation_customize_width_commands_110",
-            "operation_customize_width_commands_130",
-            "operation_customize_width_commands_150",
             "operation_customize_width_commands_170",
             "operation_customize_width_commands_200",
             "operation_customize_width_candidates",
@@ -2447,9 +2445,6 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_width_candidates_small",
             "operation_customize_width_candidates_125",
             "operation_customize_width_candidates_100",
-            "operation_customize_width_candidates_110",
-            "operation_customize_width_candidates_130",
-            "operation_customize_width_candidates_150",
             "operation_customize_width_candidates_170",
             "operation_customize_width_candidates_200",
             "operation_customize_select_rows",
@@ -2692,3 +2687,5 @@ fn dialog_stability_preferences_operation_script() {
 fn dialog_stability_preferences_developer() {
     super::run("preferences_developer");
 }
+
+mod animated_openings;

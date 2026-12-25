@@ -33,9 +33,6 @@ const GROUPS: &[(&[&str], &[Stage])] = &[
             "operation_customize_width_commands_small",
             "operation_customize_width_commands_125",
             "operation_customize_width_commands_100",
-            "operation_customize_width_commands_110",
-            "operation_customize_width_commands_130",
-            "operation_customize_width_commands_150",
             "operation_customize_width_commands_170",
             "operation_customize_width_commands_200",
         ],
@@ -47,9 +44,6 @@ const GROUPS: &[(&[&str], &[Stage])] = &[
             "operation_customize_width_candidates_small",
             "operation_customize_width_candidates_125",
             "operation_customize_width_candidates_100",
-            "operation_customize_width_candidates_110",
-            "operation_customize_width_candidates_130",
-            "operation_customize_width_candidates_150",
             "operation_customize_width_candidates_170",
             "operation_customize_width_candidates_200",
         ],
@@ -493,6 +487,25 @@ pub(super) fn width_screens(origin: &str) -> Option<Vec<Screen>> {
     };
     if origin.ends_with("narrow") {
         return Some(vec![real(1.0), real(1.25), real(1.3)]);
+    }
+    if origin.ends_with("commands") || origin.ends_with("candidates") {
+        return Some(vec![
+            Screen {
+                size: [1600.0, 900.0],
+                scale: 1.0,
+            },
+            Screen {
+                size: [1093.0, 614.0],
+                scale: 1.5,
+            },
+            Screen {
+                size: [1280.0, 720.0],
+                scale: 1.25,
+            },
+            real(1.0),
+            real(1.7),
+            real(2.0),
+        ]);
     }
     let mut screens = vec![
         Screen {

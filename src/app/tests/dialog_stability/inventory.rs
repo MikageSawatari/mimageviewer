@@ -492,6 +492,55 @@ fn dialog_stability_routine_and_release_cases_match() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let declarations = case_test_declarations();
+    // Opening audits are release-only tests, not interactive Case/run wrappers.
+    let opening_source = include_str!("cases_preferences/animated_openings.rs");
+    let opening_rows = regex::Regex::new(
+        r"fn\s+(dialog_stability_animated_openings_(\d+))\s*\(\)\s*\{[^}]*opening_shard\((\d+)\)",
+    )
+    .unwrap();
+    let mut opening_indices = BTreeSet::new();
+    for row in opening_rows.captures_iter(opening_source) {
+        let index: usize = row[2].parse().unwrap();
+        assert_eq!(
+            index,
+            row[3].parse::<usize>().unwrap(),
+            "opening wrapper target: {}",
+            &row[1]
+        );
+        assert!(
+            opening_indices.insert(index),
+            "duplicate opening wrapper {index}"
+        );
+        let tests = declarations.get(&row[1]).expect("opening test declaration");
+        assert_eq!(tests.len(), 1, "duplicate opening test {}", &row[1]);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.strip_suffix("::*").map_or_else(
+                    || **entry == tests[0],
+                    |module| tests[0].starts_with(&format!("{module}::"))
+                ))
+                .count(),
+            1,
+            "opening test must be release-only: {}",
+            &row[1]
+        );
+    }
+    assert_eq!(
+        opening_indices,
+        (0..super::animated::OPENING_SHARDS).collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        declarations
+            .keys()
+            .filter(|name| name.starts_with("dialog_stability_animated_openings_"))
+            .count(),
+        opening_indices.len()
+    );
+    eprintln!(
+        "opening test declarations: {} (release-only)",
+        opening_indices.len()
+    );
     let registered_cases = super::cases();
     let case_declarations: usize = registered_cases
         .iter()

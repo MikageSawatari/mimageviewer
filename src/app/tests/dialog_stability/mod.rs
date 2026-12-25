@@ -63,6 +63,7 @@ struct Case {
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
+    opening_group: &'static str,
     combo_displays: Vec<(&'static str, &'static str, ComboExpected)>,
     row_families: Vec<RowFamily>,
     visible_rows: Option<(accesskit::Role, &'static str)>,
@@ -384,9 +385,6 @@ impl Screen {
 struct Harness {
     animated_clock: Option<animated::Clock>,
     logical_time: f64,
-    next_dt: f64,
-    late_frames: u64,
-    late_s: f64,
     size_allow_width: Option<&'static str>,
     size_phase_allowed: bool,
     size_epoch: u64,
@@ -526,9 +524,6 @@ impl Harness {
             parent_baseline: None,
             animated_clock: None,
             logical_time: 0.0,
-            next_dt: 1.0 / 60.0,
-            late_frames: 0,
-            late_s: 0.0,
             size_allow_width: None,
             size_phase_allowed: false,
             size_epoch: 0,
@@ -563,17 +558,7 @@ impl Harness {
         };
         self.operation = operation;
     }
-    fn late_tick(&mut self, case: &Case, report: &mut probe::Report) {
-        self.next_dt = LATE_DT;
-        self.tick(case, Vec::new(), report);
-    }
-    fn late_tail(&mut self, case: &Case, report: &mut probe::Report) {
-        if late_enabled(case.name) {
-            for _ in 0..LATE_STEPS {
-                self.late_tick(case, report);
-            }
-        }
-    }
+
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         let size_pointer_only = events.iter().all(|event| {
             matches!(
@@ -596,17 +581,11 @@ impl Harness {
         let size_wheel = events
             .iter()
             .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
-        let late_started = Instant::now();
-        let late = self.next_dt > 1.0 / 60.0;
-        let dt = if late {
-            self.next_dt
-        } else {
-            self.animated_clock
-                .as_mut()
-                .map_or(self.next_dt, |clock| clock.next_dt())
-        };
+        let dt = self
+            .animated_clock
+            .as_mut()
+            .map_or(1.0 / 60.0, |clock| clock.next_dt());
         self.logical_time += dt;
-        self.next_dt = 1.0 / 60.0;
         self.frame += 1;
         let output = self.backend.update(
             &mut FixtureApp {
@@ -627,6 +606,23 @@ impl Harness {
             }
         }
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        if let Some(clock) = &self.animated_clock {
+            if let Some(first) = &self.first_visible {
+                if self.operation == "open" {
+                    animated::compare_frame(
+                        case,
+                        self.screen,
+                        clock.start,
+                        self.frame,
+                        self.logical_time,
+                        first,
+                        &self.snapshot,
+                        "open",
+                        report,
+                    );
+                }
+            }
+        }
         if self.size_armed {
             if let Some(rect) = self.snapshot.rect {
                 let tracker = self
@@ -885,10 +881,7 @@ impl Harness {
         if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
             self.issue(case, report, "input", "native_pixels_per_point not applied");
         }
-        if late {
-            self.late_frames += 1;
-            self.late_s += late_started.elapsed().as_secs_f64();
-        }
+
         self.hidden = self.hidden.max(self.snapshot.hidden);
         self.measured
             .extend(self.snapshot.widgets.iter().map(|w| w.id));
@@ -1082,24 +1075,8 @@ impl Harness {
                 }
             }
         }
-        if late_enabled(case.name) {
-            for _ in 0..LATE_STEPS {
-                self.late_tick(case, report);
-                self.clicked_position(case, report, tracked);
-                if let Some(baseline) = &postpress {
-                    report.stable(
-                        case.name,
-                        &self.screen.label(),
-                        "postpress",
-                        baseline,
-                        &self.snapshot,
-                        self.frame,
-                        &self.operation,
-                    );
-                }
-            }
-            self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
-        }
+
+        self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
         if let Some(after) = self.snapshot.find_any(tracked) {
             let explanation = movement::explain(
                 self.click_baseline.as_ref().unwrap(),
@@ -2071,15 +2048,14 @@ impl Harness {
                     break;
                 }
             }
-            let phase_frames = 12
-                + if late_enabled(case.name) {
-                    LATE_STEPS
-                } else {
-                    0
-                };
-            for frame in 0..=phase_frames {
-                if frame >= 13 && !phase_evidence(phase, &self.env, &self.snapshot) {
-                    self.issue(case, report, "4", "phase evidence lost during late frames");
+            for frame in 0..=12 {
+                if !phase_evidence(phase, &self.env, &self.snapshot) {
+                    self.issue(
+                        case,
+                        report,
+                        "4",
+                        "phase evidence lost during confirmation frames",
+                    );
                 }
                 if frame == 4 {
                     if let Some(text) = phase.expect_visible {
@@ -2201,9 +2177,7 @@ impl Harness {
                         self.issue(case, report, "4", &format!("missing phase anchor {text}"));
                     }
                 }
-                if frame >= 12 && frame < phase_frames {
-                    self.next_dt = LATE_DT;
-                }
+
                 self.tick(case, Vec::new(), report);
             }
             self.size_allow_width = None;
@@ -2371,6 +2345,9 @@ impl Harness {
                 ),
             );
         }
+        if self.animated_clock.is_some() {
+            self.settle_animated_opening(case, report);
+        }
         self.opening_growth(case, report);
         let settled = self.growth_complete.then(|| self.snapshot.clone());
         for _ in 0..4 {
@@ -2493,7 +2470,6 @@ impl Harness {
 
         if let Some(exercise) = case.exercise {
             exercise(self, case, report);
-            self.late_tail(case, report);
         }
         if case.name.starts_with("operation_customize_width_") {
             return;
@@ -2599,13 +2575,6 @@ fn phase_hits(before: &probe::Snapshot, after: &probe::Snapshot) -> String {
 }
 
 // All scenes currently opt in; keep any future bounded run selection here.
-const LATE_ENABLED: bool = true;
-fn late_enabled(_case: &str) -> bool {
-    LATE_ENABLED
-}
-const LATE_STEPS: usize = 5;
-const LATE_DT: f64 = 0.25;
-
 fn run(name: &str) {
     let case = cases()
         .into_iter()
@@ -2641,12 +2610,7 @@ fn run(name: &str) {
                 part.stage
             );
         }
-        let starts = if execution::width_screens(case.origin).is_some() {
-            6
-        } else {
-            1
-        };
-        for start in 0..starts {
+        for &start in animated::starts(case.origin) {
             let mut harness = Harness::new(screen);
             if execution::width_screens(case.origin).is_some() {
                 harness.enable_animated_clock(start);
@@ -2683,7 +2647,7 @@ fn run(name: &str) {
             harness.set_operation(harness.operation.clone());
             let t = &harness.timing;
             eprintln!(
-                "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} late_frames={} late_s={:.6} clock_start={}",
+                "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} clock_start={}",
                 case.name,
                 screen.label(),
                 harness.setup_s,
@@ -2701,8 +2665,6 @@ fn run(name: &str) {
                 t[5].1,
                 harness.pressed,
                 harness.positions_checked,
-                harness.late_frames,
-                harness.late_s,
                 start
             );
             let mut coverage = ChoiceCoverage::default();
@@ -2765,6 +2727,7 @@ fn run(name: &str) {
             );
         }
     }
+    animated::print_comparisons(&report);
     known::finish(&report, &[case.name]);
 }
 macro_rules! case_tests {

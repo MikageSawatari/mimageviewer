@@ -178,6 +178,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
     case.position_checks = false;
     case.position_owner = Some("preferences_context_menu_layout");
     case.origin = "preferences_context_menu_layout";
+    case.opening_group = "context_separators_initial";
     case.ordered_choices = true;
     case.choices = navigation();
     case.choices.push(Choice::skip(

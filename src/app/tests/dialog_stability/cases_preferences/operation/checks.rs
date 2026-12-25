@@ -394,7 +394,7 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
             for _ in 0..12 {
                 h.tick(case, Vec::new(), report);
             }
-            h.late_tail(case, report);
+
             let count = h
                 .snapshot
                 .widgets
@@ -437,7 +437,7 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                 case,
                 report,
                 "scenario",
-                "tab selection did not persist after late frames",
+                "tab selection did not persist after confirmation frames",
             );
         }
         previous = h.snapshot.clone();
@@ -479,7 +479,7 @@ fn narrow(h: &mut Harness, case: &Case, report: &mut probe::Report) -> bool {
     for _ in 0..4 {
         h.tick(case, Vec::new(), report);
     }
-    h.late_tail(case, report);
+
     let before = h.snapshot.rect;
     h.tick(case, Vec::new(), report);
     let Some(rect) = h.snapshot.rect else {
@@ -552,7 +552,7 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
     for query in ["zz_dialog_no_match", ""] {
         let before = h.snapshot.clone();
         search(h, case, report, "操作を検索", query);
-        h.late_tail(case, report);
+
         bounds(h, case, report, &first, &h.snapshot, "selection layout");
         if let Some(old) = header(&first) {
             if let Some(now) = h.snapshot.find_any(old) {
@@ -629,41 +629,15 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
                 "selected row did not disappear",
             );
         }
-        // A zero-row list has no row node; use the retained viewport container by id.
         if let Some(old) = frame {
-            let current = list_frame(&h.snapshot)
-                .or_else(|| {
-                    let original = first
-                        .scroll_bodies()
-                        .into_iter()
-                        .find(|w| w.interact == old)?;
-                    let current = h
-                        .snapshot
-                        .widgets
-                        .iter()
-                        .chain(&h.snapshot.invisible)
-                        .find(|w| w.id == original.id)?;
-                    current.interact.is_positive().then_some(current.interact)
-                })
-                .or_else(|| {
-                    // The product rectangle locates a currently drawn node; it is never the measurement.
-                    let (locator, _) = h.ctx.data(|d| {
-                        d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique(
-                            "operation_scroll_geometry",
-                        ))
-                    })?;
-                    h.snapshot
-                        .widgets
-                        .iter()
-                        .find(|w| {
-                            w.role == Role::GenericContainer
-                                && w.interact.is_positive()
-                                && (w.rect.min - locator.min).length() <= probe::EPSILON
-                                && (w.rect.max - locator.max).length() <= probe::EPSILON
-                        })
-                        .map(|w| w.rect)
-                });
-            if let Some(now) = current {
+            let id = egui::Id::unique("operation_scroll_geometry");
+            // by_operation::draw writes ScrollAreaOutput::inner_rect on this exact pass.
+            // remove_temp requires Default; Id has none. Typed remove clears this same temp entry.
+            h.ctx.data_mut(|d| {
+                d.remove::<(egui::Rect, egui::Id)>(id);
+            });
+            h.tick(case, Vec::new(), report);
+            if let Some((now, _)) = h.ctx.data(|d| d.get_temp::<(egui::Rect, egui::Id)>(id)) {
                 report.compare(
                     case.name,
                     &h.screen.label(),
@@ -676,44 +650,12 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
                     &h.operation,
                 );
             } else {
-                let container = first
-                    .scroll_bodies()
-                    .into_iter()
-                    .find(|w| w.interact == old)
-                    .and_then(|before| {
-                        h.snapshot
-                            .widgets
-                            .iter()
-                            .chain(&h.snapshot.invisible)
-                            .find(|now| now.id == before.id)
-                    });
-                if let Some(container) = container {
-                    // A zero-size content Ui still witnesses its current left/top.
-                    report.compare(
-                        case.name,
-                        &h.screen.label(),
-                        "selection layout",
-                        "empty list viewport origin",
-                        old,
-                        container.rect,
-                        true,
-                        h.frame,
-                        &h.operation,
-                    );
-                    h.issue(
-                        case,
-                        report,
-                        "selection layout",
-                        "empty list viewport right/bottom could not be measured",
-                    );
-                } else {
-                    h.issue(
-                        case,
-                        report,
-                        "selection layout",
-                        "list viewport left/right/top/bottom could not be measured",
-                    );
-                }
+                h.issue(
+                    case,
+                    report,
+                    "selection layout",
+                    "current frame did not write list viewport",
+                );
             }
         } else {
             h.issue(

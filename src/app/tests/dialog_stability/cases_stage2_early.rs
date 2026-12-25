@@ -14,6 +14,7 @@ fn case(
         expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
+        opening_group: name,
         screen_exceptions: Vec::new(),
         row_families: Vec::new(),
         visible_rows: None,

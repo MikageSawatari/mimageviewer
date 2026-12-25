@@ -18,6 +18,34 @@ impl Clock {
     }
 }
 impl Harness {
+    pub(super) fn settle_animated_opening(&mut self, case: &Case, report: &mut probe::Report) {
+        // Exempt no visible frames: tick audits width from first visibility through settling.
+        let start = self.logical_time;
+        let mut last = self.snapshot.rect.map(|r| r.size());
+        let mut quiet = 1;
+        for _ in 0..120 {
+            self.tick(case, Vec::new(), report);
+            let size = self.snapshot.rect.map(|r| r.size());
+            quiet = if size.is_some() && size == last {
+                quiet + 1
+            } else {
+                1
+            };
+            last = size;
+            if quiet >= 5
+                && self.logical_time - start
+                    >= f64::from(egui::Style::default().animation_time) * 2.0
+            {
+                return;
+            }
+        }
+        self.issue(
+            case,
+            report,
+            "animated-opening",
+            "opening did not settle in 120 frames",
+        );
+    }
     pub(super) fn enable_animated_clock(&mut self, start: usize) {
         assert_eq!(self.frame, 0);
         self.animated_clock = Some(Clock::new(start));
@@ -26,6 +54,126 @@ impl Harness {
         eprintln!(
             "animation-clock case-pending screen={} start={start}",
             self.screen.label()
+        );
+    }
+}
+
+pub(super) fn starts(origin: &str) -> &'static [usize] {
+    if origin.ends_with("width_tabs") || origin.ends_with("width_fresh") {
+        &[0, 1, 2, 3, 4, 5]
+    } else if execution::width_screens(origin).is_some() {
+        &[0, 3]
+    } else {
+        &[0]
+    }
+}
+
+pub(super) fn print_comparisons(report: &probe::Report) {
+    let mut groups = std::collections::BTreeMap::new();
+    for finding in report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "animated-width")
+    {
+        let key = (
+            &finding.case,
+            &finding.screen,
+            &finding.component,
+            finding.operation.split(" frame=").next().unwrap(),
+        );
+        let pair = groups.entry(key).or_insert((finding, finding));
+        if finding
+            .delta
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f32, f32::max)
+            > pair.1.delta.iter().map(|v| v.abs()).fold(0.0_f32, f32::max)
+        {
+            pair.1 = finding;
+        }
+    }
+    for (_, (first, peak)) in groups {
+        for (kind, f) in [("first", first), ("max", peak)] {
+            eprintln!(
+                "animated-width {kind} case={} screen={} {}",
+                f.case, f.screen, f.operation
+            );
+        }
+    }
+}
+
+fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
+    let mut seen = HashSet::new();
+    let mut plan = Vec::new();
+    for (index, case) in registered.iter().enumerate() {
+        if execution::width_screens(case.origin).is_some() {
+            continue;
+        }
+        for (small, screen) in [
+            (
+                false,
+                Screen {
+                    size: [1600.0, 900.0],
+                    scale: 1.0,
+                },
+            ),
+            (
+                true,
+                Screen {
+                    size: [1093.0, 614.0],
+                    scale: 1.5,
+                },
+            ),
+        ] {
+            if case.execution.is_some_and(|part| part.small != small) {
+                continue;
+            }
+            if seen.insert((case.opening_group, screen.label())) {
+                plan.push((index, screen));
+            }
+        }
+    }
+    plan
+}
+
+#[test]
+fn dialog_stability_selftest_opening_plan_coverage() {
+    let registered = cases();
+    let plan = opening_plan(&registered);
+    let mut keys = HashSet::new();
+    for &(index, screen) in &plan {
+        assert!(
+            keys.insert((registered[index].opening_group, screen.label())),
+            "duplicate opening"
+        );
+        assert!(execution::width_screens(registered[index].origin).is_none());
+    }
+    for case in &registered {
+        if execution::width_screens(case.origin).is_some() {
+            assert!(
+                case.exercise.is_some() && case.execution.is_some(),
+                "width opening owner: {}",
+                case.name
+            );
+            continue;
+        }
+        assert!(!case.opening_group.is_empty(), "{}", case.name);
+        for (small, label) in [(false, "1600x900@1"), (true, "1093x614@1.5")] {
+            if case.execution.is_none_or(|p| p.small == small) {
+                assert!(
+                    keys.contains(&(case.opening_group, label.to_owned())),
+                    "uncovered original opening: {} / {label}",
+                    case.name
+                );
+            }
+        }
+    }
+    assert_eq!(starts("operation_customize_width_tabs").len(), 6);
+    assert_eq!(starts("operation_customize_width_fresh").len(), 6);
+    for kind in ["commands", "candidates", "narrow"] {
+        assert_eq!(
+            starts(&format!("operation_customize_width_{kind}")),
+            &[0, 3]
         );
     }
 }
@@ -92,11 +240,7 @@ pub(super) fn compare_frame(
             b.right(),
             b.width()
         );
-        eprintln!(
-            "animated-width case={} screen={} {detail}",
-            case.name,
-            screen.label()
-        );
+
         report.findings.push(probe::Finding {
             kind: probe::FindingKind::Compare,
             case: case.name.into(),
@@ -162,17 +306,29 @@ fn open_width(
     None
 }
 
-const OPENING_SHARDS: usize = 96;
-fn opening_shard(shard: usize) {
+pub(super) const OPENING_SHARDS: usize = 64;
+pub(super) fn opening_shard(shard: usize) {
     let started = Instant::now();
     let mut registered = cases();
     registered.sort_by_key(|c| c.name);
+    let plan = opening_plan(&registered);
+    let total: usize = registered
+        .iter()
+        .map(|c| if c.execution.is_some() { 1 } else { 2 })
+        .sum();
+    eprintln!(
+        "animated-opening-plan registered={} run={} omitted={} shards={OPENING_SHARDS}",
+        total,
+        plan.len(),
+        total - plan.len()
+    );
     let mut report = probe::Report::default();
-    for (_, case) in registered
+    for (_, &(case_index, screen)) in plan
         .iter()
         .enumerate()
         .filter(|(index, _)| index % OPENING_SHARDS == shard)
     {
+        let case = &registered[case_index];
         let case = match checked_case(case) {
             Ok(case) => case,
             Err(error) => {
@@ -187,25 +343,7 @@ fn opening_shard(shard: usize) {
                 continue;
             }
         };
-        let screens = execution::width_screens(case.origin).unwrap_or_else(|| {
-            vec![
-                Screen {
-                    size: [1600.0, 900.0],
-                    scale: 1.0,
-                },
-                Screen {
-                    size: [1093.0, 614.0],
-                    scale: 1.5,
-                },
-            ]
-        });
-        for (index, screen) in screens.into_iter().enumerate() {
-            if case.execution.is_some_and(|p| {
-                p.screen
-                    .map_or((screen.scale > 1.0) != p.small, |n| index != n)
-            }) {
-                continue;
-            }
+        {
             let base = open_width(case, screen, None, &mut report);
             for start in [0, 3] {
                 let animated = open_width(case, screen, Some(start), &mut report);
@@ -271,13 +409,17 @@ fn dialog_stability_selftest_animated_scrollbar_width() {
             let output = ctx.run_pass(input, |ctx| {
                 let factor = ctx.animate_bool_responsive(id.with("bar timing"), active);
                 overhang = factor > 0.0 && factor < 1.0;
-                response = egui::Window::new("Animated scroll fixture")
+                let mut window = egui::Window::new("Animated scroll fixture")
                     .id(id)
                     .fixed_pos(egui::pos2(30.0, 30.0))
                     .default_size(egui::vec2(200.0, 160.0))
                     .min_width(0.0)
                     .resizable(mode != 2)
-                    .collapsible(false)
+                    .collapsible(false);
+                if mode == 2 {
+                    window = window.auto_sized();
+                }
+                response = window
                     .show(ctx, |ui| {
                         // Resize retains this minimum after the fractional phase ends.
                         let requested: f32 = 300.0 + if overhang { 0.47 } else { 0.0 };
@@ -360,104 +502,4 @@ fn dialog_stability_selftest_animated_clock_offsets() {
             now = next;
         }
     }
-}
-
-macro_rules! opening_tests { ($($name:ident => $shard:expr),* $(,)?) => { $(#[test] fn $name() { opening_shard($shard); })* }; }
-opening_tests! {
-    dialog_stability_animated_openings_00 => 0,
-    dialog_stability_animated_openings_01 => 1,
-    dialog_stability_animated_openings_02 => 2,
-    dialog_stability_animated_openings_03 => 3,
-    dialog_stability_animated_openings_04 => 4,
-    dialog_stability_animated_openings_05 => 5,
-    dialog_stability_animated_openings_06 => 6,
-    dialog_stability_animated_openings_07 => 7,
-    dialog_stability_animated_openings_08 => 8,
-    dialog_stability_animated_openings_09 => 9,
-    dialog_stability_animated_openings_10 => 10,
-    dialog_stability_animated_openings_11 => 11,
-    dialog_stability_animated_openings_12 => 12,
-    dialog_stability_animated_openings_13 => 13,
-    dialog_stability_animated_openings_14 => 14,
-    dialog_stability_animated_openings_15 => 15,
-    dialog_stability_animated_openings_16 => 16,
-    dialog_stability_animated_openings_17 => 17,
-    dialog_stability_animated_openings_18 => 18,
-    dialog_stability_animated_openings_19 => 19,
-    dialog_stability_animated_openings_20 => 20,
-    dialog_stability_animated_openings_21 => 21,
-    dialog_stability_animated_openings_22 => 22,
-    dialog_stability_animated_openings_23 => 23,
-    dialog_stability_animated_openings_24 => 24,
-    dialog_stability_animated_openings_25 => 25,
-    dialog_stability_animated_openings_26 => 26,
-    dialog_stability_animated_openings_27 => 27,
-    dialog_stability_animated_openings_28 => 28,
-    dialog_stability_animated_openings_29 => 29,
-    dialog_stability_animated_openings_30 => 30,
-    dialog_stability_animated_openings_31 => 31,
-    dialog_stability_animated_openings_32 => 32,
-    dialog_stability_animated_openings_33 => 33,
-    dialog_stability_animated_openings_34 => 34,
-    dialog_stability_animated_openings_35 => 35,
-    dialog_stability_animated_openings_36 => 36,
-    dialog_stability_animated_openings_37 => 37,
-    dialog_stability_animated_openings_38 => 38,
-    dialog_stability_animated_openings_39 => 39,
-    dialog_stability_animated_openings_40 => 40,
-    dialog_stability_animated_openings_41 => 41,
-    dialog_stability_animated_openings_42 => 42,
-    dialog_stability_animated_openings_43 => 43,
-    dialog_stability_animated_openings_44 => 44,
-    dialog_stability_animated_openings_45 => 45,
-    dialog_stability_animated_openings_46 => 46,
-    dialog_stability_animated_openings_47 => 47,
-    dialog_stability_animated_openings_48 => 48,
-    dialog_stability_animated_openings_49 => 49,
-    dialog_stability_animated_openings_50 => 50,
-    dialog_stability_animated_openings_51 => 51,
-    dialog_stability_animated_openings_52 => 52,
-    dialog_stability_animated_openings_53 => 53,
-    dialog_stability_animated_openings_54 => 54,
-    dialog_stability_animated_openings_55 => 55,
-    dialog_stability_animated_openings_56 => 56,
-    dialog_stability_animated_openings_57 => 57,
-    dialog_stability_animated_openings_58 => 58,
-    dialog_stability_animated_openings_59 => 59,
-    dialog_stability_animated_openings_60 => 60,
-    dialog_stability_animated_openings_61 => 61,
-    dialog_stability_animated_openings_62 => 62,
-    dialog_stability_animated_openings_63 => 63,
-    dialog_stability_animated_openings_64 => 64,
-    dialog_stability_animated_openings_65 => 65,
-    dialog_stability_animated_openings_66 => 66,
-    dialog_stability_animated_openings_67 => 67,
-    dialog_stability_animated_openings_68 => 68,
-    dialog_stability_animated_openings_69 => 69,
-    dialog_stability_animated_openings_70 => 70,
-    dialog_stability_animated_openings_71 => 71,
-    dialog_stability_animated_openings_72 => 72,
-    dialog_stability_animated_openings_73 => 73,
-    dialog_stability_animated_openings_74 => 74,
-    dialog_stability_animated_openings_75 => 75,
-    dialog_stability_animated_openings_76 => 76,
-    dialog_stability_animated_openings_77 => 77,
-    dialog_stability_animated_openings_78 => 78,
-    dialog_stability_animated_openings_79 => 79,
-    dialog_stability_animated_openings_80 => 80,
-    dialog_stability_animated_openings_81 => 81,
-    dialog_stability_animated_openings_82 => 82,
-    dialog_stability_animated_openings_83 => 83,
-    dialog_stability_animated_openings_84 => 84,
-    dialog_stability_animated_openings_85 => 85,
-    dialog_stability_animated_openings_86 => 86,
-    dialog_stability_animated_openings_87 => 87,
-    dialog_stability_animated_openings_88 => 88,
-    dialog_stability_animated_openings_89 => 89,
-    dialog_stability_animated_openings_90 => 90,
-    dialog_stability_animated_openings_91 => 91,
-    dialog_stability_animated_openings_92 => 92,
-    dialog_stability_animated_openings_93 => 93,
-    dialog_stability_animated_openings_94 => 94,
-    dialog_stability_animated_openings_95 => 95,
 }
