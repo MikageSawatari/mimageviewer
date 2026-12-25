@@ -77,6 +77,9 @@ impl App {
         keyboard_nav_from_fullscreen_close: bool,
         gamepad_nav: Option<crate::ui_main::AddressBarNav>,
     ) {
+        // Drain every candidate, including losers, just like the ordinary tail.
+        // This is App-owned main navigation, not a mounted viewer-context queue.
+        let mouse_ring_nav = self.mouse_ring_nav.take().map(|nav| *nav);
         let close_focus = self
             .take_fullscreen_close_dispatch_focus()
             .filter(|_| gamepad_nav.is_none() && keyboard_nav_from_fullscreen_close);
@@ -84,6 +87,8 @@ impl App {
             self.dispatch_main_input_nav_immediate(nav, false);
         } else if let Some(nav) = keyboard_nav {
             self.dispatch_main_input_nav_immediate(nav, keyboard_nav_from_fullscreen_close);
+        } else if let Some(nav) = mouse_ring_nav {
+            self.dispatch_main_input_nav_immediate(nav, false);
         } else if self.drive_jump_ready() {
             self.adopt_ready_drive_jump();
         } else if let Some(result) = self.poll_folder_nav() {
