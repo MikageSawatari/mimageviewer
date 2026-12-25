@@ -336,7 +336,8 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
-    if is_unregistered(state, &input) {
+    if matches!(&input, Input::Gesture(p) | Input::EditCommon(p) if !cached_patterns(state).contains(p))
+    {
         let label = format!("{} (操作を選んでください)", input.label());
         let button = ui.add(
             egui::Button::new(format!("{}\n操作を選んでください", input.label()))
@@ -349,7 +350,7 @@ fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
         return;
     }
     let identity = input.label();
-    let label = selection_label(state, &input);
+    let label = input.label();
     let value = summary(state, &input);
     let width = ui.available_width();
     let name_width = (ui

@@ -713,7 +713,7 @@ pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
     label.is_some_and(|label| ui.button(label).clicked())
 }
 pub(crate) fn apply_footer_intent(state: &mut PreferencesState, reset: bool) {
-    if !reset {
+    if !reset || !finish_key_edit(state) {
         return;
     }
     let input = state.operation_view.input.clone();

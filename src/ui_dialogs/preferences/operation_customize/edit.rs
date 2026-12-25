@@ -87,6 +87,13 @@ pub(crate) fn close_edit(state: &mut PreferencesState) {
     state.command_edit_error = None;
     state.command_edit_notice = None;
 }
+fn show_key_input_error(state: &mut PreferencesState, slot: usize, error: String) {
+    let input = &state.key_edit().inputs[slot];
+    state.command_edit_error = Some(format!("キー {}「{}」: {}", slot + 1, input, error));
+    state.key_edit_mut().error_focus = Some(slot);
+    state.command_edit_notice = None;
+    state.operation_view.reveal_selected = true;
+}
 pub(crate) fn finish_key_edit(state: &mut PreferencesState) -> bool {
     let OperationEdit::Keys(key) = &state.operation_edit else {
         return true;
@@ -100,11 +107,7 @@ pub(crate) fn finish_key_edit(state: &mut PreferencesState) -> bool {
     let chords = match controls::parse_command_chord_inputs_indexed(action, &inputs) {
         Ok(chords) => chords,
         Err((slot, error)) => {
-            let message = format!("キー {}「{}」: {}", slot + 1, inputs[slot], error);
-            state.key_edit_mut().error_focus = Some(slot);
-            state.command_edit_error = Some(message);
-            state.command_edit_notice = None;
-            state.operation_view.reveal_selected = true;
+            show_key_input_error(state, slot, error);
             return false;
         }
     };
@@ -238,10 +241,10 @@ pub(crate) fn switch_candidate_target(
 
 pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyAction, chord: Chord) {
     let mut chords =
-        match controls::parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) {
+        match controls::parse_command_chord_inputs_indexed(action, &state.key_edit().inputs) {
             Ok(v) => v,
-            Err(_) => {
-                finish_key_edit(state);
+            Err((slot, error)) => {
+                show_key_input_error(state, slot, error);
                 return;
             }
         };

@@ -12277,6 +12277,12 @@ fn ux_family_selecting_inside_an_open_candidate_family_keeps_the_row_position() 
     );
     let family = &crate::keymap::OPERATION_FAMILIES[0];
     let place = family.actions[0].context().description();
+    assert_ne!(
+        h.get_by_label(&format!("{}{}を閉じる", family.title, place))
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
     h.get_by_label(&format!("{}{}を閉じる", family.title, place))
         .click();
     h.run_steps(8);
@@ -12870,4 +12876,299 @@ fn ux_operation_status_scene_shows_both_gesture_and_ring_states() {
             "both states in the editor viewport: {name}"
         );
     }
+}
+
+#[test]
+fn ux_registered_shape_selector_keeps_its_name_and_height_across_screens() {
+    use egui_kittest::kittest::Queryable;
+    let pattern = vec![D::Up, D::Down, D::Right];
+    let input = Input::Gesture(pattern.clone());
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = input.clone();
+    s.operation_view.input_screen = Some(Screen::Grid);
+    model::write(
+        &mut s.settings.ring_shortcuts,
+        Screen::Grid,
+        &input,
+        Some(RingActionId::CopyFiles),
+    );
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let label = format!("入力を選ぶ: {}", input.label());
+    let height = h.get_by_label(&label).rect().height();
+    for screen in [Screen::Video, Screen::PageOverview] {
+        let screen_label = format!("{}の{}の設定", screen.label(), input.label());
+        h.get_by_label(&screen_label).scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label(&screen_label).click();
+        h.run_steps(8);
+        assert_eq!(h.get_by_label(&label).rect().height(), height);
+        assert!(
+            h.query_by_label(&format!("{label} (操作を選んでください)"))
+                .is_none()
+        );
+        h.get_by_label(&label).click();
+        h.run_steps(8);
+        assert_eq!(h.get_by_label(&label).rect().height(), height);
+    }
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    s.operation_view.input = Input::Gesture(vec![D::Down, D::Up, D::Down, D::Up]);
+    let extra = format!(
+        "入力を選ぶ: {} (操作を選んでください)",
+        s.operation_view.input.label()
+    );
+    h.run_steps(8);
+    assert!(h.query_by_label(&extra).is_some());
+}
+
+#[test]
+fn ux_footer_key_restore_finishes_valid_fields_and_stops_on_invalid_fields() {
+    use egui_kittest::kittest::Queryable;
+    for invalid in [false, true] {
+        let mut s = ux_keyedit_draft();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.key_input = "F13".into();
+        let before = s.settings.keymap.clone();
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .key_edit_mut()
+            .inputs[1] = if invalid { "not-a-key" } else { "F24" }.into();
+        h.run_steps(8);
+        h.get_by_label("このキーをすべての画面で既定に戻す").click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        if invalid {
+            assert_eq!(s.settings.keymap, before);
+            assert_eq!(
+                s.operation_edit.key_action(),
+                Some(KeyAction::GridCopyFiles)
+            );
+            assert!(
+                s.command_edit_error
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("キー 2「not-a-key」:")
+            );
+            assert!(h.query_all_by_label("キー 2").any(|n| n.is_focused()));
+        } else {
+            let keys = Keymap::from_settings(&s.settings.keymap)
+                .effective_chords(KeyAction::GridCopyFiles);
+            assert!(keys.contains(&Chord::key(KeyName::F24)));
+            assert!(!keys.contains(&Chord::key(KeyName::F13)));
+        }
+    }
+}
+
+#[test]
+fn ux_unavailable_inherited_assignments_do_not_offer_crosses_or_drag_status() {
+    use egui_kittest::kittest::Queryable;
+    for direct in [false, true] {
+        let action = RingActionId::ImageSlideshow;
+        let target = row_owner::target(&action, Screen::Image);
+        let input = Input::Button(MouseButtonSlot::Back);
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.selected = Some(target.clone());
+        by_operation::select_targets(&mut s, &target);
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            Screen::Image,
+            &input,
+            Some(action.clone()),
+        );
+        s.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+            vec![MouseGestureBinding::new(vec![D::Up], action.clone())];
+        if direct {
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                Screen::PageOverview,
+                &input,
+                Some(action),
+            );
+        }
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let label = "戻るボタンの割り当てを外す: ページ一覧";
+        assert_eq!(h.query_by_label(label).is_some(), direct);
+        assert!(
+            h.query_by_label("この画面では使わない: 戻るボタンの割り当てを外す: ページ一覧")
+                .is_none()
+        );
+        assert!(h.query_all_by_label_contains("編集画面: ").next().is_none());
+        if direct {
+            h.get_by_label(label).scroll_to_me();
+            h.run_steps(8);
+            h.get_by_label(label).click();
+            h.run_steps(8);
+            assert!(h.query_by_label(label).is_none());
+        }
+    }
+}
+
+#[test]
+fn ux_family_selection_is_only_on_closed_headers_and_search_removes_indentation() {
+    use egui_kittest::kittest::Queryable;
+    let key = KeyAction::ScriptSlot1;
+    let family = crate::keymap::operation_family(key).unwrap();
+    let title = crate::keymap::OPERATION_FAMILIES[family].title;
+    let place = key.context().description();
+    let mut s = state();
+    s.operation_view.open_families.clear();
+    s.operation_view.filters.category = key.assignment_category().into();
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(key));
+    by_operation::select_targets(&mut s, &controls::OperationOverviewTarget::Key(key));
+    let size = egui::vec2(1600.0, 900.0);
+    let mut h = ux_dialog!(s, size);
+    let closed = format!("{title}{place}を開く");
+    let opened = format!("{title}{place}を閉じる");
+    h.get_by_label(&closed).scroll_to_me();
+    h.run_steps(8);
+    assert_eq!(
+        h.get_by_label(&closed).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    h.get_by_label(&closed).click();
+    h.run_steps(8);
+    assert_ne!(
+        h.get_by_label(&opened).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let prefix = format!("操作を選ぶ: {place} / {}", row_owner::key_label(key));
+    let row = h
+        .query_all_by_label_contains(&prefix)
+        .next()
+        .unwrap()
+        .rect();
+    let ctx = h.ctx.clone();
+    let paint = ux_paint_dump(&ctx, h.state_mut(), size);
+    let name = row_owner::key_label(key);
+    let inset = paint
+        .texts
+        .iter()
+        .find(|(t, r)| t == &name && row.intersects(*r))
+        .unwrap()
+        .1
+        .left()
+        - row.left();
+    h.get_by_label("操作を検索").click();
+    h.get_by_label("操作を検索").type_text(&name);
+    h.run_steps(8);
+    assert!(h.query_by_label(&opened).is_none());
+    let node = h.query_all_by_label_contains(&prefix).next().unwrap();
+    assert_eq!(
+        node.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let row = node.rect();
+    let paint = ux_paint_dump(&ctx, h.state_mut(), size);
+    let searched = paint
+        .texts
+        .iter()
+        .find(|(t, r)| t == &name && row.intersects(*r))
+        .unwrap()
+        .1
+        .left()
+        - row.left();
+    assert_eq!(inset - searched, 16.0);
+}
+
+#[test]
+fn ux_saved_invalid_key_stays_open_with_a_focused_reason_after_diagram_add() {
+    use egui_kittest::kittest::Queryable;
+    let action = KeyAction::GridCopyFiles;
+    let mut s = state();
+    s.settings
+        .keymap
+        .overrides
+        .push(crate::keymap::KeyBindingOverride {
+            action: action.ini_name().into(),
+            chords: vec!["not-a-key".into()],
+        });
+    s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(action));
+    by_operation::select_targets(&mut s, &controls::OperationOverviewTarget::Key(action));
+    open_key_edit(&mut s, action);
+    let before = s.settings.keymap.clone();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .key_edit_mut()
+        .source = Some(Chord::key(KeyName::F24));
+    h.run_steps(8);
+    h.get_by_label("選んだキーを追加").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("選んだキーを追加").click();
+    h.run_steps(8);
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(s.settings.keymap, before);
+    assert_eq!(s.operation_edit.key_action(), Some(action));
+    assert_eq!(s.key_edit().inputs[0], "not-a-key");
+    assert!(
+        s.command_edit_error
+            .as_ref()
+            .unwrap()
+            .starts_with("キー 1「not-a-key」:")
+    );
+    assert!(h.query_all_by_label("キー 1").any(|n| n.is_focused()));
+}
+
+#[test]
+fn ux_partial_overlap_notice_does_not_offer_removal_of_an_unowned_chord() {
+    use egui_kittest::kittest::Queryable;
+    let own = KeyAction::GridCopyFiles;
+    let peer = KeyAction::GridCopyPath;
+    let mut s = ux_keyedit_draft();
+    close_edit(&mut s);
+    s.settings
+        .keymap
+        .set_override_chords(own, vec![Chord::key(KeyName::F24)]);
+    s.refresh_operation_revision();
+    // A presentation notice may refer to only part of a peer binding. Preserve
+    // that notice, but never offer to remove a chord the peer does not own.
+    let conflict = crate::keymap::BindingConflict {
+        kind: crate::keymap::BindingConflictKind::TriggerMismatch,
+        chord: Chord::key(KeyName::F24),
+        action: own,
+        other_action: Some(peer),
+        scope: own.context(),
+        other_scope: peer.context(),
+        trigger: own.trigger(),
+        other_trigger: peer.trigger(),
+        reserved_kind: None,
+    };
+    s.command_keymap_cache = Some(std::sync::Arc::new(super::super::CommandKeymapCache {
+        revision: s.operation_revision(),
+        source: s.settings.keymap.clone(),
+        keymap: Keymap::for_assignment_preview(&s.settings.keymap),
+        conflicts: vec![conflict],
+    }));
+    let before = s.settings.keymap.clone();
+    let h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    assert!(
+        h.query_all_by_label_contains(&format!(
+            "相手を開く: {}",
+            controls::contextual_key_action_label(peer)
+        ))
+        .next()
+        .is_some()
+    );
+    assert!(
+        h.query_all_by_label_contains("相手から外す:")
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .keymap,
+        before
+    );
 }

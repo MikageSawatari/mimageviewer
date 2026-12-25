@@ -57,6 +57,21 @@ fn matches(target: &Target, action: &RingActionId, screen: Screen) -> bool {
     row_owner::target(action, screen) == *target
 }
 
+// Direct saved values stay removable even when unavailable in this screen.
+fn visible_assignment(
+    assigned: &route::ResolvedAssignment,
+    screen: Screen,
+    input: &Input,
+    opened: &[Screen],
+) -> bool {
+    !matches!(
+        assigned.source,
+        route::AssignmentSource::Image | route::AssignmentSource::EditCommon
+    ) || assigned
+        .unavailable_message(screen, input.kind(), opened)
+        .is_none()
+}
+
 pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) -> Arc<Vec<Row>> {
     let revision = state.operation_revision();
     if let Some(rows) = &state.operation_view.rows {
@@ -186,15 +201,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             if assigned.action == RingActionId::None {
                 continue;
             }
-            // An inherited value that does nothing here is not an assignment of
-            // this screen; the input tab still shows it with its reason.
-            if matches!(
-                assigned.source,
-                route::AssignmentSource::Image | route::AssignmentSource::EditCommon
-            ) && assigned
-                .unavailable_message(s, input.kind(), state.assignment_screens)
-                .is_some()
-            {
+            if !visible_assignment(&assigned, s, &input, state.assignment_screens) {
                 continue;
             }
             let action = route::canonical(assigned.action, s, input.kind());
@@ -530,7 +537,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state.operation_view.selected.as_ref() == Some(&r.target),
                 i % 2 == 1,
                 &[
-                    Cell::new(&r.label, 0.26).inset(if matches!(r.target,Target::Key(k) if crate::keymap::operation_family(k).is_some()) {16.0} else {0.0}).suffix(
+                    Cell::new(&r.label, 0.26).inset(if grouping && matches!(r.target,Target::Key(k) if crate::keymap::operation_family(k).is_some()) {16.0} else {0.0}).suffix(
                         state
                             .operation_view
                             .filters
@@ -1183,20 +1190,14 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 .iter()
                 .copied()
                 .filter(|&s| {
-                    (row_owner::stored(state, target, s, kind)
+                    // Keep explicit gesture rows, including shadowed rows.
+                    (kind == route::AssignmentInput::Gesture && model::gesture_rows(&state.settings.ring_shortcuts, s)
+                        .iter().any(|b| matches(target, &route::canonical(b.action.clone(), s, kind), s)))
                         || inputs.iter().any(|input| {
-                            matches(
-                                target,
-                                &model::resolved(
-                                    &state.settings.ring_shortcuts,
-                                    s,
-                                    input,
-                                    state.assignment_screens,
-                                )
-                                .action,
-                                s,
-                            )
-                        }))
+                            let assigned = model::resolved(&state.settings.ring_shortcuts, s, input, state.assignment_screens);
+                            visible_assignment(&assigned, s, input, state.assignment_screens)
+                                && matches(target, &route::canonical(assigned.action, s, kind), s)
+                        })
                 })
                 .collect();
             let rows = assignment_rows(state, target, kind, &inputs, &display_screens);
@@ -1623,6 +1624,9 @@ fn assignment_rows(
                 input,
                 state.assignment_screens,
             );
+            if !visible_assignment(&resolved, screen, input, state.assignment_screens) {
+                continue;
+            }
             if !matches(
                 target,
                 &route::canonical(resolved.action, screen, kind),

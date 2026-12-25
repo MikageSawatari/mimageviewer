@@ -58,7 +58,14 @@ pub(super) fn header(
         place,
         if open { "閉じる" } else { "開く" }
     );
-    let response = table_row(ui, ("operation_family", id), &name, selected, false, cells);
+    let response = table_row(
+        ui,
+        ("operation_family", id),
+        &name,
+        selected && !open,
+        false,
+        cells,
+    );
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_description(description.to_owned())
     });
