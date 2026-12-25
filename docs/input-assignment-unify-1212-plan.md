@@ -929,7 +929,16 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 試験: d2_collection_folder_jump_returns_same_owner_and_selection_before_arbitration、しおりの専用対象、非表示メニューと空クリップボードの理由、設定検索とキー表示。
 - 試験は記述のみ。cargo check/test/build と実 Shell の起動は行わず、cargo fmt を一回実行（終了コード 0）。全変更ファイル・試験名・保った制限は [D2 引き継ぎ](input-assignment-1212-d2-implementation.md) に記録。
 
-## 実装の記録 — 全単位の統合 (検証待ち)
+## 検証の状況 (2026-12-25)
+
+各段の節にある「検証待ち」「未実行」は、その段を書いた時点の記録。まとめた結果は次のとおり。
+
+- master (`42d3b35b6`) の取り込みは `e61dd71d1`。サブ PC の関連テスト (t1212c14): 7,904 件中 7,902 件成功。失敗 2 件はソースの書き方の検査で、入力欄の登録は `0cbfb23cf` で直し、もう 1 件は §1.1249 のファイルが原因のため、その担当が直す。
+- メイン PC: UI の見本画像 364 件、`dialog_stability` の番人と残した 2 場面、`ime_focus::`、`mimageviewer-core` の普通のビルドが成功。警告の増えは §1.1249 の `Stage::Survey` の 1 件だけ。
+- 入力欄の Esc を譲る直し (`d1d4daf85`) の独立レビュー (別会話の gpt-6.1-sol / xhigh) は ACCEPT。
+- 残り: 新しい設定画面の `dialog_stability` の場面 (§1.1249 の担当)、vendor の egui の変更を含むための lib 全件、実機確認、設定画面の利用者の確認 4 点。
+
+## 実装の記録 — 全単位の統合
 
 - サブ PC の失敗 22 件への対応 (2026-12-24): [修正記録](input-assignment-1212-fix22.md)。
   発売済みの受付と本体を照合し、古い候補・説明の期待、入力所有者・前面マウント・書き出し準備を修正。
@@ -1070,7 +1079,7 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 - 対象外: 一覧にはキーがあり、画像・動画ではリング等からだけ使える場所の移動 (お気に入り 1〜20・ドライブ・本・コレクションなど)。
   画面ごとに `KeyAction` を足すと 100 前後の行が増えるため、この単位には入れない。
 
-### D3 選択画面の所有者 (単純化、検証待ち)
+### D3 選択画面の所有者 (単純化)
 
 固定キーは pre-input hook で記録した同じ pass・viewport の文字入力欄と popup に譲る。egui は Esc の begin-pass 処理でフォーカスを外すため、現在のフォーカスや popup は参照しない。
 Enter・矢印も同じ記録に従い、譲ったキーは消費せず選択画面を残す。モーダル・変換中の判定は維持し、フォーカスの無い次の pass の Esc は選択画面を閉じる。
@@ -1081,7 +1090,7 @@ favorite_picker_valid は選択の存在・面/context・現在のviewport・モ
 閉じる検査は dispatch_gamepad_batch_with_admission の sidecar 早期return後、dispatch_allowed前に1回だけ置く。パッド無効でも通り、前面が別アプリなら操作先変更とみなさない。有効でない選択は close_favorite_picker で閉じ、旧所有窓の native 表示を消す。開き直す前もこの終了処理を通す。
 SessionEnded はパッド有効なら出荷版の全overlay終了、設定で無効ならパッド専用の場所・マーカーだけ終了する。sidecar 復元は従来どおり全終了。content reset は v6.6.0 の無条件初期化へ戻す。
 viewerの待機・分割・破棄に favorite_picker 処理を置かない。plan_fork の pending 中に projected_viewer_context_id を呼ばず、分割完了後の安定した配送先でだけ確認する。
-実装は Codex (試験の一部は Claude)。別の mIV のウィンドウへ移ると閉じることは、統括の決定 (2026-12-25)。追加・変更試験は未実行。
+実装は Codex (試験の一部は Claude)。別の mIV のウィンドウへ移ると閉じることは、統括の決定 (2026-12-25)。試験の結果は §「検証の状況」。
 
 - Alt+Tab で待機中のウィンドウへ移っただけでは、クリックするまで操作先は変わらない。選択画面も開いたまま残り、パッドはその選択画面を動かす (v6.6.0 と同じ)。
 - 独立レビュー (別会話の gpt-6.1-sol / xhigh、`4ae65d5af`): 判定は「ACCEPT 不可」、P1 0 件・P2 2 件。どちらも v6.6.0 のコードと同じ動きと確かめ、統括の判断で見送り、合格扱いとした (2026-12-25)。
