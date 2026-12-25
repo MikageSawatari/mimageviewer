@@ -19,6 +19,7 @@ mod cases_stage2_late_viewer;
 mod construction;
 mod execution;
 mod runtime_rules;
+mod settled_size;
 use runtime_rules::*;
 mod growth;
 mod inventory;
@@ -33,6 +34,7 @@ mod selftest_order;
 mod selftest_probe;
 mod selftest_review;
 mod selftest_runtime;
+mod selftest_settled_size;
 mod selftest_stage2;
 
 // vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
@@ -368,6 +370,11 @@ impl Screen {
     }
 }
 struct Harness {
+    size_phase_allowed: bool,
+    size_epoch: u64,
+    size_armed: bool,
+    size_trackers: std::collections::HashMap<egui::Id, settled_size::SettledSize>,
+    last_parent_rect: Option<egui::Rect>,
     _output_dir_guard: crate::capture::TestOutputDirGuard,
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
@@ -496,6 +503,11 @@ impl Harness {
             sequence_baselines: None,
             settled_baseline: None,
             parent_baseline: None,
+            size_phase_allowed: false,
+            size_epoch: 0,
+            size_armed: false,
+            size_trackers: std::collections::HashMap::new(),
+            last_parent_rect: None,
             click_baseline: None,
             hidden_in_click: false,
             timing: [(0, 0.0); 6],
@@ -506,6 +518,7 @@ impl Harness {
         }
     }
     fn set_operation(&mut self, operation: String) {
+        self.size_epoch += 1;
         self.timing[self.timing_kind].1 += self.timing_started.elapsed().as_secs_f64();
         self.timing_started = Instant::now();
         self.timing_kind = if operation.starts_with("phase") {
@@ -524,6 +537,10 @@ impl Harness {
         self.operation = operation;
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
+        let size_input = !events.is_empty();
+        let size_wheel = events
+            .iter()
+            .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
         self.frame += 1;
         let output = self.backend.update(
             &mut FixtureApp {
@@ -534,6 +551,27 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        if self.size_armed {
+            if let Some(rect) = self.snapshot.rect {
+                let tracker = self
+                    .size_trackers
+                    .entry((case.area)())
+                    .or_insert_with(|| settled_size::SettledSize::new(rect, false, self.frame - 1));
+                tracker.begin(
+                    self.size_epoch,
+                    &self.operation,
+                    size_input,
+                    size_wheel,
+                    self.size_phase_allowed,
+                    case.name,
+                    &self.screen.label(),
+                    report,
+                );
+                tracker.observe(rect, self.frame, size_input);
+            } else if let Some(tracker) = self.size_trackers.get_mut(&(case.area)()) {
+                tracker.finish(case.name, &self.screen.label(), report);
+            }
+        }
         if let Some((first, previous)) = &self.sequence_baselines {
             compare_sequence_frame(
                 report,
@@ -563,6 +601,28 @@ impl Harness {
                 egui::Id::unique("operation_customize_dialog_v2"),
             );
             parent.restore_widget_info(&self.ctx);
+            self.last_parent_rect = parent.rect;
+            if self.size_armed {
+                if let Some(rect) = parent.rect {
+                    let tracker = self
+                        .size_trackers
+                        .entry(egui::Id::unique("operation_customize_dialog_v2"))
+                        .or_insert_with(|| {
+                            settled_size::SettledSize::new(rect, true, self.frame - 1)
+                        });
+                    tracker.begin(
+                        self.size_epoch,
+                        &self.operation,
+                        size_input,
+                        size_wheel,
+                        self.size_phase_allowed,
+                        case.name,
+                        &self.screen.label(),
+                        report,
+                    );
+                    tracker.observe(rect, self.frame, size_input);
+                }
+            }
             if let Some(before) = &self.parent_baseline {
                 if let (Some(a), Some(b)) = (before.rect, parent.rect) {
                     report.compare(
@@ -1149,6 +1209,13 @@ impl Harness {
                         "2",
                         vec![egui::Event::PointerMoved(point)],
                     );
+                }
+                if self
+                    .size_trackers
+                    .values()
+                    .any(|tracker| !tracker.is_settled())
+                {
+                    self.stable_tick(case, report, &baseline, "2", Vec::new());
                 }
             }
         }
@@ -1830,6 +1897,7 @@ impl Harness {
                 );
             }
             history.push(baseline.clone());
+            self.size_phase_allowed = phase.input.is_none();
             self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
             let deadline = self.frame + 120;
@@ -2004,6 +2072,7 @@ impl Harness {
                 }
                 self.tick(case, Vec::new(), report);
             }
+            self.size_phase_allowed = false;
             if phase.idle_frames != 0 {
                 let baseline = self.snapshot.clone();
                 self.set_operation(format!("phase {} idle", phase.name));
@@ -2180,6 +2249,21 @@ impl Harness {
                     &self.snapshot,
                     self.frame,
                     "after opening-growth",
+                );
+            }
+        }
+        self.size_armed = true;
+        if let Some(rect) = self.snapshot.rect {
+            self.size_trackers.insert(
+                (case.area)(),
+                settled_size::SettledSize::new(rect, false, self.frame),
+            );
+        }
+        if case.watch_parent {
+            if let Some(rect) = self.last_parent_rect {
+                self.size_trackers.insert(
+                    egui::Id::unique("operation_customize_dialog_v2"),
+                    settled_size::SettledSize::new(rect, true, self.frame),
                 );
             }
         }
@@ -2429,6 +2513,19 @@ fn run(name: &str) {
             );
         }
         harness.run(&case, &mut report);
+        for _ in 0..2 {
+            if harness
+                .size_trackers
+                .values()
+                .all(|tracker| tracker.is_settled())
+            {
+                break;
+            }
+            harness.tick(&case, Vec::new(), &mut report);
+        }
+        for tracker in harness.size_trackers.values_mut() {
+            tracker.finish(case.name, &screen.label(), &mut report);
+        }
         harness.set_operation(harness.operation.clone());
         let t = &harness.timing;
         eprintln!(

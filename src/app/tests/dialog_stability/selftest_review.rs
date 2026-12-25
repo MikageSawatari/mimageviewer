@@ -153,7 +153,7 @@ fn dialog_stability_selftest_restored_footer_requires_enabled_ok_and_no_error() 
 }
 
 #[test]
-fn dialog_stability_cumulative_bounds_regression() {
+fn dialog_stability_selftest_cumulative_bounds() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
