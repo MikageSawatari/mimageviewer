@@ -415,14 +415,14 @@ pub(super) fn cases() -> Vec<Case> {
     };
     let title = crate::keymap::OPERATION_FAMILIES[0].title;
     let place = Key::ScriptSlot1.context().description();
-    let open: &'static str = Box::leak(format!("{title}{place}を開く").into_boxed_str());
-    let close: &'static str = Box::leak(format!("{title}{place}を閉じる").into_boxed_str());
+    let open_name: &'static str = Box::leak(format!("{title}{place}を開く").into_boxed_str());
+    let close_name: &'static str = Box::leak(format!("{title}{place}を閉じる").into_boxed_str());
     family
         .choices
-        .push(Choice::click_witness(Role::Button, open, close));
+        .push(Choice::click_witness(Role::Button, open_name, close_name));
     family
         .choices
-        .push(Choice::click_witness(Role::Button, close, open));
+        .push(Choice::click_witness(Role::Button, close_name, open_name));
     let mut keys = base(
         "operation_customize_key_edit",
         OperationCustomizeTab::Commands,
