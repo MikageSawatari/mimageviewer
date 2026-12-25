@@ -1,4 +1,4 @@
-//! Native MAIN's early return must consume actual gamepad navigation values.
+//! Native MAIN's early return must consume actual main navigation values.
 //! Video items are metadata only: these tests never create a player or a HWND.
 #![cfg(windows)]
 
@@ -270,6 +270,170 @@ fn native_backdrop_history_back_and_forward_are_consumed() {
         app.folder_history_back_entry(),
         Some(&FolderNavHistoryTarget::Path(origin).into())
     );
+}
+
+#[test]
+fn native_backdrop_mouse_history_back_and_forward_are_consumed() {
+    use crate::ring_shortcut::RingActionId;
+    let ctx = egui::Context::default();
+    for in_window in [false, true] {
+        let mut app = plain_backdrop();
+        let origin = app.current_folder.clone().unwrap();
+        let target = app.tmp.path().join("mouse-history-destination");
+        std::fs::create_dir(&target).unwrap();
+        let nav = confirm_favorite(&mut app, &ctx, &target);
+        app.dispatch_native_backdrop_navigation(&ctx, None, false, Some(nav));
+        settle(&mut app, Some(&target));
+        app.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::GridHistoryBack;
+        app.settings.ring_shortcuts.mouse_buttons_video.forward = RingActionId::GridHistoryForward;
+        for (forward, expected) in [(false, &origin), (true, &target)] {
+            install_video_backdrop(&mut app, false);
+            app.native_video_in_window_active = in_window;
+            assert!(app.native_video_fullscreen_active_for_main_backdrop());
+            let nav = app.apply_mouse_back_forward_button_with_repeat(
+                &ctx,
+                forward,
+                ActionSurface::Viewer,
+                "native-mouse-history-test",
+                false,
+            );
+            assert!(
+                nav.is_some(),
+                "actual mouse entry must emit history navigation"
+            );
+            app.mouse_ring_nav = nav.map(Box::new);
+            app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
+            // Assert before settle: its ordinary tail must not mask a missed take.
+            assert!(app.mouse_ring_nav.is_none());
+            settle(&mut app, Some(expected));
+            assert_eq!(app.current_folder.as_ref(), Some(expected));
+            assert_close_completed(&app);
+        }
+        assert_eq!(
+            app.folder_history_back_entry(),
+            Some(&FolderNavHistoryTarget::Path(origin).into())
+        );
+    }
+}
+
+#[test]
+fn native_backdrop_mouse_empty_history_is_discarded_without_closing_video() {
+    let ctx = egui::Context::default();
+    for nav in [AddressBarNav::HistoryBack, AddressBarNav::HistoryForward] {
+        let mut app = plain_backdrop();
+        install_video_backdrop(&mut app, false);
+        let origin = app.current_folder.clone();
+        let history = app.folder_nav_history_snapshot();
+        app.mouse_ring_nav = Some(Box::new(nav));
+        app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
+        assert!(app.mouse_ring_nav.is_none());
+        assert!(app.native_video_fullscreen_active_for_main_backdrop());
+        assert!(!app.video_presentation_transition.has_pending_effects());
+        assert_eq!(app.current_folder, origin);
+        assert_eq!(app.folder_nav_history_snapshot(), history);
+        app.close_fullscreen();
+        settle(&mut app, None);
+        assert_eq!(app.current_folder, origin);
+        assert_eq!(app.folder_nav_history_snapshot(), history);
+    }
+}
+
+#[test]
+fn native_backdrop_mouse_loses_to_gamepad_then_keyboard_without_replay() {
+    let ctx = egui::Context::default();
+    for gamepad in [false, true] {
+        let mut app = plain_backdrop();
+        install_video_backdrop(&mut app, false);
+        let keyboard = app.tmp.path().join("keyboard-winner");
+        let pad = app.tmp.path().join("gamepad-winner");
+        std::fs::create_dir(&keyboard).unwrap();
+        std::fs::create_dir(&pad).unwrap();
+        // A stale Back would undo the winner as soon as the ordinary tail runs.
+        app.mouse_ring_nav = Some(Box::new(AddressBarNav::HistoryBack));
+        app.dispatch_native_backdrop_navigation(
+            &ctx,
+            Some(AddressBarNav::Direct(
+                keyboard.clone(),
+                StartupListIntent::ExplicitList,
+            )),
+            false,
+            gamepad.then(|| AddressBarNav::Direct(pad.clone(), StartupListIntent::ExplicitList)),
+        );
+        assert!(app.mouse_ring_nav.is_none());
+        let expected = if gamepad { &pad } else { &keyboard };
+        settle(&mut app, Some(expected));
+        let history = app.folder_nav_history_snapshot();
+        app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
+        settle(&mut app, Some(expected));
+        assert_eq!(app.current_folder.as_ref(), Some(expected));
+        assert_eq!(app.folder_nav_history_snapshot(), history);
+    }
+}
+
+#[test]
+fn native_backdrop_mouse_ring_and_picker_navigation_are_dispatched_once() {
+    use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+    let ctx = egui::Context::default();
+    // The same ring actions are used by recognized video gestures. Picker
+    // confirmations can already have requested TerminalClose before this tail.
+    for route in 0..4 {
+        let mut app = plain_backdrop();
+        let origin = app.current_folder.clone().unwrap();
+        let target = app.tmp.path().join("mouse-ring-destination");
+        std::fs::create_dir(&target).unwrap();
+        let nav = match route {
+            0 => {
+                app.settings.favorites = vec![crate::settings::FavoriteEntry::new(
+                    "ring target".into(),
+                    target.clone(),
+                )];
+                app.apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::VideoFullscreen,
+                    RingActionId::OpenFavorite1,
+                    "native-mouse-ring-test",
+                )
+                .navigation
+                .unwrap()
+            }
+            1 => app
+                .apply_ring_action(
+                    &ctx,
+                    RingShortcutContext::VideoFullscreen,
+                    RingActionId::OpenLocationDriveList,
+                    "native-mouse-ring-test",
+                )
+                .navigation
+                .unwrap(),
+            2 => confirm_favorite(&mut app, &ctx, &target),
+            _ => confirm_location(&mut app, &ctx, GamepadLocationNav::Direct(target.clone())),
+        };
+        app.mouse_ring_nav = Some(Box::new(nav));
+        app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
+        assert!(app.mouse_ring_nav.is_none());
+        // Admission itself must happen on this call, before ordinary-tail polls.
+        if route == 1 {
+            assert!(app.items_are_drive_list);
+        } else {
+            assert!(app.folder_pane_open_pending.is_some());
+        }
+        let expected = if route == 1 {
+            drive_list_synthetic_path()
+        } else {
+            target
+        };
+        settle(&mut app, Some(&expected));
+        assert_close_completed(&app);
+        assert_eq!(
+            app.folder_history_back_entry(),
+            Some(&FolderNavHistoryTarget::Path(origin).into())
+        );
+        let history = app.folder_nav_history_snapshot();
+        app.dispatch_native_backdrop_navigation(&ctx, None, false, None);
+        settle(&mut app, Some(&expected));
+        assert_eq!(app.folder_nav_history_snapshot(), history);
+        assert_close_completed(&app);
+    }
 }
 
 fn search_backdrop(kind: usize) -> AppTestEnv {

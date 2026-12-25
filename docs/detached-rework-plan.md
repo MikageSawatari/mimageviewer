@@ -1464,6 +1464,19 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-26: §1.1317 native 動画中のマウス・リング移動の取り出し漏れ
+
+`dispatch_native_backdrop_navigation` で App 全体が持つ `mouse_ring_nav` を毎回一度取り出し、
+ゲームパッド → キーボード → マウス・リングの優先で一つだけ配送する。drive/folder の結果回収より前に扱う。
+通常の tail と同じく負けた候補は捨て、一覧切替の既存 close に任せるため、新しい close・guard・待ち・再試行・再描画は足さない。
+症状の抑え込みではなく、通常 tail へ届かない native の早期 return 経路での取り出し漏れの修正。
+`mouse_ring_nav` は viewer context bundle の所有ではなく App 共通の一覧移動候補であり、context mount で交換されない。
+F12・切り離した動画の前面時の既存 `block_gamepad_grid_folder_nav_for_detached_foreground` と
+native backdrop の対象判定、viewport・context の経路は変更しない。
+状態の追加やモーダル化は不要で、既存の候補選択と一覧切替へ合流させる。
+回帰テストはマウス入口の履歴、履歴なし、同フレームの競合、リング・選択窓確定後の一度だけの配送を追加。
+今回のコンパイル・テスト・実機確認は未実施（実装指示で cargo 実行禁止）。
+
 ### 2026-12-24: §1.1212 サブ PC 試験の前面所有者の準備
 
 - `viewer_context_registry.rs` に test 専用の `mount_foreground_context_for_test` を追加。
