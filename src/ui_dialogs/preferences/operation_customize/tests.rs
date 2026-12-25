@@ -8832,18 +8832,17 @@ fn switching_tabs_keeps_the_exact_window_rect_at_fractional_scales() {
             .with_pixels_per_point(scale)
             .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
         h.run_steps(8);
-        let window = |h: &egui_kittest::Harness<'_, crate::app::App>| {
-            h.ctx
-                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+        let window = |ctx: &egui::Context| {
+            ctx.memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
                 .unwrap()
         };
-        let before = window(&h);
+        let before = window(&h.ctx);
         for _ in 0..2 {
             for label in ["入力から決める", "動きの設定", "操作から探す"] {
                 h.get_by_label(label).click();
                 for frame in 0..6 {
                     h.run_steps(1);
-                    assert_eq!(window(&h), before, "{size:?}/{scale}/{label}/{frame}");
+                    assert_eq!(window(&h.ctx), before, "{size:?}/{scale}/{label}/{frame}");
                 }
             }
         }
