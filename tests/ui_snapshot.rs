@@ -7558,3 +7558,25 @@ operation_customize_shot!(operation_video_dark,"operation_video_dark",1400.0,900
 operation_customize_shot!(input_back_screens_dark,"input_back_screens_dark",1400.0,900.0,1.0,false);
 operation_customize_shot!(input_gestures_long_dark,"input_gestures_long_dark",1093.0,614.0,1.0,false);
 operation_customize_shot!(input_gestures_repeated_dark,"input_gestures_repeated_dark",1093.0,614.0,1.0,false);
+
+#[test]
+fn operation_customize_gesture_add_menu_dark() {
+    let mut h = test_ui::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_context_setup(install_app_fonts)
+        .build_ui_state(
+            |ui, fixture: &mut mimageviewer::OperationCustomizeSnapshot| {
+                mimageviewer::os_theme::apply_resolved(
+                    ui.ctx(),
+                    mimageviewer::os_theme::ResolvedTheme::Dark,
+                );
+                fixture.draw(ui.ctx());
+            },
+            mimageviewer::OperationCustomizeSnapshot::new("many"),
+        );
+    h.run_steps(8);
+    h.get_by_label("形を追加").click();
+    h.run_steps(8);
+    h.get_by_label_contains("描いて追加");
+    h.snapshot("operation_customize_gesture_add_menu_dark");
+}

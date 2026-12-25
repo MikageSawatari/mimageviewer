@@ -173,7 +173,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         return;
     }
     ui.horizontal_top(|ui| {
-        let left = point_width(250.0, true);
+        let left = point_width(250.0 + ui.spacing().scroll.allocated_width(), true);
         ui.allocate_ui_with_layout(
             egui::vec2(left, height),
             egui::Layout::top_down(egui::Align::Min),

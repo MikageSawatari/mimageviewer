@@ -1427,11 +1427,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             ..Default::default()
                                         },
                                     );
-                                    let width = ui.available_width();
                                     let r = ui.add_enabled(
                                         enabled,
                                         egui::Button::new(text).truncate().min_size(egui::vec2(
-                                            width,
+                                            0.0,
                                             ui.spacing().interact_size.y,
                                         )),
                                     );
