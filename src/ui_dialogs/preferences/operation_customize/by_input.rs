@@ -164,7 +164,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ))
             .max_height(ui.available_height())
             .auto_shrink([false, false])
-            .show(ui, |ui| right(ui, state));
+            .show(ui, |ui| {
+                align_wrapping_content(ui);
+                right(ui, state);
+            });
         return;
     }
     ui.horizontal_top(|ui| {
@@ -187,6 +190,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            align_wrapping_content(ui);
                             ui.weak("マウスのボタン");
                             for b in [
                                 MouseButtonSlot::Back,
@@ -245,7 +249,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         ))
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| right(ui, state));
+                        .show(ui, |ui| {
+                            align_wrapping_content(ui);
+                            right(ui, state);
+                        });
                 });
             },
         );

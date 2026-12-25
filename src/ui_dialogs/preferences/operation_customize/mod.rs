@@ -94,6 +94,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
                 .id_salt("operation_reset_details")
                 .max_height(96.0)
                 .show(ui, |ui| {
+                    align_wrapping_content(ui);
                     for line in error.lines() {
                         ui.label(line);
                     }
@@ -110,7 +111,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
                     ..Default::default()
                 })
                 .id_salt("operation_behavior")
-                .show(ui, |ui| behavior::draw(ui, state));
+                .show(ui, |ui| {
+                    align_wrapping_content(ui);
+                    behavior::draw(ui, state);
+                });
         }
     }
     if previous_input
@@ -132,7 +136,10 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .id_salt("assignment_confirmation")
         .max_height(height)
         .auto_shrink([false, true])
-        .show(ui, |ui| confirmation_body(ui, state));
+        .show(ui, |ui| {
+            align_wrapping_content(ui);
+            confirmation_body(ui, state);
+        });
     confirmation_buttons(ui, state);
 }
 
@@ -327,6 +334,12 @@ fn pixel_width(ui: &egui::Ui, width: f32, round_up: bool) -> f32 {
     } else {
         pixels.floor()
     }) / ppp
+}
+
+/// Call before widgets, inside a ScrollArea or Frame after its bar/margins are deducted.
+fn align_wrapping_content(ui: &mut egui::Ui) {
+    let width = pixel_width(ui, ui.available_width(), false);
+    ui.set_max_width(width);
 }
 
 pub(crate) const ROW_HEIGHT: f32 = 28.0;

@@ -582,13 +582,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .max_height(body.height())
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(content_width);
+                    ui.set_max_width(content_width);
+                    align_wrapping_content(ui);
                     if confirmation_open {
                         confirmation_body(ui, state);
                     } else if let Some(target) = state.operation_view.selected.clone() {
                         editor(ui, state, &target);
                     } else {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
+                            align_wrapping_content(ui);
                             ui.set_min_width(ui.available_width());
                             ui.weak("操作を選ぶと、ここで割り当てを変えられます");
                         });
@@ -815,6 +817,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
 fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
     let a = action(target);
     egui::Frame::group(ui.style()).show(ui, |ui| {
+        align_wrapping_content(ui);
         ui.horizontal(|ui| {
             let width = ui.available_width();
             let title = match target {
@@ -1329,6 +1332,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                             .id_salt(("assignment_add_menu", menu))
                             .max_height((ui.ctx().content_rect().height() * 0.55).max(80.0))
                             .show(ui, |ui| {
+                                align_wrapping_content(ui);
                                 if kind == route::AssignmentInput::Gesture
                                     && ui.button("描いて追加…").clicked()
                                 {
@@ -1653,7 +1657,7 @@ mod pixel_column_width_tests {
     use super::*;
     #[test]
     fn editor_content_never_exceeds_fractional_widths_at_any_scale() {
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             ctx.set_pixels_per_point(scale);

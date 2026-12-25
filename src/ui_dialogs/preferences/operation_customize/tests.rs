@@ -8762,8 +8762,10 @@ fn selecting_each_editor_kind_keeps_the_exact_initial_window_rect_at_fractional_
     for (size, scale) in [
         (egui::vec2(1093.0, 614.0), 1.0),
         (egui::vec2(1093.0, 614.0), 1.25),
+        (egui::vec2(1093.0, 614.0), 1.5),
         (egui::vec2(1600.0, 900.0), 1.0),
         (egui::vec2(1600.0, 900.0), 1.25),
+        (egui::vec2(1600.0, 900.0), 1.75),
         (egui::vec2(960.0, 540.0), 2.0),
     ] {
         for kind in 0..4 {

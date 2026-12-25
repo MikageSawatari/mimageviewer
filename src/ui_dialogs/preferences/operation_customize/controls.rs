@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{access, pixel_width, row_owner};
+use super::{access, align_wrapping_content, pixel_width, row_owner};
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, ModKind, parse_chord_for_action,
@@ -1642,6 +1642,7 @@ pub(crate) fn viewer_short_right_click_combo(
 
 pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutContext) {
     ui.group(|ui| {
+        align_wrapping_content(ui);
         ui.label(egui::RichText::new("ゲームパッド固定ボタン").strong());
         ui.small("固定ボタンは既定動作で使い、下の X+方向リングだけ編集できます。");
         ui.add_space(4.0);
