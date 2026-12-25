@@ -1,4 +1,5 @@
 use super::super::*;
+use super::access;
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, ModKind, compact_key_action_label, parse_chord_for_action,
@@ -416,10 +417,13 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 (shadowed.then_some("更新後は先の行が使われるため働きません"), ui.visuals().warn_fg_color),
             ] {
                 let text = message.unwrap_or("");
+                if text.is_empty() {
+                    ui.allocate_space(egui::vec2(ui.available_width(),ui.text_style_height(&egui::TextStyle::Body)));
+                    continue;
+                }
                 let r = ui.add_sized([ui.available_width(), ui.text_style_height(&egui::TextStyle::Body)],
                     egui::Label::new(egui::RichText::new(text).color(color)).truncate());
-                access(&r, text);
-                r.on_hover_text(text);
+                if !text.is_empty() { access(&r, text); r.on_hover_text(text); }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1008,11 +1012,27 @@ pub(crate) fn command_editor_for_action(
     }
 
     ui.add_space(8.0);
+    command_editor_fields(ui, state, keymap, conflicts, action);
+    command_editor_buttons(ui, state, action);
+    if state.operation_edit.key_action() == Some(action) {
+        command_editor_conflicts(ui, state, conflicts, action);
+    }
+}
+
+pub(crate) fn command_editor_fields(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Keymap,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) {
+    ensure_command_editor_loaded(state, keymap, action);
     let modifier_hold = action.trigger() == KeyTrigger::ModifierHold;
     if modifier_hold {
         modifier_hold_command_editor(ui, state);
     } else {
         let preview_conflicts = preview_command_editor_conflicts(state, action, conflicts);
+        let mut messages = Vec::new();
         for idx in 0..state.key_edit().inputs.len() {
             ui.horizontal(|ui| {
                 let key_label = ui.add_sized(
@@ -1097,25 +1117,27 @@ pub(crate) fn command_editor_for_action(
                 action,
                 state.key_edit().inputs[idx].as_str(),
             ) {
-                ui.horizontal(|ui| {
+                messages.push((label, conflict));
+            }
+        }
+        for (label, conflict) in messages {
+            ui.horizontal(|ui| {
                     ui.add_space(56.0);
                     if conflict {
                     ui.colored_label(ui.visuals().warn_fg_color, label)
                         .on_hover_text("このキーを同時に使う可能性がある操作があります。必要に応じて片方を変更するか解除してください。");
                     } else { ui.label(label); }
                 });
-            }
         }
         ui.small("空欄または none の行は保存時に割り当てから外れます。すべて空欄にすると、この操作のキー割り当ては解除されます。");
     }
+}
 
-    if let Some(error) = &state.command_edit_error {
-        ui.colored_label(egui::Color32::from_rgb(220, 90, 80), error);
-    }
-    if let Some(notice) = &state.command_edit_notice {
-        ui.colored_label(egui::Color32::from_rgb(80, 130, 180), notice);
-    }
-
+pub(crate) fn command_editor_buttons(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    action: KeyAction,
+) {
     ui.horizontal(|ui| {
         if ui.button("キーの変更を適用").clicked() {
             apply_command_editor(state, action);
@@ -1139,8 +1161,30 @@ pub(crate) fn command_editor_for_action(
         if ui.button("閉じる").clicked() {
             close_assignment_editors(state);
         }
+        if let Some((message, color)) = state
+            .command_edit_error
+            .as_deref()
+            .map(|s| (s, ui.visuals().error_fg_color))
+            .or_else(|| {
+                state
+                    .command_edit_notice
+                    .as_deref()
+                    .map(|s| (s, ui.visuals().text_color()))
+            })
+        {
+            let r = ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate());
+            access(&r, message);
+            r.on_hover_text(message);
+        }
     });
+}
 
+pub(crate) fn command_editor_conflicts(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) {
     let related: Vec<BindingConflict> = conflicts
         .iter()
         .copied()
@@ -1352,7 +1396,6 @@ pub(crate) fn apply_command_editor(state: &mut PreferencesState, action: KeyActi
     }
     operation_customize::close_edit(state);
     state.command_edit_error = None;
-    state.command_edit_notice = Some("キー割り当てを保存しました。".to_string());
 }
 
 pub(crate) fn parse_command_chord_inputs_for_editor(
@@ -1578,47 +1621,59 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
         for first in (0..3).step_by(columns) {
             ui.horizontal_top(|ui| {
                 for index in first..(first + columns).min(3) {
-                    ui.allocate_ui_with_layout(egui::vec2(cell_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_width(cell_width);
-                        match index {
-                            0 => {
-
-                gamepad_fixed_button_label(
-                    ui,
-                    "LT",
-                    gamepad_left_trigger_label(context),
-                    gamepad_trigger_tooltip(context, false),
-                );
-                gamepad_fixed_button_label(
-                    ui,
-                    "LB",
-                    "前フォルダ",
-                    "前のフォルダへ移動します。",
-                );
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("方向 / 左スティック").strong().size(11.0));
-                gamepad_dpad_preview(ui, context);
-
-                            },
-                            1 => {
-
-                ui.horizontal(|ui| {
-                    gamepad_fixed_button_label(
-                        ui,
-                        "Select",
-                        gamepad_select_label(context),
-                        gamepad_select_tooltip(context),
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(cell_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(cell_width);
+                            match index {
+                                0 => gamepad_preview_navigation(ui, context),
+                                1 => gamepad_preview_picker(ui, context),
+                                2 => gamepad_preview_actions(ui, context),
+                                _ => unreachable!(),
+                            }
+                        },
                     );
-                    gamepad_fixed_button_label(
-                        ui,
-                        "Start",
-                        RingActionId::CycleFavorite.label_for_context(context),
-                        "お気に入りの移動パネルを開きます。",
-                    );
-                });
-                ui.add_space(8.0);
-                ui.add_sized(
+                }
+            });
+        }
+    });
+}
+
+fn gamepad_preview_navigation(ui: &mut egui::Ui, context: RingShortcutContext) {
+    gamepad_fixed_button_label(
+        ui,
+        "LT",
+        gamepad_left_trigger_label(context),
+        gamepad_trigger_tooltip(context, false),
+    );
+    gamepad_fixed_button_label(ui, "LB", "前フォルダ", "前のフォルダへ移動します。");
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("方向 / 左スティック")
+            .strong()
+            .size(11.0),
+    );
+    gamepad_dpad_preview(ui, context);
+}
+
+fn gamepad_preview_picker(ui: &mut egui::Ui, context: RingShortcutContext) {
+    ui.horizontal(|ui| {
+        gamepad_fixed_button_label(
+            ui,
+            "Select",
+            gamepad_select_label(context),
+            gamepad_select_tooltip(context),
+        );
+        gamepad_fixed_button_label(
+            ui,
+            "Start",
+            RingActionId::CycleFavorite.label_for_context(context),
+            "お気に入りの移動パネルを開きます。",
+        );
+    });
+    ui.add_space(8.0);
+    ui.add_sized(
                     [204.0_f32.min(ui.available_width()), 88.0],
                     egui::Label::new(
                         egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は「入力から決める」のリングで設定")
@@ -1628,24 +1683,18 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                     .selectable(false),
                 )
                 .on_hover_text("X を方向入力なしで離すとピッカーパネルを開きます。X+方向リングは下の 8 方向スロットで編集します。");
+}
 
-                            },
-                            2 => {
-
-                gamepad_fixed_button_label(
-                    ui,
-                    "RT",
-                    gamepad_right_trigger_label(context),
-                    gamepad_trigger_tooltip(context, true),
-                );
-                gamepad_fixed_button_label(
-                    ui,
-                    "RB",
-                    "次フォルダ",
-                    "次のフォルダへ移動します。",
-                );
-                ui.add_space(4.0);
-                egui::Grid::new(("gamepad_face_buttons", context))
+fn gamepad_preview_actions(ui: &mut egui::Ui, context: RingShortcutContext) {
+    gamepad_fixed_button_label(
+        ui,
+        "RT",
+        gamepad_right_trigger_label(context),
+        gamepad_trigger_tooltip(context, true),
+    );
+    gamepad_fixed_button_label(ui, "RB", "次フォルダ", "次のフォルダへ移動します。");
+    ui.add_space(4.0);
+    egui::Grid::new(("gamepad_face_buttons", context))
                     .num_columns(3)
                     .spacing([4.0, 4.0])
                     .show(ui, |ui| {
@@ -1677,22 +1726,13 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                         );
                         ui.end_row();
                     });
-                ui.add_space(4.0);
-                gamepad_button_label(
-                    ui,
-                    "右スティック",
-                    "ズーム",
-                    gamepad_right_stick_tooltip(context),
-                );
-
-                            },
-                            _ => unreachable!(),
-                        }
-                    });
-                }
-            });
-        }
-    });
+    ui.add_space(4.0);
+    gamepad_button_label(
+        ui,
+        "右スティック",
+        "ズーム",
+        gamepad_right_stick_tooltip(context),
+    );
 }
 
 pub(crate) fn gamepad_fixed_button_label(

@@ -237,7 +237,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 640.0;
+pub(super) const EDITOR_HEIGHT: f32 = 420.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
@@ -558,30 +558,59 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         return;
     }
     let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
-    let output = egui::ScrollArea::vertical()
-        .scroll_source(egui::scroll_area::ScrollSource {
-            drag: egui::scroll_area::DragScroll::Always,
-            ..Default::default()
+    let confirmation_open = state.operation_edit.proposal().is_some();
+    let key_action = state.operation_edit.key_action();
+    let footer_height = if confirmation_open || key_action.is_some() {
+        32.0_f32.min(reserve)
+    } else {
+        0.0
+    };
+    let (frame, _) =
+        ui.allocate_exact_size(egui::vec2(editor_width, reserve), egui::Sense::hover());
+    let body = egui::Rect::from_min_max(
+        frame.min,
+        egui::pos2(frame.right(), frame.bottom() - footer_height),
+    );
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical()
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Always,
+                    ..Default::default()
+                })
+                .id_salt((
+                    "operation_inline_editor",
+                    format!("{:?}", state.operation_view.selected),
+                    confirmation_open,
+                ))
+                .max_width(editor_width)
+                .min_scrolled_height(body.height())
+                .max_height(body.height())
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(content_width);
+                    if confirmation_open {
+                        confirmation_body(ui, state);
+                    } else if let Some(target) = state.operation_view.selected.clone() {
+                        editor(ui, state, &target);
+                    }
+                })
         })
-        .id_salt((
-            "operation_inline_editor",
-            format!("{:?}", state.operation_view.selected),
-            state.operation_edit.proposal().is_some(),
-        ))
-        .max_width(editor_width)
-        .min_scrolled_height(reserve)
-        .max_height(reserve)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(content_width);
-            if state.operation_edit.proposal().is_some() {
-                egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
-            } else if let Some(target) = state.operation_view.selected.clone() {
-                editor(ui, state, &target);
+        .inner;
+    if footer_height > 0.0 {
+        let footer = egui::Rect::from_min_max(egui::pos2(frame.left(), body.bottom()), frame.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+            ui.set_clip_rect(footer.intersect(ui.clip_rect()));
+            if confirmation_open {
+                confirmation_buttons(ui, state);
+            } else if let Some(action) = state.operation_edit.key_action() {
+                controls::command_editor_buttons(ui, state, action);
             }
         });
+    }
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::unique("operation_editor_frame"), frame);
         d.insert_temp(
             egui::Id::unique("operation_editor_viewport"),
             output.inner_rect,
@@ -921,6 +950,46 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 close_edit(state);
             } else if let Target::Key(k) = target {
                 open_key_edit(state, *k);
+            }
+        }
+        if state.operation_edit.key_open() {
+            if let Target::Key(k) = target {
+                let cache = state.command_keymap();
+                controls::command_editor_fields(ui, state, &cache.keymap, &cache.conflicts, *k);
+                if state.operation_edit.key_action() != Some(*k) {
+                    return;
+                }
+                if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
+                    let diagram = egui::ScrollArea::horizontal()
+                        .scroll_source(egui::scroll_area::ScrollSource {
+                            drag: egui::scroll_area::DragScroll::Always,
+                            ..Default::default()
+                        })
+                        .id_salt("operation_keyboard_diagram")
+                        .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique("operation_keyboard_diagram_viewport"),
+                            diagram.inner_rect,
+                        );
+                    });
+                    #[cfg(not(test))]
+                    let _ = diagram;
+                    let source = state.key_edit().source;
+                    if ui
+                        .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))
+                        .clicked()
+                    {
+                        if let Some(chord) = source {
+                            edit::append_diagram_chord(state, *k, chord);
+                        }
+                    }
+                }
+                controls::command_editor_conflicts(ui, state, &cache.conflicts, *k);
+                if state.operation_edit.key_action() != Some(*k) {
+                    return;
+                }
             }
         }
         if let Target::Key(k) = target {
@@ -1283,42 +1352,6 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
             }
         }
         ui.weak("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
-        if state.operation_edit.key_open() {
-            if let Target::Key(k) = target {
-                let cache = state.command_keymap();
-                controls::command_editor_for_action(ui, state, &cache.keymap, &cache.conflicts, *k);
-                if state.operation_edit.key_action() != Some(*k) {
-                    return;
-                }
-                if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
-                    let diagram = egui::ScrollArea::horizontal()
-                        .scroll_source(egui::scroll_area::ScrollSource {
-                            drag: egui::scroll_area::DragScroll::Always,
-                            ..Default::default()
-                        })
-                        .id_salt("operation_keyboard_diagram")
-                        .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::unique("operation_keyboard_diagram_viewport"),
-                            diagram.inner_rect,
-                        );
-                    });
-                    #[cfg(not(test))]
-                    let _ = diagram;
-                    let source = state.key_edit().source;
-                    if ui
-                        .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))
-                        .clicked()
-                    {
-                        if let Some(chord) = source {
-                            edit::append_diagram_chord(state, *k, chord);
-                        }
-                    }
-                }
-            }
-        }
     });
 }
 

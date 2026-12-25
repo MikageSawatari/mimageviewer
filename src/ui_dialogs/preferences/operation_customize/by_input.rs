@@ -268,17 +268,14 @@ fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 "既定に戻す"
             }
         ),
-        Some(_) => "この画面には戻すリングがありません".into(),
+        Some(_) => "編集画面ではリングを使いません".into(),
         None => "画面を選ぶと既定に戻せます".into(),
     };
     let response = ui.add_enabled(
         enabled,
-        egui::Button::new(label).min_size(egui::vec2(ui.available_width(), 28.0)),
+        egui::Button::new(&label).min_size(egui::vec2(0.0, 28.0)),
     );
-    if response
-        .on_disabled_hover_text("画面を選んでください。編集画面にはリングがありません。")
-        .clicked()
-    {
+    if response.on_disabled_hover_text(&label).clicked() {
         close_edit(state);
         model::reset_screen(&mut state.settings.ring_shortcuts, screen.unwrap(), kind);
     }

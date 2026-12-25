@@ -6709,7 +6709,7 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
         let sample = |ctx: &egui::Context| {
             ctx.data(|d| {
                 (
-                    d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport"))
+                    d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame"))
                         .unwrap(),
                     d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_height_budget"))
                         .unwrap(),
@@ -6760,7 +6760,6 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
         )));
         h.run();
         assert_eq!(sample(&h.ctx), before);
-        stage8_wheel_reveal!(h, "やめる");
         let cancel = h.get_by_label("やめる").rect();
         h.get_by_label("入れ替える");
         assert!(h.ctx.content_rect().contains_rect(cancel));
@@ -6955,12 +6954,14 @@ fn stable_screen_restore_reserves_the_disabled_row() {
         h.state_mut().operation_view.input_screen = None;
         h.run();
         let disabled = h.get_by_label("画面を選ぶと既定に戻せます");
-        assert_eq!(disabled.rect(), before);
+        assert_eq!(disabled.rect().min, before.min);
+        assert_eq!(disabled.rect().height(), before.height());
         assert!(disabled.accesskit_node().is_disabled());
         h.state_mut().operation_view.input_screen = Some(Screen::Crop);
         h.run();
-        let disabled = h.get_by_label("この画面には戻すリングがありません");
-        assert_eq!(disabled.rect(), before);
+        let disabled = h.get_by_label("編集画面ではリングを使いません");
+        assert_eq!(disabled.rect().min, before.min);
+        assert_eq!(disabled.rect().height(), before.height());
         assert!(disabled.accesskit_node().is_disabled());
     }
 }
@@ -7184,6 +7185,138 @@ fn candidate_order_survives_confirmation_accept_and_cancel_for_screen_and_group(
                 h.get_by_label(&max).accesskit_node().toggled(),
                 Some(egui::accesskit::Toggled::True)
             );
+        }
+    }
+}
+
+#[test]
+fn operation_reset_confirmation_is_modal_visible_and_cancels_without_writing() {
+    use egui_kittest::kittest::Queryable;
+    for size in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
+        for finish in ["やめる", "Esc", "既定に戻す"] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_tab = OperationCustomizeTab::Settings;
+            s.settings
+                .keymap
+                .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+            let before = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+                &s.settings,
+            );
+            let before = serde_json::to_value(before).unwrap();
+            h.run();
+            h.get_by_label("操作の設定をすべて既定に戻す")
+                .scroll_to_me();
+            h.run();
+            h.get_by_label("操作の設定をすべて既定に戻す").click();
+            h.run();
+            assert!(h.state().operation_customize_reset_confirm_visible());
+            assert_eq!(
+                h.state().modal_dialog_block_reason(),
+                Some("operation_customize_reset_confirm")
+            );
+            assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+            for label in [
+                "操作の設定をすべて既定に戻しますか。",
+                "既定に戻す",
+                "やめる",
+            ] {
+                assert!(
+                    h.ctx
+                        .content_rect()
+                        .contains_rect(h.get_by_label(label).rect())
+                );
+            }
+            if finish == "Esc" {
+                h.key_press(egui::Key::Escape);
+            } else {
+                h.get_by_label(finish).click();
+            }
+            h.run();
+            assert!(!h.state().operation_customize_reset_confirm_visible());
+            assert!(h.state().show_operation_customize);
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            if finish == "既定に戻す" {
+                assert!(s.settings.keymap.overrides.is_empty());
+            } else {
+                assert_eq!(
+                    serde_json::to_value(
+                        crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+                            &s.settings
+                        )
+                    )
+                    .unwrap(),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_key_fields_and_pinned_actions_are_visible_without_scrolling() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.5),
+        (egui::vec2(1600.0, 900.0), 1.0),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+        s.operation_view.selected = Some(target.clone());
+        by_operation::select_targets(s, &target);
+        h.run();
+        let frame = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
+            .unwrap();
+        let add = h.get_by_label("キーを追加").rect();
+        h.get_by_label("キーを追加").click();
+        h.run();
+        assert_eq!(h.get_by_label("キーを追加").rect(), add);
+        assert_eq!(
+            h.ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
+                .unwrap(),
+            frame
+        );
+        let viewport = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
+            .unwrap();
+        assert!(viewport.contains_rect(h.get_by_label("キー 1").rect()));
+        let apply = h.get_by_label("キーの変更を適用").rect();
+        assert!(frame.contains_rect(apply));
+        h.get_by_label("Ctrl").scroll_to_me();
+        h.run();
+        assert_eq!(h.get_by_label("キーの変更を適用").rect(), apply);
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let mut p = model::Proposal::new(
+            &s.settings.ring_shortcuts,
+            Input::Button(MouseButtonSlot::Back),
+            RingActionId::MinimizeWindow,
+            model::PRIMARY,
+            ALL_SCREENS,
+            false,
+        );
+        p.changes = (0..20).flat_map(|_| p.changes.clone()).collect();
+        s.operation_edit.set_proposal(Some(p));
+        h.run();
+        for label in ["入れ替える", "やめる"] {
+            assert!(frame.contains_rect(h.get_by_label(label).rect()));
         }
     }
 }

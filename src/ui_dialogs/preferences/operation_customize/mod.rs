@@ -127,6 +127,11 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
 }
 
 pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    confirmation_body(ui, state);
+    confirmation_buttons(ui, state);
+}
+
+pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let Some(p) = state.operation_edit.proposal().cloned() else {
         return;
     };
@@ -216,6 +221,12 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 ));
             }
         });
+}
+
+pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let Some(p) = state.operation_edit.proposal().cloned() else {
+        return;
+    };
     ui.horizontal(|ui| {
         if ui
             .button(if p.grouped {
