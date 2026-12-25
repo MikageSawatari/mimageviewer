@@ -2700,6 +2700,7 @@ fn music_speed_wheel(
             // Rebuild this pass's scroll projection from unowned events only;
             // modified events remain available to the panel and sibling raw routes.
             input.smooth_scroll_delta = crate::wheel_input::remaining_wheel_delta(input, options);
+            input.discard_pending_scroll();
             crate::wheel_input::finish_raw_wheel_consumption(input);
         }
     });
@@ -3234,6 +3235,7 @@ impl App {
             if input.events.len() != before {
                 input.smooth_scroll_delta =
                     crate::wheel_input::remaining_wheel_delta(input, options);
+                input.discard_pending_scroll();
                 crate::wheel_input::finish_raw_wheel_consumption(input);
             }
         });
@@ -7236,13 +7238,15 @@ mod seekbar_wheel_music_tests {
     }
 
     #[test]
-    fn seekbar_wheel_music_preserves_later_waveform_wheel_and_scroll_tail() {
+    fn seekbar_wheel_music_delivers_later_waveform_wheel_exactly_once() {
         let mut app = crate::app::setup_app_for_test();
         let ctx = egui::Context::default();
         crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
         let hud = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(640.0, 100.0));
         let later = wheel(-20.0, egui::Modifiers::NONE);
+        let mut total_scroll = 0.0;
+        let expected = -20.0 * ctx.options(|o| o.input_options.line_scroll_speed);
         let mut input = egui::RawInput {
             screen_rect: Some(screen),
             time: Some(0.0),
@@ -7272,24 +7276,32 @@ mod seekbar_wheel_music_tests {
                     assert_eq!(events, vec![&later]);
                     let remaining = crate::wheel_input::remaining_wheel_inputs(i, options);
                     assert_eq!(remaining.len(), 1);
-                    assert_eq!(remaining[0].delta.y, -20.0 * options.line_scroll_speed);
+                    assert_eq!(remaining[0].delta.y, expected);
+                    total_scroll += i.smooth_scroll_delta.y;
                 });
             });
             crate::egui_output::discard_headless_output(output);
         });
         assert_eq!(moves, vec![(105, 111)]);
-        // Unconditionally discarding pending scroll loses the waveform's next-pass tail.
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(1.0 / 60.0),
-                ..Default::default()
-            },
-            |ui| {
-                assert!(ui.input(|i| i.smooth_scroll_delta.y) < 0.0);
-            },
+        // Count the current pass and twelve idle passes: retaining the smoothing
+        // tail double-counts the rebuilt delta, while clearing the current delta loses it.
+        for frame in 1..=12 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    total_scroll += ui.input(|i| i.smooth_scroll_delta.y);
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+        }
+        assert!(
+            (total_scroll - expected).abs() < 0.001,
+            "expected {expected}, received {total_scroll}"
         );
-        crate::egui_output::discard_headless_output(output);
     }
 
     #[test]

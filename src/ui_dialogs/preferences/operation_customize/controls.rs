@@ -102,6 +102,9 @@ pub(crate) fn page_gamepad_device(ui: &mut egui::Ui, state: &mut PreferencesStat
     }
 }
 
+pub(crate) const SEEKBAR_WHEEL_DIRECTION_CHOICES: [(bool, &str); 2] =
+    [(false, "上へ回すと右"), (true, "上へ回すと左")];
+
 pub(crate) fn draw_video_normal_wheel_action_settings(
     ui: &mut egui::Ui,
     settings: &mut crate::settings::Settings,
@@ -153,14 +156,11 @@ pub(crate) fn draw_video_normal_wheel_action_settings(
     let label = ui.label(egui::RichText::new("シークバーの上のホイール").strong());
     let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
     let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
-        .selected_text(if *reverse {
-            "上へ回すと左"
-        } else {
-            "上へ回すと右"
-        })
+        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
         .show_ui(ui, |ui| {
-            ui.selectable_value(reverse, false, "上へ回すと右");
-            ui.selectable_value(reverse, true, "上へ回すと左");
+            for (direction, label) in SEEKBAR_WHEEL_DIRECTION_CHOICES {
+                ui.selectable_value(reverse, direction, label);
+            }
         })
         .response
         .labelled_by(label.id);
@@ -181,7 +181,7 @@ pub(crate) fn draw_video_normal_wheel_action_settings(
         .labelled_by(label.id);
     });
     ui.small("シークバーの上でホイールを回すと、マウスのカーソルが左右に動きます。クリックすると、その位置へ移ります。Shift を押すと 2 倍、Ctrl を押すと 1 ピクセルずつ動きます。");
-    ui.small("シークバーの上では、Shift を押した場合も前後のファイル送りには使えません。");
+    ui.small("シークバーの上では、ホイールで前後のファイルへは移れません。");
 }
 
 pub(crate) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {

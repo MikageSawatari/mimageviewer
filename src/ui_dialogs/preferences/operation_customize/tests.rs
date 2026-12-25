@@ -3668,7 +3668,10 @@ fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
         ),
         (1, &["分類で絞り込む", "キーを割り当てる場所"][..]),
         (2, &["分類で絞り込む"][..]),
-        (3, &["動画・音声の通常ホイール"][..]),
+        (
+            3,
+            &["動画・音声の通常ホイール", "シークバーの上のホイール"][..],
+        ),
     ] {
         h.state_mut().1 = mode;
         h.run();
