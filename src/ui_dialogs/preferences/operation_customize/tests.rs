@@ -10320,6 +10320,32 @@ fn ux_screen_input_restore_preserves_every_other_input_and_screen() {
                 &input,
                 Some(RingActionId::CopyFiles),
             );
+            // A screen-wide reset must not pass as a reset of this one input.
+            let other_input = match &input {
+                Input::Button(_) => Input::Button(MouseButtonSlot::Forward),
+                Input::Ring(_) => Input::Ring(RingDirection::Down),
+                Input::Gesture(_) => Input::Gesture(vec![D::Up, D::Down, D::Left]),
+                _ => unreachable!(),
+            };
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &other_input,
+                Some(RingActionId::CopyFiles),
+            );
+            let other_before = model::resolved(
+                &s.settings.ring_shortcuts,
+                screen,
+                &other_input,
+                ALL_SCREENS,
+            );
+            let mut screen_reset = s.settings.ring_shortcuts.clone();
+            model::reset_screen(&mut screen_reset, screen, input.kind());
+            assert_ne!(
+                model::resolved(&screen_reset, screen, &other_input, ALL_SCREENS).action,
+                other_before.action,
+                "{screen:?} / {other_input:?}: detect a screen-wide reset"
+            );
             let mut expected = s.settings.ring_shortcuts.clone();
             if let Input::Gesture(pattern) = &input {
                 if screen.is_added() {
@@ -10371,6 +10397,22 @@ fn ux_screen_input_restore_preserves_every_other_input_and_screen() {
                     .settings
                     .ring_shortcuts,
                 expected
+            );
+            assert_eq!(
+                model::resolved(
+                    &h.state()
+                        .operation_customize_state
+                        .as_ref()
+                        .unwrap()
+                        .settings
+                        .ring_shortcuts,
+                    screen,
+                    &other_input,
+                    ALL_SCREENS,
+                )
+                .action,
+                other_before.action,
+                "{screen:?} / {other_input:?} must survive"
             );
             if let Input::Gesture(pattern) = &input {
                 assert!(
@@ -11531,6 +11573,180 @@ fn ux_keyedit_draft() -> PreferencesState {
 }
 
 #[test]
+fn ux_keyedit_pending_chord_survives_the_displayed_cross_in_both_tabs() {
+    use egui_kittest::kittest::Queryable;
+    let action = KeyAction::GridCopyFiles;
+    for input_tab in [false, true] {
+        let mut s = ux_keyedit_draft();
+        if input_tab {
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = Input::Keyboard;
+            s.operation_view.key_input = "F13".into();
+        }
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .key_edit_mut()
+            .inputs[1] = "F24".into();
+        h.run_steps(8);
+        let label = format!(
+            "{}{}のキーを外す: F13",
+            if input_tab { "一覧 / " } else { "" },
+            row_owner::key_label(action)
+        );
+        h.get_by_label(&label).scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label(&label).click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(
+            Keymap::from_settings(&s.settings.keymap).effective_chords(action),
+            vec![Chord::key(KeyName::F24)],
+            "input tab: {input_tab}"
+        );
+        assert_eq!(
+            Keymap::from_settings(&s.settings.keymap).effective_chords(KeyAction::GridCopyPath),
+            vec![Chord::key(KeyName::F13)]
+        );
+        assert!(!s.operation_edit.key_open());
+    }
+}
+
+#[test]
+fn ux_keyedit_candidate_append_preserves_the_just_finished_chords() {
+    use egui_kittest::kittest::Queryable;
+    let action = KeyAction::GridCopyFiles;
+    let mut s = ux_keyedit_draft();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    s.operation_view.key_input = "F14".into();
+    s.operation_view.filters.candidate_search = row_owner::key_label(action);
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .key_edit_mut()
+        .inputs[1] = "F24".into();
+    h.run_steps(8);
+    let label = format!("キーに追加: 一覧 / {}", row_owner::key_label(action));
+    h.get_by_label(&label).scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label(&label).click();
+    h.run_steps(8);
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(
+        Keymap::from_settings(&s.settings.keymap).effective_chords(action),
+        vec![
+            Chord::key(KeyName::F13),
+            Chord::key(KeyName::F24),
+            Chord::key(KeyName::F14)
+        ]
+    );
+    assert!(!s.operation_edit.key_open());
+}
+
+#[test]
+fn ux_keyedit_opening_another_editor_preserves_the_finished_keys_and_initializes_its_fields() {
+    use egui_kittest::kittest::Queryable;
+    let own = KeyAction::GridCopyFiles;
+    let peer = KeyAction::GridCopyPath;
+    for via_peer in [false, true] {
+        let mut h = ux_dialog!(ux_keyedit_draft(), egui::vec2(1600.0, 900.0));
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .key_edit_mut()
+            .inputs[1] = "F24".into();
+        h.run_steps(8);
+        if via_peer {
+            // This opens the other editor in the same render as finish.
+            let label = format!(
+                "相手を開く: {}",
+                controls::contextual_key_action_label(peer)
+            );
+            h.get_by_label(&label).scroll_to_me();
+            h.run_steps(8);
+            h.get_by_label(&label).click();
+            h.run_steps(8);
+        } else {
+            let prefix = format!("操作を選ぶ: 一覧 / {}", row_owner::key_label(peer));
+            // Reveal the virtual row by scrolling; do not finish through a filter change.
+            for _ in 0..40 {
+                if h.query_all_by_label_contains(&prefix).next().is_some() {
+                    break;
+                }
+                let viewport = operation_list_editor_layout(&h.ctx).0;
+                h.hover_at(viewport.center());
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -80.0),
+                    modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+                h.run_steps(8);
+            }
+            let label = h
+                .query_all_by_label_contains(&prefix)
+                .next()
+                .expect("the peer operation row must be reachable")
+                .accesskit_node()
+                .label()
+                .unwrap();
+            h.get_by_label(&label).scroll_to_me();
+            h.run_steps(8);
+            h.get_by_label(&label).click();
+            h.run_steps(8);
+            h.get_by_label("キーを追加").click();
+            h.run_steps(8);
+        }
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(s.operation_edit.key_action(), Some(peer));
+        assert_eq!(
+            s.key_edit().inputs,
+            ["F13".to_owned(), String::new(), String::new()]
+        );
+        assert_eq!(
+            Keymap::from_settings(&s.settings.keymap).effective_chords(own),
+            vec![Chord::key(KeyName::F13), Chord::key(KeyName::F24)]
+        );
+        assert_eq!(s.key_edit().original, s.settings.keymap);
+    }
+}
+
+#[test]
+fn keyedit_reopening_reads_the_revision_written_during_the_same_render() {
+    let own = KeyAction::GridCopyFiles;
+    for next in [own, KeyAction::GridCopyPath] {
+        let mut s = ux_keyedit_draft();
+        let old = s.command_keymap();
+        s.operation_view.cache.in_operation_render = true;
+        s.key_edit_mut().inputs[1] = "F24".into();
+        open_key_edit(&mut s, next);
+        let current = s.command_keymap();
+        assert_ne!(current.revision, old.revision);
+        assert_eq!(current.source, s.settings.keymap);
+        assert_eq!(
+            current.keymap.effective_chords(own),
+            vec![Chord::key(KeyName::F13), Chord::key(KeyName::F24)]
+        );
+        assert_eq!(s.key_edit().inputs[0], "F13");
+        assert_eq!(s.key_edit().inputs[1], if next == own { "F24" } else { "" });
+        assert_eq!(s.key_edit().original, s.settings.keymap);
+        // The old snapshot remains immutable for the already drawn F13 cross.
+        assert_eq!(
+            old.keymap.effective_chords(own),
+            vec![Chord::key(KeyName::F13)]
+        );
+        s.operation_view.cache.in_operation_render = false;
+    }
+}
+
+#[test]
 fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_field() {
     use egui_kittest::kittest::{NodeT, Queryable};
     for invalid in [false, true] {
@@ -11916,7 +12132,12 @@ fn ux_record_duplicate_notice_names_only_the_destination_screens() {
 #[test]
 fn ux_peer_removes_only_the_exact_peer_chord_and_preserves_the_current_buffer() {
     use egui_kittest::kittest::Queryable;
-    for last in [false, true] {
+    for (last, pending) in [
+        (false, "F24"),
+        (true, "F24"),
+        (false, "Ctrl+F24"),
+        (true, "Ctrl+F24"),
+    ] {
         let mut s = ux_keyedit_draft();
         if !last {
             s.settings.keymap.set_override_chords(
@@ -11926,7 +12147,7 @@ fn ux_peer_removes_only_the_exact_peer_chord_and_preserves_the_current_buffer() 
         }
         // The fixture changed another operation before drawing, not the open editor.
         s.key_edit_mut().original = s.settings.keymap.clone();
-        s.key_edit_mut().inputs[1] = "Ctrl+F24".into();
+        s.key_edit_mut().inputs[1] = pending.into();
         let own =
             Keymap::from_settings(&s.settings.keymap).effective_chords(KeyAction::GridCopyFiles);
         let inputs = s.key_edit().inputs.clone();
@@ -11967,6 +12188,26 @@ fn ux_peer_removes_only_the_exact_peer_chord_and_preserves_the_current_buffer() 
                 .operation_view
                 .peer_notice
                 .is_some()
+        );
+        h.get_by_label("キーの変更を適用").click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(
+            Keymap::from_settings(&s.settings.keymap).effective_chords(KeyAction::GridCopyFiles),
+            vec![
+                Chord::key(KeyName::F13),
+                crate::keymap::parse_chord_for_action(KeyAction::GridCopyFiles, pending)
+                    .unwrap()
+                    .unwrap()
+            ]
+        );
+        assert_eq!(
+            Keymap::from_settings(&s.settings.keymap).effective_chords(KeyAction::GridCopyPath),
+            if last {
+                vec![]
+            } else {
+                vec![Chord::key(KeyName::F14)]
+            }
         );
     }
 }

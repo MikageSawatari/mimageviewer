@@ -112,6 +112,8 @@ pub(crate) fn finish_key_edit(state: &mut PreferencesState) -> bool {
         state.command_edit_error = Some(error);
         return false;
     }
+    // Readers used by the rest of this render must see the keys just written.
+    state.refresh_operation_revision();
     close_edit(state);
     true
 }
