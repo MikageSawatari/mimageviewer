@@ -2173,10 +2173,12 @@ mod tests {
         let mut live = settings.clone();
         live.vst3_plugins[0].state = Some("LATEST_PLUGIN_STATE".into());
         let initial_wheel = live.ring_shortcuts.video_normal_wheel_settings();
+        let initial_seekbar_wheel = live.ring_shortcuts.seekbar_wheel_settings();
         let initial_primary_click = live.fullscreen_primary_click;
         crate::ui_dialogs::preferences::prepare_preferences_edited_settings_for_commit(
             &mut candidate,
             initial_wheel,
+            initial_seekbar_wheel,
             initial_primary_click,
             &mut live,
         );
@@ -2396,6 +2398,7 @@ mod tests {
                     crate::ui_dialogs::preferences::prepare_preferences_edited_settings_for_commit(
                         &mut draft,
                         settings.ring_shortcuts.video_normal_wheel_settings(),
+                        settings.ring_shortcuts.seekbar_wheel_settings(),
                         settings.fullscreen_primary_click,
                         &mut live,
                     );

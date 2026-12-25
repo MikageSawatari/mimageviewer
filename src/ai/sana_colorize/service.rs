@@ -561,6 +561,7 @@ struct State {
     // Sharing the descriptor under the queue lock lets activity ignore unloaded
     // sessions without waking a worker that has no retention deadline.
     loaded_sessions: Option<LoadedSessions>,
+    early_release: bool,
     display_activity_at: Option<Instant>,
     #[cfg(test)]
     display_activity_calls: usize,
@@ -570,6 +571,8 @@ struct State {
     wait_observer: Option<std::sync::mpsc::Sender<WorkerWaitObservation>>,
     #[cfg(test)]
     admission_wait_observer: Option<std::sync::mpsc::Sender<()>>,
+    #[cfg(test)]
+    active_cleared_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
 #[cfg(test)]
@@ -764,6 +767,7 @@ impl SanaColorizeService {
                 loading_sessions: false,
                 export_leases: 0,
                 loaded_sessions: None,
+                early_release: false,
                 display_activity_at: None,
                 #[cfg(test)]
                 display_activity_calls: 0,
@@ -773,6 +777,8 @@ impl SanaColorizeService {
                 wait_observer: None,
                 #[cfg(test)]
                 admission_wait_observer: None,
+                #[cfg(test)]
+                active_cleared_gate: None,
             }),
             changed: Condvar::new(),
             disk,
@@ -799,6 +805,18 @@ impl SanaColorizeService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .revision
+    }
+
+    /// One tray request releases retained sessions at the next unprotected
+    /// worker boundary. The caller never touches the runner or waits for it.
+    pub(crate) fn request_early_release(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.loaded_sessions.is_none() && state.active.is_none() && state.queued.is_empty() {
+            return;
+        }
+        state.early_release = true;
+        drop(state);
+        self.shared.changed.notify_one();
     }
 
     /// A completed display unit changed while AI colorization was enabled.
@@ -1386,6 +1404,14 @@ pub(crate) fn gated_service_for_kind_for_test(
 
 type Transition = (Vec<Weak<TicketSlot>>, Admission, (u64, usize));
 
+/// Clear a one-shot request at the same queue-lock boundary that removes its
+/// last target; a subsequent submit must never inherit an empty request's flag.
+fn clear_empty_early_release(state: &mut State) {
+    if state.loaded_sessions.is_none() && state.active.is_none() && state.queued.is_empty() {
+        state.early_release = false;
+    }
+}
+
 fn transition(state: &mut State, admission: Admission) -> Transition {
     state.admission = admission.clone(); // Reject submissions before touching work.
     state.revision = state
@@ -1405,6 +1431,7 @@ fn transition(state: &mut State, admission: Admission) -> Transition {
     {
         active.stop = RunStop::Admission(admission.clone());
     }
+    clear_empty_early_release(state);
     (slots, admission, (state.revision, cancelled))
 }
 
@@ -1426,6 +1453,7 @@ impl Drop for WorkerExitGuard {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.loading_sessions = false;
             state.loaded_sessions = None;
+            state.early_release = false;
             state.display_activity_at = None;
             state.shutdown = true; // A stopped worker is never restarted or reopened.
             let (mut slots, _, stamp) = transition(&mut state, admission.clone());
@@ -1436,6 +1464,7 @@ impl Drop for WorkerExitGuard {
                 }
                 slots.extend(active.subscribers);
             }
+            clear_empty_early_release(&mut state);
             state.worker_exited = true;
             (slots, stamp)
         };
@@ -1524,7 +1553,10 @@ fn pop_next(
         index += 1;
         true
     });
-    let (index, display_order) = selected?;
+    let Some((index, display_order)) = selected else {
+        clear_empty_early_release(state);
+        return None;
+    };
     let priority = if display_order.is_some() {
         Priority::Display
     } else {
@@ -1626,6 +1658,19 @@ struct LoadedSessions {
     idle_since: Instant,
 }
 
+/// The release decision and Condvar deadline share the same protection rules.
+fn session_idle_timeout(state: &State, now: Instant, idle_release: Duration) -> Option<Duration> {
+    let sessions = state.loaded_sessions.as_ref()?;
+    if state.active.is_some() || state.export_leases != 0 || !state.queued.is_empty() {
+        return None;
+    }
+    Some(if state.early_release {
+        Duration::ZERO
+    } else {
+        idle_release.saturating_sub(now.saturating_duration_since(sessions.idle_since))
+    })
+}
+
 fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Duration) {
     // The runner and its retention clock are worker-owned. The descriptor is
     // under the queue lock so display activity cannot race a release decision.
@@ -1641,28 +1686,23 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     // A message during inference must not rewind its later end.
                     sessions.idle_since = sessions.idle_since.max(at);
                 }
-                if state.loaded_sessions.as_ref().is_some_and(|sessions| {
-                    state.shutdown
-                        || match &state.admission {
-                            Admission::Accepting(current) => current != &sessions.model_dir,
-                            Admission::Closed(_) => true,
-                            Admission::Suspended(_) => false,
-                        }
-                        || (state.export_leases == 0
-                            && state.queued.is_empty()
-                            && sessions.idle_since.elapsed() >= idle_release)
-                }) {
+                let release_reason = state.loaded_sessions.as_ref().and_then(|sessions| {
+                    if state.shutdown {
+                        Some("shutdown")
+                    } else if matches!(&state.admission, Admission::Closed(_)) {
+                        Some("closed")
+                    } else if matches!(&state.admission, Admission::Accepting(root) if root != &sessions.model_dir) {
+                        Some("pack_changed")
+                    } else if session_idle_timeout(&state, Instant::now(), idle_release)
+                        == Some(Duration::ZERO)
+                    {
+                        Some(if state.early_release { "tray" } else { "idle_timeout" })
+                    } else {
+                        None
+                    }
+                });
+                if let Some(reason) = release_reason {
                     if crate::perf::is_enabled() {
-                        let reason = if state.shutdown {
-                            "shutdown"
-                        } else if matches!(&state.admission, Admission::Closed(_)) {
-                            "closed"
-                        } else if matches!(&state.admission, Admission::Accepting(root) if state.loaded_sessions.as_ref().is_some_and(|sessions| &sessions.model_dir != root))
-                        {
-                            "pack_changed"
-                        } else {
-                            "idle_timeout"
-                        };
                         if let Some(idle) = &mut idle {
                             idle.end(
                                 Instant::now(),
@@ -1687,8 +1727,19 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         );
                     }
                     state.loaded_sessions = None;
+                    state.early_release = false;
                     drop(state);
                     runner.release_sessions();
+                    if let Some(reason) = match reason {
+                        "tray" => Some("tray"),
+                        "idle_timeout" => Some("idle_60sec"),
+                        _ => None,
+                    } {
+                        crate::logger::log(format!(
+                            "[AI] idle release: reason={reason} models=[{}] external=0 trt_worker=false",
+                            shared.model_id()
+                        ));
+                    }
                     state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 }
                 if state.shutdown {
@@ -1726,13 +1777,8 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                         idle.begin(Instant::now(), super::telemetry::emit);
                     }
                 }
-                let timeout = (state.export_leases == 0)
-                    .then(|| {
-                        state.loaded_sessions.as_ref().map(|sessions| {
-                            idle_release.saturating_sub(sessions.idle_since.elapsed())
-                        })
-                    })
-                    .flatten();
+                clear_empty_early_release(&mut state);
+                let timeout = session_idle_timeout(&state, Instant::now(), idle_release);
                 #[cfg(test)]
                 if let Some(observer) = &state.wait_observer {
                     let _ = observer.send(WorkerWaitObservation {
@@ -1864,6 +1910,7 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
                     let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                     if device_lost {
                         state.loaded_sessions = None;
+                        state.early_release = false;
                     } else {
                         state
                             .loaded_sessions
@@ -1981,11 +2028,23 @@ fn run(shared: Arc<Shared>, mut runner: Box<dyn SanaRunner>, idle_release: Durat
         }
         diagnostic_stage(terminal_stage, inferred, backend);
         drop(activity);
-        {
+        let _active_cleared_gate = {
             let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             state.active = None;
-        }
+            clear_empty_early_release(&mut state);
+            #[cfg(test)]
+            {
+                state.active_cleared_gate.take()
+            }
+        };
         shared.changed.notify_all();
+        #[cfg(test)]
+        if let Some((entered, resume)) = _active_cleared_gate {
+            let _ = entered.send(());
+            resume
+                .recv_timeout(Duration::from_secs(10))
+                .expect("active-cleared test gate resumed");
+        }
     }
 }
 

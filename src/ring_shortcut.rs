@@ -3135,6 +3135,14 @@ pub enum VideoNormalWheelActionId {
 pub const VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS: u32 = 5;
 pub const VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS: u32 = 30;
 
+pub const SEEKBAR_WHEEL_DEFAULT_PIXELS: u32 = 5;
+pub const SEEKBAR_WHEEL_MIN_PIXELS: u32 = 1;
+pub const SEEKBAR_WHEEL_MAX_PIXELS: u32 = 100;
+
+fn default_seekbar_wheel_pixels() -> u32 {
+    SEEKBAR_WHEEL_DEFAULT_PIXELS
+}
+
 fn default_video_normal_wheel_seek_secs() -> u32 {
     VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS
 }
@@ -3188,6 +3196,15 @@ impl VideoNormalWheelActionId {
 }
 
 impl RingShortcutSettings {
+    /// Shared dialog group: direction and physical pixels per notch.
+    pub fn seekbar_wheel_settings(&self) -> (bool, u32) {
+        (self.seekbar_wheel_reverse, self.seekbar_wheel_pixels)
+    }
+
+    pub fn set_seekbar_wheel_settings(&mut self, settings: (bool, u32)) {
+        (self.seekbar_wheel_reverse, self.seekbar_wheel_pixels) = settings;
+    }
+
     pub fn video_normal_wheel_settings(&self) -> VideoNormalWheelSettings {
         VideoNormalWheelSettings {
             action: self.video_normal_wheel_action,
@@ -3531,6 +3548,12 @@ pub struct RingShortcutSettings {
     pub video_normal_wheel_seek_secs: u32,
     #[serde(default = "default_video_normal_wheel_alt_seek_secs")]
     pub video_normal_wheel_alt_seek_secs: u32,
+    /// Wheel-up moves left instead of right over a seek row.
+    #[serde(default)]
+    pub seekbar_wheel_reverse: bool,
+    /// Physical pixels per notch; consumers clamp the effective width to 1..=100.
+    #[serde(default = "default_seekbar_wheel_pixels")]
+    pub seekbar_wheel_pixels: u32,
     #[serde(default)]
     pub mouse_back_forward_action: MouseBackForwardActionId,
     #[serde(default = "default_mouse_button_profile")]
@@ -3799,6 +3822,8 @@ impl Default for RingShortcutSettings {
             video_normal_wheel_action: VideoNormalWheelActionId::default(),
             video_normal_wheel_seek_secs: VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
             video_normal_wheel_alt_seek_secs: VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS,
+            seekbar_wheel_reverse: false,
+            seekbar_wheel_pixels: SEEKBAR_WHEEL_DEFAULT_PIXELS,
             mouse_back_forward_action: MouseBackForwardActionId::None,
             mouse_buttons_grid: default_mouse_button_profile(),
             mouse_buttons_image: default_mouse_button_profile(),

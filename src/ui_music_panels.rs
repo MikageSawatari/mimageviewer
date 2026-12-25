@@ -20,6 +20,7 @@ use std::path::Path;
 use crate::app::App;
 use crate::fs_animation::FsCacheEntry;
 use crate::grid_item::GridItem;
+use crate::seekbar_wheel::WheelRemainder;
 use crate::ui_fullscreen::MusicChromeViewState;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2178,7 +2179,7 @@ impl App {
             }
         }
         let seek_resp = ui.interact(
-            bar_rect.expand2(egui::vec2(0.0, 7.0)),
+            music_seek_hit_rect(hud_rect),
             ui.scope_id().with(("music_hud_seek", fs_idx)),
             seek_sense,
         );
@@ -2537,6 +2538,7 @@ struct MusicHudFrame {
     viewport: egui::ViewportId,
     fs_idx: usize,
     hud: egui::Rect,
+    seek_enabled: bool,
     layout: MusicHudRowLayout,
     panel: Option<crate::video::playback_controls::OverflowPanelLayout>,
 }
@@ -2614,11 +2616,27 @@ fn music_overflow_layout(
 }
 
 #[cfg(windows)]
+fn clear_music_speed_remainder(remainder: &mut WheelRemainder) {
+    if matches!(remainder, WheelRemainder::Speed(_)) {
+        *remainder = WheelRemainder::None;
+    }
+}
+
+/// The click/drag and wheel owners use exactly the same hit rectangle.
+#[cfg(windows)]
+fn music_seek_hit_rect(hud: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(hud.left() + 10.0, hud.top()),
+        egui::pos2(hud.right() - 10.0, hud.top() + 22.0),
+    )
+}
+
+#[cfg(windows)]
 fn music_speed_wheel(
     ui: &egui::Ui,
     rect: egui::Rect,
     current: f64,
-    remainder: &mut f32,
+    remainder: &mut WheelRemainder,
 ) -> Option<f64> {
     let visible = rect.intersect(ui.clip_rect());
     if !ui.is_enabled()
@@ -2628,7 +2646,7 @@ fn music_speed_wheel(
                 .is_some_and(|pos| visible.contains(pos))
         })
     {
-        *remainder = 0.0;
+        clear_music_speed_remainder(remainder);
         return None;
     }
     let options = ui.ctx().options(|o| o.input_options);
@@ -2665,15 +2683,10 @@ fn music_speed_wheel(
                 return false;
             }
             if lines != 0.0 {
-                if remainder.signum() != lines.signum() {
-                    *remainder = 0.0;
-                }
-                *remainder += lines;
-                while remainder.abs() >= 1.0 {
-                    let direction = remainder.signum();
-                    *remainder -= direction;
+                let steps = crate::seekbar_wheel::speed_steps(remainder, lines * 120.0);
+                for _ in 0..steps.unsigned_abs() {
                     if let Some(next) =
-                        crate::video::clock::step_playback_speed(speed, direction as i32)
+                        crate::video::clock::step_playback_speed(speed, steps.signum())
                     {
                         speed = next;
                         stepped = true;
@@ -2728,7 +2741,7 @@ fn draw_music_overflow_controls(
     volume: &mut Option<f64>,
     popup: &mut PlaybackPopup,
     runtime: &mut MusicHudRuntime,
-    remainder: &mut f32,
+    remainder: &mut WheelRemainder,
     prepared_panel: Option<&crate::video::playback_controls::OverflowPanelLayout>,
     actions: &mut MusicHudRowActions,
 ) {
@@ -2803,7 +2816,7 @@ fn draw_music_overflow_controls(
             }
             if matches!(item, Speed) {
                 popup.speed_moved(more.is_some());
-                *remainder = 0.0;
+                clear_music_speed_remainder(remainder);
             }
         }
     }
@@ -2951,7 +2964,7 @@ fn draw_music_overflow_controls(
         .speed_rect
         .is_some_and(|r| ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p))))
     {
-        *remainder = 0.0;
+        clear_music_speed_remainder(remainder);
     }
     if !interactive || runtime.places[Volume as usize].is_none() {
         if let Some(v) = volume.take() {
@@ -2973,7 +2986,7 @@ fn draw_music_overflow_controls(
 impl App {
     pub(crate) fn close_music_playback_controls(&mut self) {
         self.music_playback_popup = PlaybackPopup::Closed;
-        self.music_speed_wheel_remainder = 0.0;
+        self.music_speed_wheel_remainder = WheelRemainder::None;
         #[cfg(windows)]
         {
             let owner = self.music_hud_runtime.pressed.take();
@@ -3009,7 +3022,7 @@ impl App {
         }) {
             return;
         }
-        let (pos, dur, playing, rows) = match self.fs_cache.get(&fs_idx) {
+        let (pos, dur, playing, rows, seek_available) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
                 player.position().max(0.0),
                 player.duration().max(0.0),
@@ -3027,8 +3040,9 @@ impl App {
                         )
                     })
                     .unwrap_or_default(),
+                player.error().is_none(),
             ),
-            _ => (0.0, 0.0, false, Vec::new()),
+            _ => (0.0, 0.0, false, Vec::new(), false),
         };
         let chrome =
             self.active_music_chrome_view_state(fs_idx, String::new(), pos, dur, playing, false);
@@ -3056,8 +3070,174 @@ impl App {
             viewport,
             fs_idx,
             hud,
+            seek_enabled: seek_available
+                && dur > 0.0
+                && !matches!(
+                    chrome.normalize_ui_state,
+                    crate::video::normalize_types::NormalizeUiState::Scanning
+                ),
             layout,
             panel,
+        });
+    }
+
+    /// Claim seek-row wheel before normal viewer and timeline wheel routing.
+    #[cfg(windows)]
+    pub(crate) fn consume_music_seek_wheel(&mut self, ui: &egui::Ui, front_ui: bool) {
+        let ctx = ui.ctx();
+        let rect = self.music_hud_runtime.frame.as_ref().and_then(|frame| {
+            (frame.pass == ctx.cumulative_pass_nr()
+                && frame.viewport == ctx.viewport_id()
+                && frame.seek_enabled
+                && !front_ui
+                && !self.music_bookmark_modal_open()
+                && !self.music_normalize_modal_active(frame.fs_idx)
+                && !self.music_playback_popup.is_open()
+                && !egui::Popup::is_any_open(ctx)
+                && !self
+                    .music_vst_shell
+                    .is_some_and(|shell| shell.covers_music_view())
+                && !self.video_audio_vst_active_for(frame.fs_idx))
+            .then(|| music_seek_hit_rect(frame.hud).intersect(ui.clip_rect()))
+        });
+        let Some(rect) = rect.filter(|_| ui.is_enabled()) else {
+            if matches!(self.music_speed_wheel_remainder, WheelRemainder::Seek(_)) {
+                self.music_speed_wheel_remainder = WheelRemainder::None;
+            }
+            return;
+        };
+        // The final egui hover position may belong to a later event. Start at
+        // the viewport's begin-pass provenance and adjudicate each delivered
+        // event in order, including leave-and-return within one frame.
+        let mut pointer = crate::ui_fullscreen::fullscreen_pointer_position_before_events(ctx);
+        let owns_at = |pointer: Option<egui::Pos2>| {
+            pointer.is_some_and(|p| {
+                rect.contains(p)
+                    && ctx
+                        .layer_id_at(p)
+                        .is_none_or(|top| top.order <= ui.layer_id().order)
+            })
+        };
+        if !owns_at(pointer) && matches!(self.music_speed_wheel_remainder, WheelRemainder::Seek(_))
+        {
+            self.music_speed_wheel_remainder = WheelRemainder::None;
+        }
+        let events = ctx.input(|input| input.events.clone());
+        let ownership = events
+            .iter()
+            .map(|event| {
+                match event {
+                    egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } => {
+                        pointer = Some(*pos)
+                    }
+                    egui::Event::PointerGone => pointer = None,
+                    _ => {}
+                }
+                owns_at(pointer)
+            })
+            .collect::<Vec<_>>();
+        let bounds = ctx.input(|i| i.viewport().inner_rect).and_then(|inner| {
+            crate::seekbar_wheel::physical_bounds(rect, inner.min, ctx.pixels_per_point())
+        });
+        let reverse = self.settings.ring_shortcuts.seekbar_wheel_reverse;
+        let width = self.settings.ring_shortcuts.seekbar_wheel_pixels;
+        let options = ctx.options(|o| o.input_options);
+        let line_points = options.line_scroll_speed.max(f32::MIN_POSITIVE);
+        let height = ctx.content_rect().height();
+        ctx.input_mut(|input| {
+            // egui has already applied the complete batch. A later press may
+            // therefore already be held at the OS when this earlier wheel runs.
+            let final_button_down = input.pointer.any_down();
+            let mut buttons = [
+                input.pointer.button_down(egui::PointerButton::Primary),
+                input.pointer.button_down(egui::PointerButton::Secondary),
+                input.pointer.button_down(egui::PointerButton::Middle),
+                input.pointer.button_down(egui::PointerButton::Extra1),
+                input.pointer.button_down(egui::PointerButton::Extra2),
+            ];
+            // Recover the state before this batch, then apply button changes in
+            // delivered order. A release before wheel permits cursor motion.
+            for event in input.events.iter().rev() {
+                if let egui::Event::PointerButton {
+                    button, pressed, ..
+                } = event
+                {
+                    buttons[*button as usize] = !pressed;
+                } else if let egui::Event::PointerButtonReleased { button, .. } = event {
+                    buttons[*button as usize] = true;
+                }
+            }
+            // Touch-generated pointer events can outlive their contact. Protect
+            // the complete contact frame, including its terminal event.
+            let touch_contact = input.any_touches()
+                || input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Touch { .. }));
+            let before = input.events.len();
+            let mut ownership = ownership.into_iter();
+            input.events.retain(|event| {
+                let owns = ownership
+                    .next()
+                    .expect("one ownership decision per raw event");
+                if !owns && matches!(self.music_speed_wheel_remainder, WheelRemainder::Seek(_)) {
+                    self.music_speed_wheel_remainder = WheelRemainder::None;
+                }
+                if let egui::Event::PointerButton {
+                    button, pressed, ..
+                } = event
+                {
+                    buttons[*button as usize] = *pressed;
+                } else if let egui::Event::PointerButtonReleased { button, .. } = event {
+                    buttons[*button as usize] = false;
+                }
+                let egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    phase,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if !owns {
+                    return true;
+                }
+                if final_button_down
+                    || touch_contact
+                    || buttons.iter().any(|down| *down)
+                    || bounds.is_none()
+                {
+                    self.music_speed_wheel_remainder = WheelRemainder::None;
+                    return false;
+                }
+                if *phase == egui::TouchPhase::Move {
+                    let lines = match unit {
+                        egui::MouseWheelUnit::Line => delta.y,
+                        egui::MouseWheelUnit::Point => delta.y / line_points,
+                        egui::MouseWheelUnit::Page => delta.y * height / line_points,
+                    };
+                    let pixels = crate::seekbar_wheel::seek_pixels(
+                        &mut self.music_speed_wheel_remainder,
+                        lines * 120.0,
+                        reverse,
+                        width,
+                        modifiers.shift,
+                        modifiers.ctrl,
+                    );
+                    if pixels != 0 {
+                        crate::seekbar_wheel::move_cursor(pixels, bounds.unwrap());
+                    }
+                }
+                false
+            });
+            if input.events.len() != before {
+                input.smooth_scroll_delta =
+                    crate::wheel_input::remaining_wheel_delta(input, options);
+                input.discard_pending_scroll();
+                crate::wheel_input::finish_raw_wheel_consumption(input);
+            }
         });
     }
 
@@ -3126,7 +3306,7 @@ fn draw_music_playback_row(
     let state_id = ui.scope_id().with(("music_hud_fixture_owner", fs_idx));
     let (cached_popup, mut runtime, mut remainder) = ui
         .ctx()
-        .data(|data| data.get_temp::<(PlaybackPopup, MusicHudRuntime, f32)>(state_id))
+        .data(|data| data.get_temp::<(PlaybackPopup, MusicHudRuntime, WheelRemainder)>(state_id))
         .unwrap_or_default();
     let mut popup = if cached_popup.overflow_open() {
         cached_popup
@@ -3184,7 +3364,7 @@ fn draw_music_playback_row_with_popup(
     last_volume_target: &mut Option<f64>,
     popup: &mut PlaybackPopup,
     runtime: &mut MusicHudRuntime,
-    remainder: &mut f32,
+    remainder: &mut WheelRemainder,
     panel: Option<&crate::video::playback_controls::OverflowPanelLayout>,
 ) -> MusicHudRowActions {
     let interactive = presentation == MusicHudPresentation::Interactive;
@@ -3193,7 +3373,7 @@ fn draw_music_playback_row_with_popup(
     let mut passive_volume = None;
     let mut passive_popup = PlaybackPopup::Closed;
     let mut passive_runtime = MusicHudRuntime::default();
-    let mut passive_remainder = 0.0;
+    let mut passive_remainder = WheelRemainder::None;
     let (last_volume_target, popup, runtime, remainder) = if interactive {
         (last_volume_target, popup, runtime, remainder)
     } else {
@@ -3458,7 +3638,7 @@ fn draw_music_falling_control(
     last_volume_target: &mut Option<f64>,
     popup: &mut PlaybackPopup,
     runtime: &mut MusicHudRuntime,
-    remainder: &mut f32,
+    remainder: &mut WheelRemainder,
 ) -> MusicHudRowActions {
     let interactive = presentation == MusicHudPresentation::Interactive;
     // Volume endpoint ticks are centered on the slot edges; retain their stroke.
@@ -3902,7 +4082,7 @@ fn draw_music_falling_control(
                             .input(|i| i.pointer.hover_pos().is_some_and(|p| r.contains(p)))
                     });
                 if over_child {
-                    *remainder = 0.0;
+                    clear_music_speed_remainder(remainder);
                 } else {
                     let wheel_speed =
                         music_speed_wheel(ui, rect, clicked_speed.unwrap_or(speed), remainder);
@@ -4269,7 +4449,7 @@ fn draw_music_playback_snapshot_with_popup(
         &mut None,
         &mut initial_popup,
         &mut runtime,
-        &mut 0.0,
+        &mut WheelRemainder::None,
         None,
     );
 }
@@ -4971,13 +5151,13 @@ mod tests {
         let mut volume = None;
         let mut popup = PlaybackPopup::Overflow;
         let mut runtime = MusicHudRuntime::default();
-        let mut remainder = 0.0;
+        let mut remainder = WheelRemainder::None;
         let run = |width: f32,
                    events: Vec<egui::Event>,
                    volume: &mut Option<f64>,
                    popup: &mut PlaybackPopup,
                    runtime: &mut MusicHudRuntime,
-                   remainder: &mut f32| {
+                   remainder: &mut WheelRemainder| {
             let mut actions = MusicHudRowActions::default();
             let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0));
             let output = ctx.run_ui(
@@ -5133,7 +5313,7 @@ mod tests {
         });
         crate::egui_output::discard_headless_output(output);
         app.music_playback_popup = PlaybackPopup::OverflowSpeed;
-        app.music_speed_wheel_remainder = 0.75;
+        app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         let places = app.music_hud_runtime.places;
         let frame_pass = app.music_hud_runtime.frame.as_ref().map(|f| f.pass);
@@ -5155,7 +5335,7 @@ mod tests {
         });
         crate::egui_output::discard_headless_output(output);
         assert_eq!(app.music_playback_popup, PlaybackPopup::OverflowSpeed);
-        assert_eq!(app.music_speed_wheel_remainder, 0.75);
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Speed(0.75));
         assert_eq!(app.music_hud_last_volume_target, Some(0.5));
         assert!(app.music_hud_runtime.places == places);
         assert_eq!(
@@ -5180,7 +5360,7 @@ mod tests {
             let mut runtime = MusicHudRuntime::default();
             runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Bar);
             let mut volume = None;
-            let mut remainder = 0.0;
+            let mut remainder = WheelRemainder::None;
             let mut target = egui::pos2(20.0, 20.0);
             let mut last = 0.0;
             for pass in 0..24 {
@@ -5278,7 +5458,7 @@ mod tests {
             let mut popup = PlaybackPopup::Overflow;
             let mut runtime = MusicHudRuntime::default();
             let mut volume = None;
-            let mut remainder = 0.0;
+            let mut remainder = WheelRemainder::None;
             let mut speed = None;
             let mut run = |events| {
                 let output = ctx.run_ui(
@@ -5444,7 +5624,7 @@ mod tests {
                 let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(120.0, 28.0));
                 let mut popup = initial;
                 let mut volume = Some(0.5);
-                let mut remainder = 0.75;
+                let mut remainder = WheelRemainder::Speed(0.75);
                 let mut runtime = MusicHudRuntime::default();
                 runtime.places[MusicHudItem::Volume as usize] = Some(MusicControlPlace::Bar);
                 runtime.places[MusicHudItem::Speed as usize] = Some(MusicControlPlace::Panel);
@@ -5491,7 +5671,7 @@ mod tests {
                 crate::egui_output::discard_headless_output(output);
                 assert_eq!(popup, initial);
                 assert_eq!(volume, Some(0.5));
-                assert_eq!(remainder, 0.75);
+                assert_eq!(remainder, WheelRemainder::Speed(0.75));
                 assert!(runtime.places == places);
                 assert_eq!(runtime.panel_rect, Some(rect));
                 assert_eq!(runtime.popup_rect, Some(rect));
@@ -6208,7 +6388,7 @@ mod playback_overflow_tests {
         let hud = egui::Rect::from_min_max(egui::pos2(0.0, 360.0 - MUSIC_HUD_HEIGHT), full.max);
         let mut popup = PlaybackPopup::Closed;
         let mut runtime = MusicHudRuntime::default();
-        let mut remainder = 0.0;
+        let mut remainder = WheelRemainder::None;
         let mut volume = None;
         let mut more = egui::Rect::NOTHING;
         let mut fx = egui::Rect::NOTHING;
@@ -6495,7 +6675,7 @@ mod playback_overflow_tests {
         });
         crate::egui_output::discard_headless_output(output);
         app.music_playback_popup = PlaybackPopup::OverflowSpeed;
-        app.music_speed_wheel_remainder = 0.75;
+        app.music_speed_wheel_remainder = WheelRemainder::Speed(0.75);
         app.music_hud_runtime.source = Some(std::path::PathBuf::from("old.flac"));
         let output = ctx.run_ui(Default::default(), |ui| {
             let full = ui.max_rect();
@@ -6507,7 +6687,7 @@ mod playback_overflow_tests {
         });
         crate::egui_output::discard_headless_output(output);
         assert_eq!(app.music_playback_popup, PlaybackPopup::Closed);
-        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::None);
     }
 
     #[test]
@@ -6521,7 +6701,7 @@ mod playback_overflow_tests {
                 points
             };
             let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 28.0));
-            let mut remainder = 0.0;
+            let mut remainder = WheelRemainder::None;
             let mut speed = 3.0;
             // At the upper endpoint, +2 then -1 must finish at 2.75, not 3.0.
             for (inside, deltas, modifier, expected, expected_remainder, left) in [
@@ -6583,7 +6763,12 @@ mod playback_overflow_tests {
                 );
                 crate::egui_output::discard_headless_output(output);
                 assert_eq!(speed, expected);
-                assert!((remainder - expected_remainder).abs() < 1e-5);
+                let actual = match remainder {
+                    WheelRemainder::Speed(value) => value / 120.0,
+                    WheelRemainder::None => 0.0,
+                    WheelRemainder::Seek(_) => panic!("speed must own its fraction"),
+                };
+                assert!((actual - expected_remainder).abs() < 1e-5);
             }
         }
     }
@@ -6649,5 +6834,507 @@ fn left_panel_lock_music_normalize_box_uses_content_rect_only() {
         }
         assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == full && r.fill == egui::Color32::from_rgba_unmultiplied(0, 0, 0, 120))));
         crate::egui_output::discard_headless_output(output);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod seekbar_wheel_music_tests {
+    use super::*;
+
+    fn wheel(lines: f32, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, lines),
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        scale: f32,
+        inner_known: bool,
+        enabled: bool,
+        front: bool,
+        mut configure: impl FnMut(&mut App),
+    ) -> (Vec<(i32, i32)>, usize) {
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(301.0, 200.0));
+        let hud = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(301.0, 100.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(scale);
+        viewport.inner_rect = inner_known.then(|| screen.translate(egui::vec2(-200.0, -100.0)));
+        let mut remaining = 0;
+        let (_, commands) = crate::seekbar_wheel::with_test_cursor(
+            ((-100.0 * scale) as i32, (11.0 * scale) as i32),
+            || {
+                let output = ctx.run_ui(input, |ui| {
+                    app.prepare_music_hud_for_wheel(ui, screen, hud, 0);
+                    // No media decoder or OS window is needed to exercise the
+                    // actual raw owner. Unknown-duration behavior is checked below.
+                    app.music_hud_runtime.frame.as_mut().unwrap().seek_enabled = enabled;
+                    configure(app);
+                    app.consume_music_seek_wheel(ui, front);
+                    remaining = ctx.input(|i| {
+                        i.events
+                            .iter()
+                            .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                            .count()
+                    });
+                });
+                crate::egui_output::discard_headless_output(output);
+            },
+        );
+        (commands, remaining)
+    }
+
+    fn at_seek(events: Vec<egui::Event>) -> Vec<egui::Event> {
+        std::iter::once(egui::Event::PointerMoved(egui::pos2(100.0, 111.0)))
+            .chain(events)
+            .collect()
+    }
+
+    #[test]
+    fn seekbar_wheel_music_modifiers_order_physical_pixels_and_edges() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for reverse in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                app.settings.ring_shortcuts.seekbar_wheel_reverse = reverse;
+                app.settings.ring_shortcuts.seekbar_wheel_pixels = 5;
+                let mut events = Vec::new();
+                let mut expected_steps = Vec::new();
+                for bits in 0..8 {
+                    let modifiers = egui::Modifiers {
+                        shift: bits & 1 != 0,
+                        ctrl: bits & 2 != 0,
+                        alt: bits & 4 != 0,
+                        ..Default::default()
+                    };
+                    events.push(wheel(1.0, modifiers));
+                    expected_steps.push(if modifiers.ctrl {
+                        1
+                    } else if modifiers.shift {
+                        10
+                    } else {
+                        5
+                    });
+                }
+                let (commands, remaining) = run(
+                    &mut app,
+                    &ctx,
+                    at_seek(events),
+                    scale,
+                    true,
+                    true,
+                    false,
+                    |_| {},
+                );
+                assert_eq!(
+                    remaining, 0,
+                    "all modifiers must be owned before normal wheel"
+                );
+                let mut x = (-100.0 * scale) as i32;
+                let y = (11.0 * scale) as i32;
+                let expected = expected_steps
+                    .into_iter()
+                    .map(|step| {
+                        x += if reverse { -step } else { step };
+                        (x, y)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    commands, expected,
+                    "each raw event moves from the preceding cursor position"
+                );
+                let (commands, remaining) = run(
+                    &mut app,
+                    &ctx,
+                    at_seek(vec![
+                        wheel(1000.0, egui::Modifiers::NONE),
+                        wheel(1.0, egui::Modifiers::SHIFT),
+                    ]),
+                    scale,
+                    true,
+                    true,
+                    false,
+                    |_| {},
+                );
+                assert_eq!(remaining, 0);
+                let last = commands.last().unwrap().0;
+                let left = ((10.0 - 200.0) * scale).ceil() as i32;
+                let right = ((291.0 - 200.0) * scale).floor() as i32;
+                assert_eq!(last, if reverse { left } else { right });
+            }
+        }
+    }
+
+    #[test]
+    fn seekbar_wheel_music_front_scope_duration_and_origin() {
+        for case in 0..8 {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            app.music_speed_wheel_remainder = WheelRemainder::Seek(60.0);
+            let events = if case == 7 {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(100.0, 50.0)),
+                    wheel(1.0, egui::Modifiers::CTRL),
+                ]
+            } else {
+                at_seek(vec![wheel(1.0, egui::Modifiers::CTRL)])
+            };
+            let (commands, remaining) = run(
+                &mut app,
+                &ctx,
+                events,
+                1.0,
+                case != 6,
+                case != 0,
+                case == 1,
+                |app| {
+                    let frame = app.music_hud_runtime.frame.as_mut().unwrap();
+                    match case {
+                        2 => frame.pass = u64::MAX,
+                        3 => frame.viewport = egui::ViewportId::from_hash_of("other_music_window"),
+                        4 => app.music_playback_popup = PlaybackPopup::BarSpeed,
+                        5 => app.music_playback_popup = PlaybackPopup::Overflow,
+                        _ => {}
+                    }
+                },
+            );
+            assert!(commands.is_empty(), "case {case}");
+            assert_eq!(
+                remaining,
+                usize::from(case != 6),
+                "missing origin still claims wheel: case {case}"
+            );
+            assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::None);
+        }
+    }
+
+    #[test]
+    fn seekbar_wheel_music_fractions_speed_switch_and_contact() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        app.settings.ring_shortcuts.seekbar_wheel_pixels = 5;
+        app.music_speed_wheel_remainder = WheelRemainder::Speed(90.0);
+        let (commands, remaining) = run(
+            &mut app,
+            &ctx,
+            at_seek(vec![
+                wheel(0.1, egui::Modifiers::NONE),
+                wheel(0.1, egui::Modifiers::NONE),
+                wheel(0.1, egui::Modifiers::NONE),
+                wheel(-0.1, egui::Modifiers::NONE),
+            ]),
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert_eq!(commands, vec![(-99, 11)]);
+        assert_eq!(remaining, 0);
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(-60.0));
+        // Drawing speed controls while seek owns its fraction must preserve it.
+        clear_music_speed_remainder(&mut app.music_speed_wheel_remainder);
+        assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(-60.0));
+        for button in [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+            egui::PointerButton::Extra1,
+            egui::PointerButton::Extra2,
+        ] {
+            app.close_music_playback_controls();
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: egui::pos2(100.0, 111.0),
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (commands, remaining) = run(
+                &mut app,
+                &ctx,
+                at_seek(vec![
+                    press(true),
+                    wheel(1.0, egui::Modifiers::NONE),
+                    press(false),
+                    wheel(1.0, egui::Modifiers::NONE),
+                ]),
+                1.0,
+                true,
+                true,
+                false,
+                |_| {},
+            );
+            assert_eq!(commands, vec![(-95, 11)]);
+            assert_eq!(remaining, 0);
+        }
+        app.close_music_playback_controls();
+        let press_ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&press_ctx);
+        let (commands, remaining) = run(
+            &mut app,
+            &press_ctx,
+            at_seek(vec![
+                wheel(1.0, egui::Modifiers::NONE),
+                egui::Event::PointerButton {
+                    pos: egui::pos2(100.0, 111.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]),
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert!(
+            commands.is_empty(),
+            "a later press is already down when egui handles the wheel"
+        );
+        assert_eq!(remaining, 0);
+        app.close_music_playback_controls();
+        let touch = egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase: egui::TouchPhase::Start,
+            pos: egui::pos2(100.0, 111.0),
+            force: None,
+        };
+        let (commands, remaining) = run(
+            &mut app,
+            &ctx,
+            at_seek(vec![touch, wheel(1.0, egui::Modifiers::NONE)]),
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert!(commands.is_empty());
+        assert_eq!(remaining, 0);
+    }
+    #[test]
+    fn seekbar_wheel_music_uses_each_events_pointer_position() {
+        let inside = egui::pos2(100.0, 111.0);
+        let outside = egui::pos2(100.0, 50.0);
+        for (events, count, remaining) in [
+            (
+                vec![
+                    egui::Event::PointerMoved(inside),
+                    wheel(1.0, egui::Modifiers::NONE),
+                    egui::Event::PointerMoved(outside),
+                ],
+                1,
+                0,
+            ),
+            (
+                vec![
+                    egui::Event::PointerMoved(outside),
+                    wheel(1.0, egui::Modifiers::NONE),
+                    egui::Event::PointerMoved(inside),
+                ],
+                0,
+                1,
+            ),
+            (
+                vec![
+                    egui::Event::PointerMoved(inside),
+                    egui::Event::PointerGone,
+                    wheel(1.0, egui::Modifiers::NONE),
+                    egui::Event::PointerMoved(inside),
+                ],
+                0,
+                1,
+            ),
+            (
+                vec![
+                    egui::Event::PointerMoved(outside),
+                    egui::Event::PointerButton {
+                        pos: outside,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: inside,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    wheel(1.0, egui::Modifiers::NONE),
+                ],
+                1,
+                0,
+            ),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let (commands, left) = run(&mut app, &ctx, events, 1.0, true, true, false, |_| {});
+            assert_eq!(commands.len(), count);
+            assert_eq!(left, remaining);
+        }
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        // The first wheel in a frame belongs to the preceding frame's pointer,
+        // even if the final event moves out or removes the pointer entirely.
+        run(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(inside)],
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        let (commands, left) = run(
+            &mut app,
+            &ctx,
+            vec![wheel(1.0, egui::Modifiers::NONE), egui::Event::PointerGone],
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert_eq!(commands.len(), 1);
+        assert_eq!(left, 0);
+        let (commands, left) = run(
+            &mut app,
+            &ctx,
+            vec![
+                wheel(1.0, egui::Modifiers::NONE),
+                egui::Event::PointerMoved(inside),
+            ],
+            1.0,
+            true,
+            true,
+            false,
+            |_| {},
+        );
+        assert!(commands.is_empty());
+        assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn seekbar_wheel_music_delivers_later_waveform_wheel_exactly_once() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let hud = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(640.0, 100.0));
+        let later = wheel(-20.0, egui::Modifiers::NONE);
+        let mut total_scroll = 0.0;
+        let expected = -20.0 * ctx.options(|o| o.input_options.line_scroll_speed);
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.0),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(100.0, 111.0)),
+                wheel(1.0, egui::Modifiers::NONE),
+                egui::Event::PointerMoved(egui::pos2(100.0, 50.0)),
+                later.clone(),
+            ],
+            ..Default::default()
+        };
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.inner_rect = Some(screen);
+        viewport.native_pixels_per_point = Some(1.0);
+        let (_, moves) = crate::seekbar_wheel::with_test_cursor((100, 111), || {
+            let output = ctx.run_ui(input, |ui| {
+                app.prepare_music_hud_for_wheel(ui, screen, hud, 0);
+                app.music_hud_runtime.frame.as_mut().unwrap().seek_enabled = true;
+                app.consume_music_seek_wheel(ui, false);
+                let options = ctx.options(|o| o.input_options);
+                ctx.input(|i| {
+                    let events = i
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                        .collect::<Vec<_>>();
+                    assert_eq!(events, vec![&later]);
+                    let remaining = crate::wheel_input::remaining_wheel_inputs(i, options);
+                    assert_eq!(remaining.len(), 1);
+                    assert_eq!(remaining[0].delta.y, expected);
+                    total_scroll += i.smooth_scroll_delta.y;
+                });
+            });
+            crate::egui_output::discard_headless_output(output);
+        });
+        assert_eq!(moves, vec![(105, 111)]);
+        // Count the current pass and twelve idle passes: retaining the smoothing
+        // tail double-counts the rebuilt delta, while clearing the current delta loses it.
+        for frame in 1..=12 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    total_scroll += ui.input(|i| i.smooth_scroll_delta.y);
+                },
+            );
+            crate::egui_output::discard_headless_output(output);
+        }
+        assert!(
+            (total_scroll - expected).abs() < 0.001,
+            "expected {expected}, received {total_scroll}"
+        );
+    }
+
+    #[test]
+    fn seekbar_wheel_music_leaving_and_returning_discards_fraction_in_order() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        app.settings.ring_shortcuts.seekbar_wheel_pixels = 5;
+        let inside = egui::pos2(100.0, 111.0);
+        for leave in [
+            egui::Event::PointerMoved(egui::pos2(100.0, 50.0)),
+            egui::Event::PointerGone,
+        ] {
+            let (commands, left) = run(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(inside),
+                    wheel(0.1, egui::Modifiers::NONE),
+                    leave,
+                    egui::Event::PointerMoved(inside),
+                    wheel(0.1, egui::Modifiers::NONE),
+                ],
+                1.0,
+                true,
+                true,
+                false,
+                |_| {},
+            );
+            assert!(commands.is_empty());
+            assert_eq!(left, 0);
+            assert_eq!(app.music_speed_wheel_remainder, WheelRemainder::Seek(60.0));
+            app.music_speed_wheel_remainder = WheelRemainder::None;
+        }
     }
 }

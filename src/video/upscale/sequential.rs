@@ -273,13 +273,21 @@ pub(super) fn check_cancel(cancel: &Arc<AtomicBool>) -> Result<(), String> {
     }
 }
 
-fn pause_at_boundary(job: &VideoUpscaleJob, cancel: &Arc<AtomicBool>) -> Result<(), String> {
+fn pause_at_boundary(
+    job: &VideoUpscaleJob,
+    cancel: &Arc<AtomicBool>,
+    pause_ai_hold: &dyn Fn(bool),
+) -> Result<(), String> {
     check_cancel(cancel)?;
     if job.pause_requested() {
+        pause_ai_hold(true);
         job.paused_idle.store(true, Ordering::Release);
         while job.pause_requested() && !cancel.load(Ordering::Relaxed) {
             // Only the worker waits, with no encoder or prepared AI route.
             thread::sleep(Duration::from_millis(25));
+        }
+        if !cancel.load(Ordering::Relaxed) {
+            pause_ai_hold(false);
         }
         job.paused_idle.store(false, Ordering::Release);
     }
@@ -470,6 +478,7 @@ pub(super) fn run_segmented_video_only(
     cancel: &Arc<AtomicBool>,
     progress: &VideoUpscaleProgressShared,
     notify: &dyn Fn(String),
+    pause_ai_hold: &dyn Fn(bool),
 ) -> Result<FinalizeResult, String> {
     let mut source_frames = SourceFrameObservations::default();
     let result = (|| {
@@ -531,6 +540,7 @@ pub(super) fn run_segmented_video_only(
             cancel,
             progress,
             &mut source_frames,
+            pause_ai_hold,
         )?;
         finalize_segments(job, &manifest, &work_dir, final_part_path, cancel)
     })();
@@ -692,6 +702,7 @@ fn encode_sequential_frames(
     cancel: &Arc<AtomicBool>,
     progress: &VideoUpscaleProgressShared,
     source_frames: &mut SourceFrameObservations,
+    pause_ai_hold: &dyn Fn(bool),
 ) -> Result<(), String> {
     let prefix = manifest.reusable_segments(&work_dir)?;
     let skip_frames = prefix.frames;
@@ -702,7 +713,7 @@ fn encode_sequential_frames(
         .rate_base_frames
         .store(skip_frames, Ordering::Relaxed);
     progress.elapsed_ms.store(0, Ordering::Relaxed);
-    pause_at_boundary(job, cancel)?;
+    pause_at_boundary(job, cancel, pause_ai_hold)?;
     if complete {
         return Ok(());
     }
@@ -727,7 +738,7 @@ fn encode_sequential_frames(
             frame_index += 1;
             if frame_index == segment.output_frame_start + segment.output_frame_count {
                 skip_segment += 1;
-                pause_at_boundary(job, cancel)?;
+                pause_at_boundary(job, cancel, pause_ai_hold)?;
             }
             continue; // No AI, encoder, or RGBA conversion during prefix decode.
         }
@@ -758,7 +769,7 @@ fn encode_sequential_frames(
             segment_index = segment_index
                 .checked_add(1)
                 .ok_or("too many video segments")?;
-            pause_at_boundary(job, cancel)?;
+            pause_at_boundary(job, cancel, pause_ai_hold)?;
         }
     }
     check_cancel(cancel)?;

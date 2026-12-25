@@ -97,8 +97,12 @@ pub fn infer_erase(
     mask: &[bool],
     cancel: &Arc<AtomicBool>,
 ) -> Result<egui::ColorImage, String> {
+    let lease = runtime
+        .acquire_loaded_model(crate::ai::ModelKind::InpaintMiGan)
+        .map_err(|error| error.to_string())?;
     crate::ui_erase::inpaint_migan(
         runtime,
+        &lease,
         source,
         mask,
         source.resolution()[0],

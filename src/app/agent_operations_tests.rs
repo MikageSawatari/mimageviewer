@@ -280,6 +280,68 @@ fn agent_operations_reads_live_assignments_during_drafts_and_dialog_reopens_with
 }
 
 #[test]
+fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection() {
+    let ctx = egui::Context::default();
+    let mut app = fixture(&ctx);
+    let result = app
+        .agent_set_operations(
+            &edits(json!({"inputs":{
+                "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":37
+            }})),
+            "seekbar-wheel",
+        )
+        .unwrap();
+    assert_eq!(result.changed.len(), 2);
+    assert_eq!(
+        app.settings.ring_shortcuts.seekbar_wheel_settings(),
+        (true, 37)
+    );
+    assert_eq!(
+        crate::settings::Settings::load()
+            .ring_shortcuts
+            .seekbar_wheel_settings(),
+        (true, 37)
+    );
+    let page = app
+        .agent_get_operations(
+            &serde_json::from_value(json!({
+                "view":"inputs", "slots":"option.seekbar_wheel"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let values: serde_json::Map<_, _> = page
+        .items
+        .into_iter()
+        .map(|row| match row {
+            PageRow::Value(OperationRow::Input(row)) => (row.slot, row.value),
+            _ => panic!("expected seekbar input"),
+        })
+        .collect();
+    assert_eq!(values.len(), 2);
+    assert_eq!(values["option.seekbar_wheel_reverse"], json!(true));
+    assert_eq!(values["option.seekbar_wheel_pixels"], json!(37));
+    app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
+    app.agent_set_settings(
+        &serde_json::from_value(json!({"notification_duration":"long"})).unwrap(),
+        "other-setting",
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        app.settings.ring_shortcuts.seekbar_wheel_settings(),
+        (true, 37)
+    );
+    let snapshot = app.settings.preferences_snapshot();
+    app.install_headless_preferences_state(snapshot);
+    app.apply_preferences_dialog(&ctx);
+    assert_eq!(
+        app.settings.ring_shortcuts.seekbar_wheel_settings(),
+        (true, 37)
+    );
+}
+
+#[test]
 fn agent_operations_video_normal_wheel_seek_readback_and_settings_projection_keep_group() {
     use crate::ring_shortcut::VideoNormalWheelSettings;
     let ctx = egui::Context::default();

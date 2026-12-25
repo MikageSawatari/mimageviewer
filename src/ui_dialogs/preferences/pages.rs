@@ -8749,14 +8749,14 @@ mod video_normal_wheel_setting_tests {
             let expected = settings.ring_shortcuts.video_normal_wheel_settings();
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(480.0, 220.0))
+                .with_size(egui::vec2(480.0, 440.0))
                 .build_ui_state(draw_video_normal_wheel_action_settings, settings);
             harness.run();
             let controls: Vec<_> = harness
                 .query_all_by_role(egui::accesskit::Role::SpinButton)
                 .collect();
             if *action == VideoNormalWheelActionId::Seek {
-                assert_eq!(controls.len(), 2);
+                assert_eq!(controls.len(), 3);
                 for (label, seconds) in [
                     ("ホイール:", VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS),
                     ("Alt+ホイール:", VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS),
@@ -8783,7 +8783,7 @@ mod video_normal_wheel_setting_tests {
                 }
                 harness.get_by_label("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
             } else {
-                assert!(controls.is_empty());
+                assert_eq!(controls.len(), 1);
             }
             assert_eq!(
                 harness.state().ring_shortcuts.video_normal_wheel_settings(),
@@ -8801,7 +8801,7 @@ mod video_normal_wheel_setting_tests {
         let expected = settings.ring_shortcuts.video_normal_wheel_settings();
         let mut harness = crate::test_ui::builder()
             .with_context_setup(crate::ui_fonts::configure_fonts)
-            .with_size(egui::vec2(480.0, 220.0))
+            .with_size(egui::vec2(480.0, 440.0))
             .build_ui_state(draw_video_normal_wheel_action_settings, settings);
         harness.run();
         assert_eq!(
@@ -8844,7 +8844,7 @@ mod video_normal_wheel_setting_tests {
                     crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
                     crate::ui_fonts::configure_fonts(ctx);
                 })
-                .with_size(egui::vec2(480.0, 200.0))
+                .with_size(egui::vec2(480.0, 440.0))
                 .build_ui_state(draw_video_normal_wheel_action_settings, settings);
             harness.run();
             harness.snapshot("video_normal_wheel_seek_settings_dark");

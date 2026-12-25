@@ -9,6 +9,7 @@
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
 | [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) | §1.1212 キー・マウス・ジェスチャ・リング・パッドX+方向の全10画面共通化。候補と実行、3タブの設定、矢印優先、右クリックとの共通操作、互換性と更新履歴案。画面の対応は [ui-parity.md](input-assignment-1212/ui-parity.md)、修正記録は [stage5-fixes.md](input-assignment-1212/stage5-fixes.md)・[stage7-fixes.md](input-assignment-1212/stage7-fixes.md) |
+| [seekbar-wheel-1263-plan.md](seekbar-wheel-1263-plan.md) | §1.1263 動画・音楽のシークバーの上のホイールで、カーソルを左右に動かす。受ける順番、端での止め方、窓のスレッドへの渡し方、設定 |
 | [slideshow-shuffle-plan.md](slideshow-shuffle-plan.md) | §1.1198 スライドショーの一覧順 / ランダム。静止画の派生列、context 所有、巡の成立時の採用、設定・本の除外・手動送り・先読み・Collection の契約 |
 | [audio-effects-bypass-1142-plan.md](audio-effects-bypass-1142-plan.md) | 音響調整の保存しない一時オフ、ローカル pump の reset と FX 操作 |
 | [ai-tag-search-scaling-1022-plan.md](ai-tag-search-scaling-1022-plan.md) | §1.1022 大量の AI タグ検索。見えるタグの索引・単一常駐 worker・snapshot と data_version の更新条件・同値試験・合成 DB の計測 |
@@ -137,6 +138,7 @@
 | [container-type-icon-plan.md](container-type-icon-plan.md) | §1.697 一覧のフォルダ・書庫・PDF を代表画像ではなく種類アイコンで表示する設定。対象の種類と一覧、要求を省く範囲と省かない利用者、描画の状態置き換え、OFF 時は現在の一覧の NoArt を Pending へ戻す |
 | [folder-representative-plan.md](folder-representative-plan.md) | §1.275/§1.276 のフォルダ自動代表。候補順、ZIP/PDF の既存 cache 再利用、catalog revision と選定 proof、pin key の互換性 |
 | [folder-representative-idle-archive-plan.md](folder-representative-idle-archive-plan.md) | **§1.398 設計案・独立レビュー前・未実装**。表示周辺の ZIP/PDF idle 作成、優先・取消・context 所有、確定否定の永続化と再探索、移行・回帰・性能検証 |
+| [ai-idle-release-1308-plan.md](ai-idle-release-1308-plan.md) | **§1.1308 実装済み・実機の計測は未了**。AI を 5 分使わないとき、またはタスクトレイに入れたときに、AI モデルと TensorRT の worker を GPU メモリから外す仕組み。利用の時刻の持ち主、使用中の保護、Remote の結果の世代の引き継ぎ |
 | [favorites-idle-prepare-1268-plan.md](favorites-idle-prepare-1268-plan.md) | **§1.1268 設計・利用者の判断は決定済み・未実装**。お気に入りダイアログの 2 列化、空き時間のサムネイル・AI タグ・AI 説明文の所有者と開始/停止条件、候補の取り出し、段の分け方、利用者の決定、消すときの画面の文言 |
 | [file-list-base-1268-plan.md](file-list-base-1268-plan.md) | **§1.1268 設計・未実装**。アイテム索引・サムネイル・AI タグ・AI 説明文が共用する、変更の監視とファイル一覧。索引からの移行、持ち主の決め方、フォルダを歩く条件、索引の載せ替え、段の比較 |
 | [archive-page-load-scheduler-plan.md](archive-page-load-scheduler-plan.md) | **設計合意済み・未実装**。書庫の高速ページ送りが詰まる問題 (§1.174) の正本。ページ読み込みの受付・待機・実行・取消中・終了を上限つきで所有する `FsPageLoadScheduler`、ZIP 中央目次の再利用、アニメーション通知の分離 |

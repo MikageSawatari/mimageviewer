@@ -1986,6 +1986,12 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
             "前後のファイル",
             "音量",
             "割り当て",
+            "シークバーの上のホイール",
+            "上へ回すと右",
+            "上へ回すと左",
+            "1 回で動く幅:",
+            "カーソル",
+            "ピクセル",
             "wheel",
             "volume"
         ]

@@ -328,6 +328,7 @@ fn extension(path: &Path) -> String {
 }
 
 pub struct BatchExportRequest {
+    pub ai_runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub options: BatchExportOptions,
     pub items: Vec<BatchExportItem>,
     pub raw: Option<crate::raw::RawDecodeContext>,
@@ -449,11 +450,20 @@ pub(crate) fn template_stem(
 }
 
 pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPending, String> {
+    spawn_batch_export_worker_with_runner(request, run_batch_export)
+}
+
+// The same worker owns the hold for production and decoder-injected tests.
+fn spawn_batch_export_worker_with_runner(
+    request: BatchExportRequest,
+    run: impl FnOnce(BatchExportPlan, Arc<AtomicBool>, mpsc::Sender<ExportEvent>) + Send + 'static,
+) -> Result<ExportPending, String> {
     let total = request.items.len();
     if total == 0 {
         return Err("エクスポートする画像がありません".into());
     }
     let BatchExportRequest {
+        ai_runtime_init,
         options,
         items,
         raw,
@@ -471,7 +481,11 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
-            run_batch_export(plan, worker_cancel, tx)
+            let _ai_hold = ai_runtime_init
+                .trt_worker_lifecycle()
+                .ai_use_tracker()
+                .hold();
+            run(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {

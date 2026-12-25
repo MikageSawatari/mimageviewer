@@ -20972,7 +20972,7 @@ pub struct App {
     /// 音楽 HUD の速度 popup と、隠れた操作部品を置く板の排他的な開閉状態。
     pub(crate) music_playback_popup: crate::video::playback_controls::PlaybackPopup,
     pub(crate) music_hud_runtime: Box<crate::ui_music_panels::MusicHudRuntime>,
-    pub(crate) music_speed_wheel_remainder: f32,
+    pub(crate) music_speed_wheel_remainder: crate::seekbar_wheel::WheelRemainder,
     /// 音楽 HUD リミッターインジケータ用: 直近に読んだ player の
     /// `limiter_ceiling_hit_seq`。増加を検知したら `music_limiter_visible_until` を
     /// 一定時間先に延ばして赤ドットを点灯する (動画 native HUD の
@@ -23982,7 +23982,7 @@ impl App {
             music_hud_last_volume_target: None,
             music_playback_popup: crate::video::playback_controls::PlaybackPopup::Closed,
             music_hud_runtime: Box::default(),
-            music_speed_wheel_remainder: 0.0,
+            music_speed_wheel_remainder: crate::seekbar_wheel::WheelRemainder::None,
             music_limiter_last_seq: 0,
             music_limiter_visible_until: None,
             music_left_panel_active: false,
@@ -62098,7 +62098,12 @@ impl App {
             .local_adjust_write_handle
             .as_ref()
             .map(|handle| handle.enqueue_fence());
+        let ai_runtime_init = self.ai_runtime_init.clone();
         self.start_book_op_with_scope(ctx, "book-append", intent, scope, move || {
+            let _ai_hold = ai_runtime_init
+                .trt_worker_lifecycle()
+                .ai_use_tracker()
+                .hold();
             if let Some(fence) = local_adjust_fence {
                 fence
                     .and_then(|fence| fence.recv().map_err(|error| error.to_string()))
@@ -122674,7 +122679,7 @@ mod playback_overflow_handoff_tests {
         crate::egui_output::discard_headless_output(output);
         assert!(!app.music_hud_runtime.is_reset_for_test());
         app.music_playback_popup = crate::video::playback_controls::PlaybackPopup::OverflowSpeed;
-        app.music_speed_wheel_remainder = 0.75;
+        app.music_speed_wheel_remainder = crate::seekbar_wheel::WheelRemainder::Speed(0.75);
         app.music_hud_last_volume_target = Some(0.5);
         app.settings.video_volume = 0.5; // drag has already applied its live value
         let saved = crate::settings::save_generation();
@@ -122686,7 +122691,10 @@ mod playback_overflow_handoff_tests {
             app.music_playback_popup,
             crate::video::playback_controls::PlaybackPopup::Closed
         );
-        assert_eq!(app.music_speed_wheel_remainder, 0.0);
+        assert_eq!(
+            app.music_speed_wheel_remainder,
+            crate::seekbar_wheel::WheelRemainder::None
+        );
         assert!(app.music_hud_last_volume_target.is_none());
         assert!(app.music_hud_runtime.is_reset_for_test());
         for _ in 0..3 {

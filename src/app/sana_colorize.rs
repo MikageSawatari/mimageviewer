@@ -656,6 +656,12 @@ fn directml_unavailable_for_admission() -> bool {
 }
 
 impl App {
+    pub(crate) fn request_ai_colorize_early_release_for_tray(&self) {
+        for service in self.sana_colorize.services() {
+            service.request_early_release();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn install_ai_colorize_service_for_draw_test(
         &mut self,

@@ -738,8 +738,7 @@ fn upscale_with_timings_using(
     if let Some(identity) = file_identity {
         verify_prepared_file(&model_path, identity)?;
     }
-    if super::runtime::model_requires_lease(model_kind)
-        && !inference_route.uses_worker()
+    if !inference_route.uses_worker()
         && model_lease.is_none()
         && runtime.active_backend().effective != super::AiBackend::Cpu
     {

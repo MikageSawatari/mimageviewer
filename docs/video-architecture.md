@@ -2671,6 +2671,9 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 
 #### `native_window.rs` (`NativeVideoWindow`)
 
+マウスの戻る・進むによる履歴移動は、メインの native 動画表示中（全画面・窓の中）も閉じる操作を待たずに受け付け、移動先の一覧への切り替えで動画を閉じる。
+同じフレームの移動候補はゲームパッド → キーボード → マウス・リングの順で一つだけ実行し、負けた候補は残さない。
+
 ネイティブ Win32 メッセージループ + 入力イベント変換。フルスクリーン動画再生時に
 **eframe (winit) のメインビューポートとは別の独立 HWND** を作って、DWM の合成を
 迂回するために用意した薄い層。
@@ -2729,6 +2732,10 @@ pool 上限を下回らないことを const assert で検査する。容量よ�
 責務は単一 (= 単純な入力 marshalling)。
 
 #### 通常wheelの設定とイベント単位の消費（v3.7.0）
+
+§1.1263: native の順番は正規化スキャン → 前面 UI（小窓・メニュー・パネル）→ 速度ボタン → シーク行 → シークストリップ → 360 度 → 拡大 → タイル → 通常の割り当て。表示中・操作可能で、bottom_front_regions に覆われないシーク行だけが全修飾キーの wheel を消費する。音楽も prepare_music_hud_for_wheel 後、通常の収集より先に消費する。
+移動は物理ピクセルの相対量と範囲を FIFO の send_control へ渡し、窓の所有スレッドで現在のカーソルから計算する。publish_visual の置換可能な情報には残さない。音楽は同じカーソル関数を UI スレッドから呼ぶ。speed と seek の端数は単一の WheelRemainder に収め、位置や直前入力の印は保持しない。ボタン押下・タッチ中は消費のみ、ホイールから Seek は出さない。
+
 
 動画・音声wheelは、上位のpanel / modal / seek strip / panorama / zoom / tile処理が
 所有しなかった場合に、`ring_shortcuts.video_normal_wheel_action` の前後ファイル移動（既定）、

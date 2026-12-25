@@ -60,6 +60,24 @@ fn choices(group: usize) -> Vec<Choice> {
             "Exercised by operation_customize_settings",
         )
     });
+    out.push(if group == 0 {
+        Choice::combo(
+            "シークバーの上のホイール",
+            Box::leak(
+                crate::ui_dialogs::preferences::operation_customize::controls::SEEKBAR_WHEEL_DIRECTION_CHOICES
+                    .iter()
+                    .map(|(_, label)| *label)
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ),
+        )
+    } else {
+        Choice::skip(
+            Role::ComboBox,
+            "シークバーの上のホイール",
+            "Exercised by operation_customize_settings",
+        )
+    });
     // controls.rs:1491-1568: mappings are draft enums, never native input.
     for &context in RightDragContext::all() {
         let label = if context == RightDragContext::EditMode {

@@ -25,6 +25,7 @@ pub(crate) mod failure;
 pub(crate) mod failure_notice;
 pub mod final_pipeline;
 pub(crate) mod gpu_pressure;
+pub mod idle_release;
 mod inference_failure;
 pub(crate) use inference_failure::{failed_due_to_device_loss, inference_lost_device};
 #[cfg(windows)]

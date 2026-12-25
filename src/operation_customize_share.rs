@@ -785,6 +785,44 @@ mod tests {
     }
 
     #[test]
+    fn seekbar_wheel_bundle_round_trip_and_old_bundle_defaults() {
+        let mut settings = Settings::default();
+        settings
+            .ring_shortcuts
+            .set_seekbar_wheel_settings((true, 37));
+        let bundle = OperationCustomizeBundle::from_settings(&settings);
+        let wire = to_json(&bundle).unwrap();
+        let imported = parse_json(&wire).unwrap();
+        assert_eq!(imported.ignored_items, 0);
+        let mut applied = Settings::default();
+        imported.bundle.apply_to(&mut applied);
+        assert_eq!(applied.ring_shortcuts.seekbar_wheel_settings(), (true, 37));
+        let mut old: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let ring = old["ring_shortcuts"].as_object_mut().unwrap();
+        ring.remove("seekbar_wheel_reverse");
+        ring.remove("seekbar_wheel_pixels");
+        let old = parse_json(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(old.ignored_items, 0);
+        assert_eq!(
+            old.bundle.ring_shortcuts.seekbar_wheel_settings(),
+            (false, 5)
+        );
+        // Imported out-of-range widths remain lossless; input consumers clamp
+        // their effective width, rather than mutating unrelated settings.
+        for width in [0, u32::MAX] {
+            settings
+                .ring_shortcuts
+                .set_seekbar_wheel_settings((true, width));
+            let bundle = OperationCustomizeBundle::from_settings(&settings);
+            let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+            assert_eq!(
+                imported.bundle.ring_shortcuts.seekbar_wheel_settings(),
+                (true, width)
+            );
+        }
+    }
+
+    #[test]
     fn video_normal_wheel_seek_settings_survive_bundle_export_import() {
         use crate::ring_shortcut::{VideoNormalWheelActionId, VideoNormalWheelSettings};
 
