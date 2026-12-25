@@ -217,10 +217,10 @@ fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
                 ),
             ]
         });
-        for (index, screen) in screens {
+        for (screen_slot, screen) in screens {
             if case.execution.is_some_and(|p| {
                 p.screen
-                    .map_or((screen.scale > 1.0) != p.small, |slot| slot != index)
+                    .map_or((screen.scale > 1.0) != p.small, |slot| slot != screen_slot)
             }) {
                 continue;
             }
