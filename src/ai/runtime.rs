@@ -69,10 +69,6 @@ mod ort_environment_policy_tests;
 mod model_sessions;
 use model_sessions::ModelSessions;
 
-pub(super) fn model_requires_lease(kind: impl Into<UpscaleModelRef>) -> bool {
-    model_sessions::session_group(kind).is_some()
-}
-
 #[path = "ort_logging.rs"]
 pub(crate) mod ort_logging;
 
@@ -221,6 +217,10 @@ impl AiRuntimeInitOwner {
             *state = AiRuntimeInitState::Initializing;
         }
         self.changed.notify_all();
+        super::idle_release::start(
+            Arc::downgrade(self),
+            self.trt_worker_lifecycle.ai_use_tracker(),
+        );
 
         let owner = Arc::clone(self);
         let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
@@ -702,6 +702,15 @@ impl<T> ExternalModelCache<T> {
         }
     }
 
+    fn release_idle(&mut self, tracker: &super::idle_release::AiUseTracker) -> usize {
+        if !tracker.still_idle() {
+            return 0;
+        }
+        let count = self.entries.len();
+        self.entries.clear();
+        count
+    }
+
     fn sync(&mut self, current: u64) {
         if self.seen_epoch != current {
             self.entries.clear();
@@ -855,6 +864,7 @@ pub struct ModelLease {
     epoch: u64,
     sessions: Weak<Mutex<ModelSessions<ModelSession>>>,
     kind: UpscaleModelRef,
+    _ai_use: super::idle_release::AiUse,
 }
 
 impl Drop for ModelLease {
@@ -893,7 +903,32 @@ pub struct AiRuntime {
     trt_worker_lifecycle: Arc<super::trt_worker_lifecycle::TrtWorkerLifecycleOwner>,
 }
 
+impl Drop for AiRuntimeInitOwner {
+    fn drop(&mut self) {
+        self.trt_worker_lifecycle.ai_use_tracker().wake();
+    }
+}
+
 impl AiRuntime {
+    #[cfg(test)]
+    pub(crate) fn release_unpinned_for_test(&self) -> Vec<UpscaleModelRef> {
+        self.lock_sessions().release_unpinned()
+    }
+
+    pub(super) fn release_idle_resources(&self) -> (Vec<UpscaleModelRef>, usize) {
+        let tracker = self.trt_worker_lifecycle.ai_use_tracker();
+        let models = {
+            let mut sessions = self.lock_sessions();
+            if !tracker.still_idle() {
+                return (Vec::new(), 0);
+            }
+            sessions.release_unpinned()
+        };
+        let mut external = self.lock_external_sessions();
+        let count = external.release_idle(&tracker);
+        (models, count)
+    }
+
     fn lock_sessions(&self) -> MutexGuard<'_, ModelSessions<ModelSession>> {
         let mut sessions = self.sessions.lock().unwrap();
         sessions.sync(self.device_epoch.load(Ordering::Acquire));
@@ -955,6 +990,7 @@ impl AiRuntime {
         create: impl FnOnce() -> Result<S, AiError>,
         infer: impl FnOnce(&mut S) -> Result<R, AiError>,
     ) -> Result<R, AiError> {
+        let _ai_use = self.trt_worker_lifecycle.ai_use_tracker().begin();
         if kind != ModelKind::SubjectMatte {
             return Err(AiError::ImageProcessing(
                 "Only SubjectMatte supports transient sessions".into(),
@@ -1196,12 +1232,7 @@ impl AiRuntime {
     }
 
     /// モデルファイルからセッションをロードしてキャッシュする。
-    /// すでにロード済みの場合は何もしない。組に属するモデルは acquire_model を使う。
-    pub fn load_model(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
-        self.load_model_inner(kind, model_path, false)
-    }
-
-    /// Explicit in-process TensorRT diagnostic/build session. Normal load_model
+    /// Explicit in-process TensorRT diagnostic/build session. Normal acquisition
     /// retains MangaJaNai's DirectML route. Unload an existing kind before use:
     /// a kind-only cache hit must never silently reuse a different provider/path.
     pub fn acquire_model_with_trt_engine_dir(
@@ -1210,6 +1241,7 @@ impl AiRuntime {
         model_path: &Path,
         engine_dir: &Path,
     ) -> Result<ModelLease, AiError> {
+        let ai_use = self.trt_worker_lifecycle.ai_use_tracker().begin();
         Self::require_shared_model(kind)?;
         if self.backend.effective != AiBackend::TensorRt {
             return Err(AiError::Ort(
@@ -1222,7 +1254,7 @@ impl AiRuntime {
                 "Unload {kind:?} before selecting an explicit TRT engine directory"
             )));
         }
-        self.acquire_model_locked(&mut sessions, kind, || {
+        self.acquire_model_locked(&mut sessions, kind, ai_use, || {
             std::fs::create_dir_all(engine_dir).map_err(AiError::Io)?;
             self.create_session_with_providers(model_path, |builder| {
                 self.register_tensorrt_eps_with_cache_dir(builder, kind, engine_dir)
@@ -1233,34 +1265,6 @@ impl AiRuntime {
                     SessionExecutionProviders::from_registered_backend(AiBackend::TensorRt),
                 )
             })
-        })
-    }
-
-    /// CPU 専用でモデルをロードする（DirectML 非互換モデル用）。
-    pub fn load_model_cpu(&self, kind: ModelKind, model_path: &Path) -> Result<(), AiError> {
-        self.load_model_inner(kind, model_path, true)
-    }
-
-    fn load_model_inner(
-        &self,
-        kind: ModelKind,
-        model_path: &Path,
-        force_cpu: bool,
-    ) -> Result<(), AiError> {
-        Self::require_shared_model(kind)?;
-        if model_requires_lease(kind) {
-            return Err(AiError::ImageProcessing(
-                "Grouped models require acquire_model and a request-owned lease".into(),
-            ));
-        }
-        let wait = crate::perf::close_nav::Wait::new(
-            crate::perf::close_nav::WaitSite::AiSessions,
-            "load_model",
-        );
-        let mut sessions = self.lock_sessions();
-        wait.acquired();
-        sessions.load_unleased_with(kind, || {
-            self.create_model_session(kind, model_path, force_cpu)
         })
     }
 
@@ -1281,6 +1285,7 @@ impl AiRuntime {
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
         let kind: UpscaleModelRef = kind.into();
+        let ai_use = self.trt_worker_lifecycle.ai_use_tracker().begin();
         Self::require_shared_model(kind)?;
         let wait = crate::perf::close_nav::Wait::new(
             crate::perf::close_nav::WaitSite::AiSessions,
@@ -1288,13 +1293,14 @@ impl AiRuntime {
         );
         let mut sessions = self.lock_sessions();
         wait.acquired();
-        self.acquire_model_locked(&mut sessions, kind, create)
+        self.acquire_model_locked(&mut sessions, kind, ai_use, create)
     }
 
     fn acquire_model_locked(
         &self,
         sessions: &mut ModelSessions<ModelSession>,
         kind: impl Into<UpscaleModelRef>,
+        ai_use: super::idle_release::AiUse,
         create: impl FnOnce() -> Result<ModelSession, AiError>,
     ) -> Result<ModelLease, AiError> {
         let kind: UpscaleModelRef = kind.into();
@@ -1307,23 +1313,23 @@ impl AiRuntime {
         }
         Ok(ModelLease {
             epoch: sessions.seen_epoch,
-            sessions: if model_requires_lease(kind) {
-                Arc::downgrade(&self.sessions)
-            } else {
-                Weak::new()
-            },
+            sessions: Arc::downgrade(&self.sessions),
             kind,
+            _ai_use: ai_use,
         })
     }
 
     /// Worker commands are serialized; pin the loaded session for one infer command.
     pub(crate) fn acquire_loaded_model(&self, kind: ModelKind) -> Result<ModelLease, AiError> {
+        let ai_use = self.trt_worker_lifecycle.ai_use_tracker().begin();
         Self::require_shared_model(kind)?;
         let mut sessions = self.lock_sessions();
         if !sessions.contains_key(&kind) {
             return Err(AiError::ModelNotFound(kind));
         }
-        self.acquire_model_locked(&mut sessions, kind, || Err(AiError::ModelNotFound(kind)))
+        self.acquire_model_locked(&mut sessions, kind, ai_use, || {
+            Err(AiError::ModelNotFound(kind))
+        })
     }
 
     #[cfg(test)]
@@ -1481,6 +1487,7 @@ impl AiRuntime {
     where
         F: FnOnce(&mut Session) -> Result<R, AiError>,
     {
+        let _ai_use = self.trt_worker_lifecycle.ai_use_tracker().begin();
         let prepare = ExternalSessionPreparePerf::new(trace_label);
         let key = ExternalModelKey::read(path)?;
         let model_path = key.path.clone();
@@ -1840,37 +1847,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn grouped_unleased_load_is_rejected_before_session_creation() {
-        let runtime = AiRuntime::empty_for_test();
-        let path = Path::new("must-not-load-unleased.onnx");
-        let kinds = [
-            ModelKind::UpscaleRealEsrganX4Plus,
-            ModelKind::UpscaleRealEsrganAnime6B,
-            ModelKind::UpscaleRealEsrGeneralV3,
-            ModelKind::UpscaleRealCugan4x,
-            ModelKind::UpscaleNmkdSiax4x,
-            ModelKind::UpscaleNomosUni2x,
-        ]
-        .into_iter()
-        .chain(
-            crate::mangajanai_addon::MODELS
-                .iter()
-                .map(|entry| entry.kind),
-        );
-        for kind in kinds {
-            assert!(matches!(
-                runtime.load_model(kind, path),
-                Err(AiError::ImageProcessing(_))
-            ));
-            assert!(matches!(
-                runtime.load_model_cpu(kind, path),
-                Err(AiError::ImageProcessing(_))
-            ));
-            assert!(!runtime.is_loaded(kind));
-            assert_eq!(runtime.model_lease_count_for_test(kind), 0);
-        }
-    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn fake_runtime() -> AiRuntime {
@@ -1904,6 +1880,28 @@ mod tests {
             size,
             modified: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
         }
+    }
+
+    #[test]
+    fn idle_1308_external_release_rechecks_new_completed_use_after_decision() {
+        let tracker = Arc::new(super::super::idle_release::AiUseTracker::default());
+        let mut cache = ExternalModelCache::new();
+        let key = external_model_key("external.onnx", 1, 0);
+        cache.get_or_load(key.clone(), || Ok::<_, ()>(1)).unwrap();
+        drop(tracker.begin());
+        assert!(tracker.consume_release_for_test());
+        // A new external request can load/use/return before the release worker resumes.
+        let use_guard = tracker.begin();
+        assert_eq!(
+            *cache.get_or_load(key.clone(), || Ok::<_, ()>(2)).unwrap(),
+            1
+        );
+        drop(use_guard);
+        assert_eq!(cache.release_idle(&tracker), 0);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(tracker.consume_release_for_test());
+        assert_eq!(cache.release_idle(&tracker), 1);
+        assert!(cache.entries.is_empty());
     }
 
     #[test]
@@ -2183,6 +2181,13 @@ mod tests {
             AiRuntimeInitWait::Ready(_)
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            owner
+                .trt_worker_lifecycle
+                .ai_use_tracker()
+                .started_count_for_test(),
+            1
+        );
     }
 
     #[test]

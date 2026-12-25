@@ -457,32 +457,36 @@ pub(crate) fn infer_disparity(
     if cancel.load(Ordering::Acquire) {
         return Err(AiError::Cancelled.to_string());
     }
-    if !runtime.is_loaded(ModelKind::DepthDa3MonoLarge) {
-        // Verify an installed addon once on cold load, never hash 0.67 GB again
-        // for each page. The existing runtime owns the session until reload.
-        let resolved;
-        let path = match model_path {
-            Some(path) => path,
-            None => {
-                resolved = crate::ai::model_manager::ModelManager::new()
-                    .model_path(ModelKind::DepthDa3MonoLarge)
-                    .ok_or_else(|| {
-                        AiError::ModelNotFound(ModelKind::DepthDa3MonoLarge).to_string()
-                    })?;
-                &resolved
-            }
-        };
-        runtime
-            .load_model(ModelKind::DepthDa3MonoLarge, path)
-            .map_err(|e| e.to_string())?;
-    }
+    let lease = match runtime.acquire_loaded_model(ModelKind::DepthDa3MonoLarge) {
+        Ok(lease) => lease,
+        Err(AiError::ModelNotFound(ModelKind::DepthDa3MonoLarge)) => {
+            // Verify the installed addon only on cold acquisition; never hash
+            // 0.67 GB again for a page that can reuse a pinned loaded session.
+            let resolved;
+            let path = match model_path {
+                Some(path) => path,
+                None => {
+                    resolved = crate::ai::model_manager::ModelManager::new()
+                        .model_path(ModelKind::DepthDa3MonoLarge)
+                        .ok_or_else(|| {
+                            AiError::ModelNotFound(ModelKind::DepthDa3MonoLarge).to_string()
+                        })?;
+                    &resolved
+                }
+            };
+            runtime
+                .acquire_model(ModelKind::DepthDa3MonoLarge, path)
+                .map_err(|e| e.to_string())?
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     let image = ort::value::Tensor::from_array(([1usize, 1, 3, 504, 504], input))
         .map_err(|e| e.to_string())?;
     let extrinsics = ort::value::Tensor::from_array(([1usize, 1, 4, 4], vec![-1.0f32; 16]))
         .map_err(|e| e.to_string())?;
     let intrinsics = ort::value::Tensor::from_array(([1usize, 1, 3, 3], vec![-1.0f32; 9]))
         .map_err(|e| e.to_string())?;
-    runtime.with_session(ModelKind::DepthDa3MonoLarge, |session| {
+    runtime.with_leased_session(&lease, |session, _, _| {
         if cancel.load(Ordering::Acquire) { return Err(AiError::Cancelled); }
         let outputs = session.run(ort::inputs!["image" => image, "extrinsics_in" => extrinsics, "intrinsics_in" => intrinsics])
             .map_err(|e| AiError::ort_status(&e, format!("DA3 inference: {e}")))?;

@@ -1688,6 +1688,7 @@ fn batch_export_normal_log_sink_child() {
     opts.format.kind = BatchFormatKind::SameAsSource;
     opts.keep_metadata = true;
     let pending = spawn_batch_export_worker(BatchExportRequest {
+        ai_runtime_init: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("unused"),
         options: opts,
         items: vec![
             file_item(&temp.path().join("missing.jpg"), "missing-source"),
@@ -2059,4 +2060,81 @@ fn worker_reports_unreadable_composition_without_reading_source_or_writing_page(
         std::fs::read(data.join("book_composition.db")).unwrap(),
         b"preserve unreadable composition"
     );
+}
+
+#[test]
+fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
+    for terminal in ["success", "error", "cancel"] {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 255]))
+            .save(&source)
+            .unwrap();
+        let owner = crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("fake AI runner");
+        let tracker = owner.trt_worker_lifecycle().ai_use_tracker();
+        let mut items = Vec::new();
+        for index in 0..3 {
+            let mut item = file_item(&source, &format!("page{index}"));
+            if index != 1 {
+                item.edits.stage = crate::bake_stage::BakeStage::Ai;
+                item.edits.params.upscale_model = Some("auto".into());
+                let tracker = tracker.clone();
+                item.edits.ai = Some(crate::books::BookAiSnapshot {
+                    run: Box::new(move |image, cancel| {
+                        // No model/item lease exists in this fake runner: the job
+                        // itself must protect decode and the non-AI middle page.
+                        assert_eq!(tracker.active_count_for_test(), 1);
+                        assert!(!tracker.consume_release_for_test());
+                        tracker.request_early_release();
+                        assert!(!tracker.consume_release_for_test());
+                        if index == 2 && terminal == "error" {
+                            return Err("fake inference failure".into());
+                        }
+                        if index == 2 && terminal == "cancel" {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        Ok(crate::books::BookAiResult {
+                            image: image.clone(),
+                            used_upscale: false,
+                            info: Default::default(),
+                        })
+                    }),
+                });
+            }
+            items.push(item);
+        }
+        let pending = spawn_batch_export_worker(BatchExportRequest {
+            ai_runtime_init: owner,
+            options: options(&temp.path().join("out")),
+            items,
+            raw: None,
+            local_ai_activity: crate::app::LocalAiActivityLease::new(Arc::new(
+                std::sync::atomic::AtomicUsize::new(0),
+            )),
+        })
+        .unwrap();
+        let mut events = Vec::new();
+        loop {
+            match pending.rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(event) => events.push(event),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("batch worker timed out: {error}"),
+            }
+        }
+        // Receiver disconnection may precede the outer RAII scope's final Drop.
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while tracker.active_count_for_test() != 0 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(tracker.active_count_for_test(), 0);
+        assert!(tracker.consume_release_for_test());
+        assert!(events.iter().any(
+            |event| matches!(event, ExportEvent::Completed(success) if success.label == "page1")
+        ));
+        let successes = events
+            .iter()
+            .filter(|event| matches!(event, ExportEvent::Completed(_)))
+            .count();
+        assert_eq!(successes, if terminal == "success" { 3 } else { 2 });
+    }
 }

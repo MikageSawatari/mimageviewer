@@ -513,6 +513,13 @@ impl App {
     /// ウィンドウ復帰後は通常のロード経路で再取得されるので、描画には影響なし
     /// (短時間の再ロードオーバーヘッドが発生する)。
     fn release_gpu_resources(&mut self) {
+        self.ai_runtime_init
+            .trt_worker_lifecycle()
+            .ai_use_tracker()
+            .request_early_release();
+        if let Some(service) = self.sana_colorize.service() {
+            service.request_early_release();
+        }
         let keep_detached_viewer_alive = self.viewer_session_is_detached_or_switching();
         // グリッドサムネ: Loaded → Evicted で TextureHandle を drop。
         // 動画サムネは Windows Shell API 経由で復帰後の再 spawn 経路が無く、
@@ -722,6 +729,42 @@ fn root_tray_hide_modal_owner(
 #[cfg(test)]
 mod tests {
     use eframe::egui;
+
+    #[cfg(windows)]
+    #[test]
+    fn idle_1308_tray_requests_release_with_detached_viewer_and_busy_sessions() {
+        use std::sync::Arc;
+        for detached in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            let runtime = Arc::new(crate::ai::runtime::AiRuntime::empty_for_test());
+            app.ai_runtime_init =
+                crate::ai::runtime::AiRuntimeInitOwner::ready_for_test(runtime.clone());
+            if detached {
+                app.begin_active_detached_session(41, crate::app::DetachedSource::Video);
+            }
+            let tracker = app.ai_runtime_init.trt_worker_lifecycle().ai_use_tracker();
+            drop(tracker.begin());
+            assert!(!tracker.early_requested_for_test());
+            // UI must finish even while the actual sessions mutex is held.
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                runtime.hold_sessions_for_test(|| {
+                    held_tx.send(()).unwrap();
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                })
+            });
+            held_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            app.release_gpu_resources();
+            assert!(tracker.early_requested_for_test());
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
+        }
+    }
 
     #[test]
     fn egui037_tray_notice_body_mouse_drag_moves_window() {

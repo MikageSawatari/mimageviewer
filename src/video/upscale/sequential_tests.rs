@@ -528,6 +528,7 @@ fn run_with(
         cancel,
         &VideoUpscaleProgressShared::new(job.info.estimated_frames),
         &|notice| notices.borrow_mut().push(notice),
+        &|_| {},
     )
 }
 
@@ -820,6 +821,7 @@ fn material_roundtrip(name: &str) {
         &cancel,
         &VideoUpscaleProgressShared::new(None),
         &mut SourceFrameObservations::default(),
+        &|_| {},
     )
     .unwrap();
     run_with(
@@ -914,6 +916,7 @@ fn synthetic_encode(
         &Arc::new(AtomicBool::new(false)),
         &VideoUpscaleProgressShared::new(None),
         &mut SourceFrameObservations::default(),
+        &|_| {},
     )
 }
 
@@ -1468,6 +1471,7 @@ fn sequential_restart_after_a_gap_replaces_tail_instead_of_counting_it() {
         &Arc::new(AtomicBool::new(false)),
         &progress,
         &mut SourceFrameObservations::default(),
+        &|_| {},
     )
     .unwrap();
     assert_eq!(progress.rate_base_frames.load(Ordering::Relaxed), 3);
@@ -1646,6 +1650,7 @@ fn skip_pause(cancel_at_pause: bool) {
             &worker_cancel,
             &worker_progress,
             &mut SourceFrameObservations::default(),
+            &|_| {},
         );
         drop(source);
         (result, manifest)
@@ -1734,6 +1739,7 @@ fn sequential_cancel_in_the_middle_of_resume_skip_does_not_wait_for_boundary() {
         &cancel,
         &VideoUpscaleProgressShared::new(None),
         &mut SourceFrameObservations::default(),
+        &|_| {},
     );
     drop(source);
     assert!(result.is_err());
@@ -2062,6 +2068,7 @@ fn sequential_legacy_manifest_changed_settings_restarts_with_current_settings() 
                 &cancel,
                 &progress,
                 &|notice| notices.borrow_mut().push(notice),
+                &|_| {},
             )
             .unwrap();
             assert_eq!(
@@ -2501,4 +2508,47 @@ fn mid_stream_size_change_and_unreadable_frame_notices() {
         ]
     );
     assert_output(&job, 12, None);
+}
+
+#[test]
+fn ai_idle_release_video_pause_returns_use_and_resume_reacquires_without_gpu() {
+    for cancelled in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (job, _) = synthetic_setup(temp.path(), 3);
+        job.pause.store(true, Ordering::Release);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(crate::ai::idle_release::AiUseTracker::default());
+        let worker_tracker = tracker.clone();
+        let worker_job = job.clone();
+        let worker_cancel = cancel.clone();
+        let (paused, waiting) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let scope = video_job_ai_use(worker_tracker.clone());
+            assert_eq!(worker_tracker.active_count_for_test(), 1);
+            assert!(!worker_tracker.consume_release_for_test());
+            let result = pause_at_boundary(&worker_job, &worker_cancel, &|is_paused| {
+                scope(is_paused);
+                if is_paused {
+                    paused.send(()).unwrap();
+                }
+            });
+            assert_eq!(
+                worker_tracker.active_count_for_test(),
+                usize::from(!cancelled)
+            );
+            result
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(tracker.active_count_for_test(), 0);
+        tracker.request_early_release();
+        assert!(tracker.consume_release_for_test());
+        if cancelled {
+            cancel.store(true, Ordering::Release);
+        } else {
+            job.pause.store(false, Ordering::Release);
+        }
+        assert_eq!(worker.join().unwrap().is_err(), cancelled);
+        assert_eq!(tracker.active_count_for_test(), 0);
+        assert!(!job.paused_idle.load(Ordering::Acquire));
+    }
 }

@@ -899,6 +899,7 @@ impl App {
                 self.settings.raw_brightness,
             )),
             self.local_ai_activity_lease(),
+            self.ai_runtime_init.clone(),
             ctx.clone(),
         ) {
             Ok(worker) => worker,

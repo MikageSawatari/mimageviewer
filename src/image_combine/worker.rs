@@ -117,6 +117,7 @@ pub(crate) fn spawn(
     count: usize,
     raw: Option<crate::raw::RawDecodeContext>,
     lease: crate::app::LocalAiActivityLease,
+    runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     ctx: egui::Context,
 ) -> Result<Connection, String> {
     let (tx, commands) = mpsc::channel();
@@ -127,6 +128,7 @@ pub(crate) fn spawn(
         .name("image-combine".into())
         .spawn(move || {
             let _lease = lease;
+            let _ai_use = runtime_init.trt_worker_lifecycle().ai_use_tracker().begin();
             let mut materializer = crate::export_material::ExportMaterializer::new(raw);
             let mut worker = Worker {
                 items: HashMap::new(),

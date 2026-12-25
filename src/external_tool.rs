@@ -1910,6 +1910,7 @@ fn start_materialize_launch_worker(
     generation: u64,
     owner_hwnd: Option<isize>,
     local_ai_activity: crate::app::LocalAiActivityLease,
+    runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
 ) -> Result<ExternalMaterializePending, String> {
     let target_count = operation.target_count();
     let progress = Arc::new(MaterializeProgress::new(target_count));
@@ -1923,6 +1924,7 @@ fn start_materialize_launch_worker(
         .name("external-tool-materialize".to_string())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let _ai_use = runtime_init.trt_worker_lifecycle().ai_use_tracker().begin();
             let completion = run_materialize_launch_operation(
                 operation,
                 &mut session,
@@ -3490,6 +3492,7 @@ impl crate::app::App {
                     generation,
                     self.main_hwnd,
                     self.local_ai_activity_lease(),
+                    self.ai_runtime_init.clone(),
                 ) {
                     Ok(pending) => {
                         *self.external_tool_operation = ExternalOperation::Materializing(pending)

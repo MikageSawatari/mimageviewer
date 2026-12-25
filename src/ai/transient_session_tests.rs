@@ -330,14 +330,6 @@ fn matte_shared_cache_entries_reject_before_io_or_shared_lock() {
     let engine_dir = Path::new("must-not-be-created");
     runtime.hold_sessions_for_test(|| {
         assert!(matches!(
-            runtime.load_model(MATTE, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(matches!(
-            runtime.load_model_cpu(MATTE, path),
-            Err(AiError::ImageProcessing(_))
-        ));
-        assert!(matches!(
             runtime.acquire_model(MATTE, path),
             Err(AiError::ImageProcessing(_))
         ));

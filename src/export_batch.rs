@@ -328,6 +328,7 @@ fn extension(path: &Path) -> String {
 }
 
 pub struct BatchExportRequest {
+    pub ai_runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub options: BatchExportOptions,
     pub items: Vec<BatchExportItem>,
     pub raw: Option<crate::raw::RawDecodeContext>,
@@ -454,6 +455,7 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         return Err("エクスポートする画像がありません".into());
     }
     let BatchExportRequest {
+        ai_runtime_init,
         options,
         items,
         raw,
@@ -471,6 +473,10 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
+            let _ai_use = ai_runtime_init
+                .trt_worker_lifecycle()
+                .ai_use_tracker()
+                .begin();
             run_batch_export(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;

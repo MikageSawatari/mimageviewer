@@ -4,6 +4,235 @@ use super::*;
 const IDLE: Duration = Duration::from_millis(100);
 const GUARD: Duration = Duration::from_secs(10);
 
+#[test]
+fn ai_colorize_tray_releases_once_and_next_use_keeps_normal_deadline() {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        let h = IdleHarness::with_kind(SANA_SESSION_IDLE_RELEASE, None, kind);
+        h.waiting(false, false);
+        h.service.request_early_release(); // Unused requests cannot leak to a later load.
+        assert!(!h.service.shared.state.lock().unwrap().early_release);
+        let first = h.begin(31);
+        h.complete(&first, Finish::Success);
+        h.waiting(true, true);
+        h.service.request_early_release();
+        h.released();
+        h.waiting(false, false);
+        assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+        h.service.request_early_release();
+        assert!(!h.service.shared.state.lock().unwrap().early_release);
+        let second = h.begin(32);
+        h.complete(&second, Finish::Success);
+        h.waiting(true, true);
+        let state = h.service.shared.state.lock().unwrap();
+        let since = state.loaded_sessions.as_ref().unwrap().idle_since;
+        assert!(!state.early_release);
+        assert_eq!(session_idle_timeout(&state, since, h.idle), Some(h.idle));
+        assert_eq!(
+            session_idle_timeout(&state, since + h.idle - Duration::from_nanos(1), h.idle),
+            Some(Duration::from_nanos(1))
+        );
+        assert_eq!(
+            session_idle_timeout(&state, since + h.idle, h.idle),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn ai_colorize_tray_waits_for_queued_requests_and_last_export_lease() {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        let h = IdleHarness::with_kind(SANA_SESSION_IDLE_RELEASE, None, kind);
+        let first = h.begin(33);
+        let second = h.submit(34, None);
+        h.service.request_early_release();
+        {
+            let state = h.service.shared.state.lock().unwrap();
+            assert!(state.early_release);
+            assert_eq!(
+                session_idle_timeout(&state, Instant::now() + h.idle, h.idle),
+                None
+            );
+        }
+        h.complete(&first, Finish::Success);
+        h.started(34); // A release/reload here would be the next event instead.
+        assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+        let first_lease = h.service.export_lease();
+        let last_lease = h.service.export_lease();
+        h.complete(&second, Finish::Success);
+        h.waiting(false, true);
+        drop(first_lease);
+        {
+            let state = h.service.shared.state.lock().unwrap();
+            assert_eq!(state.export_leases, 1);
+            assert!(state.early_release);
+            assert_eq!(
+                session_idle_timeout(&state, Instant::now() + h.idle, h.idle),
+                None
+            );
+            assert_eq!(h.releases.load(Ordering::SeqCst), 0);
+        }
+        drop(last_lease);
+        h.released();
+        h.waiting(false, false);
+        assert!(!h.service.shared.state.lock().unwrap().early_release);
+    }
+}
+
+#[test]
+fn ai_colorize_tray_request_during_initial_loading_survives_success_or_cancellation() {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        for cancel in [false, true] {
+            let (entered_tx, entered) = mpsc::channel();
+            let (resume, resume_rx) = mpsc::channel();
+            let service = SanaColorizeService::with_runner_for_kind(
+                Box::new(LoadBoundaryRunner {
+                    entered: entered_tx,
+                    resume: resume_rx,
+                    outcome: LoadBoundaryOutcome::Success,
+                }),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                SANA_SESSION_IDLE_RELEASE,
+                kind,
+            )
+            .unwrap();
+            let waits = observe_waits(&service);
+            service.set_admission(accepting());
+            let mut source = (*input(35)).clone();
+            source.kind = kind;
+            let source = Arc::new(source);
+            let ticket = service.submit(
+                service.key_for(&source, Default::default()),
+                source,
+                Default::default(),
+                Priority::Display,
+                None,
+            );
+            entered.recv_timeout(GUARD).unwrap();
+            while waits.try_recv().is_ok() {} // Discard waits before the gated load.
+            service.request_early_release();
+            {
+                let state = service.shared.state.lock().unwrap();
+                assert!(state.loaded_sessions.is_none());
+                assert!(state.active.is_some());
+                assert!(state.early_release);
+            }
+            if cancel {
+                drop(ticket);
+            }
+            resume.send(()).unwrap();
+            if !cancel {
+                entered.recv_timeout(GUARD).unwrap(); // First inference still runs.
+                assert!(service.shared.state.lock().unwrap().early_release);
+                resume.send(()).unwrap();
+            }
+            let wait = waits.recv_timeout(GUARD).unwrap();
+            assert!(wait.timeout.is_none() && wait.idle_since.is_none());
+            assert!(!service.shared.state.lock().unwrap().early_release);
+        }
+    }
+}
+
+#[test]
+fn ai_colorize_pack_change_clears_tray_request_before_next_model() {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        let h = IdleHarness::with_kind(SANA_SESSION_IDLE_RELEASE, None, kind);
+        let lease = h.service.export_lease();
+        let first = h.begin(36);
+        h.service.request_early_release();
+        h.complete(&first, Finish::Success);
+        h.waiting(false, true);
+        let root = PathBuf::from("ai-idle-tray-replacement");
+        h.service.set_admission(Admission::Accepting(root.clone()));
+        h.released();
+        let second = h.submit(37, None);
+        h.loaded(&root);
+        h.started(37);
+        h.complete(&second, Finish::Success);
+        h.waiting(false, true);
+        {
+            let state = h.service.shared.state.lock().unwrap();
+            assert!(!state.early_release);
+            assert_eq!(h.releases.load(Ordering::SeqCst), 1);
+        }
+        drop(lease);
+        h.waiting(true, true);
+        let state = h.service.shared.state.lock().unwrap();
+        let since = state.loaded_sessions.as_ref().unwrap().idle_since;
+        assert_eq!(session_idle_timeout(&state, since, h.idle), Some(h.idle));
+    }
+}
+
+#[test]
+fn ai_colorize_failed_load_clears_tray_request_at_empty_worker_boundary() {
+    for outcome in [
+        LoadBoundaryOutcome::ProviderFailure,
+        LoadBoundaryOutcome::ModelFailure,
+    ] {
+        let (entered_tx, entered) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let service = SanaColorizeService::with_runner(
+            Box::new(LoadBoundaryRunner {
+                entered: entered_tx,
+                resume: resume_rx,
+                outcome,
+            }),
+            None,
+            Arc::new(AtomicUsize::new(0)),
+            SANA_SESSION_IDLE_RELEASE,
+        )
+        .unwrap();
+        let waits = observe_waits(&service);
+        service.set_admission(accepting());
+        let source = input(38);
+        let _ticket = service.submit(
+            key(&source),
+            source,
+            Default::default(),
+            Priority::Display,
+            None,
+        );
+        entered.recv_timeout(GUARD).unwrap();
+        while waits.try_recv().is_ok() {}
+        service.request_early_release();
+        resume.send(()).unwrap();
+        let wait = waits.recv_timeout(GUARD).unwrap();
+        assert!(wait.timeout.is_none() && wait.idle_since.is_none());
+        assert!(!service.shared.state.lock().unwrap().early_release);
+    }
+}
+
+#[test]
+fn ai_colorize_device_loss_clears_tray_request_before_reload() {
+    for kind in [AiColorizeInputKind::Sana, AiColorizeInputKind::LightV6] {
+        let h = Harness::with_kind(false, accepting(), SANA_SESSION_IDLE_RELEASE, kind);
+        let waits = observe_waits(&h.service);
+        let ticket = h.begin(39);
+        while waits.try_recv().is_ok() {}
+        h.service.request_early_release();
+        h.commands.send(Command::LoseDevice).unwrap();
+        h.expect(Event::Released);
+        assert!(matches!(
+            ticket.wait_blocking(&AtomicBool::new(false)).unwrap(),
+            TicketState::Failed(_)
+        ));
+        let wait = waits.recv_timeout(GUARD).unwrap();
+        assert!(wait.timeout.is_none() && wait.idle_since.is_none());
+        assert!(!h.service.shared.state.lock().unwrap().early_release);
+        let next = h.begin(40);
+        h.finish(&next);
+        let wait = waits.recv_timeout(GUARD).unwrap();
+        assert!(wait.timeout.is_some() && wait.idle_since.is_some());
+        let state = h.service.shared.state.lock().unwrap();
+        let since = state.loaded_sessions.as_ref().unwrap().idle_since;
+        assert_eq!(
+            session_idle_timeout(&state, since, SANA_SESSION_IDLE_RELEASE),
+            Some(SANA_SESSION_IDLE_RELEASE)
+        );
+    }
+}
+
 #[derive(Debug)]
 enum IdleEvent {
     Loaded(PathBuf),

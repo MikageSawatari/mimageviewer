@@ -53269,6 +53269,7 @@ mod favorite_adjustment_defaults_tests {
             .collect();
         let pending =
             crate::export_dialog::spawn_export_worker(crate::export_dialog::ExportRequest {
+                ai_runtime_init: app.ai_runtime_init.clone(),
                 source: crate::export_dialog::ExportSource::File {
                     path: source.clone(),
                 },

@@ -299,6 +299,18 @@ pub fn preflight(source_path: &Path) -> Result<VideoUpscalePreflight, String> {
     })
 }
 
+/// One scope spans the worker, except at the existing quiescent pause boundary.
+fn video_job_ai_use(tracker: Arc<crate::ai::idle_release::AiUseTracker>) -> impl Fn(bool) {
+    let ai_use = std::cell::RefCell::new(Some(tracker.begin()));
+    move |paused| {
+        if paused {
+            ai_use.borrow_mut().take();
+        } else {
+            *ai_use.borrow_mut() = Some(tracker.begin());
+        }
+    }
+}
+
 pub fn run_job(
     job: VideoUpscaleJob,
     runtime: Arc<AiRuntime>,
@@ -307,6 +319,7 @@ pub fn run_job(
     progress: Arc<VideoUpscaleProgressShared>,
     notify: impl Fn(String),
 ) -> Result<PathBuf, String> {
+    let pause_ai_use = video_job_ai_use(runtime.trt_worker_lifecycle().ai_use_tracker());
     crate::video::ffmpeg_loader::init()?;
     ffmpeg::init().map_err(|e| format!("FFmpeg init failed: {e}"))?;
 
@@ -415,6 +428,7 @@ pub fn run_job(
         &cancel,
         progress.as_ref(),
         &notify,
+        &pause_ai_use,
     );
     if result.is_err() || cancel.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&part_path);

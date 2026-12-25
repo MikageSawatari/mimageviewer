@@ -166,6 +166,7 @@ fn run_request(
     ),
     ExportFailure,
 > {
+    let _ai_use = request.ai.as_ref().map(FlipbookAi::begin_export_use);
     check_cancel(cancel)?;
     if book.is_none() {
         create_output_directory(&request.directory)?;
@@ -543,6 +544,41 @@ mod tests {
                 }
                 Err(error) => panic!("missing export terminal: {error}"),
             }
+        }
+    }
+
+    #[test]
+    fn ai_idle_release_flipbook_job_returns_use_on_success_error_and_cancel() {
+        for terminal in ["success", "error", "cancel"] {
+            let directory = tempfile::tempdir().unwrap();
+            let request = ai_request(
+                directory.path(),
+                ExportFormat::Gif,
+                terminal == "error",
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let tracker = request.ai.as_ref().unwrap().ai_use_tracker_for_test();
+            assert_eq!(tracker.active_count_for_test(), 0);
+            let cancel = AtomicBool::new(terminal == "cancel");
+            let progress_calls = std::sync::atomic::AtomicUsize::new(0);
+            let result = run_request(
+                request,
+                &cancel,
+                &|_, _| {
+                    progress_calls.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(tracker.active_count_for_test(), 1);
+                    tracker.request_early_release();
+                    assert!(!tracker.consume_release_for_test());
+                },
+                None,
+            );
+            assert_eq!(result.is_ok(), terminal == "success");
+            if terminal == "success" {
+                assert!(progress_calls.load(Ordering::Relaxed) > 0);
+            }
+            assert_eq!(tracker.active_count_for_test(), 0);
+            assert!(tracker.consume_release_for_test());
         }
     }
 

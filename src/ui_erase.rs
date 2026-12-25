@@ -4332,6 +4332,7 @@ fn match_migan_rgb_to_tone_if_needed(
 /// 出力へ採用する。前段の生成結果は、次段で初めて既知画素として利用される。
 pub(crate) fn inpaint_migan(
     runtime: &crate::ai::runtime::AiRuntime,
+    lease: &crate::ai::runtime::ModelLease,
     original: &egui::ColorImage,
     mask: &[bool],
     w: usize,
@@ -4381,6 +4382,7 @@ pub(crate) fn inpaint_migan(
         }
         working = inpaint_migan_single_pass(
             runtime,
+            lease,
             &working,
             &remaining,
             &commit,
@@ -4406,6 +4408,7 @@ pub(crate) fn inpaint_migan(
         // 全面マスク等、実在する既知画素へ到達できない成分は従来相当の 1 pass に倒す。
         working = inpaint_migan_single_pass(
             runtime,
+            lease,
             &working,
             &remaining,
             &remaining,
@@ -4426,6 +4429,7 @@ pub(crate) fn inpaint_migan(
 #[allow(clippy::too_many_arguments)]
 fn inpaint_migan_single_pass(
     runtime: &crate::ai::runtime::AiRuntime,
+    lease: &crate::ai::runtime::ModelLease,
     original: &egui::ColorImage,
     input_mask: &[bool],
     commit_mask: &[bool],
@@ -4523,7 +4527,7 @@ fn inpaint_migan_single_pass(
             .map_err(|e| crate::ai::AiError::Ort(format!("Input tensor: {e}")))?;
 
         // MI-GAN 推論
-        let tile_rgb = runtime.with_session(crate::ai::ModelKind::InpaintMiGan, |session| {
+        let tile_rgb = runtime.with_leased_session(lease, |session, _, _| {
             let outputs = session
                 .run(ort::inputs!["input" => input_tensor])
                 .map_err(|e| crate::ai::AiError::ort_status(&e, format!("MI-GAN run: {e}")))?;

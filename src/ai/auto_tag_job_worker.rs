@@ -150,6 +150,7 @@ fn run(
     events: &Sender<AutoTagEvent>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
+    let _ai_use = owner.trt_worker_lifecycle().ai_use_tracker().begin();
     let timing = JobItemTiming::new("auto_tag", "auto_tag_job", Instant::now());
     let runtime = match owner.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
         AiRuntimeInitWait::Ready(runtime) => runtime,
@@ -460,6 +461,47 @@ mod tests {
             signature: signature(&path).unwrap(),
             cover_ref: String::new(),
             rotation: Rotation::default(),
+        }
+    }
+
+    #[test]
+    fn ai_idle_release_auto_tag_early_cancel_and_errors_return_job_use() {
+        for terminal in ["init-error", "metadata-error", "cancel"] {
+            let temp = tempfile::tempdir().unwrap();
+            let owner = if terminal == "metadata-error" {
+                AiRuntimeInitOwner::ready_for_test(Arc::new(
+                    super::super::runtime::AiRuntime::empty_for_test(),
+                ))
+            } else {
+                AiRuntimeInitOwner::failed_for_test("fake initialization failure")
+            };
+            let tracker = owner.trt_worker_lifecycle().ai_use_tracker();
+            assert!(!tracker.consume_release_for_test());
+            let config = AutoTagWorkerConfig {
+                model_path: temp.path().join("unused.onnx"),
+                metadata_path: temp.path().join("missing.json"),
+                tags_db_path: temp.path().join("tags.db"),
+                rotation_db_path: temp.path().join("rotation.db"),
+                raw: crate::raw::RawDecodeContext::new(
+                    Arc::new(crate::raw::RawDevelopExecutor::new(1).unwrap()),
+                    Default::default(),
+                ),
+                book_cover_env: BookCoverEnv::default(),
+                input_seq: 0,
+            };
+            let (_commands, requests) = mpsc::channel();
+            let (events, _received) = mpsc::channel();
+            let result = run(
+                &config,
+                &owner,
+                &Arc::new(AtomicBool::new(terminal == "cancel")),
+                requests,
+                &events,
+                &egui::Context::default(),
+            );
+            assert_eq!(result.is_ok(), terminal == "cancel");
+            assert_eq!(tracker.active_count_for_test(), 0);
+            assert!(tracker.consume_release_for_test());
         }
     }
 

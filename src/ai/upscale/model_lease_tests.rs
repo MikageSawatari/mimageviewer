@@ -932,6 +932,98 @@ fn isolated(name: &str) -> bool {
 }
 
 #[test]
+fn retained_model_leases_survive_idle_sweep_before_inference_and_reload_after_return() {
+    if isolated("retained_model_leases_survive_idle_sweep_before_inference_and_reload_after_return")
+    {
+        return;
+    }
+    let environment = environment();
+    for kind in [
+        ModelKind::InpaintMiGan,
+        ModelKind::DepthDa3MonoLarge,
+        ModelKind::DenoiseRealplksr,
+    ] {
+        let runtime = AiRuntime::empty_for_test();
+        // Synthetic CPU inference checks the same lease boundary used by the
+        // erase tiles and depth inference, independently of their graph formats.
+        let lease = runtime
+            .acquire_model_with_for_test(kind, SessionExecutionProviders::WithoutDirectMl, || {
+                Ok(session(&environment, 1))
+            })
+            .unwrap();
+        let second = runtime.acquire_loaded_model(kind).unwrap();
+        assert_eq!(runtime.model_lease_count_for_test(kind), 2);
+        assert!(runtime.release_unpinned_for_test().is_empty());
+        let infer = |lease: &ModelLease| {
+            runtime
+                .with_leased_session(lease, |session, _, _| {
+                    let input =
+                        ort::value::Tensor::from_array(([1usize, 3, 2, 2], vec![0.25f32; 12]))
+                            .map_err(|error| AiError::Ort(error.to_string()))?;
+                    let outputs = session
+                        .run(ort::inputs![input])
+                        .map_err(|error| AiError::Ort(error.to_string()))?;
+                    let (_, values) = outputs[0]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|error| AiError::Ort(error.to_string()))?;
+                    assert_eq!(values, &[0.25f32; 12]);
+                    Ok(())
+                })
+                .unwrap();
+        };
+        infer(&lease);
+        drop(lease);
+        assert!(runtime.release_unpinned_for_test().is_empty());
+        assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+        infer(&second);
+        drop(second);
+        assert_eq!(runtime.release_unpinned_for_test(), vec![kind.into()]);
+        assert!(
+            matches!(runtime.acquire_loaded_model(kind), Err(AiError::ModelNotFound(missing)) if missing == kind)
+        );
+        let reloaded = runtime
+            .acquire_model_with_for_test(kind, SessionExecutionProviders::WithoutDirectMl, || {
+                Ok(session(&environment, 1))
+            })
+            .unwrap();
+        infer(&reloaded);
+        assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+        drop(reloaded);
+        assert_eq!(runtime.release_unpinned_for_test(), vec![kind.into()]);
+    }
+}
+
+#[test]
+fn denoise_request_keeps_retained_lease_through_idle_sweep_between_tiles() {
+    if isolated("denoise_request_keeps_retained_lease_through_idle_sweep_between_tiles") {
+        return;
+    }
+    let environment = environment();
+    let runtime = AiRuntime::empty_for_test();
+    let directory = tempfile::tempdir().unwrap();
+    let kind = ModelKind::DenoiseRealplksr;
+    let prepared = prepare(&runtime, &environment, kind, model_path(&directory));
+    assert!(runtime.release_unpinned_for_test().is_empty());
+    let boundaries = AtomicUsize::new(0);
+    let (output, timings) = pipeline(
+        &runtime,
+        prepared,
+        &Arc::new(AtomicBool::new(false)),
+        Some(&|_, _| {
+            assert_eq!(runtime.model_lease_count_for_test(kind), 1);
+            assert!(runtime.release_unpinned_for_test().is_empty());
+            boundaries.fetch_add(1, Ordering::Relaxed);
+        }),
+    )
+    .unwrap();
+    assert!(timings.tiles.len() > 1);
+    assert_eq!(boundaries.load(Ordering::Relaxed), timings.tiles.len() + 1);
+    assert_eq!(output.image.resolution(), [70, 65]);
+    assert_eq!(runtime.model_lease_count_for_test(kind), 0);
+    assert_eq!(runtime.release_unpinned_for_test(), vec![kind.into()]);
+}
+
+#[test]
 fn ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session() {
     if isolated("ai_1126_upscale_stale_lease_stops_before_borrowing_recreated_session") {
         return;
