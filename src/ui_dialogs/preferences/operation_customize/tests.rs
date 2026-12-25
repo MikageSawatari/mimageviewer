@@ -9739,3 +9739,154 @@ fn default_input_selector_rows_are_not_elided_in_the_real_dialog() {
         "代表サムネイルに固定または解除"
     );
 }
+
+#[test]
+fn add_menus_use_natural_width_align_with_the_anchor_and_stay_stable_for_twelve_frames() {
+    use egui_kittest::kittest::Queryable;
+    let key = KeyAction::GridCopyFiles;
+    for long_list in [false, true] {
+        for menu in ["形を追加", "ボタンを追加", "方向を追加"] {
+            let mut s = snapshots::OperationCustomizeSnapshot::new("many").into_state();
+            if long_list {
+                // Distinct short patterns make the gesture list scroll without
+                // using long labels to force a wide popup.
+                let directions = [D::Up, D::Right, D::Down, D::Left];
+                for n in 0..32 {
+                    let pattern = vec![
+                        directions[n / 16],
+                        directions[(n / 4) % 4],
+                        directions[n % 4],
+                    ];
+                    s.settings
+                        .ring_shortcuts
+                        .mouse_gestures_grid
+                        .bindings
+                        .push(MouseGestureBinding::new(pattern, RingActionId::None));
+                }
+            }
+            let inputs: Vec<_> = match menu {
+                "形を追加" => by_input::patterns(&s)
+                    .into_iter()
+                    .map(Input::Gesture)
+                    .collect(),
+                "ボタンを追加" => [
+                    MouseButtonSlot::Back,
+                    MouseButtonSlot::Forward,
+                    MouseButtonSlot::Middle,
+                ]
+                .into_iter()
+                .map(Input::Button)
+                .collect(),
+                _ => RingDirection::all()
+                    .iter()
+                    .copied()
+                    .map(Input::Ring)
+                    .collect(),
+            };
+            let target = controls::OperationOverviewTarget::Key(key);
+            s.operation_view.selected = Some(target.clone());
+            by_operation::select_targets(&mut s, &target);
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            app.operation_customize_state = Some(Box::new(s));
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1920.0, 1129.0))
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run_steps(8);
+            h.get_by_label(menu).scroll_to_me();
+            h.run_steps(8);
+            let anchor = h.get_by_label(menu).rect();
+            h.get_by_label(menu).click();
+            // The opening frame measures the Area at natural size.
+            h.run_steps(1);
+            let mut first = None;
+            for frame in 0..12 {
+                h.run_steps(1);
+                let rows: Vec<_> = inputs
+                    .iter()
+                    .map(|input| {
+                        let name =
+                            format!("{}に{}を追加", input.label(), row_owner::key_label(key));
+                        let node = h.get_by_label(&name);
+                        (
+                            input.label(),
+                            node.accesskit_node().description().unwrap().to_owned(),
+                            node.rect(),
+                        )
+                    })
+                    .collect();
+                let popup = assignment_menu_rect(&h.ctx, rows[0].2);
+                assert_eq!(
+                    popup,
+                    *first.get_or_insert(popup),
+                    "{menu}/{long_list}/{frame}"
+                );
+                assert!(
+                    (popup.left() - anchor.left()).abs() <= 1.0,
+                    "{menu}: {popup:?} vs {anchor:?}"
+                );
+                let mut style = (*h.ctx.global_style()).clone();
+                egui::containers::menu::menu_style(&mut style);
+                let font = egui::TextStyle::Button.resolve(&style);
+                let mut longest = if menu == "形を追加" {
+                    "描いて追加…".to_owned()
+                } else {
+                    String::new()
+                };
+                let mut text_width = 0.0_f32;
+                for text in rows
+                    .iter()
+                    .map(|(label, detail, _)| format!("{label} {detail}"))
+                    .chain(std::iter::once(longest.clone()))
+                {
+                    let width = h.ctx.fonts_mut(|fonts| {
+                        fonts
+                            .layout_no_wrap(text.clone(), font.clone(), style.visuals.text_color())
+                            .size()
+                            .x
+                    });
+                    if width > text_width {
+                        text_width = width;
+                        longest = text;
+                    }
+                }
+                let natural = text_width
+                    + 2.0 * style.spacing.button_padding.x
+                    + egui::Frame::popup(&style).total_margin().sum().x;
+                // A scrolling list also needs its bar, but no broad spare column.
+                assert!(
+                    popup.width() >= natural - 1.0,
+                    "{menu}: clipped {longest}: {popup:?}, natural={natural}"
+                );
+                assert!(
+                    popup.width() - natural <= 40.0,
+                    "{menu}: excess width: {popup:?}, natural={natural}"
+                );
+                for (_, _, rect) in &rows {
+                    assert_eq!(rect.width(), rows[0].2.width(), "{menu}: row widths differ");
+                    assert!(
+                        rect.right() <= popup.right(),
+                        "{menu}: {rect:?} outside {popup:?}"
+                    );
+                }
+                if menu == "形を追加" {
+                    let draw = h.get_by_label("描いて追加…").rect();
+                    assert_eq!(draw.width(), rows[0].2.width());
+                    assert_eq!(draw.left(), rows[0].2.left());
+                    if long_list {
+                        assert!(
+                            rows.last().unwrap().2.bottom() > popup.bottom(),
+                            "fixture must scroll"
+                        );
+                        assert!(
+                            rows[0].2.right()
+                                <= popup.right() - style.spacing.scroll.allocated_width(),
+                            "rows must leave room for the bar"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
