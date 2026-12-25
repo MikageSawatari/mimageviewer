@@ -11891,7 +11891,7 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
 }
 
 #[test]
-fn ux_keyedit_cancel_window_close_and_escape_share_the_dirty_draft_predicate() {
+fn ux_keyedit_cancel_and_window_close_confirm_while_parent_escape_preserves_the_draft() {
     use egui_kittest::kittest::Queryable;
     for exit in ["キャンセル", "Close window", "Esc"] {
         let mut s = state();
@@ -11923,16 +11923,33 @@ fn ux_keyedit_cancel_window_close_and_escape_share_the_dirty_draft_predicate() {
                 .draft_changed()
         );
         let live = h.state().settings.keymap.clone();
+        let draft = h.state().operation_customize_state.as_ref().unwrap();
+        let draft_keymap = draft.settings.keymap.clone();
+        let inputs = draft.key_edit().inputs.clone();
         if exit == "Esc" {
             h.key_press(egui::Key::Escape);
         } else {
             h.get_by_label(exit).click();
         }
         h.run_steps(8);
-        assert!(h.state().show_operation_customize_discard_confirm, "{exit}");
         assert_eq!(h.state().settings.keymap, live);
-        h.get_by_label("編集に戻る").click();
-        h.run_steps(8);
+        if exit == "Esc" {
+            assert!(!h.state().show_operation_customize_discard_confirm);
+            assert!(h.state().show_operation_customize);
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert_eq!(
+                s.operation_edit.key_action(),
+                Some(KeyAction::GridCopyFiles)
+            );
+            assert_eq!(s.settings.keymap, draft_keymap);
+            assert_eq!(s.key_edit().inputs, inputs);
+            assert!(s.draft_changed());
+            assert!(h.query_by_label("キー 2").is_some());
+        } else {
+            assert!(h.state().show_operation_customize_discard_confirm, "{exit}");
+            h.get_by_label("編集に戻る").click();
+            h.run_steps(8);
+        }
         assert_eq!(
             h.state()
                 .operation_customize_state

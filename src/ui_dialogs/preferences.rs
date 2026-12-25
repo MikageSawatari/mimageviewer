@@ -4988,10 +4988,6 @@ impl App {
         let keyboard_capture_blocked = child_blocks_parent
             || self.ime_input_active(ctx)
             || self.preferences_transfer_dialog_open();
-        let capture_or_proposal_before = self
-            .operation_customize_state
-            .as_ref()
-            .is_some_and(|s| s.operation_edit.capturing() || s.operation_edit.proposal().is_some());
         let escape_pressed = self.dialog_escape_pressed(ctx);
         if escape_pressed
             && !keyboard_capture_blocked
@@ -5096,16 +5092,6 @@ impl App {
                 state.operation_tab = OperationCustomizeTab::Commands;
             }
             ctx.request_repaint();
-        }
-        if escape_pressed
-            && !capture_or_proposal_before
-            && !keyboard_capture_blocked
-            && self
-                .operation_customize_state
-                .as_ref()
-                .is_some_and(|s| s.draft_changed())
-        {
-            cancel = true;
         }
         let mut close_requested_this_frame = false;
         if apply {
