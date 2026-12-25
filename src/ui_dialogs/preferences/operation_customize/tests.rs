@@ -9597,3 +9597,145 @@ fn operation_scroll_style_has_fixed_solid_sized_floating_bars() {
         assert_eq!(opacity, 1.0);
     }
 }
+
+#[test]
+fn input_right_pane_stays_within_its_frame_at_the_wide_layout_boundary() {
+    for width in [720.0, 721.0, 740.0] {
+        for input in [
+            Input::Button(MouseButtonSlot::Back),
+            Input::Ring(RingDirection::Up),
+            Input::Gesture(vec![D::Down]),
+            Input::Gestures,
+            Input::EditCommonProfiles,
+            Input::Fixed,
+            Input::Keyboard,
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
+            let mut s = state();
+            s.operation_view.input = input.clone();
+            s.operation_view.expanded_gestures = true;
+            s.operation_view.keyboard_diagram_open = true;
+            s.operation_view.key_input = "Ctrl+C".into();
+            for frame in 0..12 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000.0, 1400.0),
+                        )),
+                        time: Some(frame as f64 * 0.023),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.spacing_mut().scroll = operation_scroll_style();
+                        let bounds = egui::Rect::from_min_size(
+                            egui::pos2(10.0, 10.0),
+                            egui::vec2(width, 1200.0),
+                        );
+                        let mut body = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(bounds)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        by_input::draw(&mut body, &mut s);
+                        // Frame::group and the vertical ScrollArea propagate any
+                        // overflowing child layout into this used rectangle.
+                        // The keyboard diagram retains its own horizontal scroll.
+                        assert!(
+                            body.min_rect().right() <= bounds.right(),
+                            "{width}/{input:?}/{frame}: {:?}",
+                            body.min_rect()
+                        );
+                    },
+                );
+                out.textures_delta.clear();
+            }
+        }
+    }
+}
+
+#[test]
+fn default_input_selector_rows_are_not_elided_in_the_real_dialog() {
+    fn texts(shape: &egui::Shape, result: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(t) => result.push(t.clone()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, result)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut drawn = Vec::new();
+    for frame in 0..12 {
+        if let Some(s) = app.operation_customize_state.as_mut() {
+            change_tab(s, OperationCustomizeTab::Input);
+        }
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 900.0),
+                )),
+                time: Some(frame as f64 * 0.023),
+                ..Default::default()
+            },
+            |ui| app.show_operation_customize_dialog(ui.ctx()),
+        );
+        drawn.clear();
+        for shape in &out.shapes {
+            texts(&shape.shape, &mut drawn);
+        }
+        out.textures_delta.clear();
+    }
+    let s = app.operation_customize_state.as_mut().unwrap();
+    let inputs: Vec<_> = [
+        Input::Button(MouseButtonSlot::Back),
+        Input::Button(MouseButtonSlot::Forward),
+        Input::Button(MouseButtonSlot::Middle),
+    ]
+    .into_iter()
+    .chain(by_input::patterns(s).into_iter().map(Input::Gesture))
+    .chain([
+        Input::Gestures,
+        Input::EditCommonProfiles,
+        Input::Fixed,
+        Input::Keyboard,
+    ])
+    .collect();
+    let left = drawn
+        .iter()
+        .find(|t| t.galley.text() == "マウスのボタン")
+        .unwrap()
+        .pos
+        .x;
+    for input in inputs {
+        let label = input.label();
+        let name = drawn
+            .iter()
+            .find(|t| t.galley.text() == label && (t.pos.x - left).abs() < 8.0)
+            .unwrap_or_else(|| panic!("missing input name: {label}"));
+        assert!(!name.galley.elided, "input name: {label}");
+        let summary = by_input::summary(s, &input);
+        if summary.is_empty() {
+            continue;
+        }
+        let value = drawn
+            .iter()
+            .find(|t| {
+                t.galley.text() == summary
+                    && (t.pos.y - name.pos.y).abs() < 1.0
+                    && t.pos.x > name.pos.x
+            })
+            .unwrap_or_else(|| panic!("missing current value: {label} / {summary}"));
+        assert!(!value.galley.elided, "{label}: {summary}");
+    }
+    assert_eq!(
+        by_input::summary(s, &Input::Gesture(vec![D::Down])),
+        "代表サムネイルに固定または解除"
+    );
+}
