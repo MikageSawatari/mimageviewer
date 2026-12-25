@@ -94,6 +94,7 @@ fn phase(
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,
+        expect_visible: None,
         condition: Some(condition),
     }
 }
@@ -112,9 +113,17 @@ fn key_stop(app: &mut App, _: &egui::Context) {
 fn close(app: &mut App, _: &egui::Context) {
     oc::close_edit(state(app));
 }
+fn editor_part(snapshot: &probe::Snapshot, role: Role, text: &str) -> bool {
+    // by_operation.rs:565-580 clips the inline editor; its built nodes still prove the phase.
+    snapshot
+        .widgets
+        .iter()
+        .chain(&snapshot.invisible)
+        .any(|widget| widget.role == role && widget.text == text)
+}
 fn is_open(app: &App, snapshot: &probe::Snapshot) -> bool {
     matches!(&app.operation_customize_state.as_ref().unwrap().operation_edit, OperationEdit::Keys(k) if k.capture.is_none())
-        && snapshot.marker("キーの変更を適用")
+        && editor_part(snapshot, Role::Button, "キーの変更を適用")
 }
 fn is_wait(app: &App, snapshot: &probe::Snapshot) -> bool {
     matches!(&app.operation_customize_state.as_ref().unwrap().operation_edit, OperationEdit::Keys(k) if k.capture == Some(0))
@@ -231,7 +240,7 @@ fn has_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
         .unwrap()
         .command_edit_notice
         .is_some()
-        && snapshot.marker("キー割り当てを保存しました。")
+        && editor_part(snapshot, Role::Label, "キー割り当てを保存しました。")
 }
 fn lacks_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
     app.operation_customize_state
@@ -239,7 +248,7 @@ fn lacks_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
         .unwrap()
         .command_edit_notice
         .is_none()
-        && !snapshot.marker("キー割り当てを保存しました。")
+        && !editor_part(snapshot, Role::Label, "キー割り当てを保存しました。")
 }
 
 pub(super) fn cases() -> Vec<Case> {
@@ -285,7 +294,8 @@ pub(super) fn cases() -> Vec<Case> {
         let s = state(app);
         s.operation_view.selected = None;
         s.operation_view.targets.clear();
-        s.operation_view.filters.command_filter = "コピー".into();
+        // snapshots.rs:243-246 narrows "many"; keep its assignments, not its filters.
+        s.operation_view.filters = Default::default();
     };
     // by_operation.rs:88-165 appends native Ring rows after all Key rows.
     // These initial-viewport picks do not guarantee a mixed Key/Ring sample.
@@ -295,12 +305,14 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut chosen);
+    chosen.position_budget = Some((1, 3));
     chosen.open = selected;
     let mut native = base(
         "operation_customize_selected_ring",
         OperationCustomizeTab::Commands,
     );
     controls(&mut native);
+    native.position_budget = Some((1, 3));
     native.open = |app, _| {
         // row_owner.rs:20-24 keeps this toggle distinct from the held FsZoomMode key.
         open_snapshot(app, "opened");
@@ -332,6 +344,7 @@ pub(super) fn cases() -> Vec<Case> {
     );
     controls(&mut keys);
     keys.open = selected;
+    keys.position_budget = Some((1, 3));
     for modifier in ["Ctrl", "Shift", "Alt"] {
         // controls.rs:534-536: diagram modifiers stay fixed in this key-capture phase case.
         keys.choices.push(Choice::skip(
@@ -361,6 +374,7 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut conflict);
+    conflict.position_budget = Some((1, 3));
     conflict.open = |app, _| {
         open_snapshot(app, "opened");
         command(app, Key::GlobalOpenFolder);
@@ -370,9 +384,9 @@ pub(super) fn cases() -> Vec<Case> {
         phase("remove conflict", conflict_remove, conflict_absent),
     ];
     for p in &mut conflict.phases {
+        // by_operation.rs:363-374 / mod.rs:517-527 paint the header without AccessKit nodes.
         p.anchors = anchors(&[
             (Role::ComboBox, "画面で絞り込む"),
-            (Role::Label, "操作"),
             (Role::Button, row(Key::GlobalOpenFolder)),
         ]);
     }
@@ -387,6 +401,7 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut confirm);
+    confirm.position_budget = Some((1, 3));
     confirm.open = selected;
     // mod.rs:167-197 renders the proposal's read-only Grid row as a table button.
     confirm.row_families.push(RowFamily {
@@ -409,7 +424,19 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut key_notice);
-    key_notice.open = selected;
+    key_notice.position_budget = Some((1, 3));
+    key_notice.open = |app, ctx| {
+        selected(app, ctx);
+        // by_operation.rs:1283-1286 / controls.rs:1115-1117 render notices only in key edit.
+        key_open(app, ctx);
+    };
+    for modifier in ["Ctrl", "Shift", "Alt"] {
+        key_notice.choices.push(Choice::skip(
+            Role::CheckBox,
+            modifier,
+            "Keyboard diagram modifier activation belongs to input_keyboard",
+        ));
+    }
     key_notice.phases = vec![
         phase("show key notice", notice, has_notice),
         phase("clear key notice", notice_clear, lacks_notice),

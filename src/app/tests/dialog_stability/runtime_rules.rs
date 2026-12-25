@@ -1,5 +1,32 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+pub(super) fn compare_window_x(
+    report: &mut probe::Report,
+    case: &str,
+    screen: &str,
+    before: egui::Rect,
+    after: egui::Rect,
+    frame: u64,
+    operation: &str,
+) {
+    for (name, old, new) in [
+        ("window left edge", before.left(), after.left()),
+        ("window right edge", before.right(), after.right()),
+    ] {
+        let edge = |x| egui::Rect::from_min_max(egui::pos2(x, 0.0), egui::pos2(x, 0.0));
+        report.compare(
+            case,
+            screen,
+            "3-window-x",
+            name,
+            edge(old),
+            edge(new),
+            true,
+            frame,
+            operation,
+        );
+    }
+}
 impl RowFamily {
     pub(super) fn matches(&self, widget: &probe::Widget) -> bool {
         widget.role == self.role && widget.text.starts_with(self.prefix)

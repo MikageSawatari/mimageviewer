@@ -3,6 +3,43 @@ use super::probe::{Snapshot, Widget};
 use super::*;
 use egui::accesskit::Role;
 
+#[test]
+fn dialog_stability_selftest_click_window_horizontal_edges() {
+    let before = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(900.0, 640.0));
+    let mut wider = before;
+    wider.max.x += 210.0;
+    let mut left = before;
+    left.min.x -= 1.0;
+    let mut combined = before;
+    combined.min.x += 0.3;
+    combined.max.x += 0.6;
+    for (after, count) in [
+        (wider, 1),
+        (left, 1),
+        (combined, 1),
+        (before.translate(egui::vec2(0.0, 30.0)), 0),
+        (before.translate(egui::vec2(0.5, 0.0)), 0),
+    ] {
+        let mut report = probe::Report::default();
+        compare_window_x(
+            &mut report,
+            "fixture",
+            "fixture",
+            before,
+            after,
+            1,
+            "click fold",
+        );
+        assert_eq!(report.findings.len(), count, "{after:?}");
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.rule == "3-window-x")
+        );
+    }
+}
+
 fn widget(role: Role, text: &str, x: f32) -> Widget {
     let id = egui::Id::unique((text, x.to_bits()));
     let rect = egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(20.0, 20.0));

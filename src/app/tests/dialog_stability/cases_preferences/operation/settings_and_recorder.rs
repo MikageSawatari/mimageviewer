@@ -136,6 +136,16 @@ fn choices(group: usize) -> Vec<Choice> {
 
 fn settings_case(name: &'static str, group: usize) -> Case {
     let mut case = base(name, OperationCustomizeTab::Settings);
+    if group == 0 {
+        case.open = |app, _| {
+            init(app, OperationCustomizeTab::Settings);
+            // controls.rs:64-74 enables this checkbox only for an active Grid right drag.
+            state(app)
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, RightDragMode::RingShortcut);
+        };
+    }
     case.row_families.clear();
     case.choices.extend(choices(group));
     case.ordered_choices = true;
@@ -155,6 +165,7 @@ fn phase(
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,
+        expect_visible: None,
         condition: None,
     }
 }
@@ -247,7 +258,7 @@ pub(super) fn cases() -> Vec<Case> {
     let settings = settings_case("operation_customize_settings", 0);
     let right_drag = settings_case("operation_customize_settings_right_drag", 1);
     let mut reset = settings_case("operation_customize_settings_reset", usize::MAX);
-    // behavior.rs:41-59 opens/cancels the inline confirmation without applying defaults.
+    // behavior.rs:36-42 appends the confirmation at the content end; the initial bottom offset gives the most room.
     let mut close_reset = phase(
         "cancel defaults confirmation",
         "初期値",
@@ -265,6 +276,7 @@ pub(super) fn cases() -> Vec<Case> {
         |app, _| state(app).operation_view.reset_confirm = true,
         &[(Role::Button, "操作の設定をすべて既定に戻す")],
     );
+    open_reset.expect_visible = Some("操作の設定をすべて既定に戻しますか。");
     open_reset.condition = Some(|app, snap| {
         state_ref(app).operation_view.reset_confirm
             && snap

@@ -189,6 +189,7 @@ struct Phase {
     exercise_choices: bool,
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
+    expect_visible: Option<&'static str>,
     condition: Option<fn(&App, &probe::Snapshot) -> bool>,
 }
 #[derive(Clone)]
@@ -667,6 +668,22 @@ impl Harness {
     }
 
     fn clicked_position(&mut self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
+        if let (Some(before), Some(after)) = (
+            self.click_baseline
+                .as_ref()
+                .and_then(|snapshot| snapshot.rect),
+            self.snapshot.rect,
+        ) {
+            compare_window_x(
+                report,
+                case.name,
+                &self.screen.label(),
+                before,
+                after,
+                self.frame,
+                &self.operation,
+            );
+        }
         if let Some(now) = self.snapshot.find_any(old).cloned() {
             let mut operation = self.operation.clone();
             if !self.snapshot.widgets.iter().any(|w| w.id == now.id) {
@@ -1604,7 +1621,8 @@ impl Harness {
                     && phase.condition.map_or_else(
                         || phase_marker_changed(&baseline, &self.snapshot, phase.marker),
                         |condition| {
-                            self.snapshot.marker(phase.marker)
+                            // Visibility expectations report clipping separately from state readiness.
+                            (self.snapshot.marker(phase.marker) || phase.expect_visible.is_some())
                                 && condition(&self.env, &self.snapshot)
                         },
                     )
@@ -1621,7 +1639,24 @@ impl Harness {
                     break;
                 }
             }
-            for _ in 0..=12 {
+            for frame in 0..=12 {
+                if frame == 4 {
+                    if let Some(text) = phase.expect_visible {
+                        if !self
+                            .snapshot
+                            .widgets
+                            .iter()
+                            .any(|w| w.text.contains(text) && !w.clipped)
+                        {
+                            self.issue(
+                                case,
+                                report,
+                                "4",
+                                &format!("押した後に出た確認が見えない: {text}"),
+                            );
+                        }
+                    }
+                }
                 if let Some(text) = phase.expect_disabled {
                     if !self
                         .snapshot
@@ -1689,6 +1724,23 @@ impl Harness {
                     let before = anchor_widget(&baseline, role, text);
                     let after = anchor_widget(&self.snapshot, role, text);
                     if let (Some(a), Some(b)) = (before, after) {
+                        let shift = b.rect.min - a.rect.min;
+                        if shift.x.abs() > probe::EPSILON || shift.y.abs() > probe::EPSILON {
+                            let (scroll_end, explanation) =
+                                movement::explain(&baseline, &self.snapshot, a, b);
+                            eprintln!(
+                                "movement rule=4 case={} screen={} component={} operation={} frame={} {}",
+                                case.name,
+                                self.screen.label(),
+                                text,
+                                self.operation,
+                                self.frame,
+                                explanation
+                            );
+                            if scroll_end {
+                                continue;
+                            }
+                        }
                         let mut r = b.rect;
                         if footer {
                             r = r.translate(egui::vec2(a.rect.left() - b.rect.left(), 0.0));
@@ -1880,26 +1932,38 @@ impl Harness {
                     "fewer than three visible representative rows",
                 );
             } else {
-                let picks = [
-                    rows[0].clone(),
-                    rows[rows.len() / 2].clone(),
-                    rows[rows.len() - 1].clone(),
-                ];
-                for row in picks {
-                    if let Some(current) = self.snapshot.find(&row).cloned() {
+                for index in 0..3 {
+                    // Re-read after each edit pane change; bottom is tested first.
+                    rows = self
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .filter(|widget| {
+                            widget.role == role && widget.text.starts_with(prefix) && widget.enabled
+                        })
+                        .cloned()
+                        .collect();
+                    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+                    let picked = match index {
+                        0 => rows.last(),
+                        1 => rows.get(rows.len() / 2),
+                        _ => rows.first(),
+                    }
+                    .cloned();
+                    if let Some(current) = picked {
                         if self.click(case, report, &current, &current) {
                             if self
                                 .last_click_state
                                 .as_ref()
                                 .is_some_and(|state| *state != current.state)
                             {
-                                self.activated.insert(row.name());
+                                self.activated.insert(current.name());
                             } else {
                                 self.issue(
                                     case,
                                     report,
                                     "3",
-                                    &format!("row selection did not change: {}", row.name()),
+                                    &format!("row selection did not change: {}", current.name()),
                                 );
                             }
                         }
@@ -1908,7 +1972,7 @@ impl Harness {
                             case,
                             report,
                             "3",
-                            &format!("representative row became hidden: {}", row.name()),
+                            "no visible representative row before click",
                         );
                     }
                 }

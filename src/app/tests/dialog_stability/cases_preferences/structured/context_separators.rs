@@ -264,6 +264,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
             exercise_choices: true,
             idle_frames: 0,
             expect_disabled: None,
+            expect_visible: None,
         });
     }
     case

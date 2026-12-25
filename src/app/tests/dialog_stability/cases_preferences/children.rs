@@ -566,6 +566,7 @@ pub(super) fn cases() -> Vec<Case> {
                 exercise_choices: false,
                 idle_frames: 60,
                 expect_disabled: None,
+                expect_visible: None,
             });
         }
     }

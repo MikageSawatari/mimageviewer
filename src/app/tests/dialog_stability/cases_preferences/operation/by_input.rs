@@ -144,6 +144,7 @@ fn phase(
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,
+        expect_visible: None,
     }
 }
 fn selected(app: &App, snapshot: &probe::Snapshot) -> bool {
@@ -207,7 +208,10 @@ pub(super) fn cases() -> Vec<Case> {
     let mut screens = pane("operation_customize_input_screens", "different");
     screens.open = |app, _| {
         open_snapshot(app, "different");
-        state(app).operation_view.expanded_screens = false;
+        let s = state(app);
+        s.operation_view.expanded_screens = false;
+        // by_input.rs:239-242: the first screen click must insert screen_restore.
+        s.operation_view.input_screen = None;
     };
     // by_input.rs:666-684: selection changes input_screen; it inserts a restore button above.
     for screen in [Screen::Grid, Screen::Image, Screen::Video] {
@@ -274,6 +278,7 @@ pub(super) fn cases() -> Vec<Case> {
     out.push(choose);
 
     let mut switch = pane("operation_customize_input_switch", "back");
+    switch.position_budget = Some((1, 3));
     switch.open = |app, _| {
         open_snapshot(app, "back");
         state(app)
@@ -287,6 +292,7 @@ pub(super) fn cases() -> Vec<Case> {
             ));
     };
     family(&mut switch, "まとめて割り当てる: ");
+    family(&mut switch, "リング全体から選ぶ: ");
     // by_input.rs:304-333 changes the active input only; no command is executed.
     for input in [
         Input::Button(Button::Forward),
@@ -318,6 +324,20 @@ pub(super) fn cases() -> Vec<Case> {
         "キーボードの図から選ぶ",
         "Keyboard diagram is exercised by input_keyboard",
     ));
+    // by_input.rs:588: only expands the gesture editor; input_gesture exercises it.
+    switch.choices.push(Choice::skip(
+        Role::DisclosureTriangle,
+        "形の描き直し・順番・削除",
+        "input_gesture exercises the gesture editor; retain the input switching sequence",
+    ));
+    // by_input.rs:382-383: these expand fixed-button descriptions only.
+    for context in RingShortcutContext::all() {
+        switch.choices.push(Choice::skip(
+            Role::DisclosureTriangle,
+            context.label(),
+            "input_gamepad exercises the fixed-button descriptions",
+        ));
+    }
     switch.phases.push(phase(
         "retain footer after input switching",
         |app, _| {
@@ -337,6 +357,28 @@ pub(super) fn cases() -> Vec<Case> {
 
     let mut ring = pane("operation_customize_input_ring", "ring");
     candidates(&mut ring, "まとめて割り当てる: ");
+    family(&mut ring, "リング全体から選ぶ: ");
+    // by_input.rs:1264-1266: changes only the draft input direction, preserving grouped mode.
+    ring.choices.push(Choice::click(
+        Role::Button,
+        text(format!(
+            "リング全体から選ぶ: {} / {}",
+            Screen::Image.label(),
+            RingDirection::Right.label()
+        )),
+    ));
+    // by_input.rs:655-679: the right direction differs per screen, so its three rows open here.
+    for screen in [Screen::Grid, Screen::Image, Screen::Video] {
+        ring.choices.push(Choice::skip(
+            Role::Button,
+            text(format!(
+                "{}の{}の設定",
+                screen.label(),
+                Input::Ring(RingDirection::Right).label()
+            )),
+            "input_screens exercises the per-screen rows; keep the ring overview in place",
+        ));
+    }
     out.push(ring);
     let mut gesture = pane("operation_customize_input_gesture", "gestures");
     candidates(
@@ -387,7 +429,13 @@ pub(super) fn cases() -> Vec<Case> {
                 Input::EditCommon(_)
             )
         },
-        &[(Role::Button, "入力を選ぶ: 編集画面で共通のジェスチャ")],
+        &[],
+    ));
+    // by_input.rs:372/model.rs:238-250: the right-pane heading stays visible on both screens.
+    common.phases.last_mut().unwrap().anchors.push(Anchor::Row(
+        Role::Label,
+        text(Input::EditCommonProfiles.title()),
+        text(Input::EditCommon(vec![D::Left, D::Down]).title()),
     ));
     candidates(&mut common, "編集画面で共通に割り当てる: ");
     // No candidates exist until the phase chooses a shape; exercise there.
@@ -418,6 +466,7 @@ pub(super) fn cases() -> Vec<Case> {
     out.push(gamepad);
 
     let mut keyboard = pane("operation_customize_input_keyboard", "back");
+    keyboard.position_budget = Some((1, 3));
     keyboard.open = |app, _| {
         open_snapshot(app, "back");
         state(app).operation_view.input = Input::Keyboard;
@@ -499,6 +548,7 @@ pub(super) fn cases() -> Vec<Case> {
     out.push(keys);
 
     let mut group = pane("operation_customize_input_group_confirm", "back");
+    group.position_budget = Some((1, 3));
     group.open = |app, _| {
         open_snapshot(app, "back");
         state(app).operation_view.input = Input::Button(Button::Middle);

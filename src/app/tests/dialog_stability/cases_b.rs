@@ -335,6 +335,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
+            expect_visible: None,
             name: "read-only parallelism page",
             exercise_choices: false,
             marker: "PDF の同時処理数",
@@ -345,6 +346,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
+            expect_visible: None,
             name: "return to first page",
             exercise_choices: false,
             marker: "文字のコントラスト",
@@ -363,6 +365,7 @@ pub(super) fn cases() -> Vec<Case> {
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: Some("  OK  "),
+            expect_visible: None,
         },
         Phase {
             condition: Some(preferences_destinations_restored),
@@ -376,6 +379,7 @@ pub(super) fn cases() -> Vec<Case> {
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: None,
+            expect_visible: None,
         },
     ];
 
@@ -564,6 +568,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
+            expect_visible: None,
             exercise_choices: false,
             name: "synthetic export running",
             marker: "準備中…",
@@ -581,6 +586,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
+            expect_visible: None,
             exercise_choices: false,
             name: "synthetic export result",
             marker: "固定のテスト結果",

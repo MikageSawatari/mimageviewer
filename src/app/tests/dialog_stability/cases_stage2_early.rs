@@ -50,6 +50,7 @@ fn phase(
         exercise_choices: true,
         idle_frames: 60,
         expect_disabled: None,
+        expect_visible: None,
     }
 }
 fn transcript_count(app: &mut App, ctx: &egui::Context) {
