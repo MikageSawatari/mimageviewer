@@ -56,6 +56,17 @@ pub enum Condition {
     MusicOnly,
 }
 impl Condition {
+    /// Whether this condition works for ordinary still images or video content.
+    pub fn works_for_usual_content(self) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Animation => false,
+            Self::VideoOnly => true,
+            Self::VideoFile => true,
+            Self::MusicOnly => false,
+        }
+    }
+
     /// Compact UI wording, without nested parentheses.
     pub fn inline_message(self) -> &'static str {
         match self {
@@ -1631,13 +1642,7 @@ impl ResolvedAssignment {
             AssignmentSource::Screen => assigned_route(&self.action, screen, input, opened),
             _ => inherited_route(&self.action, screen, input, opened),
         };
-        route.execution.err().map(|r| {
-            if self.source == AssignmentSource::Image {
-                format!("画像と同じ ({})", r.message())
-            } else {
-                r.message()
-            }
-        })
+        route.execution.err().map(Unavailable::message)
     }
 }
 pub fn resolve(

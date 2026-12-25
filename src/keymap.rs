@@ -5264,7 +5264,7 @@ impl KeyAction {
     pub(crate) fn menu_search_alias(self) -> &'static str {
         match self {
             Self::GridOpenFavoritePicker | Self::FsOpenFavoritePicker => {
-                "お気に入りを選ぶ画面を開く"
+                "お気に入りを選ぶ画面を開く お気に入り巡回"
             }
             Self::GridOpenFolderInExplorer | Self::FsOpenFolderInExplorer => "フォルダを開く",
             Self::GridCopyFileName | Self::FsCopyFileName => "ページ名をコピー",
@@ -9769,7 +9769,7 @@ pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
         id: OperationScreenId::Crop,
         name: "crop",
-        label: "切り抜き",
+        label: "切り取り",
         scopes: &[KeyContext::Crop],
     },
     OperationScreen {

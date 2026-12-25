@@ -71,7 +71,15 @@ fn summary_uncached(state: &PreferencesState, input: &Input) -> String {
             input,
             state.assignment_screens,
         ) {
-            Some(a) => a.label_for_context(RingShortcutContext::Grid).into(),
+            Some(a) => row_owner::label(
+                &a,
+                row_owner::label_screen(
+                    &a,
+                    model::CandidateTarget::Grouped,
+                    input.kind(),
+                    state.assignment_screens,
+                ),
+            ),
             None => "画面ごと".into(),
         },
     }
@@ -79,6 +87,14 @@ fn summary_uncached(state: &PreferencesState, input: &Input) -> String {
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
         state.refresh_operation_revision();
+    }
+    if !matches!(
+        state.operation_view.input,
+        Input::Button(_) | Input::Ring(_) | Input::Gesture(_) | Input::EditCommon(_)
+    ) {
+        let input = state.operation_view.input.clone();
+        let target = input.candidate_target(state.operation_view.input_screen);
+        candidates::remember_target(state, target, &input, None);
     }
     let pending = state.operation_edit.proposal().is_some();
     let height = ui.available_height();
@@ -136,6 +152,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             confirmation(ui, state);
             return;
         }
+        let content_width = scroll_content_width(ui);
         egui::ScrollArea::vertical()
             .scroll_source(egui::scroll_area::ScrollSource {
                 drag: egui::scroll_area::DragScroll::Always,
@@ -148,11 +165,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ))
             .max_height(ui.available_height())
             .auto_shrink([false, false])
-            .show(ui, |ui| right(ui, state));
+            .show(ui, |ui| {
+                ui.set_max_width(content_width);
+                align_wrapping_content(ui);
+                right(ui, state);
+            });
         return;
     }
     ui.horizontal_top(|ui| {
-        let left = 250.0;
+        let left = point_width(250.0 + ui.spacing().scroll.allocated_width(), true);
         ui.allocate_ui_with_layout(
             egui::vec2(left, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -162,6 +183,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     if pending {
                         ui.disable();
                     }
+                    let content_width = scroll_content_width(ui);
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
@@ -171,6 +193,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_max_width(content_width);
+                            align_wrapping_content(ui);
                             ui.weak("マウスのボタン");
                             for b in [
                                 MouseButtonSlot::Back,
@@ -206,7 +230,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 });
             },
         );
-        let right_width = (width - left - ui.spacing().item_spacing.x).max(100.0);
+        let right_width = point_width(width - left - ui.spacing().item_spacing.x, false);
         ui.allocate_ui_with_layout(
             egui::vec2(right_width, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -217,6 +241,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         confirmation(ui, state);
                         return;
                     }
+                    let content_width = scroll_content_width(ui);
                     egui::ScrollArea::vertical()
                         .scroll_source(egui::scroll_area::ScrollSource {
                             drag: egui::scroll_area::DragScroll::Always,
@@ -229,7 +254,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         ))
                         .max_height(height - 16.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| right(ui, state));
+                        .show(ui, |ui| {
+                            ui.set_max_width(content_width);
+                            align_wrapping_content(ui);
+                            right(ui, state);
+                        });
                 });
             },
         );
@@ -237,35 +266,39 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
 }
 
 fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let Some(screen) = state.operation_view.input_screen else {
-        return;
-    };
     let input = &state.operation_view.input;
     if !matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
         return;
     }
-    if screen.is_edit() && matches!(input, Input::Ring(_)) {
-        return;
-    }
+    let screen = state.operation_view.input_screen;
+    let enabled = screen.is_some_and(|s| !(s.is_edit() && matches!(input, Input::Ring(_))));
     let kind = input.kind();
     let category = match kind {
         route::AssignmentInput::MouseButton => "マウスのボタン",
         route::AssignmentInput::Ring => "リング",
         route::AssignmentInput::Gesture => "ジェスチャ",
     };
-    let label = format!(
-        "{}の{}を{}",
-        screen.label(),
-        category,
-        if screen.is_added() {
-            "元の動作に戻す"
-        } else {
-            "既定に戻す"
-        }
+    let label = match screen {
+        Some(s) if enabled => format!(
+            "{}の{}を{}",
+            s.label(),
+            category,
+            if s.is_added() {
+                "元の動作に戻す"
+            } else {
+                "既定に戻す"
+            }
+        ),
+        Some(_) => "編集画面ではリングを使いません".into(),
+        None => "画面を選ぶと既定に戻せます".into(),
+    };
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(&label).min_size(egui::vec2(0.0, 28.0)),
     );
-    if ui.button(label).clicked() {
+    if response.on_disabled_hover_text(&label).clicked() {
         close_edit(state);
-        model::reset_screen(&mut state.settings.ring_shortcuts, screen, kind);
+        model::reset_screen(&mut state.settings.ring_shortcuts, screen.unwrap(), kind);
     }
 }
 fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -450,15 +483,25 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
     };
     let value = common
         .as_ref()
-        .map(|a| a.label_for_context(RingShortcutContext::Grid))
-        .unwrap_or("画面ごとに違います");
+        .map(|a| {
+            row_owner::label(
+                a,
+                row_owner::label_screen(
+                    a,
+                    model::CandidateTarget::Grouped,
+                    input.kind(),
+                    state.assignment_screens,
+                ),
+            )
+        })
+        .unwrap_or_else(|| "画面ごとに違います".into());
     if table_row(
         ui,
         "grouped_input",
         heading,
         state.operation_view.input_screen.is_none(),
         false,
-        &[Cell::new(heading, 0.52), Cell::new(value, 0.48)],
+        &[Cell::new(heading, 0.52), Cell::new(&value, 0.48)],
     )
     .clicked()
     {
@@ -944,13 +987,13 @@ fn gesture_row(
             ui.add(egui::Label::new(&shape).extend());
         },
     );
-    let operation = binding.action.label_for_context(context);
+    let operation = row_owner::label(&binding.action, route::screen_for_context(context));
     gesture_cell(
         ui,
         egui::Rect::from_min_size(egui::pos2(op_x, y), egui::vec2(columns.operation, h)),
         |ui| {
-            ui.add(egui::Label::new(operation).truncate())
-                .on_hover_text(operation);
+            ui.add(egui::Label::new(&operation).truncate())
+                .on_hover_text(&operation);
         },
     );
     if let Some(galley) = warning_galley {
@@ -1036,14 +1079,15 @@ fn key_assignment_cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egu
 }
 
 fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let mut key_input = state.operation_view.key_input.clone();
     ui.horizontal(|ui| {
         ui.label("キーを押して選ぶ:");
-        let response =
-            crate::ime_focus::add_singleline(ui, &mut state.operation_view.key_input, None, |e| {
-                e.desired_width(180.0).hint_text("キーの組み合わせ")
-            });
+        let response = crate::ime_focus::add_singleline(ui, &mut key_input, None, |e| {
+            e.desired_width(180.0).hint_text("キーの組み合わせ")
+        });
         access(&response, "操作を決めるキーの組み合わせ");
         if response.changed() {
+            edit::set_candidate_key(state, key_input.clone());
             close_edit(state);
         }
         if response.has_focus() && state.operation_edit.capturing() {
@@ -1161,7 +1205,7 @@ pub(super) fn key_assignments(
                 .collect::<Vec<_>>()
                 .join(" / ");
             let suffix_width = width * 0.31;
-            let name = crate::keymap::compact_key_action_label(action);
+            let name = row_owner::key_label(action);
             let name_width = width * 0.43;
             key_assignment_cell(
                 ui,
@@ -1395,9 +1439,8 @@ mod stage10_geometry_tests {
                     .iter()
                     .all(|r| (r.left() - choose[0].left()).abs() < 1.0)
             );
-            let operation =
-                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen);
-            let operations = find(operation);
+            let operation = row_owner::label(&RingActionId::CopyFiles, Screen::Image);
+            let operations = find(&operation);
             assert_eq!(operations.len(), rows.len());
             assert!(
                 operations

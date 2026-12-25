@@ -17,9 +17,15 @@ fn make(
     open: fn(&mut App, &egui::Context),
 ) -> Case {
     Case {
+        exercise: None,
+        watch_parent: false,
+        expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
+        opening_group: name,
         screen_exceptions: Vec::new(),
+        row_families: Vec::new(),
+        visible_rows: None,
         combo_displays: Vec::new(),
         execution: None,
         name,
@@ -39,11 +45,23 @@ fn make(
     }
 }
 fn preferences(app: &mut App, page: PreferencesPage) {
+    // Draft-only pages never apply/save; keep their visible destination text deterministic.
+    if page == PreferencesPage::Capture {
+        app.settings.capture_output_dir = Some(display_path("captures"));
+    }
+    if page == PreferencesPage::ClipboardCapture {
+        app.settings.clipboard_capture_output_dir = Some(display_path("clipboard"));
+    }
     app.pref_state = Some(Box::new(PreferencesState::for_dialog_stability(
         &app.settings,
         page,
     )));
     app.open_preferences_page(page);
+    if page == PreferencesPage::ClipboardCapture {
+        if let Some(state) = app.pref_state.as_mut() {
+            state.clipboard_capture_default_output_dir = Some(display_path("clipboard"));
+        }
+    }
 }
 fn leak(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
@@ -2269,6 +2287,13 @@ pub(super) const PAGE_COVERAGE: &[(&str, &str)] = &[
 ];
 pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     (
+        "operation_customize_reset_confirm",
+        &[
+            "operation_customize_settings_reset",
+            "operation_customize_settings_reset_small",
+        ],
+    ),
+    (
         "preferences",
         &[
             "preferences_context_expansion",
@@ -2387,6 +2412,94 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     (
         "operation_customize",
         &[
+            "operation_customize_assignments_change",
+            "operation_customize_assignments_change_small",
+            "operation_customize_browse",
+            "operation_customize_browse_small",
+            "operation_customize_conflict",
+            "operation_customize_conflict_small",
+            "operation_customize_conflict_only",
+            "operation_customize_conflict_only_small",
+            "operation_customize_key_edit",
+            "operation_customize_key_edit_small",
+            "operation_customize_key_notice",
+            "operation_customize_key_notice_small",
+            "operation_customize_replace_confirm",
+            "operation_customize_replace_confirm_small",
+            "operation_customize_width_tabs",
+            "operation_customize_width_tabs_small",
+            "operation_customize_width_tabs_125",
+            "operation_customize_width_tabs_100",
+            "operation_customize_width_tabs_110",
+            "operation_customize_width_tabs_130",
+            "operation_customize_width_tabs_150",
+            "operation_customize_width_tabs_170",
+            "operation_customize_width_tabs_200",
+            "operation_customize_width_commands",
+            "operation_customize_width_commands_small",
+            "operation_customize_width_commands_125",
+            "operation_customize_width_commands_100",
+            "operation_customize_width_commands_170",
+            "operation_customize_width_commands_200",
+            "operation_customize_width_candidates",
+            "operation_customize_width_fresh",
+            "operation_customize_width_fresh_small",
+            "operation_customize_width_fresh_125",
+            "operation_customize_width_fresh_110",
+            "operation_customize_width_fresh_130",
+            "operation_customize_width_fresh_150",
+            "operation_customize_width_fresh_170",
+            "operation_customize_width_fresh_200",
+            "operation_customize_width_narrow",
+            "operation_customize_width_narrow_125",
+            "operation_customize_width_narrow_130",
+            "operation_customize_width_candidates_small",
+            "operation_customize_width_candidates_125",
+            "operation_customize_width_candidates_100",
+            "operation_customize_width_candidates_170",
+            "operation_customize_width_candidates_200",
+            "operation_customize_select_rows",
+            "operation_customize_select_rows_small",
+            "operation_customize_selected",
+            "operation_customize_selected_ring",
+            "operation_customize_selected_small",
+            "operation_customize_selected_ring_small",
+            "operation_customize_input_button",
+            "operation_customize_input_button_small",
+            "operation_customize_input_choose",
+            "operation_customize_input_choose_small",
+            "operation_customize_input_edit_common",
+            "operation_customize_input_edit_common_small",
+            "operation_customize_input_gamepad",
+            "operation_customize_input_gamepad_small",
+            "operation_customize_input_gesture",
+            "operation_customize_input_gesture_small",
+            "operation_customize_input_gestures",
+            "operation_customize_input_gestures_small",
+            "operation_customize_input_gestures_repeated",
+            "operation_customize_input_gestures_repeated_small",
+            "operation_customize_input_group_confirm",
+            "operation_customize_input_group_confirm_small",
+            "operation_customize_input_keyboard",
+            "operation_customize_input_keyboard_small",
+            "operation_customize_input_keyboard_candidates",
+            "operation_customize_input_keyboard_candidates_small",
+            "operation_customize_input_ring",
+            "operation_customize_input_ring_small",
+            "operation_customize_input_screens",
+            "operation_customize_input_screens_small",
+            "operation_customize_input_switch",
+            "operation_customize_input_switch_small",
+            "operation_customize_recorder_recorded",
+            "operation_customize_recorder_recorded_small",
+            "operation_customize_recorder_rerecord",
+            "operation_customize_recorder_rerecord_small",
+            "operation_customize_settings",
+            "operation_customize_settings_small",
+            "operation_customize_settings_right_drag",
+            "operation_customize_settings_right_drag_small",
+            "operation_customize_settings_share_blocked",
+            "operation_customize_settings_share_blocked_small",
             "operation_customize_mouse_recorder",
             "operation_customize_discard",
         ],

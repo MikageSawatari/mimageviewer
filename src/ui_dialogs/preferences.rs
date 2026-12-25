@@ -448,6 +448,28 @@ fn draw_discard_changes_confirm(
     message: &str,
     escape: bool,
 ) -> Option<bool> {
+    draw_changes_confirm(
+        ctx,
+        id,
+        title,
+        message,
+        Some("保存していない変更は元に戻せません。"),
+        "破棄して閉じる",
+        "編集に戻る",
+        escape,
+    )
+}
+
+fn draw_changes_confirm(
+    ctx: &egui::Context,
+    id: &'static str,
+    title: &str,
+    message: &str,
+    warning: Option<&str>,
+    accept_label: &str,
+    cancel_label: &str,
+    escape: bool,
+) -> Option<bool> {
     let id = egui::Id::unique(id);
     let was_open = super::modal_backdrop::confirmation_was_open(ctx, id, true);
     let escape = super::modal_backdrop::confirmation_escape(
@@ -464,15 +486,17 @@ fn draw_discard_changes_confirm(
         ui.add_space(8.0);
         ui.label(message);
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("保存していない変更は元に戻せません。").weak());
+        if let Some(warning) = warning {
+            ui.label(egui::RichText::new(warning).weak());
+        }
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("破棄して閉じる").clicked() {
+            if ui.button(accept_label).clicked() {
                 discard = true;
             }
-            if ui.button("編集に戻る").clicked() {
+            if ui.button(cancel_label).clicked() {
                 keep_editing = true;
             }
         });
@@ -3602,6 +3626,42 @@ impl App {
         }
     }
 
+    pub(crate) fn operation_customize_reset_confirm_visible(&self) -> bool {
+        self.operation_customize_state
+            .as_ref()
+            .is_some_and(|s| s.operation_view.reset_confirm)
+    }
+    fn draw_operation_customize_reset_confirm(&mut self, ctx: &egui::Context) {
+        if !self.operation_customize_reset_confirm_visible() {
+            super::modal_backdrop::confirmation_was_open(
+                ctx,
+                egui::Id::unique("operation_customize_reset_confirm"),
+                false,
+            );
+            return;
+        }
+        let result = draw_changes_confirm(
+            ctx,
+            "operation_customize_reset_confirm",
+            "操作の設定をすべて既定に戻しますか。",
+            "",
+            None,
+            "既定に戻す",
+            "やめる",
+            self.dialog_escape_pressed(ctx),
+        );
+        if let Some(accepted) = result {
+            if let Some(state) = self.operation_customize_state.as_mut() {
+                if accepted {
+                    crate::operation_customize_share::OperationCustomizeBundle::defaults()
+                        .apply_to(&mut state.settings);
+                    operation_customize::close_edit(state);
+                }
+                state.operation_view.reset_confirm = false;
+            }
+        }
+    }
+
     fn draw_operation_customize_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_operation_customize_discard_confirm {
             super::modal_backdrop::confirmation_was_open(
@@ -4920,6 +4980,7 @@ impl App {
         }
 
         let child_blocks_parent = self.show_operation_customize_discard_confirm
+            || self.operation_customize_reset_confirm_visible()
             || self
                 .operation_customize_state
                 .as_ref()
@@ -5034,6 +5095,7 @@ impl App {
 
         if !close_requested_this_frame {
             self.draw_operation_customize_discard_confirm(ctx);
+            self.draw_operation_customize_reset_confirm(ctx);
         }
     }
 
@@ -5696,7 +5758,7 @@ mod tests {
                     .operation_edit
                     .key_open()
             );
-            h.get_by_label("割り当て編集");
+            h.get_by_label("キー 1");
             h.get_by_label("キーを追加").scroll_to_me();
             h.run();
             h.get_by_label("キーを追加").click();
@@ -5704,6 +5766,7 @@ mod tests {
             let state = h.state().operation_customize_state.as_ref().unwrap();
             assert!(!state.operation_edit.key_open());
             assert!(!state.operation_edit.capturing());
+            assert!(h.query_by_label("キー 1").is_none());
             assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
             assert!(h.state().show_operation_customize);
         }
@@ -15349,18 +15412,26 @@ fn draw_operation_customize_footer(
     ui: &mut egui::Ui,
     state: &PreferencesState,
 ) -> (bool, bool, bool) {
-    if let Some(message) = &state.command_edit_error {
-        let losses = message
+    let capture_waiting = state.operation_edit.capturing();
+    let message = if capture_waiting {
+        Some("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。".to_owned())
+    } else if let Some(error) = &state.command_edit_error {
+        let losses = error
             .lines()
             .filter(|s| s.ends_with("はキーが無くなります"))
             .count();
         if losses > 0 {
-            ui.label(format!("{} 件の操作のキーが無くなります", losses));
-        } else if message.lines().count() > losses {
-            ui.label("キーの変更について本文の通知を確認してください");
+            Some(format!("{} 件の操作のキーが無くなります", losses))
+        } else if !state.operation_edit.key_open() {
+            Some("キーの変更について本文の通知を確認してください".to_owned())
+        } else {
+            None
         }
-    }
-    let capture_waiting = state.operation_edit.capturing();
+    } else if !state.operation_edit.key_open() {
+        state.command_edit_notice.clone()
+    } else {
+        None
+    };
     #[cfg(test)]
     if !ui.is_sizing_pass() {
         ui.ctx().data_mut(|data| {
@@ -15383,17 +15454,19 @@ fn draw_operation_customize_footer(
         if ui.button("キャンセル").clicked() {
             cancel = true;
         }
-        if capture_waiting {
-            ui.add_sized(
-                [140.0, 20.0],
-                egui::Label::new("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。")
-                    .truncate(),
-            )
-            .on_hover_text("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
-        }
         reset = ui
             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                operation_customize::footer(ui, state)
+                let reset = operation_customize::footer(ui, state);
+                let size = egui::vec2(ui.available_width().max(0.0), ui.spacing().interact_size.y);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                if let Some(message) = message.as_deref().filter(|_| rect.width() > 0.0) {
+                    let response = ui.put(rect, egui::Label::new(message).truncate());
+                    crate::ui_helpers::set_accessibility_label_with(&response, || {
+                        message.to_owned()
+                    });
+                    response.on_hover_text(message);
+                }
+                reset
             })
             .inner;
     });

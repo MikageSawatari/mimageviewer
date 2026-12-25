@@ -138,3 +138,73 @@ pub(super) fn shared_script(target: &Target) -> Option<KeyAction> {
     }
     KeyAction::parse_ini_name(&name[start..])
 }
+
+/// Names used only inside operation customization; runtime/agent labels stay separate.
+pub(super) fn key_label(key: KeyAction) -> String {
+    crate::keymap::compact_key_action_label(key)
+}
+pub(super) fn label(action: &RingActionId, screen: Screen) -> String {
+    key(action, screen)
+        .or_else(|| model::PRIMARY.iter().find_map(|&s| key(action, s)))
+        .map(key_label)
+        .unwrap_or_else(|| {
+            action
+                .label_for_context(route::legacy_context(screen))
+                .into()
+        })
+}
+pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> String {
+    if let Target::Key(k) = target {
+        return k.context().description().into();
+    }
+    let accepted: Vec<_> = screens
+        .iter()
+        .copied()
+        .filter(|&s| {
+            route::AssignmentInput::all()
+                .iter()
+                .any(|&i| accepts(target, s, i, opened))
+        })
+        .collect();
+    if accepted.is_empty() {
+        if let Target::Ring { context, .. } = target {
+            return context.label().into();
+        }
+    }
+    if accepted.contains(&Screen::Image) {
+        return Screen::Image.label().into();
+    }
+    let all_edit = Screen::all()
+        .filter(|s| s.is_edit())
+        .all(|s| accepted.contains(&s));
+    let mut names: Vec<_> = accepted
+        .iter()
+        .filter(|s| !all_edit || !s.is_edit())
+        .map(|s| s.label())
+        .collect();
+    if all_edit {
+        names.push("編集画面");
+    }
+    names.join("・")
+}
+
+/// Group labels prefer Image, then the first selectable primary screen.
+pub(super) fn label_screen(
+    action: &RingActionId,
+    target: model::CandidateTarget,
+    input: route::AssignmentInput,
+    opened: &[Screen],
+) -> Screen {
+    if target != model::CandidateTarget::Grouped {
+        return target.screen();
+    }
+    std::iter::once(Screen::Image)
+        .chain(model::PRIMARY.iter().copied())
+        .find(|&screen| {
+            let action = route::canonical(action.clone(), screen, input);
+            route::assigned_route(&action, screen, input, opened)
+                .selectable
+                .is_ok()
+        })
+        .unwrap_or(Screen::Image)
+}

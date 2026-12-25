@@ -12107,9 +12107,11 @@ mod tests {
                         alt,
                     }]);
                     let expected = crate::keymap::Chord::new(ctrl, true, alt, KeyName::Semicolon);
-                    let captured = super::poll_command_chord_capture(ctx, action, false)
-                        .unwrap()
-                        .unwrap();
+                    let Some(super::CommandChordCapture::Captured(captured)) =
+                        super::poll_command_chord_capture(ctx, action, false)
+                    else {
+                        panic!("expected a captured chord");
+                    };
                     assert_eq!(captured, expected.display_name());
                     operation_customize::open_key_edit(&mut state, action);
                     state.key_edit_mut().inputs[0] = captured;

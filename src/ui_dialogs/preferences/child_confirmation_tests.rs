@@ -368,3 +368,38 @@ mod gpu_tests {
         }
     }
 }
+
+#[test]
+fn operation_customize_always_reopens_on_the_first_tab() {
+    for (tab, close) in [
+        (OperationCustomizeTab::Input, "  OK  "),
+        (OperationCustomizeTab::Settings, "  OK  "),
+        (OperationCustomizeTab::Input, "破棄して閉じる"),
+        (OperationCustomizeTab::Settings, "破棄して閉じる"),
+    ] {
+        let mut h = harness(true);
+        let label = tab.label();
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        let current = |h: &Harness| {
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_tab
+        };
+        assert_eq!(current(&h), tab);
+        if close == "破棄して閉じる" {
+            let cancel = h.get_by_label("キャンセル").rect().center();
+            click_at(&mut h, cancel);
+            h.run_steps(12);
+        }
+        h.get_by_label(close).click();
+        h.run_steps(12);
+        assert!(!h.state().show_operation_customize, "{label}: {close}");
+        assert!(h.state().operation_customize_state.is_none());
+        h.state_mut().show_operation_customize = true;
+        h.run_steps(12);
+        assert_eq!(current(&h), OperationCustomizeTab::Commands);
+    }
+}

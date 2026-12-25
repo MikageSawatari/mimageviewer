@@ -6902,6 +6902,94 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn section1287_search_empty_then_hits_preserves_linked_viewer() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        let folder = app.tmp.path().join("section1287");
+        std::fs::create_dir(&folder).unwrap();
+        let outgoing = folder.join("outgoing.png");
+        let paths = [
+            folder.join("a.png"),
+            folder.join("b.png"),
+            folder.join("c.png"),
+        ];
+        for path in std::iter::once(&outgoing).chain(paths.iter()) {
+            image::RgbImage::new(2, 3).save(path).unwrap();
+        }
+        app.items = vec![GridItem::Image(outgoing)];
+        app.thumbnails = vec![ThumbnailState::Pending];
+        app.image_metas = vec![None];
+        app.visible_indices = vec![0];
+        app.current_folder = Some(folder);
+        app.fullscreen_idx = Some(0);
+        app.selected = Some(0);
+        app.viewer_presentation = crate::app::ViewerPresentation::Fullscreen;
+        let owner = app.projected_viewer_context_id_for_test();
+        let window_id = 1287;
+        app.ensure_mounted_detached_session_binding(window_id);
+        app.begin_active_detached_session(window_id, crate::app::DetachedSource::Image);
+        assert!(!app.detached_viewer_independent_active);
+        let binding = app.locate_window_context(window_id);
+        assert!(binding.is_some());
+
+        app.open_global_search();
+        app.global_search.aggregate_auto = false;
+        app.begin_search_page_edit_prepare_for_test(&ctx);
+        let (stream, rx) = crossbeam_channel::unbounded();
+        app.global_search.pending = Some(SearchProducer::Metadata(SearchHandle {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        }));
+        // Do not send any hits until the initial empty Ready has actually adopted.
+        // The deadline only detects a stuck worker; it does not order publications.
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            app.items_are_global_search_view && app.items.is_empty()
+        });
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(app.projected_viewer_context_id_for_test(), owner);
+        assert_eq!(app.locate_window_context(window_id), binding);
+        assert_eq!(app.active_detached_session.unwrap().window_id, window_id);
+
+        stream
+            .send(SearchStreamEvent::Batch {
+                hits: paths
+                    .iter()
+                    .map(|path| GlobalHit {
+                        kind: IndexKind::Image,
+                        path: path.to_string_lossy().into_owned(),
+                        score: 1.0,
+                        stars: 0,
+                        mtime: 0,
+                        file_size: Some(0),
+                    })
+                    .collect(),
+                scanned_candidates: paths.len(),
+                valid_hits: paths.len(),
+                visibility_notice: None,
+            })
+            .unwrap();
+        stream
+            .send(SearchStreamEvent::Done {
+                truncated: false,
+                reason: DoneReason::Complete,
+            })
+            .unwrap();
+        section1409_settle_metadata(&mut app, &ctx, |app| {
+            app.global_search.done && app.items.len() == paths.len()
+        });
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(
+            app.items[app.fullscreen_idx.unwrap()],
+            GridItem::Image(paths[0].clone())
+        );
+        assert_eq!(app.projected_viewer_context_id_for_test(), owner);
+        assert_eq!(app.locate_window_context(window_id), binding);
+        assert_eq!(app.active_detached_session.unwrap().window_id, window_id);
+        assert!(!app.detached_viewer_independent_active);
+    }
+
     #[test]
     fn g1_global_search_producer_new_open_reopen_and_return_preserve_flow_policy() {
         use crate::app::book_materialization::{BookScope, ExtractedSurface, ProjectionRecipe};

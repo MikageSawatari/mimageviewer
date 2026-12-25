@@ -8,6 +8,7 @@ pub(super) struct Limit {
     pub size: f32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Exception {
     pub kind: FindingKind,
     pub case: &'static str,
@@ -38,8 +39,139 @@ const fn annotation_hover(component: &'static str, position: f32, size: f32) -> 
     }
 }
 
+const fn animated_opening(
+    case: &'static str,
+    screen: &'static str,
+    component: &'static str,
+    size: f32,
+) -> Exception {
+    Exception {
+        kind: FindingKind::Compare,
+        case,
+        rule: "animated-opening",
+        component,
+        screen: Some(screen),
+        limit: Limit {
+            position: 0.0,
+            size,
+        },
+        amount: "w1.log: positive settled width difference, per screen/start",
+        operation: "animated opening only",
+        backlog: "§1.1277",
+        opening_growth: None,
+        reason: "§1.1277",
+    }
+}
+
+// w8.log visible frames 1 -> 12. Fixed, animated-0 and animated-3 agree.
+// The fractional values are also confirmed by the full-precision opening/idle deltas.
+const DELETE_OPENINGS: &[(&str, &str, [f32; 4], &str)] = &[
+    (
+        "delete_confirm_many",
+        "1600x900@1",
+        [-41.0, -136.0, 0.0, 237.0],
+        "w8.log: dx -41 dy -136 dw 0 dh +237",
+    ),
+    (
+        "delete_confirm_many",
+        "1093x614@1.5",
+        [-41.3125, -134.65625, 0.0, 233.03125],
+        "w8.log: dx -41.3125 dy -134.65625 dw 0 dh +233.03125",
+    ),
+    (
+        "delete_confirm_many",
+        "1920x1129@1",
+        [-41.0, -137.0, 0.0, 237.0],
+        "w8.log: dx -41 dy -137 dw 0 dh +237",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1600x900@1",
+        [-41.0, -139.0, 0.0, 242.0],
+        "w8.log: dx -41 dy -139 dw 0 dh +242",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1093x614@1.5",
+        [-41.3125, -139.34375, 0.0, 243.03125],
+        "w8.log: dx -41.3125 dy -139.34375 dw 0 dh +243.03125",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1920x1129@1",
+        [-41.0, -139.0, 0.0, 242.0],
+        "w8.log: dx -41 dy -139 dw 0 dh +242",
+    ),
+];
+const fn delete_opening(index: usize) -> Exception {
+    let row = DELETE_OPENINGS[index];
+    Exception {
+        kind: FindingKind::Compare,
+        case: row.0,
+        rule: "opening",
+        component: "window",
+        screen: Some(row.1),
+        limit: Limit {
+            position: -row.2[1],
+            size: row.2[3],
+        },
+        amount: row.3,
+        operation: "open after a single confirmation, visible frames 1..12",
+        backlog: "§1.1277",
+        opening_growth: None,
+        reason: "§1.1277: 1 件の確認の後に開くと、前の小さい大きさから伸びる。サブ PC2 の実機でも観測",
+    }
+}
+
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    delete_opening(0),
+    delete_opening(1),
+    delete_opening(2),
+    delete_opening(3),
+    delete_opening(4),
+    delete_opening(5),
+    animated_opening(
+        "agent_integration",
+        "1600x900@1",
+        "window width start=0",
+        2.0,
+    ),
+    animated_opening(
+        "agent_integration",
+        "1600x900@1",
+        "window width start=3",
+        0.4688,
+    ),
+    animated_opening(
+        "agent_integration",
+        "1093x614@1.5",
+        "window width start=0",
+        0.1875,
+    ),
+    {
+        let mut entry = annotation_hover("window height return from Button:赤#0", 0.0, 1.0);
+        entry.rule = "settled-size";
+        entry.amount = "all5.log: 両画面 dh +1.0";
+        entry.operation = "pointer leaves Button:赤#0";
+        entry
+    },
+    Exception {
+        kind: FindingKind::Compare,
+        case: "about",
+        rule: "3-window-x",
+        component: "window right edge",
+        screen: Some("1093x614@1.5"),
+        limit: Limit {
+            position: 0.625,
+            size: 0.0,
+        },
+        amount: "メイン PC の出力 (ce860fa01 の 429 件): 1093x614@1.5 [+0.625,0,0,0]、最初のフレーム 573、13 フレーム",
+        operation: "click DirectML ライセンス 全文",
+        backlog: "§1.1277",
+        opening_growth: None,
+        reason: "ライセンスの全文を開くと窓の右端が 698.4 から 699.0 へ広がり、閉じても戻らない。1600x900@1 では動かない。中身の幅が 1/1.5 の丸めで窓を押し広げる疑いだが、原因の行は未特定。窓の左右の端を見る決まりを足して見つかった。",
+    },
     // pages.rs:12036-12043 uses a natural-width DragValue before the unit.
     // Percent uses one decimal (80.0), pixels zero (80); DragValue's text Button
     // (vendor/egui/src/widgets/drag_value.rs:524-529,611-625) becomes narrower.
@@ -851,12 +983,38 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
+    if e.rule == "opening" && e.component == "window" {
+        if let Some(row) = DELETE_OPENINGS
+            .iter()
+            .find(|r| r.0 == e.case && Some(r.1) == e.screen)
+        {
+            // Keep independent bounds: a large height allowance must not allow width drift.
+            return f.delta.iter().zip(row.2).all(|(actual, bound)| {
+                actual.is_finite() && actual.abs() <= bound.abs() + super::probe::EPSILON
+            });
+        }
+    }
+    if f.rule == "animated-opening" {
+        return f.delta[0] == 0.0
+            && f.delta[1] == 0.0
+            && f.delta[3] == 0.0
+            && e.limit.size.is_finite()
+            && e.limit.size >= 0.0
+            && f.delta[2].is_finite()
+            && f.delta[2] > 0.0
+            && f.delta[2] <= e.limit.size + super::settled_size::SETTLED_SIZE_EPSILON;
+    }
+    let tolerance = if f.rule == "settled-size" {
+        0.0
+    } else {
+        super::probe::EPSILON
+    };
     let bound = |values: &[f32], limit: f32| {
         limit.is_finite()
             && limit >= 0.0
             && values
                 .iter()
-                .all(|value| value.is_finite() && value.abs() <= limit + super::probe::EPSILON)
+                .all(|value| value.is_finite() && value.abs() <= limit + tolerance)
     };
     bound(&f.delta[..2], e.limit.position) && bound(&f.delta[2..], e.limit.size)
 }
@@ -955,6 +1113,110 @@ pub(super) fn classify(
 }
 
 pub(super) fn finish(report: &Report, cases: &[&str]) {
-    let unexpected = classify(report, cases, KNOWN, ALLOWED);
+    // Opening audits own their scoped stale checks; ordinary interactions cannot witness these marks.
+    let known: Vec<_> = KNOWN
+        .iter()
+        .filter(|e| e.rule != "animated-opening")
+        .copied()
+        .collect();
+    let unexpected = classify(report, cases, &known, ALLOWED);
     assert!(unexpected.findings.is_empty(), "\n{}", unexpected.table());
+}
+
+pub(super) fn classify_openings(report: &Report, scopes: &[(&str, String, usize)]) -> Report {
+    let known: Vec<_> = KNOWN
+        .iter()
+        .filter(|e| {
+            e.rule == "animated-opening"
+                && scopes.iter().any(|(case, screen, start)| {
+                    e.case == *case
+                        && e.screen == Some(screen.as_str())
+                        && e.component == format!("window width start={start}")
+                })
+        })
+        .copied()
+        .collect();
+    let cases: Vec<_> = scopes.iter().map(|(case, _, _)| *case).collect();
+    classify(report, &cases, &known, &[])
+}
+
+#[test]
+fn dialog_stability_selftest_delete_opening_limits_and_post_opening() {
+    use super::egui::{Rect, pos2, vec2};
+    use super::probe::Snapshot;
+    let snapshot = |rect| Snapshot {
+        rect: Some(rect),
+        widgets: vec![],
+        invisible: vec![],
+        hidden: 0,
+    };
+    for row in DELETE_OPENINGS {
+        let entry = KNOWN
+            .iter()
+            .find(|e| e.case == row.0 && e.screen == Some(row.1) && e.rule == "opening")
+            .unwrap();
+        let first = Rect::from_min_size(pos2(500.0, 400.0), vec2(534.0, 168.0));
+        let after = |d: [f32; 4]| {
+            Rect::from_min_size(
+                first.min + vec2(d[0], d[1]),
+                first.size() + vec2(d[2], d[3]),
+            )
+        };
+        let mut exact = Report::default();
+        exact.opening(
+            row.0,
+            row.1,
+            &snapshot(first),
+            &snapshot(after(row.2)),
+            12,
+            "open",
+        );
+        assert!(
+            classify(&exact, &[row.0], &[*entry], &[])
+                .findings
+                .is_empty()
+        );
+        for axis in 0..4 {
+            let mut excessive = row.2;
+            excessive[axis] += if excessive[axis] < 0.0 { -1.0 } else { 1.0 };
+            let mut report = Report::default();
+            report.opening(
+                row.0,
+                row.1,
+                &snapshot(first),
+                &snapshot(after(excessive)),
+                12,
+                "open",
+            );
+            assert!(
+                classify(&report, &[row.0], &[*entry], &[])
+                    .findings
+                    .iter()
+                    .any(|f| f.rule == "opening"),
+                "axis {axis}"
+            );
+        }
+        let settled = after(row.2);
+        for moved in [
+            settled.translate(vec2(1.0, 0.0)),
+            settled.translate(vec2(0.0, 1.0)),
+            Rect::from_min_size(settled.min, settled.size() + vec2(1.0, 0.0)),
+            Rect::from_min_size(settled.min, settled.size() + vec2(0.0, 1.0)),
+        ] {
+            let mut post = Report {
+                findings: exact.findings.clone(),
+            };
+            post.stable(
+                row.0,
+                row.1,
+                "1",
+                &snapshot(settled),
+                &snapshot(moved),
+                13,
+                "idle after opening",
+            );
+            let unexpected = classify(&post, &[row.0], &[*entry], &[]);
+            assert!(unexpected.findings.iter().any(|f| f.rule == "1"));
+        }
+    }
 }

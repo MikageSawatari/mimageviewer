@@ -583,7 +583,7 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
                                             Shift+ハンドル:拘束/等比/15°snap\n\
                                             Alt+ハンドル:中心固定\n\
                                             {hint1}  {hint2}  {preset_hint}\n\
-                                            多角形:始点クリック/右クリック{polygon_key}で確定 Escで取消\n\
+                                            多角形:始点クリック{polygon_mouse}{polygon_key}で確定 Escで取消\n\
                                             {hint4}  {hint5}\n\
                                             {hint6}\n\
                                             Esc:解除/終了  {hint7}\n\
@@ -599,7 +599,7 @@ const FIXED_LITERALS: &[(&str, &str, &str, usize)] = &[
                             矢印:シフト [/]:回転 (Ctrl:10倍)\n\
                             {hint2}\n\
                             Shift/Alt+ハンドル:拘束/中心固定\n\
-                            多角形:始点クリック/右クリック{polygon_key}で確定 Escで取消\n\
+                            多角形:始点クリック{polygon_mouse}{polygon_key}で確定 Escで取消\n\
                             {hint3}  {hint4}\n\
                             {hint5}""####,
         "固定のマウス修飾・ドラッグ・ホイール操作。変更可能なキーは補間する",

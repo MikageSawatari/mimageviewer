@@ -1,5 +1,140 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+pub(super) fn compare_sequence_frame(
+    report: &mut probe::Report,
+    case: &str,
+    screen: &str,
+    before: &probe::Snapshot,
+    after: &probe::Snapshot,
+    rule: &str,
+    frame: u64,
+    operation: &str,
+) {
+    if let (Some(a), Some(b)) = (before.rect, after.rect) {
+        report.compare(case, screen, rule, "window", a, b, false, frame, operation);
+    } else {
+        report.issue(case, screen, rule, "window missing", frame, operation);
+    }
+    for text in ["  OK  ", "キャンセル"] {
+        if let (Some(a), Some(b)) = (
+            anchor_widget(before, accesskit::Role::Button, text),
+            anchor_widget(after, accesskit::Role::Button, text),
+        ) {
+            report.compare(
+                case, screen, rule, text, a.rect, b.rect, false, frame, operation,
+            );
+        } else {
+            report.issue(case, screen, rule, text, frame, "missing sequence footer");
+        }
+    }
+}
+pub(super) fn click_state_changed(before: &str, after: Option<&str>) -> bool {
+    after.is_some_and(|state| state != before)
+}
+pub(super) fn representative_row(
+    case: &Case,
+    widget: &probe::Widget,
+    role: accesskit::Role,
+    prefix: &str,
+) -> bool {
+    widget.role == role
+        && widget.text.starts_with(prefix)
+        && widget.enabled
+        && case
+            .choices
+            .iter()
+            .find(|choice| widget.matches(choice))
+            .is_none_or(|choice| {
+                matches!(
+                    choice.action,
+                    ChoiceAction::Click | ChoiceAction::ClickWitness(_)
+                )
+            })
+}
+pub(super) fn compare_window_x(
+    report: &mut probe::Report,
+    case: &str,
+    screen: &str,
+    before: egui::Rect,
+    after: egui::Rect,
+    frame: u64,
+    operation: &str,
+) {
+    for (name, old, new) in [
+        ("window left edge", before.left(), after.left()),
+        ("window right edge", before.right(), after.right()),
+    ] {
+        let edge = |x| egui::Rect::from_min_max(egui::pos2(x, 0.0), egui::pos2(x, 0.0));
+        report.compare(
+            case,
+            screen,
+            "3-window-x",
+            name,
+            edge(old),
+            edge(new),
+            true,
+            frame,
+            operation,
+        );
+    }
+}
+impl RowFamily {
+    pub(super) fn matches(&self, widget: &probe::Widget) -> bool {
+        widget.role == self.role && widget.text.starts_with(self.prefix)
+    }
+}
+pub(super) fn row_family_errors(families: &[RowFamily]) -> Vec<String> {
+    families
+        .iter()
+        .filter(|family| family.prefix.trim().is_empty() || family.reason.trim().is_empty())
+        .map(|_| "row family requires prefix and reason".into())
+        .collect()
+}
+pub(super) fn report_row_families(
+    case: &Case,
+    seen: &HashSet<(usize, String)>,
+    activated: &HashSet<String>,
+    screen: &str,
+    report: &mut probe::Report,
+) {
+    for (index, family) in case.row_families.iter().enumerate() {
+        let mut names: Vec<_> = seen
+            .iter()
+            .filter(|(i, _)| *i == index)
+            .map(|(_, name)| name)
+            .collect();
+        names.sort();
+        let pressed = names
+            .iter()
+            .filter(|name| activated.contains(name.as_str()))
+            .count();
+        let omitted: Vec<_> = names
+            .iter()
+            .filter(|name| !activated.contains(name.as_str()))
+            .collect();
+        eprintln!(
+            "omitted case={} screen={} kind=row-family total={} pressed={} omitted={} names={:?} prefix={:?} reason={}",
+            case.name,
+            screen,
+            names.len(),
+            pressed,
+            omitted.len(),
+            omitted,
+            family.prefix,
+            family.reason
+        );
+        if names.is_empty() {
+            report.issue(
+                case.name,
+                screen,
+                "choices",
+                family.prefix,
+                0,
+                "row family never seen",
+            );
+        }
+    }
+}
 pub(super) fn combo_display<'a>(case: &Case, name: &str, item: &'a str) -> &'a str {
     case.combo_displays
         .iter()
@@ -123,6 +258,18 @@ pub(super) fn anchor_widget<'a>(
         .widgets
         .iter()
         .find(|widget| widget.role == role && widget.text == text)
+        .or_else(|| {
+            // by_operation::draw appends key_status::description to the same logical row.
+            snapshot.widgets.iter().find(|widget| {
+                role == accesskit::Role::Button
+                    && widget.role == role
+                    && text.starts_with("操作を選ぶ: ")
+                    && widget
+                        .text
+                        .strip_prefix(text)
+                        .is_some_and(|suffix| suffix.starts_with(" / 重なり: "))
+            })
+        })
 }
 pub(super) fn audit_choices(
     case: &Case,
@@ -136,6 +283,10 @@ pub(super) fn audit_choices(
     for widget in snapshot.widgets.iter().chain(&snapshot.invisible) {
         if widget.selection
             && !case.choices.iter().any(|choice| widget.matches(choice))
+            && !case
+                .row_families
+                .iter()
+                .any(|family| family.matches(widget))
             && seen.insert(widget.name())
         {
             report.issue(

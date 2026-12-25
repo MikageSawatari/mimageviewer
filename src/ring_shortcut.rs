@@ -3568,6 +3568,11 @@ impl RingShortcutSettings {
         }
     }
 
+    /// The existing erase/conceal secondary-click admission, shared with their help.
+    pub fn edit_secondary_click_allowed(&self) -> bool {
+        self.right_drag_mode(RightDragContext::EditMode) != RightDragMode::MouseGesture
+    }
+
     pub fn right_drag_mode(&self, context: RightDragContext) -> RightDragMode {
         let configured = match context {
             RightDragContext::Grid => &self.right_drag_grid,
