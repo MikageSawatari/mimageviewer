@@ -8814,3 +8814,38 @@ fn selecting_each_editor_kind_keeps_the_exact_initial_window_rect_at_fractional_
         }
     }
 }
+
+#[test]
+fn switching_tabs_keeps_the_exact_window_rect_at_fractional_scales() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1280.0, 720.0), 1.25),
+        (egui::vec2(1093.0, 614.0), 1.5),
+        (egui::vec2(1600.0, 900.0), 1.25),
+        (egui::vec2(1600.0, 900.0), 1.75),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        let window = |h: &egui_kittest::Harness<'_, crate::app::App>| {
+            h.ctx
+                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                .unwrap()
+        };
+        let before = window(&h);
+        for _ in 0..2 {
+            for label in ["入力から決める", "動きの設定", "操作から探す"] {
+                h.get_by_label(label).click();
+                for frame in 0..6 {
+                    h.run_steps(1);
+                    assert_eq!(window(&h), before, "{size:?}/{scale}/{label}/{frame}");
+                }
+            }
+        }
+    }
+}
