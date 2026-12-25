@@ -1018,7 +1018,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         }
                         let mut checked = state.operation_view.targets.contains(&screen);
                         if ui.checkbox(&mut checked, screen.label()).changed() {
-                            close_edit(state);
+                            if !state.operation_edit.key_open() {
+                                close_edit(state);
+                            }
                             if checked {
                                 state.operation_view.targets.push(screen);
                             } else {
@@ -1495,5 +1497,161 @@ mod tests {
         assert_eq!(group_values(&groups, Some(Screen::Image)), "戻るボタン");
         assert_eq!(group_values(&groups, Some(Screen::Video)), "進むボタン");
         assert_eq!(input_label(&Input::Ring(RingDirection::Up)), "↑ 上");
+    }
+}
+
+#[cfg(test)]
+mod screen_choice_edit_state_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn state() -> PreferencesState {
+        let mut s = PreferencesState::for_commit(
+            &crate::settings::Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        select_targets(&mut s, &Target::Key(KeyAction::GridCopyFiles));
+        s
+    }
+
+    #[test]
+    fn screen_checkbox_keeps_key_draft_capture_messages_bindings_and_position() {
+        for capturing in [false, true] {
+            let mut s = state();
+            open_key_edit(&mut s, KeyAction::GridCopyFiles);
+            s.key_edit_mut().inputs = ["Ctrl+F13".into(), "F14".into(), String::new()];
+            s.key_edit_mut().source = Some(crate::keymap::Chord::key(crate::keymap::KeyName::F24));
+            s.key_edit_mut().capture = capturing.then_some(1);
+            s.command_edit_error = Some("キーの指定を確認してください。".into());
+            s.command_edit_notice = Some("編集中のキーがあります。".into());
+            let draft = s.key_edit().clone();
+            let context = s.operation_assignment_keyboard_context;
+            let settings = s.settings.keymap.clone();
+            let ring = s.settings.ring_shortcuts.clone();
+            let error = s.command_edit_error.clone();
+            let notice = s.command_edit_notice.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 1400.0))
+                .build_ui_state(
+                    |ui, s| {
+                        editor(ui, s, &Target::Key(KeyAction::GridCopyFiles));
+                        edit::capture(ui.ctx(), s, false);
+                    },
+                    s,
+                );
+            h.run();
+            let row = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
+                        "operation_editor_order",
+                    ))
+                })
+                .unwrap()
+                .3
+                .unwrap();
+            let checkbox = h
+                .get_all_by_label(Screen::Grid.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap();
+            checkbox.click();
+            h.run_steps(1);
+            let s = h.state();
+            assert!(s.operation_edit.key_open());
+            let now = s.key_edit();
+            assert_eq!(now.action, draft.action);
+            assert_eq!(now.inputs, draft.inputs);
+            assert_eq!(now.original_inputs, draft.original_inputs);
+            assert_eq!(now.original, draft.original);
+            assert_eq!(now.source, draft.source);
+            assert_eq!(now.capture, draft.capture);
+            assert_eq!(s.operation_assignment_keyboard_context, context);
+            assert_eq!(s.command_edit_error, error);
+            assert_eq!(s.command_edit_notice, notice);
+            assert_eq!(s.settings.keymap, settings);
+            assert_eq!(s.settings.ring_shortcuts, ring);
+            assert!(!s.operation_view.targets.contains(&Screen::Grid));
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<Vec<Screen>>(egui::Id::unique(
+                        "operation_editor_mouse_targets"
+                    )))
+                    .unwrap(),
+                s.operation_view.targets
+            );
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(
+                        egui::Id::unique("operation_editor_order")
+                    ))
+                    .unwrap()
+                    .3,
+                Some(row)
+            );
+            h.run();
+            assert_eq!(h.state().key_edit().capture, draft.capture);
+        }
+    }
+
+    #[test]
+    fn screen_checkbox_still_closes_other_edit_owners_and_clears_their_messages() {
+        for owner in 0..3 {
+            let mut s = state();
+            s.operation_edit = match owner {
+                0 => OperationEdit::InputCapture,
+                1 => OperationEdit::Recording(OperationMouseGestureRecorder {
+                    destination: GestureDestination::Assign {
+                        targets: s.operation_view.targets.clone(),
+                        action: RingActionId::Key(KeyAction::GridCopyFiles),
+                    },
+                    replace_index: None,
+                    pattern: vec![],
+                    points: vec![],
+                    recording: false,
+                    error: None,
+                }),
+                _ => OperationEdit::Confirmation(model::Proposal::new(
+                    &s.settings.ring_shortcuts,
+                    Input::Button(MouseButtonSlot::Back),
+                    RingActionId::Key(KeyAction::GridCopyFiles),
+                    &[Screen::Grid],
+                    s.assignment_screens,
+                    false,
+                )),
+            };
+            s.command_edit_error = Some("編集中の誤り".into());
+            s.command_edit_notice = Some("編集中の通知".into());
+            let keys = s.settings.keymap.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    |ui, s| editor(ui, s, &Target::Key(KeyAction::GridCopyFiles)),
+                    s,
+                );
+            h.run();
+            let row = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
+                        "operation_editor_order",
+                    ))
+                })
+                .unwrap()
+                .3
+                .unwrap();
+            h.get_all_by_label(Screen::Grid.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap()
+                .click();
+            h.run();
+            assert!(matches!(h.state().operation_edit, OperationEdit::Idle));
+            assert!(h.state().command_edit_error.is_none());
+            assert!(h.state().command_edit_notice.is_none());
+            assert_eq!(h.state().settings.keymap, keys);
+            assert!(!h.state().operation_view.targets.contains(&Screen::Grid));
+        }
     }
 }
