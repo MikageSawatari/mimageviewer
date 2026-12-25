@@ -50,8 +50,6 @@ app::tests::dialog_stability::cases_stage2_late_export::*
 app::tests::dialog_stability::cases_stage2_late_more::*
 app::tests::dialog_stability::cases_stage2_late_remaining::*
 app::tests::dialog_stability::cases_stage2_late_viewer::*
-ui_dialogs::preferences::pages::tests::hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters
-ui_dialogs::preferences::pages::tests::command_chords_keep_one_line_and_reserve_measured_column_width
 ui_adjustment_panel::panel_slider_tests::panel_slider_all_local_effects_accept_each_character_with_preceding_ui_changes
 ui_dialogs::cover_crop::automatic_tests::cover_crop_worker_and_dialog_match_all_four_angles_for_png_jpeg_and_binding
 app::tests::history_parent_1473::section1473_other_synthetic_roots_parent_inventory
@@ -60,7 +58,6 @@ auto_tag_panel::tests::auto_tag_panel_group_chip_actions_capture_all_terms_and_r
 ui_dialogs::whats_new::tests::version_highlights_initial_width_respects_037_window_budget
 ui_fullscreen::tests::still_seek_f4_screen_last_pixel_closes_strip_with_real_geometry
 app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_cached_pending_inputs_recover
-ui_dialogs::preferences::pages::tests::command_chords_catalog_snapshot_dark
 remote_ipc::container::tests::spread_page_uses_both_raw_pins_after_third_completion_evicts_cache
 app::tests::section1328_session::section1328_session_reading_tall_return_destination_layout_and_late_samples
 app::tests::manual_nav_wrap::rar_boundary_tests::boundary_advance_1023_section1041b_direct_pending_inputs_recover
