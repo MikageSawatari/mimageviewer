@@ -7,6 +7,11 @@ struct Fixture {
     step: egui::Vec2,
     pulse: bool,
     button: egui::Rect,
+    time: f64,
+    delayed: bool,
+    due: Option<f64>,
+    phase: bool,
+    allow: Option<&'static str>,
 }
 impl Fixture {
     fn new(step: egui::Vec2, pulse: bool) -> Self {
@@ -20,16 +25,26 @@ impl Fixture {
             step,
             pulse,
             button: egui::Rect::NOTHING,
+            time: 0.0,
+            delayed: false,
+            due: None,
+            phase: false,
+            allow: None,
         }
     }
     fn tick(&mut self, events: Vec<egui::Event>) -> (probe::Snapshot, egui::Rect) {
+        self.tick_dt(events, 1.0 / 60.0)
+    }
+    fn tick_dt(&mut self, events: Vec<egui::Event>, dt: f64) -> (probe::Snapshot, egui::Rect) {
         self.frame += 1;
+        self.time += dt;
         let mut raw = Screen {
             size: [1000.0, 800.0],
             scale: 20.0,
         }
         .input(events);
-        set_frame_time(&mut raw, self.frame);
+        raw.time = Some(self.time);
+        raw.input_clock = Some(self.time);
         let id = egui::Id::unique("settled size fixture");
         let mut response = None;
         let ctx = self.ctx.clone();
@@ -43,7 +58,14 @@ impl Fixture {
                 .show(ctx, |ui| {
                     let button = ui.button("Grow");
                     self.button = button.rect;
-                    let change = if button.clicked() {
+                    if self.delayed && button.clicked() {
+                        self.due = Some(self.time + 0.9);
+                    }
+                    if self.due.is_some_and(|due| self.time >= due) {
+                        self.offset += self.step;
+                        self.due = None;
+                    }
+                    let change = if button.clicked() && !self.delayed {
                         self.step
                     } else {
                         egui::Vec2::ZERO
@@ -90,10 +112,15 @@ impl Fixture {
     ) -> (egui::Rect, egui::Vec2) {
         tracker.begin(
             epoch,
-            "click Grow",
+            if self.phase {
+                "phase Grow"
+            } else {
+                "click Grow"
+            },
             false,
             false,
-            false,
+            self.phase,
+            self.allow,
             "fixture",
             "fixture",
             report,
@@ -115,6 +142,15 @@ impl Fixture {
             tracker.observe(rect, self.frame, input);
             last = rect;
             peak = peak.max(rect.size());
+        }
+        if self.delayed {
+            for _ in 0..LATE_STEPS {
+                let (_, rect) = self.tick_dt(Vec::new(), LATE_DT);
+                tracker.observe(rect, self.frame, false);
+                last = rect;
+                peak = peak.max(rect.size());
+            }
+            assert!(self.due.is_none());
         }
         tracker.finish("fixture", "fixture", report);
         (last, peak)
@@ -196,4 +232,36 @@ fn dialog_stability_selftest_settled_accumulation() {
             .iter()
             .any(|finding| finding.component == "window width")
     );
+}
+
+#[test]
+fn dialog_stability_selftest_phase_width_declaration() {
+    for (amount, allow, fail) in [
+        (1.0, None, true),
+        (1.0, Some("intentional content width"), false),
+        (0.0, Some("stale width"), true),
+    ] {
+        let mut f = Fixture::new(egui::vec2(amount, 0.0), false);
+        f.phase = true;
+        f.allow = allow;
+        let before = f.baseline();
+        let mut tracker = settled_size::SettledSize::new(before, false, f.frame);
+        let mut report = probe::Report::default();
+        let (after, _) = f.click(&mut tracker, 1, &mut report);
+        assert!((after.width() - before.width() - amount).abs() <= 0.1);
+        assert_eq!(!report.findings.is_empty(), fail, "{}", report.table());
+    }
+}
+#[test]
+fn dialog_stability_selftest_late_size_change() {
+    for (amount, fail) in [(0.4, true), (0.0, false)] {
+        let mut f = Fixture::new(egui::vec2(amount, 0.0), false);
+        f.delayed = true;
+        let before = f.baseline();
+        let mut tracker = settled_size::SettledSize::new(before, false, f.frame);
+        let mut report = probe::Report::default();
+        let (after, _) = f.click(&mut tracker, 1, &mut report);
+        assert!((after.width() - before.width() - amount).abs() <= 0.1);
+        assert_eq!(!report.findings.is_empty(), fail, "{}", report.table());
+    }
 }

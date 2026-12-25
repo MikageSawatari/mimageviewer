@@ -5,6 +5,7 @@ use super::*;
 use egui::accesskit;
 use std::collections::HashSet;
 use std::time::Instant;
+mod animated;
 mod cases_a;
 mod cases_b;
 mod cases_preferences;
@@ -189,6 +190,7 @@ impl ChoiceCoverage {
 }
 #[derive(Clone)]
 struct Phase {
+    allow_width: Option<&'static str>,
     name: &'static str,
     marker: &'static str,
     apply: fn(&mut App, &egui::Context),
@@ -229,6 +231,14 @@ fn cases() -> Vec<Case> {
         if names.iter().filter(|&&name| name == case.name).count() != 1 {
             case.declaration_errors
                 .push("case name is not unique".into());
+        }
+        if case.phases.iter().any(|phase| {
+            phase
+                .allow_width
+                .is_some_and(|reason| reason.trim().is_empty())
+        }) {
+            case.declaration_errors
+                .push("empty phase width reason".into());
         }
         case.declaration_errors
             .extend(choice_reason_errors(&case.choices));
@@ -372,6 +382,12 @@ impl Screen {
     }
 }
 struct Harness {
+    animated_clock: Option<animated::Clock>,
+    logical_time: f64,
+    next_dt: f64,
+    late_frames: u64,
+    late_s: f64,
+    size_allow_width: Option<&'static str>,
     size_phase_allowed: bool,
     size_epoch: u64,
     size_armed: bool,
@@ -419,12 +435,15 @@ struct Harness {
 struct FixtureApp<'a> {
     app: &'a mut App,
     prepare: Option<fn(&mut App, &egui::Context)>,
-    frame: u64,
+    time: f64,
+    dt: f32,
 }
 impl eframe::App for FixtureApp<'_> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         eframe::App::raw_input_hook(self.app, ctx, input);
-        set_frame_time(input, self.frame);
+        input.time = Some(self.time);
+        input.input_clock = Some(self.time);
+        input.predicted_dt = self.dt;
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         eframe::App::logic(self.app, ctx, frame);
@@ -505,6 +524,12 @@ impl Harness {
             sequence_baselines: None,
             settled_baseline: None,
             parent_baseline: None,
+            animated_clock: None,
+            logical_time: 0.0,
+            next_dt: 1.0 / 60.0,
+            late_frames: 0,
+            late_s: 0.0,
+            size_allow_width: None,
             size_phase_allowed: false,
             size_epoch: 0,
             size_armed: false,
@@ -538,6 +563,17 @@ impl Harness {
         };
         self.operation = operation;
     }
+    fn late_tick(&mut self, case: &Case, report: &mut probe::Report) {
+        self.next_dt = LATE_DT;
+        self.tick(case, Vec::new(), report);
+    }
+    fn late_tail(&mut self, case: &Case, report: &mut probe::Report) {
+        if late_enabled(case.name) {
+            for _ in 0..LATE_STEPS {
+                self.late_tick(case, report);
+            }
+        }
+    }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
         let size_pointer_only = events.iter().all(|event| {
             matches!(
@@ -560,15 +596,36 @@ impl Harness {
         let size_wheel = events
             .iter()
             .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
+        let late_started = Instant::now();
+        let late = self.next_dt > 1.0 / 60.0;
+        let dt = if late {
+            self.next_dt
+        } else {
+            self.animated_clock
+                .as_mut()
+                .map_or(self.next_dt, |clock| clock.next_dt())
+        };
+        self.logical_time += dt;
+        self.next_dt = 1.0 / 60.0;
         self.frame += 1;
         let output = self.backend.update(
             &mut FixtureApp {
                 app: &mut self.env.app,
                 prepare: case.before_frame,
-                frame: self.frame,
+                time: self.logical_time,
+                dt: dt as f32,
             },
             self.screen.input(events),
         );
+        if self.animated_clock.is_some() {
+            // App's first-pass theme application must preserve the configured animation duration.
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                assert_eq!(
+                    self.ctx.style_of(theme).animation_time,
+                    egui::Style::default().animation_time
+                );
+            }
+        }
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
         if self.size_armed {
             if let Some(rect) = self.snapshot.rect {
@@ -582,6 +639,7 @@ impl Harness {
                     size_input,
                     size_wheel,
                     self.size_phase_allowed,
+                    self.size_allow_width,
                     case.name,
                     &self.screen.label(),
                     report,
@@ -592,6 +650,20 @@ impl Harness {
             } else if let Some(tracker) = self.size_trackers.get_mut(&(case.area)()) {
                 tracker.finish(case.name, &self.screen.label(), report);
             }
+        }
+        if let (Some(clock), Some((_, previous))) = (&self.animated_clock, &self.sequence_baselines)
+        {
+            animated::compare_frame(
+                case,
+                self.screen,
+                clock.start,
+                self.frame,
+                self.logical_time,
+                previous,
+                &self.snapshot,
+                &self.operation,
+                report,
+            );
         }
         if let Some((first, previous)) = &self.sequence_baselines {
             compare_sequence_frame(
@@ -637,6 +709,7 @@ impl Harness {
                         size_input,
                         size_wheel,
                         self.size_phase_allowed,
+                        None,
                         case.name,
                         &self.screen.label(),
                         report,
@@ -812,6 +885,10 @@ impl Harness {
         if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
             self.issue(case, report, "input", "native_pixels_per_point not applied");
         }
+        if late {
+            self.late_frames += 1;
+            self.late_s += late_started.elapsed().as_secs_f64();
+        }
         self.hidden = self.hidden.max(self.snapshot.hidden);
         self.measured
             .extend(self.snapshot.widgets.iter().map(|w| w.id));
@@ -953,7 +1030,10 @@ impl Harness {
             self.issue(case, report, "3", "more than 60 components; split case");
             return false;
         }
-        self.frame += 30; // Separate clicks by logical frames.
+        if self.animated_clock.is_none() {
+            self.frame += 30; // Separate clicks in the animation-free fixture.
+            self.logical_time += 30.0 / 60.0;
+        }
         let pos = widget.interact.center();
         if !widget.enabled
             || !widget.interact.is_positive()
@@ -1001,6 +1081,24 @@ impl Harness {
                     );
                 }
             }
+        }
+        if late_enabled(case.name) {
+            for _ in 0..LATE_STEPS {
+                self.late_tick(case, report);
+                self.clicked_position(case, report, tracked);
+                if let Some(baseline) = &postpress {
+                    report.stable(
+                        case.name,
+                        &self.screen.label(),
+                        "postpress",
+                        baseline,
+                        &self.snapshot,
+                        self.frame,
+                        &self.operation,
+                    );
+                }
+            }
+            self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
         }
         if let Some(after) = self.snapshot.find_any(tracked) {
             let explanation = movement::explain(
@@ -1920,6 +2018,7 @@ impl Harness {
                 );
             }
             history.push(baseline.clone());
+            self.size_allow_width = phase.allow_width;
             self.size_phase_allowed = phase.input.is_none();
             self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
@@ -1972,7 +2071,16 @@ impl Harness {
                     break;
                 }
             }
-            for frame in 0..=12 {
+            let phase_frames = 12
+                + if late_enabled(case.name) {
+                    LATE_STEPS
+                } else {
+                    0
+                };
+            for frame in 0..=phase_frames {
+                if frame >= 13 && !phase_evidence(phase, &self.env, &self.snapshot) {
+                    self.issue(case, report, "4", "phase evidence lost during late frames");
+                }
                 if frame == 4 {
                     if let Some(text) = phase.expect_visible {
                         if !self
@@ -2093,8 +2201,12 @@ impl Harness {
                         self.issue(case, report, "4", &format!("missing phase anchor {text}"));
                     }
                 }
+                if frame >= 12 && frame < phase_frames {
+                    self.next_dt = LATE_DT;
+                }
                 self.tick(case, Vec::new(), report);
             }
+            self.size_allow_width = None;
             self.size_phase_allowed = false;
             if phase.idle_frames != 0 {
                 let baseline = self.snapshot.clone();
@@ -2381,6 +2493,7 @@ impl Harness {
 
         if let Some(exercise) = case.exercise {
             exercise(self, case, report);
+            self.late_tail(case, report);
         }
         if case.name.starts_with("operation_customize_width_") {
             return;
@@ -2485,6 +2598,14 @@ fn phase_hits(before: &probe::Snapshot, after: &probe::Snapshot) -> String {
     table
 }
 
+// All scenes currently opt in; keep any future bounded run selection here.
+const LATE_ENABLED: bool = true;
+fn late_enabled(_case: &str) -> bool {
+    LATE_ENABLED
+}
+const LATE_STEPS: usize = 5;
+const LATE_DT: f64 = 0.25;
+
 fn run(name: &str) {
     let case = cases()
         .into_iter()
@@ -2492,27 +2613,23 @@ fn run(name: &str) {
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
-    let mut screens = vec![
-        Screen {
-            size: [1600.0, 900.0],
-            scale: 1.0,
-        },
-        Screen {
-            size: [1093.0, 614.0],
-            scale: 1.5,
-        },
-    ];
-    if case.name.starts_with("operation_customize_width_") {
-        screens.push(Screen {
-            size: [1280.0, 720.0],
-            scale: 1.25,
-        });
-    }
-    for screen in screens {
-        if case
-            .execution
-            .is_some_and(|part| (screen.scale > 1.0) != part.small)
-        {
+    let screens = execution::width_screens(case.origin).unwrap_or_else(|| {
+        vec![
+            Screen {
+                size: [1600.0, 900.0],
+                scale: 1.0,
+            },
+            Screen {
+                size: [1093.0, 614.0],
+                scale: 1.5,
+            },
+        ]
+    });
+    for (index, screen) in screens.into_iter().enumerate() {
+        if case.execution.is_some_and(|part| {
+            part.screen
+                .map_or((screen.scale > 1.0) != part.small, |wanted| index != wanted)
+        }) {
             continue;
         }
         if let Some(part) = case.execution {
@@ -2524,111 +2641,129 @@ fn run(name: &str) {
                 part.stage
             );
         }
-        let mut harness = Harness::new(screen);
-        if let Some(owner) = case.position_owner {
+        let starts = if execution::width_screens(case.origin).is_some() {
+            6
+        } else {
+            1
+        };
+        for start in 0..starts {
+            let mut harness = Harness::new(screen);
+            if execution::width_screens(case.origin).is_some() {
+                harness.enable_animated_clock(start);
+                eprintln!(
+                    "animation-run case={} screen={} start={start}",
+                    case.name,
+                    screen.label()
+                );
+            }
+            if let Some(owner) = case.position_owner {
+                eprintln!(
+                    "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                    case.name,
+                    screen.label(),
+                    owner,
+                    case.position_checks,
+                    case.position_budget
+                );
+            }
+            harness.run(&case, &mut report);
+            for _ in 0..2 {
+                if harness
+                    .size_trackers
+                    .values()
+                    .all(|tracker| tracker.is_settled())
+                {
+                    break;
+                }
+                harness.tick(&case, Vec::new(), &mut report);
+            }
+            for tracker in harness.size_trackers.values_mut() {
+                tracker.finish(case.name, &screen.label(), &mut report);
+            }
+            harness.set_operation(harness.operation.clone());
+            let t = &harness.timing;
             eprintln!(
-                "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} late_frames={} late_s={:.6} clock_start={}",
                 case.name,
                 screen.label(),
-                owner,
-                case.position_checks,
-                case.position_budget
+                harness.setup_s,
+                t[0].0,
+                t[0].1,
+                t[1].0,
+                t[1].1,
+                t[2].0,
+                t[2].1,
+                t[3].0,
+                t[3].1,
+                t[4].0,
+                t[4].1,
+                t[5].0,
+                t[5].1,
+                harness.pressed,
+                harness.positions_checked,
+                harness.late_frames,
+                harness.late_s,
+                start
             );
-        }
-        harness.run(&case, &mut report);
-        for _ in 0..2 {
-            if harness
-                .size_trackers
-                .values()
-                .all(|tracker| tracker.is_settled())
-            {
-                break;
+            let mut coverage = ChoiceCoverage::default();
+            coverage.seen.extend(harness.seen.iter().cloned());
+            coverage.pressed.extend(harness.activated.iter().cloned());
+            coverage
+                .samples
+                .extend(harness.combo_selected.iter().cloned());
+            for (screen_name, name, _) in &case.screen_exceptions {
+                if *screen_name == screen.label() && coverage.pressed.contains(name) {
+                    report.issue(
+                        case.name,
+                        &screen.label(),
+                        "choices",
+                        name,
+                        harness.frame,
+                        "stale screen exception: control was activated",
+                    );
+                }
             }
-            harness.tick(&case, Vec::new(), &mut report);
-        }
-        for tracker in harness.size_trackers.values_mut() {
-            tracker.finish(case.name, &screen.label(), &mut report);
-        }
-        harness.set_operation(harness.operation.clone());
-        let t = &harness.timing;
-        eprintln!(
-            "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={}",
-            case.name,
-            screen.label(),
-            harness.setup_s,
-            t[0].0,
-            t[0].1,
-            t[1].0,
-            t[1].1,
-            t[2].0,
-            t[2].1,
-            t[3].0,
-            t[3].1,
-            t[4].0,
-            t[4].1,
-            t[5].0,
-            t[5].1,
-            harness.pressed,
-            harness.positions_checked
-        );
-        let mut coverage = ChoiceCoverage::default();
-        coverage.seen.extend(harness.seen.iter().cloned());
-        coverage.pressed.extend(harness.activated.iter().cloned());
-        coverage
-            .samples
-            .extend(harness.combo_selected.iter().cloned());
-        for (screen_name, name, _) in &case.screen_exceptions {
-            if *screen_name == screen.label() && coverage.pressed.contains(name) {
+            let mut choices = case.choices.clone();
+            choices.retain(|choice| {
+                !case.screen_exceptions.iter().any(|(label, name, reason)| {
+                    *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
+                })
+            });
+            coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
+
+            let unseen_choices = case
+                .choices
+                .iter()
+                .filter(|c| !harness.seen.contains(&c.name()))
+                .count();
+            if case.watch_parent && harness.parent_baseline.is_none() {
                 report.issue(
                     case.name,
                     &screen.label(),
-                    "choices",
-                    name,
+                    "parent",
+                    "parent never found",
                     harness.frame,
-                    "stale screen exception: control was activated",
+                    "watch_parent",
                 );
             }
-        }
-        let mut choices = case.choices.clone();
-        choices.retain(|choice| {
-            !case.screen_exceptions.iter().any(|(label, name, reason)| {
-                *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
-            })
-        });
-        coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
-
-        let unseen_choices = case
-            .choices
-            .iter()
-            .filter(|c| !harness.seen.contains(&c.name()))
-            .count();
-        if case.watch_parent && harness.parent_baseline.is_none() {
-            report.issue(
-                case.name,
+            report_row_families(
+                &case,
+                &harness.family_seen,
+                &harness.activated,
                 &screen.label(),
-                "parent",
-                "parent never found",
-                harness.frame,
-                "watch_parent",
+                &mut report,
+            );
+            eprintln!(
+                "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
+                case.name,
+                screen.label(),
+                harness.measured.len(),
+                harness.pressed,
+                unseen_choices,
+                harness.hidden,
+                harness.opening
             );
         }
-        report_row_families(
-            &case,
-            &harness.family_seen,
-            &harness.activated,
-            &screen.label(),
-            &mut report,
-        );
-        eprintln!(
-            "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
-            case.name,
-            screen.label(),
-            harness.measured.len(),
-            harness.pressed,
-            unseen_choices,
-            harness.hidden,
-            harness.opening
-        );
     }
     known::finish(&report, &[case.name]);
 }

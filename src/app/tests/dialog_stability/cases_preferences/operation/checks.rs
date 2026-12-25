@@ -23,7 +23,18 @@ fn press(h: &mut Harness, case: &Case, report: &mut probe::Report, role: Role, t
         h.issue(case, report, "scenario", &format!("missing input: {text}"));
         return;
     };
-    h.click(case, report, &w, &w);
+    if !h.click(case, report, &w, &w)
+        || !h.snapshot.widgets.iter().any(|current| {
+            current.id == w.id && current.role == role && current.text == text && current.selected
+        })
+    {
+        h.issue(
+            case,
+            report,
+            "scenario",
+            &format!("pressed selector did not become selected: {text}"),
+        );
+    }
 }
 fn search(h: &mut Harness, case: &Case, report: &mut probe::Report, name: &str, value: &str) {
     let Some(w) = part(h, Role::TextInput, name) else {
@@ -288,10 +299,44 @@ fn bounds(
         }
     }
 }
+fn visible_rows(snapshot: &probe::Snapshot, candidate: bool) -> Vec<String> {
+    let prefix = if candidate {
+        "まとめて割り当てる: "
+    } else {
+        "操作を選ぶ: "
+    };
+    let mut rows: Vec<_> = snapshot
+        .widgets
+        .iter()
+        .filter(|w| w.role == Role::Button && w.text.starts_with(prefix))
+        .collect();
+    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+    rows.into_iter().map(|w| w.text.clone()).collect()
+}
 pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    if case.origin.ends_with("narrow") && !narrow(h, case, report) {
+        return;
+    }
     let first = h.snapshot.clone();
     let mut previous = first.clone();
-    let tabs = case.name.ends_with("tabs");
+    let tabs = case.origin.ends_with("tabs")
+        || case.origin.ends_with("fresh")
+        || case.origin.ends_with("narrow");
+    let initial_rows = visible_rows(&h.snapshot, case.origin.ends_with("candidates"));
+    let tab_order = if case.origin.ends_with("fresh") {
+        // Open Settings before Input in the untouched draft.
+        [
+            OperationCustomizeTab::Settings,
+            OperationCustomizeTab::Input,
+            OperationCustomizeTab::Commands,
+        ]
+    } else {
+        [
+            OperationCustomizeTab::Input,
+            OperationCustomizeTab::Settings,
+            OperationCustomizeTab::Commands,
+        ]
+    };
     let queries = [
         "コピー",
         "色覚シミュレーションの1 型",
@@ -301,15 +346,35 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     for index in 0..if tabs { 6 } else { 4 } {
         h.sequence_baselines = Some((first.clone(), previous.clone()));
         if tabs {
-            press(
-                h,
-                case,
-                report,
-                Role::Button,
-                ["入力から決める", "動きの設定", "操作から探す"][index % 3],
-            );
+            let tab = tab_order[index % 3];
+            press(h, case, report, Role::Button, tab.label());
+            if !tab_selected(h, tab) {
+                h.issue(
+                    case,
+                    report,
+                    "scenario",
+                    "tab did not become selected in state and snapshot",
+                );
+            }
+            if tab == OperationCustomizeTab::Input {
+                if case.origin.ends_with("narrow")
+                    && !h
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .any(|w| w.role == Role::ComboBox && w.text == "入力を選ぶ")
+                {
+                    h.issue(
+                        case,
+                        report,
+                        "scenario",
+                        "compact_input_picker did not appear after the real resize",
+                    );
+                }
+                h.reveal_part(case, report, Role::TextInput, "割り当て候補を検索");
+            }
         } else {
-            let candidate = case.name.ends_with("candidates");
+            let candidate = case.origin.ends_with("candidates");
             let query = if candidate && index == 1 {
                 "追加先の本へ追加"
             } else {
@@ -326,6 +391,10 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                 },
                 query,
             );
+            for _ in 0..12 {
+                h.tick(case, Vec::new(), report);
+            }
+            h.late_tail(case, report);
             let count = h
                 .snapshot
                 .widgets
@@ -340,6 +409,14 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                         }
                 })
                 .count();
+            if index == 3 && (count < 2 || visible_rows(&h.snapshot, candidate) != initial_rows) {
+                h.issue(
+                    case,
+                    report,
+                    "scenario",
+                    "cleared search did not restore the initial visible rows",
+                );
+            }
             if (index == 1 && count != 1) || (index == 2 && count != 0) || (index == 0 && count < 2)
             {
                 h.issue(
@@ -350,12 +427,85 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                 );
             }
         }
-        for _ in 0..12 {
-            h.tick(case, Vec::new(), report);
+        if tabs {
+            for _ in 0..12 {
+                h.tick(case, Vec::new(), report);
+            }
+        }
+        if tabs && !tab_selected(h, tab_order[index % 3]) {
+            h.issue(
+                case,
+                report,
+                "scenario",
+                "tab selection did not persist after late frames",
+            );
         }
         previous = h.snapshot.clone();
     }
     h.sequence_baselines = None;
+}
+fn tab_selected(h: &Harness, tab: OperationCustomizeTab) -> bool {
+    h.env
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .operation_tab
+        == tab
+        && h.snapshot
+            .widgets
+            .iter()
+            .any(|w| w.role == Role::Button && w.text == tab.label() && w.selected)
+}
+fn narrow(h: &mut Harness, case: &Case, report: &mut probe::Report) -> bool {
+    let Some(old) = h.snapshot.rect else {
+        h.issue(case, report, "resize", "window missing");
+        return false;
+    };
+    h.size_armed = false;
+    h.sequence_baselines = None;
+    h.set_operation("drag window right edge".into());
+    // window::do_resize_interaction exposes the right edge as a real drag response.
+    let start = egui::pos2(old.right() - 1.0, old.center().y);
+    let end = start - egui::vec2((old.width() - 624.0).max(0.0), 0.0);
+    h.tick(case, vec![egui::Event::PointerMoved(start)], report);
+    h.tick(case, vec![pointer(start, true)], report);
+    h.tick(case, vec![egui::Event::PointerMoved(end)], report);
+    h.tick(case, vec![egui::Event::PointerMoved(end)], report);
+    h.tick(
+        case,
+        vec![pointer(end, false), egui::Event::PointerGone],
+        report,
+    );
+    for _ in 0..4 {
+        h.tick(case, Vec::new(), report);
+    }
+    h.late_tail(case, report);
+    let before = h.snapshot.rect;
+    h.tick(case, Vec::new(), report);
+    let Some(rect) = h.snapshot.rect else {
+        h.issue(case, report, "resize", "window lost after drag");
+        return false;
+    };
+    if before != Some(rect)
+        || !(600.0..=660.0).contains(&rect.width())
+        || old.width() - rect.width() < 100.0
+    {
+        h.issue(
+            case,
+            report,
+            "resize",
+            &format!("real pointer drag did not settle near 600pt content: {old:?} -> {rect:?}",),
+        );
+        return false;
+    }
+    h.size_trackers.clear();
+    h.size_trackers.insert(
+        (case.area)(),
+        settled_size::SettledSize::new(rect, false, h.frame),
+    );
+    h.size_armed = true;
+    h.settled_baseline = Some(h.snapshot.clone());
+    true
 }
 fn list_frame(s: &probe::Snapshot) -> Option<egui::Rect> {
     let row = s
@@ -402,6 +552,7 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
     for query in ["zz_dialog_no_match", ""] {
         let before = h.snapshot.clone();
         search(h, case, report, "操作を検索", query);
+        h.late_tail(case, report);
         bounds(h, case, report, &first, &h.snapshot, "selection layout");
         if let Some(old) = header(&first) {
             if let Some(now) = h.snapshot.find_any(old) {
@@ -480,16 +631,38 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
         }
         // A zero-row list has no row node; use the retained viewport container by id.
         if let Some(old) = frame {
-            // With zero rows, the placeholder in the retained editor supplies its top edge.
-            let current = list_frame(&h.snapshot).or_else(|| {
-                let guide = "操作を選ぶと、ここで割り当てを変えられます";
-                let a = anchor_widget(&first, Role::Label, guide)?;
-                let b = anchor_widget(&h.snapshot, Role::Label, guide)?;
-                Some(egui::Rect::from_min_max(
-                    old.min,
-                    egui::pos2(old.right(), old.bottom() + b.rect.top() - a.rect.top()),
-                ))
-            });
+            let current = list_frame(&h.snapshot)
+                .or_else(|| {
+                    let original = first
+                        .scroll_bodies()
+                        .into_iter()
+                        .find(|w| w.interact == old)?;
+                    let current = h
+                        .snapshot
+                        .widgets
+                        .iter()
+                        .chain(&h.snapshot.invisible)
+                        .find(|w| w.id == original.id)?;
+                    current.interact.is_positive().then_some(current.interact)
+                })
+                .or_else(|| {
+                    // The product rectangle locates a currently drawn node; it is never the measurement.
+                    let (locator, _) = h.ctx.data(|d| {
+                        d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique(
+                            "operation_scroll_geometry",
+                        ))
+                    })?;
+                    h.snapshot
+                        .widgets
+                        .iter()
+                        .find(|w| {
+                            w.role == Role::GenericContainer
+                                && w.interact.is_positive()
+                                && (w.rect.min - locator.min).length() <= probe::EPSILON
+                                && (w.rect.max - locator.max).length() <= probe::EPSILON
+                        })
+                        .map(|w| w.rect)
+                });
             if let Some(now) = current {
                 report.compare(
                     case.name,
@@ -503,7 +676,44 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
                     &h.operation,
                 );
             } else {
-                h.issue(case, report, "selection layout", "missing list viewport");
+                let container = first
+                    .scroll_bodies()
+                    .into_iter()
+                    .find(|w| w.interact == old)
+                    .and_then(|before| {
+                        h.snapshot
+                            .widgets
+                            .iter()
+                            .chain(&h.snapshot.invisible)
+                            .find(|now| now.id == before.id)
+                    });
+                if let Some(container) = container {
+                    // A zero-size content Ui still witnesses its current left/top.
+                    report.compare(
+                        case.name,
+                        &h.screen.label(),
+                        "selection layout",
+                        "empty list viewport origin",
+                        old,
+                        container.rect,
+                        true,
+                        h.frame,
+                        &h.operation,
+                    );
+                    h.issue(
+                        case,
+                        report,
+                        "selection layout",
+                        "empty list viewport right/bottom could not be measured",
+                    );
+                } else {
+                    h.issue(
+                        case,
+                        report,
+                        "selection layout",
+                        "list viewport left/right/top/bottom could not be measured",
+                    );
+                }
             }
         } else {
             h.issue(
@@ -533,6 +743,19 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
             &Choice::click(Role::Button, ""),
             &mut Vec::new(),
         );
+        if !h
+            .snapshot
+            .widgets
+            .iter()
+            .any(|w| w.text == row.text && w.selected)
+        {
+            h.issue(
+                case,
+                report,
+                "selection layout",
+                "replacement row did not become selected",
+            );
+        }
         if let (Some(a), Some(b)) = (before, list_frame(&h.snapshot)) {
             report.compare(
                 case.name,

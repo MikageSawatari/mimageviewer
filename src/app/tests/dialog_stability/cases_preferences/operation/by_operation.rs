@@ -91,6 +91,7 @@ fn phase(
             (Role::Button, "キーを追加"),
             (Role::ComboBox, "画面で絞り込む"),
         ]),
+        allow_width: None,
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,

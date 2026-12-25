@@ -6,12 +6,77 @@ pub(super) enum Stage {
 }
 #[derive(Clone, Copy)]
 pub(super) struct Execution {
+    pub screen: Option<usize>,
     pub owner: &'static str,
     pub small: bool,
     pub stage: Stage,
 }
 // The first name owns each screen/work group.
 const GROUPS: &[(&[&str], &[Stage])] = &[
+    (
+        &[
+            "operation_customize_width_tabs",
+            "operation_customize_width_tabs_small",
+            "operation_customize_width_tabs_125",
+            "operation_customize_width_tabs_100",
+            "operation_customize_width_tabs_110",
+            "operation_customize_width_tabs_130",
+            "operation_customize_width_tabs_150",
+            "operation_customize_width_tabs_170",
+            "operation_customize_width_tabs_200",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_width_commands",
+            "operation_customize_width_commands_small",
+            "operation_customize_width_commands_125",
+            "operation_customize_width_commands_100",
+            "operation_customize_width_commands_110",
+            "operation_customize_width_commands_130",
+            "operation_customize_width_commands_150",
+            "operation_customize_width_commands_170",
+            "operation_customize_width_commands_200",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_width_candidates",
+            "operation_customize_width_candidates_small",
+            "operation_customize_width_candidates_125",
+            "operation_customize_width_candidates_100",
+            "operation_customize_width_candidates_110",
+            "operation_customize_width_candidates_130",
+            "operation_customize_width_candidates_150",
+            "operation_customize_width_candidates_170",
+            "operation_customize_width_candidates_200",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_width_fresh",
+            "operation_customize_width_fresh_small",
+            "operation_customize_width_fresh_125",
+            "operation_customize_width_fresh_100",
+            "operation_customize_width_fresh_110",
+            "operation_customize_width_fresh_130",
+            "operation_customize_width_fresh_150",
+            "operation_customize_width_fresh_170",
+            "operation_customize_width_fresh_200",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_width_narrow",
+            "operation_customize_width_narrow_125",
+            "operation_customize_width_narrow_130",
+        ],
+        &[Stage::Complete],
+    ),
     (
         &[
             "operation_customize_selected_ring",
@@ -299,6 +364,7 @@ pub(super) fn split(case: Case) -> Vec<Case> {
             let stage = stages[index % stages.len()];
             part.name = name;
             part.execution = Some(Execution {
+                screen: width_screens(case.origin).map(|_| index),
                 owner: case.name,
                 small: index >= stages.len(),
                 stage,
@@ -373,6 +439,32 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("unexpected work stage for owner".into());
         }
+        if let Some(screens) = width_screens(part.owner) {
+            if parts.iter().filter(|p| p.owner == part.owner).count() != screens.len()
+                || parts
+                    .iter()
+                    .any(|p| p.owner == part.owner && p.screen.is_none_or(|i| i >= screens.len()))
+            {
+                case.declaration_errors
+                    .push("unexpected width screen partition".into());
+            }
+            for index in 0..screens.len() {
+                if parts
+                    .iter()
+                    .filter(|p| {
+                        p.owner == part.owner
+                            && p.screen == Some(index)
+                            && p.stage == Stage::Complete
+                    })
+                    .count()
+                    != 1
+                {
+                    case.declaration_errors
+                        .push(format!("missing/duplicate screen partition {index}"));
+                }
+            }
+            continue;
+        }
         for small in [false, true] {
             for &stage in expected_stages {
                 let count = parts
@@ -386,6 +478,65 @@ pub(super) fn validate(cases: &mut [Case]) {
                     ));
                 }
             }
+        }
+    }
+}
+
+pub(super) fn width_screens(origin: &str) -> Option<Vec<Screen>> {
+    if !origin.starts_with("operation_customize_width_") {
+        return None;
+    }
+    let real = |scale: f32| Screen {
+        // Subtract the estimated taskbar and title band in physical pixels.
+        size: [1920.0 / scale, (1200.0 - (48.0 + 23.0) * scale) / scale],
+        scale,
+    };
+    if origin.ends_with("narrow") {
+        return Some(vec![real(1.0), real(1.25), real(1.3)]);
+    }
+    let mut screens = vec![
+        Screen {
+            size: [1600.0, 900.0],
+            scale: 1.0,
+        },
+        Screen {
+            size: [1093.0, 614.0],
+            scale: 1.5,
+        },
+        Screen {
+            size: [1280.0, 720.0],
+            scale: 1.25,
+        },
+    ];
+    screens.extend([1.0, 1.1, 1.3, 1.5, 1.7, 2.0].into_iter().map(real));
+    Some(screens)
+}
+
+#[test]
+fn dialog_stability_selftest_width_screen_partitions() {
+    let registered = cases();
+    for owner in [
+        "operation_customize_width_tabs",
+        "operation_customize_width_commands",
+        "operation_customize_width_candidates",
+        "operation_customize_width_fresh",
+        "operation_customize_width_narrow",
+    ] {
+        let expected = width_screens(owner).unwrap();
+        let group: Vec<_> = registered.iter().filter(|c| c.origin == owner).collect();
+        assert_eq!(group.len(), expected.len(), "{owner}");
+        for index in 0..expected.len() {
+            assert_eq!(
+                group
+                    .iter()
+                    .filter(|c| {
+                        c.execution
+                            .is_some_and(|p| p.screen == Some(index) && p.stage == Stage::Complete)
+                    })
+                    .count(),
+                1,
+                "{owner} screen {index}"
+            );
         }
     }
 }

@@ -141,6 +141,7 @@ fn phase(
         apply,
         condition: Some(condition),
         anchors: anchors(extra),
+        allow_width: None,
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,

@@ -83,6 +83,8 @@ pub(super) fn cases() -> Vec<Case> {
         "operation_customize_width_tabs",
         "operation_customize_width_commands",
         "operation_customize_width_candidates",
+        "operation_customize_width_fresh",
+        "operation_customize_width_narrow",
     ] {
         let mut case = base(name, OperationCustomizeTab::Commands);
         case.open = if name.ends_with("candidates") {
@@ -96,6 +98,9 @@ pub(super) fn cases() -> Vec<Case> {
                 checks::compact_candidates(app);
             }
         };
+        if name.ends_with("fresh") {
+            case.open = |app, _| init(app, OperationCustomizeTab::Commands);
+        }
         case.position_budget = Some((1, 3));
         case.exercise = Some(checks::width);
         for source in &declarations {
@@ -109,51 +114,81 @@ pub(super) fn cases() -> Vec<Case> {
                 }
             }
         }
-        for prefix in if name.ends_with("tabs") {
-            vec![
-                "操作を選ぶ: ",
-                "入力を選ぶ: ",
-                "リングの方向を選ぶ: ",
-                "まとめて割り当てる: ",
-            ]
-        } else if name.ends_with("candidates") {
-            vec![
-                "入力を選ぶ: ",
-                "リングの方向を選ぶ: ",
-                "まとめて割り当てる: ",
-            ]
-        } else {
-            vec!["操作を選ぶ: "]
-        } {
+        for prefix in
+            if name.ends_with("tabs") || name.ends_with("fresh") || name.ends_with("narrow") {
+                vec![
+                    "操作を選ぶ: ",
+                    "入力を選ぶ: ",
+                    "リングの方向を選ぶ: ",
+                    "まとめて割り当てる: ",
+                ]
+            } else if name.ends_with("candidates") {
+                vec![
+                    "入力を選ぶ: ",
+                    "リングの方向を選ぶ: ",
+                    "まとめて割り当てる: ",
+                ]
+            } else {
+                vec!["操作を選ぶ: "]
+            }
+        {
             case.row_families.push(RowFamily {
                 role: Role::Button,
                 prefix,
                 reason: "Repeated rows are observed during the tab/search sequence",
             });
         }
+        if name.ends_with("narrow") {
+            case.row_families
+                .retain(|f| f.prefix.starts_with("操作") || f.prefix.starts_with("まとめ"));
+        }
         result.push(case);
     }
     result
 }
-#[test]
-fn dialog_stability_operation_customize_width_tabs() {
-    super::super::run("operation_customize_width_tabs");
-}
-#[test]
-fn dialog_stability_operation_customize_width_commands() {
-    super::super::run("operation_customize_width_commands");
-}
-#[test]
-fn dialog_stability_operation_customize_width_candidates() {
-    super::super::run("operation_customize_width_candidates");
-}
-#[test]
-fn dialog_stability_operation_customize_discard() {
-    super::super::run("operation_customize_discard");
-}
-
 macro_rules! tests { ($($test:ident => $name:literal),* $(,)?) => { $(#[test] fn $test() { super::super::run($name); })* }; }
 tests! {
+    dialog_stability_operation_customize_discard => "operation_customize_discard",
+    dialog_stability_operation_customize_width_tabs => "operation_customize_width_tabs",
+    dialog_stability_operation_customize_width_tabs_small => "operation_customize_width_tabs_small",
+    dialog_stability_operation_customize_width_tabs_125 => "operation_customize_width_tabs_125",
+    dialog_stability_operation_customize_width_tabs_100 => "operation_customize_width_tabs_100",
+    dialog_stability_operation_customize_width_tabs_110 => "operation_customize_width_tabs_110",
+    dialog_stability_operation_customize_width_tabs_130 => "operation_customize_width_tabs_130",
+    dialog_stability_operation_customize_width_tabs_150 => "operation_customize_width_tabs_150",
+    dialog_stability_operation_customize_width_tabs_170 => "operation_customize_width_tabs_170",
+    dialog_stability_operation_customize_width_tabs_200 => "operation_customize_width_tabs_200",
+    dialog_stability_operation_customize_width_commands => "operation_customize_width_commands",
+    dialog_stability_operation_customize_width_commands_small => "operation_customize_width_commands_small",
+    dialog_stability_operation_customize_width_commands_125 => "operation_customize_width_commands_125",
+    dialog_stability_operation_customize_width_commands_100 => "operation_customize_width_commands_100",
+    dialog_stability_operation_customize_width_commands_110 => "operation_customize_width_commands_110",
+    dialog_stability_operation_customize_width_commands_130 => "operation_customize_width_commands_130",
+    dialog_stability_operation_customize_width_commands_150 => "operation_customize_width_commands_150",
+    dialog_stability_operation_customize_width_commands_170 => "operation_customize_width_commands_170",
+    dialog_stability_operation_customize_width_commands_200 => "operation_customize_width_commands_200",
+    dialog_stability_operation_customize_width_candidates => "operation_customize_width_candidates",
+    dialog_stability_operation_customize_width_candidates_small => "operation_customize_width_candidates_small",
+    dialog_stability_operation_customize_width_candidates_125 => "operation_customize_width_candidates_125",
+    dialog_stability_operation_customize_width_candidates_100 => "operation_customize_width_candidates_100",
+    dialog_stability_operation_customize_width_candidates_110 => "operation_customize_width_candidates_110",
+    dialog_stability_operation_customize_width_candidates_130 => "operation_customize_width_candidates_130",
+    dialog_stability_operation_customize_width_candidates_150 => "operation_customize_width_candidates_150",
+    dialog_stability_operation_customize_width_candidates_170 => "operation_customize_width_candidates_170",
+    dialog_stability_operation_customize_width_candidates_200 => "operation_customize_width_candidates_200",
+    dialog_stability_operation_customize_width_fresh => "operation_customize_width_fresh",
+    dialog_stability_operation_customize_width_fresh_small => "operation_customize_width_fresh_small",
+    dialog_stability_operation_customize_width_fresh_125 => "operation_customize_width_fresh_125",
+    dialog_stability_operation_customize_width_fresh_100 => "operation_customize_width_fresh_100",
+    dialog_stability_operation_customize_width_fresh_110 => "operation_customize_width_fresh_110",
+    dialog_stability_operation_customize_width_fresh_130 => "operation_customize_width_fresh_130",
+    dialog_stability_operation_customize_width_fresh_150 => "operation_customize_width_fresh_150",
+    dialog_stability_operation_customize_width_fresh_170 => "operation_customize_width_fresh_170",
+    dialog_stability_operation_customize_width_fresh_200 => "operation_customize_width_fresh_200",
+    dialog_stability_operation_customize_width_narrow => "operation_customize_width_narrow",
+    dialog_stability_operation_customize_width_narrow_125 => "operation_customize_width_narrow_125",
+    dialog_stability_operation_customize_width_narrow_130 => "operation_customize_width_narrow_130",
+
     dialog_stability_operation_customize_selected_ring => "operation_customize_selected_ring",
     dialog_stability_operation_customize_selected_ring_small => "operation_customize_selected_ring_small",
     dialog_stability_operation_customize_assignments_change => "operation_customize_assignments_change",

@@ -261,6 +261,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
             marker: "環境設定",
             apply,
             anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
+            allow_width: None,
             exercise_choices: true,
             idle_frames: 0,
             expect_disabled: None,

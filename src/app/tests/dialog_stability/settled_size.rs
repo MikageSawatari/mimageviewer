@@ -29,7 +29,7 @@ pub(super) struct SettledSize {
     last: egui::Vec2,
     identical: usize,
     quiet: usize,
-    pending: Option<(u64, String, u64, bool, bool)>,
+    pending: Option<(u64, String, u64, bool, Option<&'static str>)>,
     frame: u64,
     parent: bool,
     previous_permitted: Option<(egui::Vec2, egui::Vec2)>,
@@ -68,6 +68,7 @@ impl SettledSize {
         input: bool,
         wheel: bool,
         phase_size: bool,
+        allow_width: Option<&'static str>,
         case: &str,
         screen: &str,
         report: &mut probe::Report,
@@ -88,7 +89,7 @@ impl SettledSize {
                 },
                 self.frame + 1,
                 height,
-                !self.parent && !wheel && phase_size,
+                if self.parent { None } else { allow_width },
             ));
             self.identical = 0;
             self.quiet = 0;
@@ -190,7 +191,10 @@ impl SettledSize {
         };
         let return_shape = !self.parent
             && self.previous_permitted.is_some_and(|(before, after)| {
-                close(self.before, after) && close(self.last, before)
+                close(self.before, after)
+                    && close(self.last, before)
+                    && before.y > after.y + SETTLED_SIZE_EPSILON
+                    && delta.y > SETTLED_SIZE_EPSILON
             });
         let return_name = if return_shape
             && self.pointer_started
@@ -203,8 +207,10 @@ impl SettledSize {
             None
         };
         let known_change = delta.y.abs() > probe::EPSILON && permitted(1, true);
-        let width_allowed =
-            delta.x.abs() > probe::EPSILON && (width_unbounded || permitted(0, false));
+        let width_allowed = delta.x.abs() > SETTLED_SIZE_EPSILON && width_unbounded.is_some()
+            || delta.x.abs() > probe::EPSILON
+                && !operation.starts_with("phase")
+                && permitted(0, false);
         // An inverse of a witnessed exception must still be reported for non-pointer input.
         let height_allowed = delta.y.abs() > probe::EPSILON
             && ((height_unbounded && !return_shape) || permitted(1, false));
@@ -212,6 +218,18 @@ impl SettledSize {
             "{operation} / before=({:.6},{:.6}) after=({:.6},{:.6})",
             self.before.x, self.before.y, self.last.x, self.last.y
         );
+        if let Some(reason) = width_unbounded {
+            if delta.x.abs() <= SETTLED_SIZE_EPSILON {
+                report.issue(
+                    case,
+                    screen,
+                    "settled-size",
+                    "unused phase width declaration",
+                    self.frame,
+                    &format!("{detail} / reason={reason}"),
+                );
+            }
+        }
         if width_allowed || height_allowed {
             eprintln!(
                 "settled-size-preserved case={case} screen={screen} operation={operation:?} before=({:.6},{:.6}) after=({:.6},{:.6}) width={width_allowed} height={height_allowed}",

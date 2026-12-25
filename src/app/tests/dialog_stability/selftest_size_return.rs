@@ -104,6 +104,7 @@ impl Fixture {
             false,
             false,
             false,
+            None,
             case,
             SCREEN,
             r,
@@ -242,4 +243,9 @@ fn dialog_stability_selftest_size_return_click() {
 #[test]
 fn dialog_stability_selftest_size_return_no_prior_exception() {
     run("赤", 1.0, false, false, false, false);
+}
+
+#[test]
+fn dialog_stability_selftest_size_return_reversed_sign() {
+    run("赤", -1.0, false, false, true, false);
 }

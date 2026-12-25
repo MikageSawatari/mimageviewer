@@ -67,6 +67,7 @@ pub(super) fn phase(
         marker,
         apply,
         anchors,
+        allow_width: None,
         exercise_choices: false,
         idle_frames: 60,
         expect_disabled: None,

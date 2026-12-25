@@ -50,6 +50,7 @@ fn phase(
         marker,
         apply,
         anchors,
+        allow_width: None,
         exercise_choices: true,
         idle_frames: 60,
         expect_disabled: None,
