@@ -636,7 +636,7 @@ fn input_assignment_1212_inherited_unavailable_messages() {
         );
         assert_eq!(
             description(&settings, screen, &input, &opened()),
-            format!("{reason} (画像と同じ設定: アプリを終了する)")
+            format!("{reason} (画像と同じ設定: アプリを終了)")
         );
     }
     settings.mouse_gestures_edit.bindings = vec![MouseGestureBinding::new(
@@ -693,7 +693,7 @@ fn input_assignment_1212_inherited_unavailable_messages() {
         .unwrap();
     assert_eq!(
         description(&settings, Screen::Erase, &input, &opened()),
-        format!("{reason} (設定: アプリを終了する)")
+        format!("{reason} (設定: アプリを終了)")
     );
     settings.mouse_buttons_grid.middle = RingActionId::Key(crate::keymap::KeyAction::FsZoomIn);
     let r = resolve(

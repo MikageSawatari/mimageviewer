@@ -7674,7 +7674,7 @@ fn unsupported_saved_native_row_keeps_its_legacy_place_label() {
         .with_size(egui::vec2(1600.0, 900.0))
         .build_ui_state(by_operation::draw, s);
     h.run();
-    h.get_by_label("操作を選ぶ: 一覧 / スライドショー");
+    h.get_by_label("操作を選ぶ: 一覧 / スライドショーの再生または停止");
 }
 
 #[test]
