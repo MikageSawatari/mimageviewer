@@ -1976,14 +1976,14 @@ fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
 
 fn timeline_metric_name(kind: TimelineMetricKind) -> &'static str {
     match kind {
-        TimelineMetricKind::LoudnessBassRoot => "Loudness+Bass",
-        TimelineMetricKind::Key => "Key",
+        TimelineMetricKind::LoudnessBassRoot => "低音とベース",
+        TimelineMetricKind::Key => "調",
     }
 }
 
 fn timeline_metric_description(kind: TimelineMetricKind) -> &'static str {
     match kind {
-        TimelineMetricKind::LoudnessBassRoot => "高さ: 低音の強さ / 色: ベースの音",
+        TimelineMetricKind::LoudnessBassRoot => "高さ: 低音の音量 / 色: ベースの音",
         TimelineMetricKind::Key => "高さ: 判定の確かさ / 色: 調",
     }
 }
@@ -2495,16 +2495,16 @@ pub fn music_timeline_playhead_center_scroll_offset_for_layout(
     Some((row_center - viewport_h * 0.5).clamp(0.0, max_offset))
 }
 
-/// Row 秒数の表示ラベル ("30s" / "2m")。
+/// 1 行の長さの表示ラベル ("1 行 30 秒" / "1 行 2 分")。
 pub fn format_row_secs(secs: f64) -> String {
     if secs < 60.0 {
-        format!("{secs:.0}s")
+        format!("1 行 {secs:.0} 秒")
     } else {
         let minutes = secs / 60.0;
         if minutes.fract().abs() <= f64::EPSILON {
-            format!("{minutes:.0}m")
+            format!("1 行 {minutes:.0} 分")
         } else {
-            format!("{minutes:.1}m")
+            format!("1 行 {minutes:.1} 分")
         }
     }
 }
@@ -2677,10 +2677,19 @@ mod tests {
     }
 
     #[test]
+    fn timeline_metric_names_are_japanese() {
+        assert_eq!(
+            timeline_metric_name(TimelineMetricKind::LoudnessBassRoot),
+            "低音とベース"
+        );
+        assert_eq!(timeline_metric_name(TimelineMetricKind::Key), "調");
+    }
+
+    #[test]
     fn timeline_metric_descriptions_are_japanese() {
         assert_eq!(
             timeline_metric_description(TimelineMetricKind::LoudnessBassRoot),
-            "高さ: 低音の強さ / 色: ベースの音"
+            "高さ: 低音の音量 / 色: ベースの音"
         );
         assert_eq!(
             timeline_metric_description(TimelineMetricKind::Key),
@@ -3845,9 +3854,9 @@ mod tests {
 
     #[test]
     fn format_row_secs_labels() {
-        assert_eq!(format_row_secs(30.0), "30s");
-        assert_eq!(format_row_secs(60.0), "1m");
-        assert_eq!(format_row_secs(90.0), "1.5m");
+        assert_eq!(format_row_secs(30.0), "1 行 30 秒");
+        assert_eq!(format_row_secs(60.0), "1 行 1 分");
+        assert_eq!(format_row_secs(90.0), "1 行 1.5 分");
     }
 
     #[test]
