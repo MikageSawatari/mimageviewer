@@ -1,6 +1,6 @@
 //! Real App frames of the operation editor and its child windows.
 use super::*;
-use crate::ui_dialogs::preferences::operation_customize;
+use crate::ui_dialogs::preferences::{OperationCustomizeTab, operation_customize};
 mod by_input;
 mod by_operation;
 mod settings_and_recorder;

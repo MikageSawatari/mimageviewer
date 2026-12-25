@@ -357,7 +357,7 @@ pub(super) fn cases() -> Vec<Case> {
         // by_input.rs:393-402: immutable screen enum selects a draft profile.
         case.choices.push(Choice::combo(
             "ジェスチャを管理する画面",
-            &[Screen::Image.label(), Screen::Video.label()],
+            Box::leak(Box::new([Screen::Image.label(), Screen::Video.label()])),
         ));
         out.push(case);
     }

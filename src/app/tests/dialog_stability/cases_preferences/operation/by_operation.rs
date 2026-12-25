@@ -306,7 +306,7 @@ pub(super) fn cases() -> Vec<Case> {
         open_snapshot(app, "opened");
         let s = state(app);
         s.operation_view.selected = Some(Target::Ring {
-            context: crate::ring_shortcut::RingShortcutContext::Image,
+            context: crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
             action: RingActionId::ImageZoomMode,
         });
         s.operation_view.targets = vec![Screen::Image];
