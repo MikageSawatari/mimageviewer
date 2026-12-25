@@ -35,6 +35,10 @@ fn base(name: &'static str, tab: OperationCustomizeTab) -> Case {
     );
     case.position_budget = Some((3, 3));
     case.ordered_choices = true;
+    for family in crate::keymap::OPERATION_FAMILIES {
+        case.row_families.push(RowFamily { role: Role::Button, prefix: family.title, reason: "Numbered operations share family headers; family_toggle exercises opening and closing" });
+    }
+
     for text in [
         "操作から探す",
         "入力から決める",
@@ -193,6 +197,11 @@ tests! {
     dialog_stability_operation_customize_replace_confirm => "operation_customize_replace_confirm",
     dialog_stability_operation_customize_select_rows => "operation_customize_select_rows",
     dialog_stability_operation_customize_selected => "operation_customize_selected",
+    dialog_stability_operation_customize_target_menu => "operation_customize_target_menu",
+    dialog_stability_operation_customize_target_menu_small => "operation_customize_target_menu_small",
+    dialog_stability_operation_customize_family_toggle => "operation_customize_family_toggle",
+    dialog_stability_operation_customize_family_toggle_small => "operation_customize_family_toggle_small",
+
     dialog_stability_operation_customize_input_button => "operation_customize_input_button",
     dialog_stability_operation_customize_input_choose => "operation_customize_input_choose",
     dialog_stability_operation_customize_input_edit_common => "operation_customize_input_edit_common",

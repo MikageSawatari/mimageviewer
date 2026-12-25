@@ -15,6 +15,20 @@ pub(super) struct Execution {
 const GROUPS: &[(&[&str], &[Stage])] = &[
     (
         &[
+            "operation_customize_target_menu",
+            "operation_customize_target_menu_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_family_toggle",
+            "operation_customize_family_toggle_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
             "operation_customize_width_tabs",
             "operation_customize_width_tabs_small",
             "operation_customize_width_tabs_125",

@@ -86,6 +86,7 @@ pub(crate) fn close_edit(state: &mut PreferencesState) {
     state.command_edit_notice = None;
 }
 pub(crate) fn open_key_edit(state: &mut PreferencesState, action: KeyAction) {
+    state.operation_view.reveal_selected = true;
     close_edit(state);
     state.operation_assignment_keyboard_context = Some(action.context());
     let keymap = state.command_keymap();

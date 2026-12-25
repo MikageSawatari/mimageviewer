@@ -387,12 +387,37 @@ pub(super) fn cases() -> Vec<Case> {
         s.operation_view.targets = vec![Screen::Image];
         s.operation_view.reveal_selected = true;
     };
-    chosen.open = |app, _| {
+    chosen.open = native.open;
+    let mut menu = base(
+        "operation_customize_target_menu",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut menu);
+    menu.open = |app, _| {
         open_snapshot(app, "opened");
         command(app, Key::FsOpenFolderInExplorer);
         state(app).operation_view.targets = vec![Screen::Image, Screen::Video];
     };
-    chosen.exercise = Some(super::checks::target_menu_selection);
+    menu.exercise = Some(super::checks::target_menu_selection);
+    let mut family = base(
+        "operation_customize_family_toggle",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut family);
+    family.open = |app, _| {
+        open_snapshot(app, "opened");
+        state(app).operation_view.filters.category = Key::ScriptSlot1.assignment_category().into();
+    };
+    let title = crate::keymap::OPERATION_FAMILIES[0].title;
+    let place = Key::ScriptSlot1.context().description();
+    let open: &'static str = Box::leak(format!("{title}{place}を開く").into_boxed_str());
+    let close: &'static str = Box::leak(format!("{title}{place}を閉じる").into_boxed_str());
+    family
+        .choices
+        .push(Choice::click_witness(Role::Button, open, close));
+    family
+        .choices
+        .push(Choice::click_witness(Role::Button, close, open));
     let mut keys = base(
         "operation_customize_key_edit",
         OperationCustomizeTab::Commands,
@@ -535,6 +560,8 @@ pub(super) fn cases() -> Vec<Case> {
         select_rows,
         chosen,
         native,
+        menu,
+        family,
         keys,
         assignment,
         conflict,

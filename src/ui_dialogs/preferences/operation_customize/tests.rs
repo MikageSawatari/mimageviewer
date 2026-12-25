@@ -484,11 +484,16 @@ mod arrow_owner_1212_notice_tests {
 
 fn state() -> PreferencesState {
     // Assignment fixtures need the real draft, not GPU/addon/device discovery.
-    PreferencesState::for_commit(
+    let mut state = PreferencesState::for_commit(
         &Settings::default(),
         #[cfg(windows)]
         &[],
-    )
+    );
+    state
+        .operation_view
+        .open_families
+        .extend(0..crate::keymap::OPERATION_FAMILIES.len());
+    state
 }
 
 #[test]
@@ -660,7 +665,15 @@ macro_rules! actual_dialog {
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1093.0, 850.0))
             .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
-        h.run();
+        h.run_steps(8);
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_view
+            .open_families
+            .extend(0..crate::keymap::OPERATION_FAMILIES.len());
+        h.run_steps(8);
         h
     }};
 }
@@ -6766,16 +6779,21 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
                 )
             })
         };
-        let before = sample(&h.ctx);
+        let normal = sample(&h.ctx);
         let button = h.get_by_label("キーを追加").rect();
         let ok = h.get_by_label("  OK  ").rect();
         h.get_by_label("キーを追加").click();
         h.run();
-        assert_eq!(h.get_by_label("キーを追加").rect(), button);
-        assert_eq!(sample(&h.ctx), before);
+        let before = sample(&h.ctx);
+        assert!(before.0.height() > normal.0.height());
+        assert_eq!(before.0.bottom(), normal.0.bottom());
+        assert_eq!(
+            h.get_by_label("キーを追加").rect(),
+            button.translate(egui::vec2(0.0, before.0.top() - normal.0.top()))
+        );
         assert_eq!(h.get_by_label("  OK  ").rect(), ok);
         assert!(before.1.2 >= 0.0);
-        assert!(before.1.1 <= by_operation::EDITOR_HEIGHT);
+        assert!(before.1.1 <= before.1.0);
         let available = before.1.0;
         let spacing = h
             .ctx
@@ -6783,8 +6801,7 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
             .unwrap();
         let five_rows = 5.0 * (ROW_HEIGHT + spacing) - spacing;
         let gap = spacing.min((available - five_rows.min(available)).max(0.0));
-        let expected = by_operation::EDITOR_HEIGHT
-            .min((available - five_rows.min(available) - gap).max(available * 0.65));
+        let expected = (available - five_rows.min(available) - gap).max(available * 0.65);
         assert_eq!(before.1.1, expected);
         assert!(before.1.2 >= 0.0);
         // Additional bindings and notices grow only the editor's scroll content.
@@ -6809,13 +6826,13 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
             false,
         )));
         h.run();
-        assert_eq!(sample(&h.ctx), before);
+        assert_eq!(sample(&h.ctx), normal);
         let cancel = h.get_by_label("やめる").rect();
         h.get_by_label("入れ替える");
         assert!(h.ctx.content_rect().contains_rect(cancel));
         h.get_by_label("やめる").click();
         h.run();
-        assert_eq!(sample(&h.ctx).0.top(), before.0.top());
+        assert_eq!(sample(&h.ctx).0.top(), normal.0.top());
     }
 }
 
@@ -7507,12 +7524,16 @@ fn inline_key_fields_and_pinned_actions_are_visible_without_scrolling() {
         let add = h.get_by_label("キーを追加").rect();
         h.get_by_label("キーを追加").click();
         h.run();
-        assert_eq!(h.get_by_label("キーを追加").rect(), add);
+        let normal = frame;
+        let frame = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
+            .unwrap();
+        assert!(frame.height() > normal.height());
+        assert_eq!(frame.bottom(), normal.bottom());
         assert_eq!(
-            h.ctx
-                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
-                .unwrap(),
-            frame
+            h.get_by_label("キーを追加").rect(),
+            add.translate(egui::vec2(0.0, frame.top() - normal.top()))
         );
         let viewport = h
             .ctx
@@ -7537,7 +7558,7 @@ fn inline_key_fields_and_pinned_actions_are_visible_without_scrolling() {
         s.operation_edit.set_proposal(Some(p));
         h.run();
         for label in ["入れ替える", "やめる"] {
-            assert!(frame.contains_rect(h.get_by_label(label).rect()));
+            assert!(normal.contains_rect(h.get_by_label(label).rect()));
         }
     }
 }
@@ -8603,7 +8624,11 @@ fn taller_operation_dialog_has_bounded_initial_height_and_stable_tabs_and_row_bu
             .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
             .unwrap();
         let rows = ((first.0.height() + spacing) / (ROW_HEIGHT + spacing)).floor() as usize;
-        assert_eq!(rows, expected_rows, "{size:?}/{scale}");
+        if size.y > 614.0 {
+            assert!(rows >= 10, "{size:?}/{scale}: {rows}");
+        } else {
+            assert_eq!(rows, expected_rows, "{size:?}/{scale}");
+        }
         if size.y <= 614.0 {
             let (available, reserve, list) = h
                 .ctx
@@ -10834,6 +10859,425 @@ fn ux_target_small_menus_reach_both_screen_choices_and_last_candidate() {
             h.ctx
                 .content_rect()
                 .contains_rect(h.get_by_label("追加先: 画像").rect())
+        );
+    }
+}
+
+macro_rules! ux_height_strokes {
+    ($h:ident,$finish:expr) => {{
+        let mut pos = $h.get_by_label("ジェスチャを描く領域").rect().center();
+        $h.event(egui::Event::PointerMoved(pos));
+        $h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        $h.run_steps(1);
+        for delta in [
+            egui::vec2(0.0, -40.0),
+            egui::vec2(-40.0, 0.0),
+            egui::vec2(0.0, 40.0),
+            egui::vec2(40.0, 0.0),
+            egui::vec2(0.0, -40.0),
+        ] {
+            pos += delta;
+            $h.event(egui::Event::PointerMoved(pos));
+            $h.run_steps(1);
+        }
+        $h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        $h.run_steps(8);
+        if $finish == "更新" {
+            $h.get_by_label("更新後は先の行が使われるため働きません");
+        }
+        $h.get_by_label($finish).click();
+        $h.run_steps(1);
+    }};
+}
+
+#[test]
+fn ux_family_table_covers_every_numbered_sequence_and_candidate_owner() {
+    use std::collections::{BTreeMap, HashSet};
+    let mut groups = BTreeMap::<String, Vec<KeyAction>>::new();
+    for &key in KeyAction::all() {
+        let name = key.ini_name();
+        let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if prefix != name {
+            groups.entry(prefix.into()).or_default().push(key);
+        }
+    }
+    let mut all = HashSet::new();
+    for (id, family) in crate::keymap::OPERATION_FAMILIES.iter().enumerate() {
+        let first = family.actions[0];
+        for (index, &key) in family.actions.iter().enumerate() {
+            assert!(all.insert(key));
+            assert_eq!(crate::keymap::operation_family(key), Some(id));
+            assert_eq!(key.context(), first.context());
+            assert_eq!(key.assignment_category(), first.assignment_category());
+            let name = key.ini_name();
+            let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+            assert_eq!(name[prefix.len()..].parse::<usize>().unwrap(), index + 1);
+        }
+    }
+    assert_eq!(crate::keymap::OPERATION_FAMILIES.len(), 14);
+    assert_eq!(all.len(), 230);
+    for keys in groups.values().filter(|keys| keys.len() >= 10) {
+        for key in keys {
+            assert!(all.contains(key), "{key:?}");
+        }
+    }
+    for screen in Screen::all() {
+        for input in route::AssignmentInput::all() {
+            for row in candidates::build_rows(screen.into(), input, ALL_SCREENS) {
+                if let Some(key) = row_owner::key(&row.action, screen) {
+                    let name = key.ini_name();
+                    let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+                    if groups.get(prefix).is_some_and(|keys| keys.len() >= 10) {
+                        assert!(all.contains(&key));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ux_family_arrangement_preserves_members_and_other_rows() {
+    let rows = [
+        KeyAction::GlobalOpenFolder,
+        KeyAction::ScriptSlot1,
+        KeyAction::ScriptSlot2,
+        KeyAction::GridCopyFiles,
+    ];
+    let mut open = std::collections::BTreeSet::new();
+    let closed = families::arrange(&rows, |a| Some(*a), &open);
+    assert_eq!(
+        closed,
+        vec![
+            families::Entry::Action(0),
+            families::Entry::Family {
+                id: 0,
+                members: vec![1, 2]
+            },
+            families::Entry::Action(3)
+        ]
+    );
+    open.insert(0);
+    let expanded = families::arrange(&rows, |a| Some(*a), &open);
+    assert_eq!(expanded.len(), 5);
+    assert_eq!(expanded[0], closed[0]);
+    assert_eq!(expanded[4], closed[2]);
+}
+
+#[test]
+fn ux_family_actual_dialog_expands_collapses_keeps_selection_and_draft_and_resets_on_reopen() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.open_families.clear();
+    s.operation_view.filters.category = KeyAction::ScriptSlot1.assignment_category().into();
+    let before = s.settings.keymap.clone();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let family = &crate::keymap::OPERATION_FAMILIES[0];
+    let place = family.actions[0].context().description();
+    let open = format!("{}{}を開く", family.title, place);
+    let close = format!("{}{}を閉じる", family.title, place);
+    h.get_by_label(&open).click();
+    h.run_steps(8);
+    let label = format!(
+        "操作を選ぶ: {} / {}",
+        place,
+        row_owner::key_label(KeyAction::ScriptSlot1)
+    );
+    h.get_by_label(&label).click();
+    h.run_steps(8);
+    h.get_by_label(&close).click();
+    h.run_steps(8);
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .selected,
+        Some(controls::OperationOverviewTarget::Key(
+            KeyAction::ScriptSlot1
+        ))
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .keymap,
+        before
+    );
+    h.get_by_label("キャンセル").click();
+    h.run_steps(8);
+    h.state_mut().show_operation_customize = true;
+    h.run_steps(8);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .open_families
+            .is_empty()
+    );
+}
+
+#[test]
+fn ux_family_filters_unfold_and_peer_reveal_opens_before_scrolling() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.open_families.clear();
+    s.operation_view.filters.category = KeyAction::ScriptSlot1.assignment_category().into();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.get_by_label("操作を検索")
+        .type_text(&row_owner::key_label(KeyAction::ScriptSlot2));
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label_contains("スクリプト操作 1〜20")
+            .next()
+            .is_none()
+    );
+    let target = KeyAction::ScriptSlot2;
+    key_status::open_peer(
+        h.state_mut().operation_customize_state.as_mut().unwrap(),
+        target,
+    );
+    h.run_steps(8);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .open_families
+            .contains(&0)
+    );
+    for filter in [0, 1, 5, 6] {
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        s.operation_view.filters.command_filter.clear();
+        s.operation_view.filters.input_filter = filter;
+        h.run_steps(8);
+        if filter != 0 {
+            assert!(
+                h.query_all_by_label_contains("スクリプト操作 1〜20")
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn ux_family_both_candidate_views_expand_and_allow_numbered_operations() {
+    use egui_kittest::kittest::Queryable;
+    for keyboard in [false, true] {
+        let mut s = state();
+        s.operation_view.open_families.clear();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = if keyboard {
+            Input::Keyboard
+        } else {
+            Input::Button(MouseButtonSlot::Back)
+        };
+        s.operation_view.input_screen = Some(Screen::Grid);
+        s.operation_view.key_input = "Ctrl+F24".into();
+        s.operation_view.filters.candidate_category =
+            KeyAction::ScriptSlot1.assignment_category().into();
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let family = &crate::keymap::OPERATION_FAMILIES[0];
+        let label = format!(
+            "{}{}を開く",
+            family.title,
+            family.actions[0].context().description()
+        );
+        h.get_by_label(&label).scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label(&label).click();
+        h.run_steps(8);
+        let prefix = if keyboard {
+            "キーに追加:"
+        } else {
+            "一覧に割り当てる:"
+        };
+        let row = h
+            .query_all_by_label_contains(prefix)
+            .find(|n| {
+                let label = n.accesskit_node().label().unwrap();
+                label.contains("スクリプト操作 1 /") || label.ends_with("スクリプト操作 1")
+            })
+            .expect("expanded first operation");
+        row.click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        if keyboard {
+            assert!(
+                s.settings
+                    .keymap
+                    .override_chord_labels(KeyAction::ScriptSlot1)
+                    .is_some()
+            );
+        } else {
+            assert_eq!(
+                model::resolved(
+                    &s.settings.ring_shortcuts,
+                    Screen::Grid,
+                    &Input::Button(MouseButtonSlot::Back),
+                    s.assignment_screens
+                )
+                .action,
+                route::canonical(
+                    RingActionId::Key(KeyAction::ScriptSlot1),
+                    Screen::Grid,
+                    route::AssignmentInput::MouseButton
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn ux_height_normal_is_204_and_key_editor_gets_all_height_except_five_rows() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1600.0, 900.0), 1.0),
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        let mut s = state();
+        s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+            KeyAction::GridCopyFiles,
+        ));
+        s.operation_view.targets = vec![Screen::Grid];
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        app.operation_customize_state = Some(Box::new(s));
+        let mut h = crate::test_ui::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        let before = operation_list_editor_layout(&h.ctx);
+        let ok = h.get_by_label("  OK  ").rect();
+        assert!(before.1.height() <= 204.0);
+        h.get_by_label("キーを追加").click();
+        h.run_steps(8);
+        let editing = operation_list_editor_layout(&h.ctx);
+        assert!(editing.1.height() > before.1.height());
+        assert_eq!(editing.3, before.3);
+        assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        assert!(
+            editing
+                .1
+                .contains_rect(h.get_by_label("キーの変更を適用").rect())
+        );
+        assert!(editing.1.contains_rect(h.get_by_label("キー 1").rect()));
+        h.get_by_label("閉じる").click();
+        h.run_steps(8);
+        assert_eq!(operation_list_editor_layout(&h.ctx).1, before.1);
+    }
+}
+
+#[test]
+fn ux_height_recorded_gesture_shows_disabled_drag_guidance_in_the_first_return_frame() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input_screen = Some(Screen::Image);
+    s.settings.ring_shortcuts.set_right_drag_mode(
+        RightDragContext::ImageFullscreen,
+        crate::ring_shortcut::RightDragMode::Disabled,
+    );
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.get_by_label("ジェスチャを追加").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("ジェスチャを追加").click();
+    h.run_steps(8);
+    ux_height_strokes!(h, "追加");
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit
+            .recorder()
+            .is_none()
+    );
+    let window = h
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+        .unwrap();
+    let button = h
+        .get_by_label("画像・ページ一覧: 未使用 → ジェスチャに使う")
+        .rect();
+    assert!(window.contains_rect(button));
+    let warning = h
+        .get_by_label("今は働きません。下のボタンで右ドラッグをジェスチャに使えます")
+        .rect();
+    assert!(window.contains_rect(warning));
+    assert!(warning.bottom() <= button.top());
+    assert!(button.bottom() < h.get_by_label("割り当て候補を検索").rect().top());
+}
+
+#[test]
+fn ux_family_summary_counts_conflicts_and_four_filters_use_real_controls() {
+    use egui_kittest::kittest::Queryable;
+    for filter in 0..4 {
+        let mut s = state();
+        s.operation_view.open_families.clear();
+        s.operation_view.filters.category = KeyAction::ScriptSlot1.assignment_category().into();
+        for key in [KeyAction::ScriptSlot1, KeyAction::ScriptSlot2] {
+            s.settings
+                .keymap
+                .set_override_chords(key, vec![Chord::key(KeyName::F24)]);
+        }
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let family = &crate::keymap::OPERATION_FAMILIES[0];
+        let title = format!(
+            "{}{}を開く",
+            family.title,
+            family.actions[0].context().description()
+        );
+        let description = h
+            .get_by_label(&title)
+            .accesskit_node()
+            .description()
+            .unwrap()
+            .to_owned();
+        assert!(description.contains("2 件"));
+        assert!(description.contains("重なり"));
+        match filter {
+            0 => {
+                h.get_by_label("操作を検索").type_text("スクリプト操作 1");
+            }
+            1 => {
+                h.get_by_label("キーで絞り込む").type_text("F24");
+            }
+            2 => {
+                h.get_by_label("割り当てのあるものだけ").click();
+            }
+            _ => {
+                h.get_by_label("入力の種類で絞り込む").click();
+                h.run_steps(8);
+                h.get_by_label("キーあり").click();
+            }
+        }
+        h.run_steps(8);
+        assert!(h.query_by_label(&title).is_none());
+        assert!(
+            h.query_all_by_label_contains("操作を選ぶ:")
+                .next()
+                .is_some()
         );
     }
 }

@@ -123,6 +123,49 @@ impl OperationCustomizeSnapshot {
                     );
                 }
             }
+            "family_closed" | "family_open" | "family_conflict" | "family_candidates"
+            | "height_keys" | "height_recorded" => {
+                state.operation_view.selected = None;
+                if scene == "family_open" {
+                    state.operation_view.open_families.insert(0);
+                    state.operation_view.filters.category =
+                        KeyAction::ScriptSlot1.assignment_category().into();
+                }
+                if scene == "family_conflict" {
+                    state.operation_view.filters.category =
+                        KeyAction::ScriptSlot1.assignment_category().into();
+                    for key in [KeyAction::ScriptSlot1, KeyAction::ScriptSlot2] {
+                        state
+                            .settings
+                            .keymap
+                            .set_override_chords(key, vec![Chord::key(KeyName::F24)]);
+                    }
+                }
+                if scene == "family_candidates" {
+                    state.operation_view.filters.candidate_category =
+                        KeyAction::ScriptSlot1.assignment_category().into();
+                    state.operation_tab = OperationCustomizeTab::Input;
+                    state.operation_view.input = Input::Button(MouseButtonSlot::Back);
+                    state.operation_view.input_screen = Some(Screen::Image);
+                }
+                if scene == "height_keys" {
+                    state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                        KeyAction::GridCopyFiles,
+                    ));
+                    state.operation_view.targets = vec![Screen::Grid];
+                    open_key_edit(&mut state, KeyAction::GridCopyFiles);
+                }
+                if scene == "height_recorded" {
+                    state.operation_tab = OperationCustomizeTab::Input;
+                    state.operation_view.input =
+                        Input::Gesture(vec![D::Up, D::Left, D::Down, D::Right, D::Up]);
+                    state.operation_view.input_screen = Some(Screen::Image);
+                    state.settings.ring_shortcuts.set_right_drag_mode(
+                        RightDragContext::ImageFullscreen,
+                        crate::ring_shortcut::RightDragMode::Disabled,
+                    );
+                }
+            }
             "many" => {
                 for s in model::screens(state.assignment_screens) {
                     for b in [

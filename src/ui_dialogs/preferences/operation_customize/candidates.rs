@@ -307,6 +307,7 @@ fn draw_target(
                     ui,
                     "none",
                     current == Some(&RingActionId::None),
+                    false,
                     &assignment_name(screen, grouped, "なし"),
                     None,
                     if current == Some(&RingActionId::None) {
@@ -348,10 +349,48 @@ fn draw_target(
         .operation_view
         .candidate_order
         .as_ref()
-        .and_then(|order| order.first.as_ref());
-    available.sort_by_key(|row| !row.matches(first));
-    virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
+        .and_then(|order| order.first.clone());
+    available.sort_by_key(|row| !row.matches(first.as_ref()));
+    let grouping = query.is_empty()
+        && state
+            .operation_view
+            .filters
+            .candidate_key_search
+            .trim()
+            .is_empty();
+    let arranged = families::arrange(
+        &available,
+        |row| {
+            if grouping && !row.matches(current) && !row.matches(first.as_ref()) {
+                row_owner::key(&row.action, row.screen)
+            } else {
+                None
+            }
+        },
+        &state.operation_view.open_families,
+    );
+    virtual_rows(ui, arranged.len(), row_step(ui), |ui, range| {
         for index in range {
+            let index = match &arranged[index] {
+                families::Entry::Action(index) => *index,
+                families::Entry::Family { id, members } => {
+                    let title = crate::keymap::OPERATION_FAMILIES[*id].title;
+                    let count = format!("{} 件", members.len());
+                    families::header(
+                        ui,
+                        state,
+                        *id,
+                        false,
+                        &[
+                            Cell::new(title, 0.54).inset(16.0),
+                            Cell::new("", 0.24),
+                            Cell::new(&count, 0.22),
+                        ],
+                        &count,
+                    );
+                    continue;
+                }
+            };
             let row = available[index];
             let row_screen = row.screen;
             let action = &row.action;
@@ -402,6 +441,12 @@ fn draw_target(
                         ui,
                         action.as_str(),
                         row.matches(current),
+                        grouping
+                            && !row.matches(current)
+                            && !row.matches(first.as_ref())
+                            && row_owner::key(action, row_screen)
+                                .and_then(crate::keymap::operation_family)
+                                .is_some(),
                         &assignment_name(screen, grouped, &row.accessible),
                         (!condition.is_empty()).then_some(condition.as_str()),
                         &label,
@@ -548,8 +593,40 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         .collect();
     let mut selected = None;
     table_header(ui, &[("操作", 0.54), ("分類", 0.24), ("今のキー", 0.22)]);
-    virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
+    let grouping = query.is_empty()
+        && state
+            .operation_view
+            .filters
+            .candidate_key_search
+            .trim()
+            .is_empty();
+    let arranged = families::arrange(
+        &actions,
+        |a| grouping.then_some(*a),
+        &state.operation_view.open_families,
+    );
+    virtual_rows(ui, arranged.len(), row_step(ui), |ui, range| {
         for index in range {
+            let index = match &arranged[index] {
+                families::Entry::Action(index) => *index,
+                families::Entry::Family { id, members } => {
+                    let count = format!("{} 件", members.len());
+                    families::header(
+                        ui,
+                        state,
+                        *id,
+                        false,
+                        &[
+                            Cell::new(crate::keymap::OPERATION_FAMILIES[*id].title, 0.54)
+                                .inset(16.0),
+                            Cell::new("", 0.24),
+                            Cell::new(&count, 0.22),
+                        ],
+                        &count,
+                    );
+                    continue;
+                }
+            };
             let a = actions[index];
             let label = row_owner::key_label(a);
             let keys = cache.keymap.chord_labels(a).join(" / ");
@@ -581,7 +658,13 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                 false,
                 index % 2 == 1,
                 &[
-                    Cell::new(&label, 0.54).suffix(Some(&suffix)),
+                    Cell::new(&label, 0.54).suffix(Some(&suffix)).inset(
+                        if grouping && crate::keymap::operation_family(a).is_some() {
+                            16.0
+                        } else {
+                            0.0
+                        },
+                    ),
                     Cell::new(a.assignment_category(), 0.24),
                     Cell::new(&keys, 0.22),
                 ],
@@ -623,6 +706,7 @@ fn candidate_row(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
     selected: bool,
+    indented: bool,
     name: &str,
     suffix: Option<&str>,
     label: &str,
@@ -636,12 +720,17 @@ fn candidate_row(
         selected,
         false,
         &[
-            Cell::new(label, 0.54).suffix(suffix).inset(16.0),
+            Cell::new(label, 0.54)
+                .suffix(suffix)
+                .inset(if indented { 32.0 } else { 16.0 }),
             Cell::new(category, 0.24),
             Cell::new(keys, 0.22),
         ],
     );
-    let center = egui::pos2(response.rect.left() + 10.0, response.rect.center().y);
+    let center = egui::pos2(
+        response.rect.left() + if indented { 26.0 } else { 10.0 },
+        response.rect.center().y,
+    );
     let color = if selected {
         ui.visuals().selection.stroke.color
     } else {

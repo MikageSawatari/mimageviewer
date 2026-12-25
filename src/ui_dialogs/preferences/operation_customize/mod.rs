@@ -12,6 +12,7 @@ mod by_input;
 pub(in crate::ui_dialogs::preferences) mod by_operation;
 mod candidates;
 pub(crate) mod controls;
+mod families;
 mod key_status;
 pub mod model;
 mod right_drag;
@@ -39,6 +40,7 @@ impl OperationCustomizeTab {
 }
 #[derive(Default)]
 pub(crate) struct View {
+    pub open_families: std::collections::BTreeSet<usize>,
     pub filters: edit::Filters,
     pub cache: cache::DraftCache,
     pub keyboard_diagram_open: bool,

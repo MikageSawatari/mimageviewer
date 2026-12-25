@@ -245,7 +245,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 288.0;
+pub(super) const EDITOR_HEIGHT: f32 = 204.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
@@ -356,6 +356,31 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     {
         state.operation_view.selected = None;
     }
+    let grouping = families::command_grouping(&state.operation_view.filters);
+    if state.operation_view.reveal_selected
+        || (!families::command_grouping(&filters_before) && grouping)
+    {
+        if let Some(Target::Key(key)) = state.operation_view.selected.as_ref() {
+            if let Some(id) = crate::keymap::operation_family(*key) {
+                state.operation_view.open_families.insert(id);
+                state.operation_view.reveal_selected = true;
+            }
+        }
+    }
+    let arranged = families::arrange(
+        &visible,
+        |r| {
+            if grouping {
+                match r.target {
+                    Target::Key(key) => Some(key),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        },
+        &state.operation_view.open_families,
+    );
     let width = editor_width - ui.spacing().scroll.allocated_width();
     ui.allocate_ui_with_layout(
         egui::vec2(width, ROW_HEIGHT),
@@ -381,7 +406,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         .item_spacing
         .y
         .min((available - minimum_list).max(0.0));
-    let reserve = EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65));
+    let reserve = if state.operation_edit.key_open() {
+        (available - minimum_list - gap).max(available * 0.65)
+    } else {
+        EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65))
+    };
     let list_height = (available - reserve - gap).max(0.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -395,17 +424,19 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         )
     });
     let content_height =
-        (visible.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
+        (arranged.len() as f32 * row_step(ui) - ui.spacing().item_spacing.y).max(0.0);
     // The bar's width stays reserved without the bar, so the columns keep the header's place.
     let scrolls = content_height > list_height;
     let id = ui.make_persistent_id(egui::IdSalt::new("operation_virtual_rows"));
     let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
     let reveal = std::mem::take(&mut state.operation_view.reveal_selected);
     let position = if reveal
-        && let Some(index) = visible
-            .iter()
-            .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
-    {
+        && let Some(index) = arranged.iter().position(|entry| match entry {
+            families::Entry::Action(i) => {
+                state.operation_view.selected.as_ref() == Some(&visible[*i].target)
+            }
+            _ => false,
+        }) {
         let top = index as f32 * row_step(ui);
         let offset = previous.unclamped_offset().y;
         let position = if top < offset {
@@ -439,9 +470,32 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             interaction_session: id,
             interaction_id: id.with("input"),
         });
-    let output = scroll.show_rows(ui, ROW_HEIGHT, visible.len(), |ui, range| {
+    let output = scroll.show_rows(ui, ROW_HEIGHT, arranged.len(), |ui, range| {
         for i in range {
-            let r = visible[i];
+            let index = match &arranged[i] {
+                families::Entry::Action(index) => *index,
+                families::Entry::Family { id, members } => {
+                    let mut counts = [0usize;4]; let mut conflict = false; let mut selected = false;
+                    for &member in members {
+                        let row = visible[member]; counts[0] += row.keys.len(); conflict |= row.conflict;
+                        selected |= state.operation_view.selected.as_ref() == Some(&row.target);
+                        for (column, groups) in [&row.mouse,&row.gestures,&row.ring].iter().enumerate() {
+                            counts[column+1] += groups.iter().map(|g| g.screens.iter().filter(|s| state.operation_view.filters.filter_screen.is_none_or(|f| f == **s)).count()).sum::<usize>();
+                        }
+                    }
+                    let values: Vec<_> = counts.iter().map(|&n| if n == 0 { String::new() } else { format!("{n} 件") }).collect();
+                    let warning = if conflict { "キーの重なりがあります" } else { "" };
+                    let description = format!("キー: {} / マウス: {} / ジェスチャ: {} / リング: {} / {}", values[0],values[1],values[2],values[3],warning);
+                    let family = &crate::keymap::OPERATION_FAMILIES[*id];
+                    let key_label = format!("{}{}",values[0], if conflict { " 重なりあり" } else { "" });
+                    families::header(ui,state,*id,selected,&[
+                        Cell::new(family.title,0.26).inset(16.0).suffix(Some(family.actions[0].context().description())),
+                        Cell::new(&key_label,0.28),Cell::new(&values[1],0.14),Cell::new(&values[2],0.16),Cell::new(&values[3],0.16)
+                    ],&description);
+                    continue;
+                }
+            };
+            let r = visible[index];
             let context = match &r.target {
                 Target::Key(k) => k.context().description(),
                 Target::Ring { .. } => r.place.as_str(),
@@ -473,7 +527,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state.operation_view.selected.as_ref() == Some(&r.target),
                 i % 2 == 1,
                 &[
-                    Cell::new(&r.label, 0.26).suffix(
+                    Cell::new(&r.label, 0.26).inset(if matches!(r.target,Target::Key(k) if crate::keymap::operation_family(k).is_some()) {16.0} else {0.0}).suffix(
                         state
                             .operation_view
                             .filters
@@ -1176,7 +1230,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     if !usable {
                         ui.add(egui::Label::new(&reason).truncate());
                     }
-                    if rows.is_empty() {
+                    if usable && rows.is_empty() {
                         ui.weak("なし");
                     }
                     for (input, entries) in &rows {
@@ -1448,7 +1502,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                                     targets
                                                         .first()
                                                         .copied()
-                                                        .unwrap_or(Screen::Image)
+                                                        .unwrap_or(available[0])
                                                 )
                                             ),
                                         );

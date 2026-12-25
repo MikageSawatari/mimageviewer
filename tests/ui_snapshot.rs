@@ -7604,3 +7604,12 @@ fn operation_customize_target_menus() {
         h.get_by_label("形を追加").click(); h.run_steps(8); h.snapshot(name);
     }
 }
+
+operation_customize_shot!(operation_customize_family_closed,"family_closed",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_family_open,"family_open",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_family_conflict,"family_conflict",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_family_candidates,"family_candidates",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_family_small,"family_closed",1093.0,614.0,1.0,false);
+operation_customize_shot!(operation_customize_height_keys,"height_keys",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_height_keys_small,"height_keys",1093.0,614.0,1.0,false);
+operation_customize_shot!(operation_customize_height_recorded,"height_recorded",1400.0,900.0,1.0,false);
