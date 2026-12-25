@@ -3,6 +3,7 @@ use super::*;
 use crate::video::dsp::DspBridge;
 use crate::video::dsp::bridge::Bridge;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 // At the bridge's default 48 kHz the two-second limit is 96,000 samples.
@@ -62,13 +63,21 @@ fn auto_bypass_host_only_affected_slot_receives_once() {
 }
 
 #[test]
-fn auto_bypass_host_individual_limit_sends_bypass() {
+fn auto_bypass_host_refused_manual_on_is_not_resent_by_frame() {
     let mut app = setup_app_for_test();
     let (_host, commands) = install_pair(&mut app);
     assert_eq!(app.dsp_bridge.total_latency_samples(), SMALL);
-    app.poll_effetune(&egui::Context::default());
+    assert_auto_off(&app, 0);
+    assert!(bypass_commands(&commands).is_empty());
+    // The latency still exceeds the limit, so manual ON is refused and sends OFF.
+    app.dsp_bridge.set_bypass(0, false);
     assert_eq!(bypass_commands(&commands), vec![bypass(0, true)]);
     assert_auto_off(&app, 0);
+    let ctx = egui::Context::default();
+    app.poll_effetune(&ctx);
+    assert!(bypass_commands(&commands).is_empty());
+    app.poll_effetune(&ctx);
+    assert!(bypass_commands(&commands).is_empty());
 }
 
 #[test]
@@ -97,15 +106,31 @@ fn auto_bypass_host_next_frame_does_not_resend() {
 }
 
 #[test]
-fn auto_bypass_host_frame_decides_before_audio_latency_poll() {
+fn auto_bypass_host_stopped_over_limit_is_not_decided_by_frame() {
     let mut app = setup_app_for_test();
-    let (_host, commands) = install_pair(&mut app);
-    assert!(!app.dsp_bridge.slot(0).unwrap().bypass);
+    let (host, commands) = install_pair(&mut app);
     assert_eq!(app.dsp_bridge.slot(0).unwrap().latency_samples, 0);
     // Only the cached notification exists; no total_latency_samples call yet.
-    app.poll_effetune(&egui::Context::default());
-    assert_eq!(bypass_commands(&commands), vec![bypass(0, true)]);
-    assert_auto_off(&app, 0);
+    let ctx = egui::Context::default();
+    app.poll_effetune(&ctx);
+    app.poll_effetune(&ctx);
+    for slot in app.dsp_bridge.slots() {
+        assert!(!slot.bypass);
+        assert!(!slot.auto_bypassed_for_latency);
+    }
+    assert_eq!(app.dsp_bridge.active_slot_count(), 2);
+    assert!(commands.try_iter().collect::<Vec<_>>().is_empty());
+
+    host.set_cached_latency_for_test(0, 12_000);
+    app.poll_effetune(&ctx);
+    // Playback starts after the transient latency spike has already passed.
+    assert_eq!(app.dsp_bridge.total_latency_samples(), 12_000 + SMALL);
+    for slot in app.dsp_bridge.slots() {
+        assert!(!slot.bypass);
+        assert!(!slot.auto_bypassed_for_latency);
+    }
+    assert_eq!(app.dsp_bridge.active_slot_count(), 2);
+    assert!(commands.try_iter().collect::<Vec<_>>().is_empty());
 }
 
 #[test]
@@ -115,6 +140,45 @@ fn auto_bypass_host_audio_latency_poll_does_not_send() {
     assert_eq!(app.dsp_bridge.total_latency_samples(), SMALL);
     assert_auto_off(&app, 0);
     assert!(bypass_commands(&commands).is_empty());
+}
+
+#[test]
+fn auto_bypass_host_audio_decision_wakes_frame_once_after_unlock() {
+    let mut app = setup_app_for_test();
+    let (host, commands) = install_pair(&mut app);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let weak = Arc::downgrade(&app.dsp_bridge);
+    app.dsp_bridge.set_gui_result_wake(Arc::new(move || {
+        let bridge = weak.upgrade().unwrap();
+        // Never use a blocking reader here: an incorrect wake under the inner
+        // lock must fail this assertion immediately instead of hanging the test.
+        assert_eq!(bridge.try_slot_bypass_for_test(0), Some((true, true)));
+        assert_eq!(bridge.active_slot_count(), 1);
+        wake_count.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    host.set_cached_latency_for_test(0, 12_000);
+    assert_eq!(app.dsp_bridge.projected_latency_samples(), 12_000 + SMALL);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(app.dsp_bridge.total_latency_samples(), 12_000 + SMALL);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+
+    host.set_cached_latency_for_test(0, OVER);
+    assert_eq!(app.dsp_bridge.projected_latency_samples(), SMALL);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    assert!(!app.dsp_bridge.slot(0).unwrap().bypass);
+    assert_eq!(app.dsp_bridge.total_latency_samples(), SMALL);
+    assert_auto_off(&app, 0);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert!(commands.try_iter().collect::<Vec<_>>().is_empty());
+
+    for _ in 0..2 {
+        assert_eq!(app.dsp_bridge.total_latency_samples(), SMALL);
+        assert_eq!(app.dsp_bridge.projected_latency_samples(), SMALL);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+    assert!(commands.try_iter().collect::<Vec<_>>().is_empty());
 }
 
 #[test]

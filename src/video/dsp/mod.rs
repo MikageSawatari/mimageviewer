@@ -1560,6 +1560,15 @@ impl DspBridge {
     }
 
     #[cfg(test)]
+    pub(crate) fn try_slot_bypass_for_test(&self, idx: usize) -> Option<(bool, bool)> {
+        let inner = self.inner.try_lock().ok()?;
+        inner
+            .slots
+            .get(idx)
+            .map(|slot| (slot.bypass, slot.auto_bypassed_for_latency))
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_fake_slot_id_for_test(&self, slot_id: u64) {
         self.inner.lock().unwrap().slots[0].slot_id = slot_id;
     }
