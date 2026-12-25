@@ -10385,7 +10385,7 @@ fn ux_screen_input_restore_preserves_every_other_input_and_screen() {
 
 #[test]
 fn ux_bulk_restore_buttons_keep_the_existing_screen_reset_results() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     for screen in Screen::all() {
         for (label, kind) in [
             ("マウスのボタン 3 つを", route::AssignmentInput::MouseButton),
@@ -10413,6 +10413,12 @@ fn ux_bulk_restore_buttons_keep_the_existing_screen_reset_results() {
             h.run_steps(8);
             if screen != Screen::Grid {
                 h.get_by_label("初期値へ戻す画面").click();
+                h.run_steps(8);
+                // The popup scrolls, so the later screens start below its lower edge.
+                h.query_all_by_label(screen.label())
+                    .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
+                    .expect("screen option")
+                    .scroll_to_me();
                 h.run_steps(8);
                 let option = h
                     .query_all_by_label(screen.label())
@@ -11526,7 +11532,7 @@ fn ux_keyedit_draft() -> PreferencesState {
 
 #[test]
 fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_field() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     for invalid in [false, true] {
         for route in 0..8 {
             let mut h = ux_dialog!(ux_keyedit_draft(), egui::vec2(1600.0, 900.0));
@@ -11576,7 +11582,7 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
                 });
                 h.run_steps(8);
                 for _ in 0..40 {
-                    if h.query_by_label(&label).is_some() {
+                    if h.query_all_by_label_contains(&label).next().is_some() {
                         break;
                     }
                     let rect = operation_list_editor_layout(&h.ctx).0;
@@ -11591,6 +11597,17 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
                     h.run_steps(8);
                 }
             }
+            // A row's name continues with its assignments, so match its start.
+            let label = if route == 1 {
+                h.query_all_by_label_contains(&label)
+                    .next()
+                    .unwrap_or_else(|| panic!("no row for {label}"))
+                    .accesskit_node()
+                    .label()
+                    .unwrap()
+            } else {
+                label
+            };
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(8);
             if route == 3 {
