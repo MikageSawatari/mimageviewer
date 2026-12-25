@@ -7606,7 +7606,7 @@ fn operation_customize_target_menus() {
                 fixture.draw(ui.ctx());
             }, mimageviewer::OperationCustomizeSnapshot::new(scene));
         h.run_steps(8); h.get_by_label("形を追加").scroll_to_me(); h.run_steps(8);
-        h.get_by_label("形を追加").click(); h.run_steps(8); results.extend(h.snapshot(name));
+        h.get_by_label("形を追加").click(); h.run_steps(8); h.snapshot(name); results.extend_harness(&mut h);
     }
     results.unwrap();
 }
