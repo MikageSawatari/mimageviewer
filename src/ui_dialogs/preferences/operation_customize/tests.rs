@@ -303,7 +303,10 @@ fn menu_names_and_legacy_favorite_name_find_current_command_rows() {
                     candidates::assignment_name(
                         screen,
                         false,
-                        a.label_for_context(route::legacy_context(screen)),
+                        row_owner::label(
+                            &a,
+                            route::screen_for_context(route::legacy_context(screen)),
+                        ),
                     )
                 }
             };
@@ -384,7 +387,10 @@ fn d2_eight_new_actions_have_catalog_candidates_categories_and_one_owner() {
         let name = candidates::assignment_name(
             screen,
             false,
-            action.label_for_context(route::legacy_context(screen)),
+            row_owner::label(
+                &action,
+                route::screen_for_context(route::legacy_context(screen)),
+            ),
         );
         assert_eq!(h.get_all_by_label(&name).count(), 1);
         h.get_by_label(&name);
@@ -673,7 +679,7 @@ macro_rules! stage5_search {
                 },
             });
         }
-        $h.event(egui::Event::Text(($text).into()));
+        $h.event(egui::Event::Text(($text).to_string()));
         $h.run();
     }};
 }
@@ -891,7 +897,10 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
     let label = candidates::assignment_name(
         Screen::Image,
         false,
-        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &RingActionId::CopyFiles,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     );
     h.state_mut()
         .operation_customize_state
@@ -899,9 +908,11 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
         .unwrap()
         .operation_view
         .filters
-        .candidate_search = RingActionId::CopyFiles
-        .label_for_context(RingShortcutContext::ImageFullscreen)
-        .into();
+        .candidate_search = row_owner::label(
+        &RingActionId::CopyFiles,
+        route::screen_for_context(RingShortcutContext::ImageFullscreen),
+    )
+    .into();
     h.run();
     h.get_by_label(&label).click();
     h.run();
@@ -1683,7 +1694,10 @@ fn stage1_actual_registered_gesture_candidates_do_not_use_grouped_permission() {
     let name = candidates::assignment_name(
         Screen::Image,
         false,
-        action.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &action,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     );
     assert_eq!(h.get_all_by_label(&name).count(), 1);
     assert!(
@@ -1752,7 +1766,10 @@ fn stage1_actual_gesture_cross_removes_one_row_after_showing_its_successor() {
     );
     h.get_by_label(&format!(
         "この形では次から〈{}〉が働きます",
-        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::ImageCopyPath,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     ));
     h.get_by_label("入れ替える").click();
     h.run();
@@ -3081,16 +3098,20 @@ fn grouped_candidates_use_common_value_and_assign_image_candidate_to_all_screens
                 marked,
                 vec![format!(
                     "今の設定: {}",
-                    RingActionId::MinimizeWindow
-                        .label_for_context(RingShortcutContext::ImageFullscreen)
+                    row_owner::label(
+                        &RingActionId::MinimizeWindow,
+                        route::screen_for_context(RingShortcutContext::ImageFullscreen)
+                    )
                 )]
             ),
             _ => assert_eq!(marked, vec!["今の設定: なし"]),
         }
         out.drop_without_applying_deltas();
         if case == 0 {
-            let label = RingActionId::MinimizeWindow
-                .label_for_context(RingShortcutContext::ImageFullscreen);
+            let label = row_owner::label(
+                &RingActionId::MinimizeWindow,
+                route::screen_for_context(RingShortcutContext::ImageFullscreen),
+            );
             h.get_by_label(&format!("まとめて割り当てる: {label}"))
                 .click();
             h.run();
@@ -4085,8 +4106,10 @@ fn clicking_search_add_replace_ok_reloads_db_and_cancel_prompts() {
     h.run();
     let add = format!(
         "戻るボタンに{}を追加",
-        RingActionId::Key(KeyAction::GridCopyFiles)
-            .label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::Key(KeyAction::GridCopyFiles),
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     );
     h.get_by_label("ボタンを追加").scroll_to_me();
     h.run();
@@ -4519,8 +4542,8 @@ fn confirmation_heading_change_and_actions_are_visible_at_both_sizes() {
             let row = format!(
                 "{}: {} → {}",
                 change.screen.label(),
-                change.before.label_for_context(context),
-                change.after.label_for_context(context)
+                row_owner::label(&change.before, route::screen_for_context(context)),
+                row_owner::label(&change.after, route::screen_for_context(context))
             );
             let heading = format!(
                 "{}{}",
@@ -5550,12 +5573,18 @@ fn stage5_management_selection_search_and_grouped_switch_use_only_the_selected_s
     stage5_search!(
         h,
         "割り当て候補を検索",
-        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::CopyFiles,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     );
     let name = candidates::assignment_name(
         Screen::Image,
         false,
-        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &RingActionId::CopyFiles,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     );
     h.get_by_label(&name).click();
     h.run();
@@ -5578,7 +5607,10 @@ fn stage5_management_selection_search_and_grouped_switch_use_only_the_selected_s
     let name = candidates::assignment_name(
         Screen::Image,
         true,
-        RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &RingActionId::CopyFiles,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     );
     h.get_by_label(&name).scroll_to_me();
     h.run();
@@ -5941,12 +5973,18 @@ fn stage5_shadowed_gesture_has_only_move_and_delete_until_it_is_first() {
     stage5_search!(
         h,
         "割り当て候補を検索",
-        RingActionId::ImageSlideshow.label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::ImageSlideshow,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     );
     h.get_by_label(&candidates::assignment_name(
         Screen::Image,
         false,
-        RingActionId::ImageSlideshow.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &RingActionId::ImageSlideshow,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     ))
     .click();
     h.run();
@@ -6004,11 +6042,17 @@ fn stage5_edit_common_management_search_and_candidate_keep_the_same_shape() {
     stage5_search!(
         h,
         "割り当て候補を検索",
-        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::ImageCopyPath,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     );
     h.get_by_label(&format!(
         "編集画面で共通に割り当てる: {}",
-        RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen)
+        row_owner::label(
+            &RingActionId::ImageCopyPath,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        )
     ))
     .click();
     h.run();
@@ -6061,18 +6105,27 @@ fn stage5_recording_search_and_candidate_register_only_on_the_ordinary_write_pat
         stage5_search!(
             h,
             "割り当て候補を検索",
-            RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+            row_owner::label(
+                &RingActionId::CopyFiles,
+                route::screen_for_context(RingShortcutContext::ImageFullscreen)
+            )
         );
         let name = if common {
             format!(
                 "編集画面で共通に割り当てる: {}",
-                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen)
+                row_owner::label(
+                    &RingActionId::CopyFiles,
+                    route::screen_for_context(RingShortcutContext::ImageFullscreen)
+                )
             )
         } else {
             candidates::assignment_name(
                 Screen::Image,
                 false,
-                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen),
+                row_owner::label(
+                    &RingActionId::CopyFiles,
+                    route::screen_for_context(RingShortcutContext::ImageFullscreen),
+                ),
             )
         };
         h.get_by_label(&name).click();
@@ -6485,7 +6538,10 @@ fn stage5_disabled_candidate_reason_appears_on_hover() {
     let name = candidates::assignment_name(
         Screen::Image,
         false,
-        action.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &action,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        ),
     );
     assert_eq!(h.get_all_by_label(&name).count(), 1);
     assert!(
@@ -6503,7 +6559,10 @@ fn stage5_disabled_candidate_reason_appears_on_hover() {
     h.run_steps(8);
     let tooltip = format!(
         "{} / {}\n{}",
-        action.label_for_context(RingShortcutContext::ImageFullscreen),
+        row_owner::label(
+            &action,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen)
+        ),
         route::assigned_route(&action, Screen::Image, route::AssignmentInput::Gesture, &[])
             .selectable
             .unwrap_err()
@@ -6607,8 +6666,10 @@ fn stage6_candidate_change_keeps_both_duplicate_registration_ids() {
         h.run();
         enabled_gesture_button!(h, "操作を選ぶ").click();
         h.run();
-        let label =
-            RingActionId::ImageCopyPath.label_for_context(RingShortcutContext::ImageFullscreen);
+        let label = row_owner::label(
+            &RingActionId::ImageCopyPath,
+            route::screen_for_context(RingShortcutContext::ImageFullscreen),
+        );
         stage5_search!(h, "割り当て候補を検索", label);
         let name = if common {
             format!("編集画面で共通に割り当てる: {label}")
@@ -6888,7 +6949,10 @@ fn candidate_order_freezes_the_initial_current_until_the_destination_changes() {
             assert!(texts.iter().any(|(t, _)| t
                 == &format!(
                     "今の設定: {}",
-                    chosen.label_for_context(RingShortcutContext::Grid)
+                    row_owner::label(
+                        &chosen,
+                        route::screen_for_context(RingShortcutContext::Grid)
+                    )
                 )));
             // Search and category change visibility, never the remembered first action.
             h.state_mut().0.operation_view.filters.candidate_search = "最小化".into();
@@ -7319,4 +7383,283 @@ fn inline_key_fields_and_pinned_actions_are_visible_without_scrolling() {
             assert!(frame.contains_rect(h.get_by_label(label).rect()));
         }
     }
+}
+
+#[test]
+fn input_changes_clear_candidate_filters_but_screen_changes_and_reselection_keep_them() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.input = Input::Ring(RingDirection::Up);
+    s.operation_view.filters.candidate_search = "no match".into();
+    s.operation_view.filters.candidate_key_search = "F24".into();
+    s.operation_view.filters.candidate_category = "表示".into();
+    s.operation_view.filters.candidate_context = Some(crate::keymap::KeyContext::Grid);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(by_input::draw, s);
+    h.run();
+    h.get_by_label(&format!(
+        "リングの方向を選ぶ: {}",
+        RingDirection::Up.label()
+    ))
+    .click();
+    h.run();
+    assert_eq!(
+        h.state().operation_view.filters.candidate_search,
+        "no match"
+    );
+    edit::switch_candidate_target(
+        h.state_mut(),
+        Input::Ring(RingDirection::Up),
+        Some(Screen::Image),
+    );
+    h.run();
+    assert_eq!(h.state().operation_view.filters.candidate_category, "表示");
+    h.get_by_label(&format!(
+        "リングの方向を選ぶ: {}",
+        RingDirection::Down.label()
+    ))
+    .click();
+    h.run();
+    let f = &h.state().operation_view.filters;
+    assert!(
+        f.candidate_search.is_empty()
+            && f.candidate_key_search.is_empty()
+            && f.candidate_category.is_empty()
+    );
+    assert_eq!(f.candidate_context, Some(crate::keymap::KeyContext::Grid));
+}
+
+#[test]
+fn grouped_duplicate_candidates_include_their_owner_place_in_accessible_names() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_view.filters.candidate_search = "編集内容をコピー".into();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(
+            |ui, s| {
+                let _ = candidates::draw(
+                    ui,
+                    s,
+                    model::CandidateTarget::Grouped,
+                    &Input::Button(MouseButtonSlot::Back),
+                    None,
+                    None,
+                );
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label("まとめて割り当てる: 編集内容をコピー / 一覧");
+    h.get_by_label("まとめて割り当てる: 編集内容をコピー / フルスクリーン共通");
+}
+
+#[test]
+fn unified_candidate_label_is_found_by_both_current_and_legacy_names() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_view.filters.candidate_search = "スライドショー".into();
+    let name = row_owner::label(&RingActionId::ImageSlideshow, Screen::Image);
+    assert_eq!(
+        name,
+        crate::keymap::compact_key_action_label(KeyAction::FsSlideshow)
+    );
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(
+            |ui, s| {
+                let _ = candidates::draw(
+                    ui,
+                    s,
+                    Screen::Image,
+                    &Input::Button(MouseButtonSlot::Back),
+                    None,
+                    None,
+                );
+            },
+            s,
+        );
+    h.run();
+    h.get_by_label(&candidates::assignment_name(Screen::Image, false, &name));
+    h.state_mut().operation_view.filters.candidate_search = name.clone();
+    h.run();
+    h.get_by_label(&candidates::assignment_name(Screen::Image, false, &name));
+}
+
+#[test]
+fn selectable_candidate_name_collisions_do_not_increase_on_any_screen_or_input() {
+    let mut increases = Vec::new();
+    let targets: Vec<_> = Screen::all()
+        .map(model::CandidateTarget::Screen)
+        .chain([
+            model::CandidateTarget::Grouped,
+            model::CandidateTarget::EditCommon,
+        ])
+        .collect();
+    for target in targets {
+        for input in route::AssignmentInput::all() {
+            if target == model::CandidateTarget::EditCommon
+                && input != route::AssignmentInput::Gesture
+            {
+                continue;
+            }
+            let screen = target.screen();
+            let screens = if target == model::CandidateTarget::Grouped {
+                model::PRIMARY.to_vec()
+            } else {
+                vec![screen]
+            };
+            let mut rows = Vec::new();
+            for source in screens {
+                for (a, r) in candidates::inventory(source, input, ALL_SCREENS) {
+                    let physical = match input {
+                        route::AssignmentInput::MouseButton => Input::Button(MouseButtonSlot::Back),
+                        route::AssignmentInput::Ring => Input::Ring(RingDirection::Up),
+                        route::AssignmentInput::Gesture => Input::Gesture(vec![D::Up]),
+                    };
+                    if r.is_ok() && target.allows(&a, &physical, ALL_SCREENS) && !rows.contains(&a)
+                    {
+                        rows.push(a);
+                    }
+                }
+            }
+            for (i, a) in rows.iter().enumerate() {
+                for b in rows.iter().skip(i + 1) {
+                    if row_owner::label(a, screen) == row_owner::label(b, screen)
+                        && a.label_for_context(route::legacy_context(screen))
+                            != b.label_for_context(route::legacy_context(screen))
+                    {
+                        increases.push(format!(
+                            "{target:?}/{input:?}: {} / {} => {}",
+                            a.as_str(),
+                            b.as_str(),
+                            row_owner::label(a, screen)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        increases.is_empty(),
+        "new name collisions:\n{}",
+        increases.join("\n")
+    );
+}
+
+#[test]
+fn crop_screen_and_edit_right_click_explanations_match_the_selected_mode() {
+    use egui_kittest::kittest::Queryable;
+    assert_eq!(Screen::Crop.label(), "切り取り");
+    assert_eq!(Screen::Crop.name(), "crop");
+    for mode in [
+        crate::ring_shortcut::RightDragMode::Disabled,
+        crate::ring_shortcut::RightDragMode::MouseGesture,
+    ] {
+        let mut s = state();
+        s.settings
+            .ring_shortcuts
+            .set_right_drag_mode(RightDragContext::EditMode, mode);
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1600.0, 900.0))
+            .build_ui_state(controls::page_right_drag_modes, s);
+        h.run();
+        let allowed = h
+            .state()
+            .settings
+            .ring_shortcuts
+            .edit_secondary_click_allowed();
+        h.get_by_label(if allowed {
+            "編集の操作に使う (多角形の確定など)"
+        } else {
+            "使わない (多角形は始点のクリックか Enter で確定)"
+        });
+        let texts = stage10_painted_texts(egui::vec2(1600.0, 900.0), 1.0, |ui| {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_view.filters.filter_screen = Some(Screen::Crop);
+            by_operation::filters(ui, &mut s);
+        });
+        // Screen names in the selector are the screen table's labels (the menu opens separately).
+        assert!(texts.iter().any(|(t, _)| t == "画面: 切り取り"));
+    }
+}
+
+#[test]
+fn favorite_native_row_reports_page_overview_and_edit_screens_instead_of_image() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let target = controls::OperationOverviewTarget::Ring {
+        context: RingShortcutContext::ImageFullscreen,
+        action: RingActionId::CycleFavorite,
+    };
+    let screens = model::display_screens(&s);
+    let accepted: Vec<_> = screens
+        .iter()
+        .copied()
+        .filter(|&screen| {
+            route::AssignmentInput::all()
+                .iter()
+                .any(|&i| row_owner::accepts(&target, screen, i, ALL_SCREENS))
+        })
+        .collect();
+    assert!(!accepted.contains(&Screen::Image));
+    assert!(accepted.contains(&Screen::PageOverview));
+    assert!(
+        Screen::all()
+            .filter(|s| s.is_edit())
+            .all(|s| accepted.contains(&s))
+    );
+    s.operation_view.filters.command_filter = "お気に入りを選ぶ".into();
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(by_operation::draw, s);
+    h.run();
+    h.get_by_label("操作を選ぶ: ページ一覧・編集画面 / お気に入りを選ぶ")
+        .click();
+    h.run();
+    h.get_by_label("ページ一覧・編集画面");
+    for screen in [Screen::Image, Screen::PageOverview, Screen::Crop] {
+        h.state_mut().operation_view.filters.filter_screen = Some(screen);
+        h.run();
+        assert_eq!(
+            h.query_by_label("操作を選ぶ: ページ一覧・編集画面 / お気に入りを選ぶ")
+                .is_some(),
+            screen != Screen::Image
+        );
+    }
+}
+
+#[test]
+fn selecting_another_keyboard_input_clears_only_candidate_search_filters() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_view.input = Input::Keyboard;
+    s.operation_view.key_input = "F13".into();
+    s.operation_view.filters.candidate_search = "missing".into();
+    s.operation_view.filters.candidate_key_search = "F23".into();
+    s.operation_view.filters.candidate_category = "表示".into();
+    s.operation_view.filters.candidate_context = Some(crate::keymap::KeyContext::Grid);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(by_input::draw, s);
+    h.run();
+    stage5_search!(h, "操作を決めるキーの組み合わせ", "F24");
+    let f = &h.state().operation_view.filters;
+    assert!(
+        f.candidate_search.is_empty()
+            && f.candidate_key_search.is_empty()
+            && f.candidate_category.is_empty()
+    );
+    assert_eq!(f.candidate_context, Some(crate::keymap::KeyContext::Grid));
 }

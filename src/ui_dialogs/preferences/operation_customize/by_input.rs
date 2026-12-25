@@ -71,7 +71,7 @@ fn summary_uncached(state: &PreferencesState, input: &Input) -> String {
             input,
             state.assignment_screens,
         ) {
-            Some(a) => a.label_for_context(RingShortcutContext::Grid).into(),
+            Some(a) => row_owner::label(&a, Screen::Grid),
             None => "画面ごと".into(),
         },
     }
@@ -462,15 +462,15 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
     };
     let value = common
         .as_ref()
-        .map(|a| a.label_for_context(RingShortcutContext::Grid))
-        .unwrap_or("画面ごとに違います");
+        .map(|a| row_owner::label(a, Screen::Grid))
+        .unwrap_or_else(|| "画面ごとに違います".into());
     if table_row(
         ui,
         "grouped_input",
         heading,
         state.operation_view.input_screen.is_none(),
         false,
-        &[Cell::new(heading, 0.52), Cell::new(value, 0.48)],
+        &[Cell::new(heading, 0.52), Cell::new(&value, 0.48)],
     )
     .clicked()
     {
@@ -956,13 +956,13 @@ fn gesture_row(
             ui.add(egui::Label::new(&shape).extend());
         },
     );
-    let operation = binding.action.label_for_context(context);
+    let operation = row_owner::label(&binding.action, route::screen_for_context(context));
     gesture_cell(
         ui,
         egui::Rect::from_min_size(egui::pos2(op_x, y), egui::vec2(columns.operation, h)),
         |ui| {
-            ui.add(egui::Label::new(operation).truncate())
-                .on_hover_text(operation);
+            ui.add(egui::Label::new(&operation).truncate())
+                .on_hover_text(&operation);
         },
     );
     if let Some(galley) = warning_galley {
@@ -1048,14 +1048,15 @@ fn key_assignment_cell(ui: &mut egui::Ui, width: f32, label: egui::Label) -> egu
 }
 
 fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let mut key_input = state.operation_view.key_input.clone();
     ui.horizontal(|ui| {
         ui.label("キーを押して選ぶ:");
-        let response =
-            crate::ime_focus::add_singleline(ui, &mut state.operation_view.key_input, None, |e| {
-                e.desired_width(180.0).hint_text("キーの組み合わせ")
-            });
+        let response = crate::ime_focus::add_singleline(ui, &mut key_input, None, |e| {
+            e.desired_width(180.0).hint_text("キーの組み合わせ")
+        });
         access(&response, "操作を決めるキーの組み合わせ");
         if response.changed() {
+            edit::set_candidate_key(state, key_input.clone());
             close_edit(state);
         }
         if response.has_focus() && state.operation_edit.capturing() {
@@ -1173,7 +1174,10 @@ pub(super) fn key_assignments(
                 .collect::<Vec<_>>()
                 .join(" / ");
             let suffix_width = width * 0.31;
-            let name = crate::keymap::compact_key_action_label(action);
+            let name = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                &RingActionId::Key(action),
+                crate::keymap::OperationScreenId::Grid,
+            );
             let name_width = width * 0.43;
             key_assignment_cell(
                 ui,
@@ -1407,9 +1411,8 @@ mod stage10_geometry_tests {
                     .iter()
                     .all(|r| (r.left() - choose[0].left()).abs() < 1.0)
             );
-            let operation =
-                RingActionId::CopyFiles.label_for_context(RingShortcutContext::ImageFullscreen);
-            let operations = find(operation);
+            let operation = row_owner::label(&RingActionId::CopyFiles, Screen::Image);
+            let operations = find(&operation);
             assert_eq!(operations.len(), rows.len());
             assert!(
                 operations

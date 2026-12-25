@@ -177,7 +177,10 @@ pub fn write_keys(
     if chords.len() > 3 {
         return Err(format!(
             "{}はキーが 3 個あるので戻せません。1 つ外してください",
-            crate::keymap::compact_key_action_label(action)
+            crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                &RingActionId::Key(action),
+                crate::keymap::OperationScreenId::Grid
+            )
         ));
     }
     let mut unique = Vec::new();
@@ -286,7 +289,7 @@ pub fn description(
     if screen.is_edit() && matches!(input, Input::Ring(_)) {
         return route::Unavailable::EditRing.message();
     }
-    let name = r.action.label_for_context(route::legacy_context(screen));
+    let name = super::row_owner::label(&r.action, screen);
     let text = match r.source {
         AssignmentSource::Image => format!("画像と同じ ({name})"),
         AssignmentSource::EditCommon => format!("編集画面で共通 ({name})"),
@@ -728,7 +731,10 @@ pub fn reset_key(
         if after.is_empty() && !before.is_empty() {
             errors.push(format!(
                 "〈{}〉はキーが無くなります",
-                crate::keymap::compact_key_action_label(action)
+                crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                    &RingActionId::Key(action),
+                    crate::keymap::OperationScreenId::Grid
+                )
             ));
         }
         if after != before {

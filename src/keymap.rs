@@ -9769,7 +9769,7 @@ pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
         id: OperationScreenId::Crop,
         name: "crop",
-        label: "切り抜き",
+        label: "切り取り",
         scopes: &[KeyContext::Crop],
     },
     OperationScreen {

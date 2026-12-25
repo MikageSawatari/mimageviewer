@@ -138,3 +138,43 @@ pub(super) fn shared_script(target: &Target) -> Option<KeyAction> {
     }
     KeyAction::parse_ini_name(&name[start..])
 }
+
+/// Names used only inside operation customization; runtime/agent labels stay separate.
+pub(super) fn label(action: &RingActionId, screen: Screen) -> String {
+    key(action, screen)
+        .map(crate::keymap::compact_key_action_label)
+        .unwrap_or_else(|| {
+            action
+                .label_for_context(route::legacy_context(screen))
+                .into()
+        })
+}
+pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> String {
+    if let Target::Key(k) = target {
+        return k.context().description().into();
+    }
+    let accepted: Vec<_> = screens
+        .iter()
+        .copied()
+        .filter(|&s| {
+            route::AssignmentInput::all()
+                .iter()
+                .any(|&i| accepts(target, s, i, opened))
+        })
+        .collect();
+    if accepted.contains(&Screen::Image) {
+        return Screen::Image.label().into();
+    }
+    let all_edit = Screen::all()
+        .filter(|s| s.is_edit())
+        .all(|s| accepted.contains(&s));
+    let mut names: Vec<_> = accepted
+        .iter()
+        .filter(|s| !all_edit || !s.is_edit())
+        .map(|s| s.label())
+        .collect();
+    if all_edit {
+        names.push("編集画面");
+    }
+    names.join("・")
+}

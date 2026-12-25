@@ -2,7 +2,7 @@ use super::super::*;
 use super::access;
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
-    Keymap, ModKind, compact_key_action_label, parse_chord_for_action,
+    Keymap, ModKind, parse_chord_for_action,
 };
 #[cfg(test)]
 use crate::ring_shortcut::MouseGestureDirection;
@@ -56,7 +56,11 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
                         ui.label("右クリックメニュー (固定)");
                     }
                     RightDragContext::EditMode => {
-                        ui.label("編集操作を優先 (固定)");
+                        ui.label(if settings.edit_secondary_click_allowed() {
+                            "編集の操作に使う (多角形の確定など)"
+                        } else {
+                            "使わない (多角形は始点のクリックか Enter で確定)"
+                        });
                     }
                 }
                 ui.end_row();
@@ -184,7 +188,10 @@ pub(crate) fn key_action_context_label(action: KeyAction) -> &'static str {
 pub(crate) fn contextual_key_action_label(action: KeyAction) -> String {
     format!(
         "{} ({})",
-        compact_key_action_label(action),
+        crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+            &RingActionId::Key(action),
+            crate::keymap::OperationScreenId::Grid
+        ),
         key_action_context_label(action)
     )
 }
@@ -502,10 +509,10 @@ pub(crate) fn mouse_gesture_duplicate_label(
         .iter()
         .find(|binding| binding.pattern == pattern)
         .map(|binding| {
-            binding
-                .action
-                .label_for_context(context.gesture_action_context())
-                .to_owned()
+            super::row_owner::label(
+                &binding.action,
+                crate::assigned_route::screen_for_context(context.gesture_action_context()),
+            )
         })
 }
 
@@ -932,7 +939,7 @@ pub(crate) fn assign_keyboard_picker_chord(
         state.key_edit_mut().capture = None;
     } else {
         operation_customize::close_edit(state);
-        state.operation_view.key_input = chord.display_name();
+        operation_customize::edit::set_candidate_key(state, chord.display_name());
     }
 }
 
@@ -983,7 +990,10 @@ pub(crate) fn command_editor_for_action(
 ) {
     ui.label(egui::RichText::new("割り当て編集").strong());
     ensure_command_editor_loaded(state, keymap, action);
-    let title = compact_key_action_label(action);
+    let title = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+        &RingActionId::Key(action),
+        crate::keymap::OperationScreenId::Grid,
+    );
     ui.label(egui::RichText::new(&title).strong());
     if title != action.description() {
         ui.label(action.description());
@@ -1069,7 +1079,7 @@ pub(crate) fn command_editor_fields(
                 let remove=ui
                     .add(egui::Button::new("解除").small())
                     .on_hover_text("この行のキー割り当てだけを解除します");
-                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",compact_key_action_label(action),idx+1));
+                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(action),crate::keymap::OperationScreenId::Grid),idx+1));
                 if remove.clicked() {
                     state.key_edit_mut().inputs[idx].clear();
                     if state.key_edit().capture == Some(idx) {
@@ -1668,7 +1678,11 @@ fn gamepad_preview_picker(ui: &mut egui::Ui, context: RingShortcutContext) {
         gamepad_fixed_button_label(
             ui,
             "Start",
-            RingActionId::CycleFavorite.label_for_context(context),
+            super::row_owner::label(
+                &RingActionId::CycleFavorite,
+                crate::assigned_route::screen_for_context(context),
+            )
+            .as_str(),
             "お気に入りの移動パネルを開きます。",
         );
     });
@@ -1914,11 +1928,7 @@ fn recording_duplicate_label(
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| {
-                    b.action
-                        .label_for_context(crate::assigned_route::legacy_context(*s))
-                        .to_owned()
-                });
+                .map(|(_, b)| super::row_owner::label(&b.action, *s));
         }
         _ => {
             return settings
@@ -1928,9 +1938,12 @@ fn recording_duplicate_label(
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
                 .map(|(_, b)| {
-                    b.action
-                        .label_for_context(recorder.context().gesture_action_context())
-                        .to_owned()
+                    super::row_owner::label(
+                        &b.action,
+                        crate::assigned_route::screen_for_context(
+                            recorder.context().gesture_action_context(),
+                        ),
+                    )
                 });
         }
     };
@@ -1941,14 +1954,7 @@ fn recording_duplicate_label(
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| {
-                    format!(
-                        "{}: {}",
-                        label,
-                        b.action
-                            .label_for_context(crate::assigned_route::legacy_context(screen))
-                    )
-                })
+                .map(|(_, b)| format!("{}: {}", label, super::row_owner::label(&b.action, screen)))
         })
         .collect();
     (!duplicates.is_empty()).then(|| duplicates.join(" / "))
@@ -2030,7 +2036,10 @@ pub(crate) fn finish_recording(
 pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     [
-        compact_key_action_label(action),
+        crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+            &RingActionId::Key(action),
+            crate::keymap::OperationScreenId::Grid,
+        ),
         action.description().into(),
         action.menu_search_alias().into(),
         key_action_detail_label(action).into(),
@@ -2039,6 +2048,13 @@ pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     ]
     .iter()
     .any(|s| s.to_lowercase().contains(&query))
+        || crate::ring_shortcut::ring_bindings_for_key_action(action)
+            .iter()
+            .any(|(context, ring)| {
+                ring.label_for_context(*context)
+                    .to_lowercase()
+                    .contains(&query)
+            })
 }
 
 fn recording_will_be_shadowed(

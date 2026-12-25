@@ -153,7 +153,7 @@ pub(crate) fn capture(ctx: &egui::Context, state: &mut PreferencesState, blocked
                 }
             }
             (OperationEdit::InputCapture, Ok(label)) => {
-                state.operation_view.key_input = label;
+                set_candidate_key(state, label);
                 close_edit(state);
             }
             (_, Err(error)) => {
@@ -175,7 +175,10 @@ pub(crate) fn switch_candidate_target(
     screen: Option<Screen>,
 ) {
     close_edit(state);
-    state.operation_view.input = input;
+    if state.operation_view.input != input {
+        clear_candidate_filters(state);
+        state.operation_view.input = input;
+    }
     state.operation_view.input_screen = screen;
 }
 
@@ -192,7 +195,10 @@ pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyActi
         if chords.len() == 3 {
             state.command_edit_error = Some(format!(
                 "{}のキーは3個までです。置換する欄を選んでください",
-                crate::keymap::compact_key_action_label(action)
+                crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                    &RingActionId::Key(action),
+                    crate::keymap::OperationScreenId::Grid
+                )
             ));
             return;
         }
@@ -240,5 +246,17 @@ impl Filters {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn clear_candidate_filters(state: &mut PreferencesState) {
+    state.operation_view.filters.candidate_search.clear();
+    state.operation_view.filters.candidate_key_search.clear();
+    state.operation_view.filters.candidate_category.clear();
+}
+pub(crate) fn set_candidate_key(state: &mut PreferencesState, key: String) {
+    if state.operation_view.key_input != key {
+        clear_candidate_filters(state);
+        state.operation_view.key_input = key;
     }
 }

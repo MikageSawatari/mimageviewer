@@ -148,9 +148,7 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
         if !p.removals.is_empty() {
             ui.label(format!(
                 "この形では次から〈{}〉が働きます",
-                change
-                    .after
-                    .label_for_context(route::legacy_context(change.screen))
+                row_owner::label(&change.after, change.screen)
             ));
         }
     }
@@ -166,8 +164,8 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
         .show(ui, |ui| {
             table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
             for (i, c) in p.changes.iter().enumerate() {
-                let before = c.before.label_for_context(route::legacy_context(c.screen));
-                let after = c.after.label_for_context(route::legacy_context(c.screen));
+                let before = row_owner::label(&c.before, c.screen);
+                let after = row_owner::label(&c.after, c.screen);
                 table_row(
                     ui,
                     ("change", i),
@@ -176,8 +174,8 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
                     i % 2 == 1,
                     &[
                         Cell::new(c.screen.label(), 0.18),
-                        Cell::new(before, 0.34),
-                        Cell::new(after, 0.48),
+                        Cell::new(&before, 0.34),
+                        Cell::new(&after, 0.48),
                     ],
                 );
             }
@@ -189,7 +187,7 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
                     state.assignment_screens,
                 )
                 .action;
-                let before = before.label_for_context(route::legacy_context(*screen));
+                let before = row_owner::label(&before, *screen);
                 let unchanged = format!("変わりません ({})", reason.short());
                 table_row(
                     ui,
@@ -199,7 +197,7 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
                     i % 2 == 1,
                     &[
                         Cell::new(screen.label(), 0.18),
-                        Cell::new(before, 0.34),
+                        Cell::new(&before, 0.34),
                         Cell::new(&unchanged, 0.48).kind(CellKind::Weak),
                     ],
                 )

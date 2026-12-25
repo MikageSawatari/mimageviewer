@@ -8,6 +8,7 @@ pub(crate) struct Cache {
     grouped: bool,
     edit_common: bool,
     rows: Arc<Vec<(RingActionId, Result<String, Unavailable>)>>,
+    places: std::collections::HashMap<String, String>,
 }
 /// Ordering belongs to the selected input and destination, not the settings revision.
 /// A changed current value moves only the marker until the destination changes.
@@ -257,6 +258,7 @@ fn draw_target(
                 }
             }
         }
+        let places = duplicate_places(&values, screen);
         let rows = Arc::new(values);
         state.operation_view.candidates = Some(Cache {
             screen,
@@ -265,6 +267,7 @@ fn draw_target(
             grouped,
             edit_common,
             rows: Arc::clone(&rows),
+            places,
         });
         rows
     };
@@ -298,8 +301,15 @@ fn draw_target(
             {
                 if let Err(reason) = result {
                     ui.weak(format!(
-                        "{}: {}",
-                        action.label_for_context(route::legacy_context(screen)),
+                        "{}{}: {}",
+                        row_owner::label(action, screen),
+                        state
+                            .operation_view
+                            .candidates
+                            .as_ref()
+                            .and_then(|c| c.places.get(action.as_str()))
+                            .map(|p| format!(" / {p}"))
+                            .unwrap_or_default(),
                         reason.message()
                     ));
                 }
@@ -379,7 +389,7 @@ fn draw_target(
                 .as_ref()
                 .map(|s| s.as_str())
                 .unwrap_or_else(|_| reason.as_deref().unwrap_or_default());
-            let label = action.label_for_context(route::legacy_context(screen));
+            let label = row_owner::label(action, screen);
             let label = if current == Some(action) {
                 format!("今の設定: {label}")
             } else {
@@ -404,6 +414,25 @@ fn draw_target(
                     .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                     .unwrap_or_default()
             };
+            let place = state
+                .operation_view
+                .candidates
+                .as_ref()
+                .and_then(|c| c.places.get(action.as_str()))
+                .map(String::as_str)
+                .unwrap_or("");
+            let condition = if (grouped && result.is_ok()) || condition.is_empty() {
+                place.to_owned()
+            } else if place.is_empty() {
+                condition.to_owned()
+            } else {
+                format!("{place} / {condition}")
+            };
+            let accessible = if place.is_empty() {
+                row_owner::label(action, screen)
+            } else {
+                format!("{} / {place}", row_owner::label(action, screen))
+            };
             let selectable =
                 result.is_ok() && target.allows(action, input, state.assignment_screens);
             let response = ui
@@ -412,16 +441,8 @@ fn draw_target(
                         ui,
                         action.as_str(),
                         current == Some(action),
-                        &assignment_name(
-                            screen,
-                            grouped,
-                            action.label_for_context(route::legacy_context(screen)),
-                        ),
-                        if (grouped && result.is_ok()) || condition.is_empty() {
-                            None
-                        } else {
-                            Some(condition)
-                        },
+                        &assignment_name(screen, grouped, &accessible),
+                        (!condition.is_empty()).then_some(condition.as_str()),
                         &label,
                         category(action, screen),
                         &keys,
@@ -569,7 +590,10 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
     virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
         for index in range {
             let a = actions[index];
-            let label = crate::keymap::compact_key_action_label(a);
+            let label = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                &RingActionId::Key(a),
+                crate::keymap::OperationScreenId::Grid,
+            );
             let keys = cache.keymap.chord_labels(a).join(" / ");
             let chord = crate::keymap::parse_chord_for_action(
                 KeyAction::GlobalOpenFolder,
@@ -591,7 +615,10 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                 &format!(
                     "キーに追加: {} / {}{}",
                     a.context().description(),
-                    crate::keymap::compact_key_action_label(a),
+                    crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                        &RingActionId::Key(a),
+                        crate::keymap::OperationScreenId::Grid
+                    ),
                     status
                         .map(|s| format!(" / {}", s.label()))
                         .unwrap_or_default()
@@ -673,12 +700,35 @@ fn candidate_row(
     response
 }
 
-pub(super) fn assignment_name(screen: Screen, grouped: bool, action: &str) -> String {
+pub(super) fn assignment_name(screen: Screen, grouped: bool, action: impl AsRef<str>) -> String {
+    let action = action.as_ref();
     if grouped {
         format!("まとめて割り当てる: {action}")
     } else {
         format!("{}に割り当てる: {action}", screen.label())
     }
+}
+
+pub(super) fn duplicate_places(
+    rows: &[(RingActionId, Result<String, Unavailable>)],
+    screen: Screen,
+) -> std::collections::HashMap<String, String> {
+    let mut counts = std::collections::HashMap::new();
+    for (a, _) in rows {
+        *counts.entry(row_owner::label(a, screen)).or_insert(0usize) += 1;
+    }
+    rows.iter()
+        .filter(|(a, _)| counts[&row_owner::label(a, screen)] > 1)
+        .map(|(a, _)| {
+            let place = row_owner::key(a, screen)
+                .map(controls::key_action_context_label)
+                .unwrap_or_else(|| route::legacy_context(screen).label());
+            (
+                a.as_str().to_owned(),
+                place.trim_end_matches("モード").to_owned(),
+            )
+        })
+        .collect()
 }
 
 fn candidate_matches(
@@ -687,10 +737,13 @@ fn candidate_matches(
     query: &str,
     category_query: &str,
 ) -> bool {
-    (action
-        .label_for_context(route::legacy_context(screen))
+    (row_owner::label(action, screen)
         .to_lowercase()
         .contains(query)
+        || action
+            .label_for_context(route::legacy_context(screen))
+            .to_lowercase()
+            .contains(query)
         || row_owner::key(action, screen)
             .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(query)))
         && (category_query.is_empty() || category(action, screen) == category_query)

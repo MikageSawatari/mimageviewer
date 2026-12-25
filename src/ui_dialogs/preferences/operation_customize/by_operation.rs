@@ -1,5 +1,4 @@
 use super::*;
-use crate::keymap::compact_key_action_label;
 use crate::ring_shortcut::format_mouse_gesture_pattern;
 use controls::OperationOverviewTarget as Target;
 use std::sync::Arc;
@@ -46,6 +45,7 @@ fn group_values(groups: &[InputGroup], screen: Option<Screen>) -> String {
 pub struct Row {
     pub target: Target,
     pub label: String,
+    pub place: String,
     pub category: &'static str,
     pub keys: Vec<String>,
     pub mouse: Vec<InputGroup>,
@@ -93,7 +93,11 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             .filter(|a| a.is_user_facing())
             .map(|a| Row {
                 target: Target::Key(a),
-                label: compact_key_action_label(a),
+                place: String::new(),
+                label: crate::ui_dialogs::preferences::operation_customize::row_owner::label(
+                    &RingActionId::Key(a),
+                    crate::keymap::OperationScreenId::Grid,
+                ),
                 category: a.assignment_category(),
                 keys: cache.keymap.chord_labels(a),
                 mouse: vec![],
@@ -124,7 +128,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                     .filter(|a| *a != RingActionId::None && row_owner::key(a, s).is_none())
                 {
                     native.push(Row {
-                        label: a.label_for_context(context).into(),
+                        label: row_owner::label(&a, s),
+                        place: String::new(),
                         category: candidates::category(&a, s),
                         target: Target::Ring { context, action: a },
                         keys: vec![],
@@ -148,7 +153,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                     {
                         native.push(Row {
                             target,
-                            label: a.label_for_context(route::legacy_context(s)).into(),
+                            label: row_owner::label(&a, s),
+                            place: String::new(),
                             category: candidates::category(&a, s),
                             keys: vec![],
                             mouse: vec![],
@@ -201,7 +207,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             if !values.iter().any(|r| r.target == owner) {
                 values.push(Row {
                     target: owner.clone(),
-                    label: action.label_for_context(route::legacy_context(s)).into(),
+                    label: row_owner::label(&action, s),
+                    place: String::new(),
                     category: candidates::category(&action, s),
                     keys: vec![],
                     mouse: vec![],
@@ -227,6 +234,10 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                 }
             }
         }
+    }
+    let screens = model::display_screens(state);
+    for row in &mut values {
+        row.place = row_owner::place(&row.target, &screens, state.assignment_screens);
     }
     let values = Arc::new(values);
     state.operation_view.rows = Some(Rows {
@@ -274,7 +285,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 || match &r.target {
                     Target::Key(k) => controls::command_matches_query(*k, &query),
                     Target::Ring { context, action } => {
-                        context.label().to_lowercase().contains(&query)
+                        r.place.to_lowercase().contains(&query)
+                            || action
+                                .label_for_context(*context)
+                                .to_lowercase()
+                                .contains(&query)
                             || controls::ring_action_detail_label(action, *context)
                                 .to_lowercase()
                                 .contains(&query)
@@ -441,7 +456,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let r = visible[i];
             let context = match &r.target {
                 Target::Key(k) => k.context().description(),
-                Target::Ring { context, .. } => context.label(),
+                Target::Ring { .. } => r.place.as_str(),
             };
             let notices = match r.target {
                 Target::Key(k) => key_status::notices(&cache.conflicts, k),
@@ -816,8 +831,8 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         ui.horizontal(|ui| {
             let width = ui.available_width();
             let title = match target {
-                Target::Key(k) => compact_key_action_label(*k),
-                Target::Ring { context, action } => action.label_for_context(*context).into(),
+                Target::Key(k) => crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(*k),crate::keymap::OperationScreenId::Grid),
+                Target::Ring { context, action } => row_owner::label(action,route::screen_for_context(*context)),
             };
             let title_width = ui
                 .painter()
@@ -838,10 +853,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         .on_hover_text(&title);
                 },
             );
-            let place = match target {
-                Target::Key(k) => k.context().description(),
-                Target::Ring { context, .. } => context.label(),
-            };
+            let place=build(state).iter().find(|r|&r.target==target).map(|r|r.place.clone()).unwrap_or_default();
             ui.weak(place);
             if let Target::Key(k) = target {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -913,7 +925,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             &r,
                                             format!(
                                                 "{}のキーを外す: {}",
-                                                compact_key_action_label(*k),
+                                                crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(*k),crate::keymap::OperationScreenId::Grid),
                                                 chord.display_name()
                                             ),
                                         );
@@ -1036,12 +1048,12 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         ui.label(format!(
                             "{}: 全体共通の『{}』の行で割り当てます",
                             title,
-                            compact_key_action_label(owner)
+                            crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(owner),crate::keymap::OperationScreenId::Grid)
                         ));
                         if ui
                             .button(format!(
                                 "全体共通の『{}』を開く",
-                                compact_key_action_label(owner)
+                                crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(owner),crate::keymap::OperationScreenId::Grid)
                             ))
                             .clicked()
                         {
@@ -1309,9 +1321,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             format!(
                                                 "{}に{}を追加",
                                                 input.label(),
-                                                a.label_for_context(
-                                                    RingShortcutContext::ImageFullscreen
-                                                )
+                                                row_owner::label(&a,targets.first().copied().unwrap_or(Screen::Image))
                                             ),
                                         );
                                         if r.clicked() {
