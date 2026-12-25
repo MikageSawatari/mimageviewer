@@ -56,6 +56,17 @@ pub enum Condition {
     MusicOnly,
 }
 impl Condition {
+    /// Whether this condition works for ordinary still images or video content.
+    pub fn works_for_usual_content(self) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Animation => false,
+            Self::VideoOnly => true,
+            Self::VideoFile => true,
+            Self::MusicOnly => false,
+        }
+    }
+
     /// Compact UI wording, without nested parentheses.
     pub fn inline_message(self) -> &'static str {
         match self {

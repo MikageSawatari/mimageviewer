@@ -655,7 +655,33 @@ pub(in crate::ui_dialogs::preferences) fn select_targets(
         if primary.is_empty() {
             available
         } else {
-            primary
+            let a = action(target);
+            let usual: Vec<_> = primary
+                .iter()
+                .copied()
+                .filter(|&screen| {
+                    let mut routes = route::AssignmentInput::all()
+                        .into_iter()
+                        .filter(|&input| {
+                            row_owner::accepts(target, screen, input, state.assignment_screens)
+                        })
+                        .map(|input| {
+                            route::assigned_route(
+                                &route::canonical(a.clone(), screen, input),
+                                screen,
+                                input,
+                                state.assignment_screens,
+                            )
+                        })
+                        .peekable();
+                    routes.peek().is_none()
+                        || !routes.all(|r| {
+                            r.execution
+                                .is_ok_and(|r| !r.condition.works_for_usual_content())
+                        })
+                })
+                .collect();
+            if usual.is_empty() { primary } else { usual }
         }
     };
 }

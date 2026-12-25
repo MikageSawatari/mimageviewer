@@ -179,7 +179,14 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
     table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
     for (i, c) in p.changes.iter().enumerate() {
         let before = row_owner::label(&c.before, c.screen);
-        let after = row_owner::label(&c.after, c.screen);
+        let mut after = row_owner::label(&c.after, c.screen);
+        if let Ok(r) =
+            route::assigned_route(&c.after, c.screen, p.input.kind(), &p.opened).execution
+        {
+            if r.condition != route::Condition::Always {
+                after = format!("{} ({})", after, r.condition.message());
+            }
+        }
         table_row(
             ui,
             ("change", i),

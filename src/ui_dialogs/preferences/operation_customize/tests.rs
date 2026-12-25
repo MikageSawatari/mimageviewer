@@ -8850,3 +8850,218 @@ fn switching_tabs_keeps_the_exact_window_rect_at_fractional_scales() {
         }
     }
 }
+
+#[test]
+fn default_targets_remove_exactly_the_two_non_usual_primary_screen_pairs() {
+    use controls::OperationOverviewTarget as Target;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let rows = by_operation::build(&mut s);
+    let mut removed = Vec::new();
+    for row in rows.iter() {
+        let target = &row.target;
+        let available: Vec<_> = model::display_screens(&s)
+            .into_iter()
+            .filter(|&screen| {
+                route::AssignmentInput::all().into_iter().any(|input| {
+                    row_owner::accepts(target, screen, input, ALL_SCREENS)
+                        || row_owner::stored(&s, target, screen, input)
+                })
+            })
+            .collect();
+        let primary: Vec<_> = available
+            .iter()
+            .copied()
+            .filter(|s| model::PRIMARY.contains(s))
+            .collect();
+        let before = if primary.is_empty() {
+            available
+        } else {
+            primary
+        };
+        let a = match target {
+            Target::Key(k) => RingActionId::Key(*k),
+            Target::Ring { action, .. } => action.clone(),
+        };
+        let mut expected: Vec<_> = before
+            .iter()
+            .copied()
+            .filter(|&screen| {
+                if !model::PRIMARY.contains(&screen) {
+                    return true;
+                }
+                let conditions: Vec<_> = route::AssignmentInput::all()
+                    .into_iter()
+                    .filter(|&i| row_owner::accepts(target, screen, i, ALL_SCREENS))
+                    .map(|i| {
+                        route::assigned_route(
+                            &route::canonical(a.clone(), screen, i),
+                            screen,
+                            i,
+                            ALL_SCREENS,
+                        )
+                        .execution
+                    })
+                    .collect();
+                conditions.is_empty()
+                    || !conditions.iter().all(|r| {
+                        r.as_ref().is_ok_and(|r| {
+                            matches!(
+                                r.condition,
+                                route::Condition::Animation | route::Condition::MusicOnly
+                            )
+                        })
+                    })
+            })
+            .collect();
+        if expected.is_empty() {
+            expected = before.clone();
+        }
+        by_operation::select_targets(&mut s, target);
+        assert_eq!(s.operation_view.targets, expected, "{target:?}");
+        for screen in before {
+            if !expected.contains(&screen) {
+                removed.push((target.clone(), screen));
+            }
+        }
+    }
+    removed.sort_by_key(|p| format!("{p:?}"));
+    let mut expected = vec![
+        (Target::Key(KeyAction::VideoPlayPause), Screen::Image),
+        (Target::Key(KeyAction::UndoLastAction), Screen::Video),
+    ];
+    expected.sort_by_key(|p| format!("{p:?}"));
+    assert_eq!(removed, expected);
+    s.operation_view.filters.filter_screen = Some(Screen::Image);
+    by_operation::select_targets(&mut s, &Target::Key(KeyAction::VideoPlayPause));
+    assert_eq!(s.operation_view.targets, vec![Screen::Image]);
+}
+
+#[test]
+fn condition_usual_content_classification_lists_every_condition() {
+    use route::Condition::*;
+    for (condition, expected) in [
+        (Always, true),
+        (Animation, false),
+        (VideoOnly, true),
+        (VideoFile, true),
+        (MusicOnly, false),
+    ] {
+        assert_eq!(condition.works_for_usual_content(), expected);
+    }
+}
+
+#[test]
+fn adding_video_play_pause_uses_video_by_default_and_shows_animation_when_image_is_checked() {
+    use egui_kittest::kittest::Queryable;
+    for manual_image in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ImageHome;
+        app.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::VideoMute;
+        let before = app.settings.ring_shortcuts.clone();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1600.0, 1100.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        let key = KeyAction::VideoPlayPause;
+        let action = RingActionId::Key(key);
+        let name = row_owner::key_label(key);
+        h.get_by_label("操作を検索").click();
+        h.run_steps(2);
+        h.get_by_label("操作を検索").type_text(&name);
+        h.run_steps(8);
+        let prefix = format!("操作を選ぶ: {} / {}", key.context().description(), name);
+        h.get_by_label_contains(&prefix).click();
+        h.run_steps(8);
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .targets,
+            vec![Screen::Video]
+        );
+        if manual_image {
+            let row = editor_order_geometry(&h.ctx).3.unwrap();
+            h.get_all_by_label(Screen::Image.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap()
+                .click();
+            h.run_steps(8);
+        }
+        h.get_by_label("ボタンを追加").scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label("ボタンを追加").click();
+        h.run_steps(8);
+        let target_label = row_owner::label(&action, Screen::Video);
+        h.get_by_label(&format!("戻るボタンに{}を追加", target_label))
+            .click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        let p = s
+            .operation_edit
+            .proposal()
+            .expect("existing assignments must require confirmation");
+        assert_eq!(
+            p.changes.iter().any(|c| c.screen == Screen::Image),
+            manual_image
+        );
+        assert!(p.changes.iter().any(|c| c.screen == Screen::Video));
+        assert_eq!(s.settings.ring_shortcuts, before);
+        if manual_image {
+            let expected = format!(
+                "画像: {} → {} ({})",
+                row_owner::label(&before.mouse_buttons_image.back, Screen::Image),
+                row_owner::label(&action, Screen::Image),
+                route::Condition::Animation.message()
+            );
+            let row = h.get_by_label(&expected);
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .as_deref()
+                    .unwrap()
+                    .contains("アニメーション画像のとき")
+            );
+        } else {
+            assert!(h.query_all_by_label_contains("画像: ").next().is_none());
+        }
+        h.get_by_label("入れ替える").click();
+        h.run_steps(8);
+        let result = &h
+            .state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts;
+        assert_eq!(
+            result.mouse_buttons_video.back,
+            route::canonical(
+                action.clone(),
+                Screen::Video,
+                route::AssignmentInput::MouseButton
+            )
+        );
+        assert_eq!(
+            result.mouse_buttons_image.back,
+            if manual_image {
+                route::canonical(
+                    action.clone(),
+                    Screen::Image,
+                    route::AssignmentInput::MouseButton,
+                )
+            } else {
+                before.mouse_buttons_image.back.clone()
+            }
+        );
+        assert_eq!(
+            h.state().settings.ring_shortcuts,
+            before,
+            "only the dialog draft changes"
+        );
+    }
+}
