@@ -1008,7 +1008,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         let screen_row = if row_owner::shared_script(target).is_none() {
             Some(
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("マウス・ジェスチャ・リングの画面:");
+                    ui.label("マウス・ジェスチャ・リングを割り当てる画面:");
                     for screen in model::display_screens(state) {
                         if !route::AssignmentInput::all().iter().any(|&i| {
                             row_owner::accepts(target, screen, i, state.assignment_screens)

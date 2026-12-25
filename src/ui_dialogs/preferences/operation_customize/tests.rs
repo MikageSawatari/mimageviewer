@@ -8260,7 +8260,9 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
                 .collect();
             assert_eq!(choices.len(), expected_count);
             if expected_count == 2 {
-                let text = h.get_by_label("マウス・ジェスチャ・リングの画面:").rect();
+                let text = h
+                    .get_by_label("マウス・ジェスチャ・リングを割り当てる画面:")
+                    .rect();
                 for (_, r) in &choices {
                     assert!(r.top() <= text.bottom() && text.top() <= r.bottom());
                     assert!(screen.contains_rect(*r));
@@ -8431,7 +8433,7 @@ fn screen_choices_are_hidden_for_script_rows_that_delegate_mouse_assignments() {
         .build_ui_state(by_operation::draw, s);
     h.run();
     assert!(
-        h.query_by_label("マウス・ジェスチャ・リングの画面:")
+        h.query_by_label("マウス・ジェスチャ・リングを割り当てる画面:")
             .is_none()
     );
     assert!(
