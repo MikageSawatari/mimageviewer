@@ -133,8 +133,66 @@ pub(super) fn right_drag_status_for_selection(
             );
         }
     }
+    let buttons: Vec<_> = contexts
+        .iter()
+        .copied()
+        .map(|context| {
+            let name = if context == RightDragContext::EditMode {
+                "編集画面"
+            } else if context == RightDragContext::ImageFullscreen
+                && state.assignment_screens.contains(&Screen::PageOverview)
+            {
+                "画像・ページ一覧"
+            } else {
+                context.label()
+            };
+            let labels = [
+                format!("{name}: {purpose}に使用中"),
+                format!("{name}: 未使用 → {purpose}に使う"),
+                format!("{name}: {other}をやめて{purpose}に使う"),
+            ];
+            (context, labels)
+        })
+        .collect();
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let text_height = buttons
+        .iter()
+        .flat_map(|(_, labels)| labels)
+        .map(|text| {
+            ui.painter()
+                .layout_no_wrap(text.clone(), button_font.clone(), ui.visuals().text_color())
+                .size()
+                .y
+        })
+        .fold(0.0_f32, f32::max);
+    let row_height =
+        (text_height + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("operation_right_drag_metrics"),
+            (ui.spacing().item_spacing, row_height),
+        )
+    });
+    let prefix_width = point_width(
+        ui.painter()
+            .layout_no_wrap(
+                "右ドラッグ:".into(),
+                font.clone(),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x,
+        true,
+    )
+    .min(width);
     ui.horizontal_wrapped(|ui| {
-        ui.label("右ドラッグ:");
+        ui.add_sized(
+            [prefix_width, row_height],
+            egui::Label::new("右ドラッグ:")
+                .truncate()
+                .halign(egui::Align::Min),
+        );
         if compact {
             let states = ["使えます", "今は働きません", "働かない画面があります"];
             let label = if selected_contexts.is_empty() {
@@ -171,26 +229,13 @@ pub(super) fn right_drag_status_for_selection(
                 ui.visuals().text_color()
             };
             ui.add_sized(
-                [status_width, ui.spacing().interact_size.y],
+                [status_width, row_height],
                 egui::Label::new(egui::RichText::new(label).color(color)).truncate(),
             )
             .on_hover_text(label);
         }
-        for context in contexts.iter().copied() {
-            let name = if context == RightDragContext::EditMode {
-                "編集画面"
-            } else if context == RightDragContext::ImageFullscreen
-                && state.assignment_screens.contains(&Screen::PageOverview)
-            {
-                "画像・ページ一覧"
-            } else {
-                context.label()
-            };
-            let labels = [
-                format!("{name}: {purpose}に使用中"),
-                format!("{name}: 未使用 → {purpose}に使う"),
-                format!("{name}: {other}をやめて{purpose}に使う"),
-            ];
+        for (context, labels) in &buttons {
+            let context = *context;
             let current = state.settings.ring_shortcuts.right_drag_mode(context);
             let index = if current == wanted {
                 0
@@ -215,16 +260,18 @@ pub(super) fn right_drag_status_for_selection(
             )
             .min(width);
             if !selected_contexts.contains(&context) {
-                ui.allocate_space(egui::vec2(button_width, ui.spacing().interact_size.y));
+                ui.allocate_space(egui::vec2(button_width, row_height));
                 continue;
             }
-            let (_, rect) =
-                ui.allocate_space(egui::vec2(button_width, ui.spacing().interact_size.y));
+            let (_, rect) = ui.allocate_space(egui::vec2(button_width, row_height));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             if index == 0 || state.operation_edit.proposal().is_some() {
                 child.disable();
             }
-            let response = child.put(rect, egui::Button::new(&labels[index]).truncate());
+            let response = child.put(
+                rect,
+                egui::Button::new(&labels[index]).truncate().frame(true),
+            );
             let clicked = response.clicked();
             response
                 .on_hover_text(&labels[index])

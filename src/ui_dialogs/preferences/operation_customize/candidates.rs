@@ -652,7 +652,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         for index in range {
             let index = match &arranged[index] {
                 families::Entry::Action(index) => *index,
-                families::Entry::Family { id, members } => {
+                families::Entry::Family { id, .. } => {
                     let family = &crate::keymap::OPERATION_FAMILIES[*id];
                     let count: usize = family
                         .actions

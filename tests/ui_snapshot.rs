@@ -58,6 +58,10 @@ fn operation_customize_snapshot(name: &str, scene: &str, size: egui::Vec2, scale
     for label in if scene=="replace" {&["入れ替える","やめる"][..]}else if scene=="grouped"{&["変更する","やめる"][..]}else{&[][..]} {
         assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()),"{name}: {label}");
     }
+    if scene=="ux_operation_status" {
+        h.get_by_label("一覧: リングに使用中").scroll_to_me();h.run_steps(8);
+        for label in ["今は働きません","使えます"] {assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));}
+    }
     h.snapshot(name);
 }
 macro_rules! operation_customize_shot {
@@ -7590,6 +7594,7 @@ operation_customize_shot!(operation_customize_target_assignments,"target_assignm
 
 #[test]
 fn operation_customize_target_menus() {
+    let mut results=egui_kittest::SnapshotResults::default();
     for (name, scene, size) in [
         ("operation_customize_target_menu", "target_menu", egui::vec2(1400.0,900.0)),
         ("operation_customize_target_empty", "target_empty", egui::vec2(1400.0,900.0)),
@@ -7601,8 +7606,9 @@ fn operation_customize_target_menus() {
                 fixture.draw(ui.ctx());
             }, mimageviewer::OperationCustomizeSnapshot::new(scene));
         h.run_steps(8); h.get_by_label("形を追加").scroll_to_me(); h.run_steps(8);
-        h.get_by_label("形を追加").click(); h.run_steps(8); h.snapshot(name);
+        h.get_by_label("形を追加").click(); h.run_steps(8); results.extend(h.snapshot(name));
     }
+    results.unwrap();
 }
 
 operation_customize_shot!(operation_customize_family_closed,"family_closed",1400.0,900.0,1.0,false);

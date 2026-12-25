@@ -84,7 +84,22 @@ impl OperationCustomizeSnapshot {
                 }
             }
             "ux_operation_status" => {
-                state.operation_view.targets = model::PRIMARY.to_vec();
+                state.operation_view.targets = vec![Screen::Grid];
+                for input in [
+                    Input::Gesture(vec![D::Right]),
+                    Input::Ring(RingDirection::Up),
+                ] {
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        Screen::Grid,
+                        &input,
+                        Some(RingActionId::CopyFiles),
+                    );
+                }
+                state.settings.ring_shortcuts.set_right_drag_mode(
+                    RightDragContext::Grid,
+                    crate::ring_shortcut::RightDragMode::RingShortcut,
+                );
             }
             "ux_long_confirmation" => {
                 let mut p = model::Proposal::new(

@@ -1290,6 +1290,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     if !usable {
                         return;
                     }
+                    let action_style=ui.style().clone();
                     egui::containers::menu::MenuButton::new(menu)
                         .config(
                             egui::containers::menu::MenuConfig::new()
@@ -1349,7 +1350,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             egui::Label::new(
                                                 egui::RichText::new(heading).color(color),
                                             )
-                                            .truncate(),
+                                            .truncate().halign(egui::Align::Min),
                                         );
                                         if available.len() == 1 {
                                             ui.label(format!("{}で使います", available[0].label()));
@@ -1387,6 +1388,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             .filter(|s| available.contains(s))
                                             .collect()
                                     };
+                                    ui.scope(|ui| {
+                                        ui.visuals_mut().widgets=action_style.visuals.widgets.clone();
+                                        ui.spacing_mut().button_padding=action_style.spacing.button_padding;
                                     if kind != route::AssignmentInput::MouseButton {
                                         right_drag::right_drag_status_for_selection(
                                             ui,
@@ -1405,7 +1409,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                         && ui
                                             .add_enabled(
                                                 !targets.is_empty(),
-                                                egui::Button::new("描いて追加…").min_size(
+                                                egui::Button::new("描いて追加…").frame(true).min_size(
                                                     egui::vec2(width, ui.spacing().interact_size.y),
                                                 ),
                                             )
@@ -1415,6 +1419,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                         ui.close();
                                     }
 
+                                    });
                                     for input in &inputs {
                                         let values: Vec<_> = targets
                                             .iter()

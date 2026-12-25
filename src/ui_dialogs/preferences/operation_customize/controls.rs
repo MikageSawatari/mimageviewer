@@ -1138,7 +1138,7 @@ pub(crate) fn command_editor_fields(
                     }
                 }
                 if let Err(reason)=parse_chord_for_action(action,state.key_edit().inputs[idx].trim()) {
-                    let message=reason.to_string();
+                    let message=key_input_error_message(&reason).to_owned();
                     ui.add(egui::Label::new(egui::RichText::new(&message).color(ui.visuals().error_fg_color)).truncate()).on_hover_text(message);
                 }
             });
@@ -1432,6 +1432,33 @@ pub(crate) fn parse_command_chord_inputs_for_editor(
         .map_err(|(slot, error)| format!("{}: {error}", inputs[slot].trim()))
 }
 
+/// Keep the parser's original diagnostics for ini/AI/log consumers.
+pub(super) fn key_input_error_message(error: &str) -> &'static str {
+    if error.starts_with("unknown key name ") {
+        "使えないキーの名前です"
+    } else if error.contains("uses a right-side modifier with another key") {
+        "右側の修飾キーは、ほかのキーと組み合わせられません"
+    } else if error.contains("has more than one modifier key") {
+        "修飾キーだけを複数組み合わせることはできません"
+    } else if error.contains("has more than one normal key") {
+        "通常のキーは1つだけ指定してください"
+    } else if error.contains("combines '+' with another key") {
+        "プラスのキーは、ほかの通常のキーと組み合わせられません"
+    } else if error == "Press actions require a normal key"
+        || error == "KeyHold actions require a normal key"
+    {
+        "修飾キーだけでは、この操作に使えません"
+    } else if error == "ModifierHold actions accept exactly one modifier key" {
+        "この操作には修飾キーを1つだけ指定してください"
+    } else if error == "KeyHold actions accept one normal key without modifiers" {
+        "この操作には修飾キーなしの通常のキーを1つ指定してください"
+    } else if error == "empty key chord" {
+        "キーを指定してください"
+    } else {
+        "使えない書き方です"
+    }
+}
+
 pub(super) fn parse_command_chord_inputs_indexed(
     action: KeyAction,
     inputs: &[String; 3],
@@ -1446,7 +1473,7 @@ pub(super) fn parse_command_chord_inputs_indexed(
                 }
             }
             Ok(None) => {}
-            Err(error) => return Err((slot, error.to_string())),
+            Err(error) => return Err((slot, key_input_error_message(&error).to_owned())),
         }
     }
     Ok(deduped.into_iter().take(3).collect())
@@ -1490,7 +1517,7 @@ pub(crate) fn poll_command_chord_capture(
             let label = chord.display_name();
             result = Some(match parse_chord_for_action(action, &label) {
                 Ok(_) => CommandChordCapture::Captured(label),
-                Err(error) => CommandChordCapture::Rejected(error),
+                Err(error) => CommandChordCapture::Rejected(key_input_error_message(&error).into()),
             });
             true
         });
@@ -1529,7 +1556,7 @@ pub(crate) fn poll_command_chord_capture(
             let label = chord.display_name();
             result = Some(match parse_chord_for_action(action, &label) {
                 Ok(_) => CommandChordCapture::Captured(label),
-                Err(error) => CommandChordCapture::Rejected(error),
+                Err(error) => CommandChordCapture::Rejected(key_input_error_message(&error).into()),
             });
             false
         });

@@ -12257,3 +12257,355 @@ fn ux_right_drag_grouped_buttons_wrap_and_reserved_messages_keep_the_parent_fixe
         }
     }
 }
+
+#[derive(Default)]
+struct UxPaintDump {
+    texts: Vec<(String, egui::Rect)>,
+    frames: Vec<(egui::Rect, egui::Color32, f32)>,
+    lines: Vec<egui::Rect>,
+}
+fn ux_paint_dump(ctx: &egui::Context, app: &mut crate::app::App, size: egui::Vec2) -> UxPaintDump {
+    fn collect(shape: &egui::Shape, d: &mut UxPaintDump) {
+        match shape {
+            egui::Shape::Text(t) => d.texts.push((
+                t.galley.text().to_owned(),
+                egui::Rect::from_min_size(t.pos, t.galley.size()),
+            )),
+            egui::Shape::Rect(r) => d.frames.push((r.rect, r.fill, r.stroke.width)),
+            egui::Shape::LineSegment { points, .. } => {
+                d.lines.push(egui::Rect::from_two_pos(points[0], points[1]))
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect(s, d);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ui| app.show_operation_customize_dialog(ui.ctx()),
+    );
+    let mut d = UxPaintDump::default();
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut d);
+    }
+    output.textures_delta.clear();
+    d
+}
+#[test]
+fn ux_right_drag_rows_reserve_the_painted_button_height_and_normal_spacing() {
+    use egui_kittest::kittest::Queryable;
+    for gesture in [false, true] {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = if gesture {
+            Input::Gesture(vec![D::Down])
+        } else {
+            Input::Ring(RingDirection::Up)
+        };
+        for &c in RightDragContext::all() {
+            s.settings
+                .ring_shortcuts
+                .set_right_drag_mode(c, crate::ring_shortcut::RightDragMode::Disabled);
+        }
+        let size = egui::vec2(1600.0, 900.0);
+        let mut h = ux_dialog!(s, size);
+        let purpose = if gesture {
+            "ジェスチャ"
+        } else {
+            "リング"
+        };
+        let labels = [
+            format!("一覧: 未使用 → {purpose}に使う"),
+            format!("画像・ページ一覧: 未使用 → {purpose}に使う"),
+            format!("動画・音声: 未使用 → {purpose}に使う"),
+        ];
+        h.get_by_label(&labels[2]).scroll_to_me();
+        h.run_steps(8);
+        let rects: Vec<_> = labels.iter().map(|t| h.get_by_label(t).rect()).collect();
+        let (spacing, row_height) = h
+            .ctx
+            .data(|d| {
+                d.get_temp::<(egui::Vec2, f32)>(egui::Id::unique("operation_right_drag_metrics"))
+            })
+            .unwrap();
+        assert!(rects.iter().all(|r| r.height() >= row_height));
+        assert!(rects.windows(2).any(|r| r[1].top() > r[0].top()));
+        for pair in rects.windows(2) {
+            if pair[1].top() > pair[0].top() {
+                assert!(pair[1].top() - pair[0].bottom() >= spacing.y);
+            } else {
+                assert!(pair[1].left() - pair[0].right() >= spacing.x);
+            }
+        }
+        let ctx = h.ctx.clone();
+        let dump = ux_paint_dump(&ctx, h.state_mut(), size);
+        let prefix = dump
+            .texts
+            .iter()
+            .find(|(t, r)| {
+                t == "右ドラッグ:"
+                    && r.center().y >= rects[0].top()
+                    && r.center().y <= rects[0].bottom()
+            })
+            .unwrap()
+            .1;
+        let text = dump.texts.iter().find(|(t, _)| t == &labels[0]).unwrap().1;
+        assert!((prefix.center().y - text.center().y).abs() <= 1.0);
+        assert!((prefix.center().y - rects[0].center().y).abs() <= 1.0);
+        let bottom = rects.iter().map(|r| r.bottom()).fold(0.0_f32, f32::max);
+        let separator = dump
+            .lines
+            .iter()
+            .filter(|r| r.width() > rects[0].width() && r.top() > bottom)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("separator below right-drag actions");
+        assert!(separator.top() - bottom >= spacing.y);
+    }
+}
+#[test]
+fn ux_target_menu_actions_keep_normal_frames_and_screen_choices_are_left_aligned() {
+    use egui_kittest::kittest::Queryable;
+    let size = egui::vec2(1600.0, 900.0);
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, size);
+    for &c in RightDragContext::all() {
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .set_right_drag_mode(c, crate::ring_shortcut::RightDragMode::RingShortcut);
+    }
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(8);
+    let reference_rect = h.get_by_label("キーを追加").rect();
+    let ctx = h.ctx.clone();
+    let reference = ux_paint_dump(&ctx, h.state_mut(), size);
+    let normal = reference
+        .frames
+        .iter()
+        .find(|(r, _, stroke)| {
+            r.center().distance(reference_rect.center()) <= 1.0
+                && (r.width() - reference_rect.width()).abs() <= 2.0
+                && *stroke > 0.0
+        })
+        .copied()
+        .expect("normal button reference");
+    ux_target_open!(h, "形を追加");
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(8);
+    let first = h
+        .query_all_by_label_contains("追加先: ")
+        .min_by(|a, b| {
+            a.rect()
+                .top()
+                .total_cmp(&b.rect().top())
+                .then(a.rect().left().total_cmp(&b.rect().left()))
+        })
+        .unwrap()
+        .rect();
+    let ctx = h.ctx.clone();
+    let dump = ux_paint_dump(&ctx, h.state_mut(), size);
+    let heading = dump.texts.iter().find(|(t, _)| t == "使う画面:").unwrap().1;
+    let action = "画像・ページ一覧: リングをやめてジェスチャに使う";
+    let left = h.get_by_label("描いて追加…").rect().left();
+    assert!((heading.left() - left).abs() <= 1.0);
+    let selected: Vec<_> = h
+        .query_all_by_label_contains("追加先: ")
+        .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+        .map(|n| n.accesskit_node().label().unwrap().to_owned())
+        .collect();
+    for name in &selected {
+        h.get_by_label(name).click();
+        h.run_steps(8);
+    }
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .targets
+            .is_empty()
+    );
+    let after = h
+        .query_all_by_label_contains("追加先: ")
+        .min_by(|a, b| {
+            a.rect()
+                .top()
+                .total_cmp(&b.rect().top())
+                .then(a.rect().left().total_cmp(&b.rect().left()))
+        })
+        .unwrap()
+        .rect();
+    assert_eq!(first, after);
+    let ctx = h.ctx.clone();
+    let empty_dump = ux_paint_dump(&ctx, h.state_mut(), size);
+    let empty_heading = empty_dump
+        .texts
+        .iter()
+        .find(|(t, _)| t == "使う画面を選んでください")
+        .unwrap()
+        .1;
+    assert!((empty_heading.left() - heading.left()).abs() <= 1.0);
+    for name in &selected {
+        h.get_by_label(name).click();
+        h.run_steps(8);
+    }
+    for label in [action, "描いて追加…"] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(8);
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_steps(8);
+        let rect = h.get_by_label(label).rect();
+        let ctx = h.ctx.clone();
+        let dump = ux_paint_dump(&ctx, h.state_mut(), size);
+        assert!(
+            dump.frames.iter().any(
+                |(r, fill, stroke)| r.center().distance(rect.center()) <= 1.0
+                    && (r.width() - rect.width()).abs() <= 2.0
+                    && *stroke == normal.2
+                    && *fill == normal.1
+            ),
+            "normal frame and fill: {label}"
+        );
+    }
+    let candidate = h
+        .query_all_by_label_contains("を追加")
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|s| s.ends_with("を追加"))
+        })
+        .unwrap()
+        .accesskit_node()
+        .label()
+        .unwrap()
+        .to_owned();
+    h.get_by_label(&candidate).scroll_to_me();
+    h.run_steps(8);
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(8);
+    let rect = h.get_by_label(&candidate).rect();
+    let ctx = h.ctx.clone();
+    let dump = ux_paint_dump(&ctx, h.state_mut(), size);
+    assert!(
+        !dump
+            .frames
+            .iter()
+            .any(|(r, _, stroke)| r.center().distance(rect.center()) <= 1.0
+                && (r.width() - rect.width()).abs() <= 2.0
+                && *stroke > 0.0),
+        "candidate rows keep the menu style"
+    );
+}
+#[test]
+fn ux_keyedit_parse_and_validation_errors_are_japanese_in_both_places() {
+    use egui_kittest::kittest::Queryable;
+    for raw in [
+        "unknown key name 'x'",
+        "'x' uses a right-side modifier with another key",
+        "'x' has more than one modifier key",
+        "'x' has more than one normal key",
+        "'x' combines '+' with another key",
+        "Press actions require a normal key",
+        "KeyHold actions require a normal key",
+        "ModifierHold actions accept exactly one modifier key",
+        "KeyHold actions accept one normal key without modifiers",
+        "empty key chord",
+        "future diagnostic",
+    ] {
+        let message = controls::key_input_error_message(raw);
+        assert!(message.chars().any(|c| !c.is_ascii()), "{raw}: {message}");
+        assert!(!message.contains(raw));
+    }
+    assert_eq!(
+        controls::key_input_error_message("future diagnostic"),
+        "使えない書き方です"
+    );
+    for (action, input, expected) in [
+        (
+            KeyAction::GridCopyFiles,
+            "not-a-key",
+            "使えないキーの名前です",
+        ),
+        (
+            KeyAction::GridCopyFiles,
+            "RightCtrl+A",
+            "右側の修飾キーは、ほかのキーと組み合わせられません",
+        ),
+        (
+            KeyAction::GridCopyFiles,
+            "Ctrl+Alt",
+            "修飾キーだけを複数組み合わせることはできません",
+        ),
+        (
+            KeyAction::GridCopyFiles,
+            "A+B",
+            "通常のキーは1つだけ指定してください",
+        ),
+        (
+            KeyAction::GridCopyFiles,
+            "A++",
+            "プラスのキーは、ほかの通常のキーと組み合わせられません",
+        ),
+        (
+            KeyAction::GridCopyFiles,
+            "Ctrl",
+            "修飾キーだけでは、この操作に使えません",
+        ),
+        (
+            KeyAction::FsZoomMode,
+            "Ctrl+A",
+            "この操作には修飾キーなしの通常のキーを1つ指定してください",
+        ),
+    ] {
+        let original = crate::keymap::parse_chord_for_action(action, input).unwrap_err();
+        assert_eq!(controls::key_input_error_message(&original), expected);
+        let mut s = state();
+        s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(action));
+        open_key_edit(&mut s, action);
+        s.key_edit_mut().inputs = [String::new(), input.into(), String::new()];
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        h.get_by_label("キーの変更を適用").click();
+        h.run_steps(8);
+        assert!(h.query_by_label(expected).is_some(), "inline: {input}");
+        let full = format!("キー 2「{input}」: {expected}");
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .command_edit_error
+                .as_deref(),
+            Some(full.as_str())
+        );
+        assert!(h.query_by_label(&full).is_some(), "footer: {input}");
+    }
+}
+
+#[test]
+fn ux_operation_status_scene_shows_both_gesture_and_ring_states() {
+    use egui_kittest::kittest::Queryable;
+    let s = snapshots::OperationCustomizeSnapshot::new("ux_operation_status").into_state();
+    let mut h = ux_dialog!(s, egui::vec2(1400.0, 900.0));
+    h.get_by_label("一覧: リングに使用中").scroll_to_me();
+    h.run_steps(8);
+    let viewport = h
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
+        .unwrap();
+    for name in ["今は働きません", "使えます"] {
+        assert!(
+            viewport.contains_rect(h.get_by_label(name).rect()),
+            "both states in the editor viewport: {name}"
+        );
+    }
+}
