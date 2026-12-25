@@ -288,7 +288,12 @@ fn native_backdrop_mouse_history_back_and_forward_are_consumed() {
         app.settings.ring_shortcuts.mouse_buttons_video.forward = RingActionId::GridHistoryForward;
         for (forward, expected) in [(false, &origin), (true, &target)] {
             install_video_backdrop(&mut app, false);
-            app.native_video_in_window_active = in_window;
+            if in_window {
+                app.viewer_presentation = ViewerPresentation::MainWindow;
+                app.native_video_in_window_active = true;
+                app.video_presentation_transition
+                    .reset_stable(ViewerPresentation::MainWindow);
+            }
             assert!(app.native_video_fullscreen_active_for_main_backdrop());
             let nav = app.apply_mouse_back_forward_button_with_repeat(
                 &ctx,
