@@ -269,11 +269,13 @@
 - 手元の変更と重なる所 (0.38.0 との差分の行数、上流 / 手元): `egui-wgpu/src/winit.rs` 264 / 1,929、`epaint/src/text/font_face.rs` 207 / 12、`egui-wgpu/src/lib.rs` 40 / 231、`egui-wgpu/src/capture.rs` 7 / 239、`egui-winit/src/lib.rs` 11 / 794、`egui/src/response.rs` 9 / 152。
 - 進め方: §1.1071 (0.38.0) と同じく、手元の変更の一覧 (`vendor/*/PATCHES.md`) を 1 件ずつ載せ替える。UI スナップショットの差は画像を見て判断する。
 
-### 1.1271 mIV Sound の元を EffeTune Mixwright 0.23.0 に更新する (v6.8、利用者決定 2026-12-24) (2026-12-24)
+### 1.1271 mIV Sound の元を EffeTune Mixwright 0.24.0 に更新する (v6.8、利用者決定 2026-12-24、0.24.0 は 2026-12-25) (2026-12-24)
 
-- 今は 0.19.0-miv.1。上流は 0.20.0 (2026-11-28)〜0.23.0 (2026-12-18)。
+- 今は 0.19.0-miv.1。上流は 0.20.0 (2026-11-28)〜0.24.0 (2026-12-25)。0.24.0 は EffeTune 本体 v2.24.0 と同じ日に出た。
+- 0.24.0 で増えるもの (利用者が入れたいと指定、上流のリリースノートから): F0 Saturation、Harmonic EQ、Pitch Correction、Tuning Meter、Visualizer の 3D 表示 7 種、Speaker Virtualizer のサラウンド配置 (最大 8 チャンネル)。Pitch Correction は、再生中に Max Voices・Max Warps を変えると一瞬途切れることがある、と上流が注意している。
+- 本体 v2.24.0 の「音程・和音・調・楽器・拍の検出の改善」は、0.24.0 のリリースノートには書かれていない。入っているかと、mIV の音楽の画面 (自前の HarmNet の解析、更新は別の作業) にも使えるかを、着手時にソースで確かめる。
 - 増えるもの (上流のリリースノートから): Just Intonation (純正律)、Mode Swap (長調と短調の入れ替え)、Swing、Speaker Virtualizer、Room Tuning Reverb、Headphone EQ の複数の測定の合成、FIR Crossover の短いフィルタ、歌詞のふりがな、診断情報の保存、一覧のキーボード操作。直るもの: Channel Divider の周波数を急に変えると大きな音が出る。
-- 手間: 派生版への試し merge で 17 ファイル・39 か所の衝突。[派生版の計画](effetune-fork-plan.md) §21 (0.19 への更新) と同じ手順で行う。
+- 手間: 0.23.0 で試したとき、派生版への試し merge で 17 ファイル・39 か所の衝突。0.24.0 は未計測。[派生版の計画](effetune-fork-plan.md) §21 (0.19 への更新) と同じ手順で行う。
 - 気をつける所: Swing は 280 ms の遅れを持つので、動画の音と絵のずれの補正を確かめる。ふりがなは mIV が渡す歌詞の形で出るかを確かめる。
 
 ### 1.1269 左パネルの「画像補正保存スロット」で、右端の保存ボタンにスクロールバーが重なる (v6.7、利用者決定 2026-12-24) (2026-12-24)
