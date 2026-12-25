@@ -237,30 +237,19 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
+pub(super) const EDITOR_HEIGHT: f32 = 640.0;
+
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
         state.refresh_operation_revision();
     }
-    // The parent's width is the budget. Child min_rect expansion must not feed
-    // back into the editor's measurement key (or the next frame's list height).
+    // Reserve the parent width independently of child contents.
     let pixels_per_point = ui.ctx().pixels_per_point();
     let editor_width = (ui.available_width() * pixels_per_point).floor() / pixels_per_point;
     let filters_before = state.operation_view.filters.clone();
     filters(ui, state);
     let cache = state.command_keymap();
     let overridden = controls::raw_overridden_actions(&state.settings.keymap);
-    if !cache.conflicts.is_empty() {
-        ui.horizontal(|ui| {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("キーの重なりが {} 件あります", cache.conflicts.len()),
-            );
-            if ui.button("重なりだけ表示").clicked() {
-                key_status::clear_filters(state);
-                state.operation_view.filters.input_filter = 5;
-            }
-        });
-    }
     let rows = build(state);
     let query = state
         .operation_view
@@ -373,24 +362,24 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         },
     );
     let selected_at_start = state.operation_view.selected.clone();
-    let minimum_list = (2.0 * row_step(ui) - ui.spacing().item_spacing.y).max(64.0);
-    let reserve = if selected_at_start.is_some() {
-        state
-            .operation_view
-            .editor_height
-            .unwrap_or(240.0)
-            .min((ui.available_height() - minimum_list - ui.spacing().item_spacing.y).max(0.0))
+    // Content never changes these budgets. Five rows take precedence over the editor.
+    let available = ui.available_height().max(0.0);
+    let minimum_list = (5.0 * row_step(ui) - ui.spacing().item_spacing.y).min(available);
+    let editing = selected_at_start.is_some() || state.operation_edit.proposal().is_some();
+    let gap = if editing {
+        ui.spacing()
+            .item_spacing
+            .y
+            .min((available - minimum_list).max(0.0))
     } else {
         0.0
     };
-    let list_height = (ui.available_height()
-        - reserve
-        - if selected_at_start.is_some() {
-            ui.spacing().item_spacing.y
-        } else {
-            0.0
-        })
-    .max(minimum_list);
+    let reserve = if editing {
+        EDITOR_HEIGHT.min((available - minimum_list - gap).max(0.0))
+    } else {
+        0.0
+    };
+    let list_height = (available - reserve - gap).max(0.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -414,7 +403,14 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .iter()
             .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
     {
-        egui::scroll_area::ExternalScrollPosition::Set(index as f32 * row_step(ui))
+        let top = index as f32 * row_step(ui);
+        let offset = previous.unclamped_offset().y;
+        let position = if top < offset {
+            top
+        } else {
+            offset.max(top + ROW_HEIGHT - list_height)
+        };
+        egui::scroll_area::ExternalScrollPosition::Set(position)
     } else {
         egui::scroll_area::ExternalScrollPosition::Sync(previous.unclamped_offset().y)
     };
@@ -430,8 +426,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         } else {
             egui::scroll_area::ScrollBarVisibility::AlwaysHidden
         })
-        .min_scrolled_height(0.0)
-        .max_height(list_height.min(content_height))
+        .min_scrolled_height(list_height)
+        .max_height(list_height)
         .content_margin(egui::Margin::ZERO)
         .auto_shrink([true, false])
         .external_vertical_scroll(egui::scroll_area::ExternalVerticalScroll {
@@ -529,6 +525,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
             if clicked && state.operation_edit.proposal().is_none() {
+                if selected_at_start.is_none() {
+                    state.operation_view.reveal_selected = true;
+                }
                 cancel_capture(state);
                 state.operation_view.selected = Some(r.target.clone());
                 select_targets(state, &r.target);
@@ -552,64 +551,48 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    if state.operation_edit.proposal().is_some() {
-        egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
-    } else if let Some(target) = state.operation_view.selected.clone() {
-        // A first click used the unselected layout this frame. Reserve the
-        // editor on the next frame instead of overflowing the fixed body.
-        if selected_at_start.is_none() {
-            ui.ctx().request_repaint();
-            return;
-        }
-        // Reserve the same text width with or without a solid scrollbar. Height
-        // changes therefore cannot change wrapping and feed back into themselves.
-        let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
-        let output = egui::ScrollArea::vertical()
-            .scroll_source(egui::scroll_area::ScrollSource {
-                drag: egui::scroll_area::DragScroll::Always,
-                ..Default::default()
-            })
-            .id_salt(("operation_inline_editor", format!("{target:?}")))
-            .max_width(editor_width)
-            .min_scrolled_height(0.0)
-            .max_height(ui.available_height().max(0.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(content_width);
-                editor(ui, state, &target)
-            });
-        // `inner_rect` is the space offered before auto-shrink, so it must not enter
-        // this sum: it would feed the previous reservation back into the next one.
-        let outer_height =
-            ((output.content_size.y + ui.spacing().item_spacing.y) * pixels_per_point).ceil()
-                / pixels_per_point;
-        let measure = state
-            .operation_view
-            .editor_height
-            .is_none_or(|old| (old - outer_height).abs() > 0.5);
-        if measure {
-            state.operation_view.editor_height = Some(outer_height);
+    if !editing {
+        if state.operation_view.selected.is_some() {
             ui.ctx().request_repaint();
         }
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("operation_editor_outer_height"),
-                outer_height,
-            );
-            d.insert_temp(
-                egui::Id::unique("operation_editor_viewport"),
-                output.inner_rect,
-            );
-        });
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("operation_editor_sample"),
-                (output.content_size.y, output.inner_rect.height(), measure),
-            )
-        });
+        return;
     }
+    let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
+    let output = egui::ScrollArea::vertical()
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: egui::scroll_area::DragScroll::Always,
+            ..Default::default()
+        })
+        .id_salt((
+            "operation_inline_editor",
+            format!("{:?}", state.operation_view.selected),
+            state.operation_edit.proposal().is_some(),
+        ))
+        .max_width(editor_width)
+        .min_scrolled_height(reserve)
+        .max_height(reserve)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(content_width);
+            if state.operation_edit.proposal().is_some() {
+                egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
+            } else if let Some(target) = state.operation_view.selected.clone() {
+                editor(ui, state, &target);
+            }
+        });
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("operation_editor_viewport"),
+            output.inner_rect,
+        );
+        d.insert_temp(
+            egui::Id::unique("operation_editor_sample"),
+            (output.content_size.y, output.inner_rect.height()),
+        );
+    });
+    #[cfg(not(test))]
+    let _ = output;
 }
 
 fn action(target: &Target) -> RingActionId {
@@ -681,7 +664,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             state.operation_view.filters.command_key_filter.clear();
         }
     });
-    ui.horizontal_top(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let names = [
             "すべて",
@@ -775,6 +758,26 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             } else {
                 CommandAssignmentFilter::All
             };
+        }
+        let count = state.command_keymap().conflicts.len();
+        let width = candidates::combo_width(ui, "重なりだけ表示 (999999)");
+        let text = egui::RichText::new(format!("重なりだけ表示 ({count})"));
+        let text = if count > 0 {
+            text.color(ui.visuals().warn_fg_color)
+        } else {
+            text
+        };
+        let r = filter_slot(ui, width, |ui| {
+            ui.add_enabled(
+                count > 0,
+                egui::Button::new(text).min_size(egui::vec2(width, 28.0)),
+            )
+        })
+        .inner;
+        access(&r, "重なりだけ表示");
+        if r.clicked() {
+            key_status::clear_filters(state);
+            state.operation_view.filters.input_filter = 5;
         }
     });
 }

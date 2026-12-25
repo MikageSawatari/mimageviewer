@@ -9,6 +9,53 @@ pub(crate) struct Cache {
     edit_common: bool,
     rows: Arc<Vec<(RingActionId, Result<String, Unavailable>)>>,
 }
+/// Ordering belongs to the selected input and destination, not the settings revision.
+/// A changed current value moves only the marker until the destination changes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CandidateOrder {
+    target: model::CandidateTarget,
+    input: Input,
+    first: Option<RingActionId>,
+}
+pub(super) fn remember_target(
+    state: &mut PreferencesState,
+    target: model::CandidateTarget,
+    input: &Input,
+    current: Option<&RingActionId>,
+) {
+    if state
+        .operation_view
+        .candidate_order
+        .as_ref()
+        .is_some_and(|order| order.target == target && order.input == *input)
+    {
+        return;
+    }
+    let inherited = match target {
+        model::CandidateTarget::Screen(screen)
+            if screen.is_added()
+                && matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) =>
+        {
+            model::resolved(
+                &state.settings.ring_shortcuts,
+                screen,
+                input,
+                state.assignment_screens,
+            )
+            .source
+                != route::AssignmentSource::Screen
+        }
+        _ => false,
+    };
+    state.operation_view.candidate_order = Some(CandidateOrder {
+        target,
+        input: input.clone(),
+        first: current
+            .filter(|a| **a != RingActionId::None && !inherited)
+            .cloned(),
+    });
+}
+
 pub const CATEGORIES: &[&str] = &[
     "移動",
     "表示",
@@ -136,6 +183,7 @@ pub fn draw(
     inherit: Option<String>,
 ) -> Option<Option<RingActionId>> {
     let target = target.into();
+    remember_target(state, target, input, current);
     ui.push_id(
         (
             "assignment_candidates",
@@ -143,7 +191,6 @@ pub fn draw(
             target == model::CandidateTarget::Grouped,
             target == model::CandidateTarget::EditCommon,
             input.label(),
-            current.map(|a| a.as_str()),
         ),
         |ui| draw_target(ui, state, target, input, current, inherit),
     )
@@ -318,7 +365,12 @@ fn draw_target(
                 && matches(a)
         })
         .collect();
-    available.sort_by_key(|(a, _)| current != Some(a));
+    let first = state
+        .operation_view
+        .candidate_order
+        .as_ref()
+        .and_then(|order| order.first.as_ref());
+    available.sort_by_key(|(action, _)| first != Some(action));
     virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
         for index in range {
             let (action, result) = available[index];
@@ -642,4 +694,89 @@ fn candidate_matches(
         || row_owner::key(action, screen)
             .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(query)))
         && (category_query.is_empty() || category(action, screen) == category_query)
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn order_tracks_full_destinations_and_keeps_none_mixed_and_inherited_values_unpromoted() {
+        let mut s = PreferencesState::for_commit(
+            &Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        s.assignment_screens = route::NEW_ASSIGNMENT_SCREENS;
+        for input in [
+            Input::Button(MouseButtonSlot::Back),
+            Input::Button(MouseButtonSlot::Middle),
+            Input::Ring(RingDirection::Up),
+            Input::Ring(RingDirection::Down),
+            Input::Gesture(vec![MouseGestureDirection::Up]),
+            Input::Gesture(vec![MouseGestureDirection::Down]),
+            Input::EditCommon(vec![MouseGestureDirection::Up]),
+            Input::EditCommon(vec![MouseGestureDirection::Down]),
+        ] {
+            let target = if matches!(input, Input::EditCommon(_)) {
+                model::CandidateTarget::EditCommon
+            } else {
+                Screen::Grid.into()
+            };
+            remember_target(&mut s, target, &input, Some(&RingActionId::MinimizeWindow));
+            remember_target(&mut s, target, &input, Some(&RingActionId::ToggleMaximize));
+            let order = s.operation_view.candidate_order.as_ref().unwrap();
+            assert_eq!(order.target, target);
+            assert_eq!(order.input, input);
+            assert_eq!(order.first, Some(RingActionId::MinimizeWindow));
+        }
+        for (input, current) in [
+            (Input::Button(MouseButtonSlot::Back), None),
+            (
+                Input::Button(MouseButtonSlot::Middle),
+                Some(&RingActionId::None),
+            ),
+        ] {
+            remember_target(&mut s, model::CandidateTarget::Grouped, &input, current);
+            remember_target(
+                &mut s,
+                model::CandidateTarget::Grouped,
+                &input,
+                Some(&RingActionId::MinimizeWindow),
+            );
+            assert_eq!(
+                s.operation_view.candidate_order.as_ref().unwrap().first,
+                None
+            );
+        }
+        for input in [
+            Input::Button(MouseButtonSlot::Middle),
+            Input::Gesture(vec![MouseGestureDirection::Up]),
+        ] {
+            let target = model::CandidateTarget::Screen(Screen::Crop);
+            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
+            assert_eq!(
+                s.operation_view.candidate_order.as_ref().unwrap().first,
+                None
+            );
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                Screen::Crop,
+                &input,
+                Some(RingActionId::ImageCopyPath),
+            );
+            s.refresh_operation_revision();
+            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
+            assert_eq!(
+                s.operation_view.candidate_order.as_ref().unwrap().first,
+                None
+            );
+            remember_target(&mut s, model::CandidateTarget::Grouped, &input, None);
+            remember_target(&mut s, target, &input, Some(&RingActionId::ImageCopyPath));
+            assert_eq!(
+                s.operation_view.candidate_order.as_ref().unwrap().first,
+                Some(RingActionId::ImageCopyPath)
+            );
+        }
+    }
 }

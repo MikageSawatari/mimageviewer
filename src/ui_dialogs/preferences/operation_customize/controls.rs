@@ -407,19 +407,19 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 ui.label("記録:");
                 ui.monospace(pattern_label);
             });
-            if let Some(error) = &recorder.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if let Some(conflict) = recording_duplicate_label(&state.settings.ring_shortcuts,&recorder)
-            {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("同じジェスチャが既にあります: {conflict}"),
-                );
-            }
-
-            if recording_will_be_shadowed(&state.settings.ring_shortcuts,&recorder) {
-                ui.colored_label(ui.visuals().warn_fg_color,"更新後は先の行が使われるため働きません");
+            let duplicate = recording_duplicate_label(&state.settings.ring_shortcuts, &recorder)
+                .map(|s| format!("同じジェスチャが既にあります: {s}"));
+            let error = [recorder.error.as_deref(), duplicate.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+            let shadowed = recording_will_be_shadowed(&state.settings.ring_shortcuts, &recorder);
+            for (message, color) in [
+                ((!error.is_empty()).then_some(error.as_str()), ui.visuals().error_fg_color),
+                (shadowed.then_some("更新後は先の行が使われるため働きません"), ui.visuals().warn_fg_color),
+            ] {
+                let text = message.unwrap_or("");
+                let r = ui.add_sized([ui.available_width(), ui.text_style_height(&egui::TextStyle::Body)],
+                    egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+                access(&r, text);
+                r.on_hover_text(text);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1571,8 +1571,19 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
         ui.label(egui::RichText::new("ゲームパッド固定ボタン").strong());
         ui.small("固定ボタンは既定動作で使い、下の X+方向リングだけ編集できます。");
         ui.add_space(4.0);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
+        let width = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        let columns = (((width + gap) / (268.0 + gap)).floor() as usize).clamp(1, 3);
+        let cell_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.0);
+        for first in (0..3).step_by(columns) {
+            ui.horizontal_top(|ui| {
+                for index in first..(first + columns).min(3) {
+                    ui.allocate_ui_with_layout(egui::vec2(cell_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(cell_width);
+                        match index {
+                            0 => {
+
                 gamepad_fixed_button_label(
                     ui,
                     "LT",
@@ -1588,10 +1599,10 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("方向 / 左スティック").strong().size(11.0));
                 gamepad_dpad_preview(ui, context);
-            });
 
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
+                            },
+                            1 => {
+
                 ui.horizontal(|ui| {
                     gamepad_fixed_button_label(
                         ui,
@@ -1608,7 +1619,7 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                 });
                 ui.add_space(8.0);
                 ui.add_sized(
-                    [204.0, 88.0],
+                    [204.0_f32.min(ui.available_width()), 88.0],
                     egui::Label::new(
                         egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は「入力から決める」のリングで設定")
                             .size(11.0),
@@ -1617,10 +1628,10 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                     .selectable(false),
                 )
                 .on_hover_text("X を方向入力なしで離すとピッカーパネルを開きます。X+方向リングは下の 8 方向スロットで編集します。");
-            });
 
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
+                            },
+                            2 => {
+
                 gamepad_fixed_button_label(
                     ui,
                     "RT",
@@ -1673,8 +1684,14 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                     "ズーム",
                     gamepad_right_stick_tooltip(context),
                 );
+
+                            },
+                            _ => unreachable!(),
+                        }
+                    });
+                }
             });
-        });
+        }
     });
 }
 
@@ -1691,7 +1708,7 @@ pub(crate) fn gamepad_fixed_button_label(
 pub(crate) fn gamepad_button_label(ui: &mut egui::Ui, button: &str, label: &str, tooltip: &str) {
     let text = format!("{button}\n{label}");
     ui.add_sized(
-        [84.0, 40.0],
+        [((ui.max_rect().width() - 8.0) / 3.0).clamp(1.0, 84.0), 40.0],
         egui::Label::new(egui::RichText::new(text).size(11.0))
             .wrap()
             .selectable(false),

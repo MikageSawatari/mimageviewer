@@ -80,6 +80,14 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
         state.refresh_operation_revision();
     }
+    if !matches!(
+        state.operation_view.input,
+        Input::Button(_) | Input::Ring(_) | Input::Gesture(_) | Input::EditCommon(_)
+    ) {
+        let input = state.operation_view.input.clone();
+        let target = input.candidate_target(state.operation_view.input_screen);
+        candidates::remember_target(state, target, &input, None);
+    }
     let pending = state.operation_edit.proposal().is_some();
     let height = ui.available_height();
     let width = ui.available_width();
@@ -237,35 +245,42 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
 }
 
 fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let Some(screen) = state.operation_view.input_screen else {
-        return;
-    };
     let input = &state.operation_view.input;
     if !matches!(input, Input::Button(_) | Input::Ring(_) | Input::Gesture(_)) {
         return;
     }
-    if screen.is_edit() && matches!(input, Input::Ring(_)) {
-        return;
-    }
+    let screen = state.operation_view.input_screen;
+    let enabled = screen.is_some_and(|s| !(s.is_edit() && matches!(input, Input::Ring(_))));
     let kind = input.kind();
     let category = match kind {
         route::AssignmentInput::MouseButton => "マウスのボタン",
         route::AssignmentInput::Ring => "リング",
         route::AssignmentInput::Gesture => "ジェスチャ",
     };
-    let label = format!(
-        "{}の{}を{}",
-        screen.label(),
-        category,
-        if screen.is_added() {
-            "元の動作に戻す"
-        } else {
-            "既定に戻す"
-        }
+    let label = match screen {
+        Some(s) if enabled => format!(
+            "{}の{}を{}",
+            s.label(),
+            category,
+            if s.is_added() {
+                "元の動作に戻す"
+            } else {
+                "既定に戻す"
+            }
+        ),
+        Some(_) => "この画面には戻すリングがありません".into(),
+        None => "画面を選ぶと既定に戻せます".into(),
+    };
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(label).min_size(egui::vec2(ui.available_width(), 28.0)),
     );
-    if ui.button(label).clicked() {
+    if response
+        .on_disabled_hover_text("画面を選んでください。編集画面にはリングがありません。")
+        .clicked()
+    {
         close_edit(state);
-        model::reset_screen(&mut state.settings.ring_shortcuts, screen, kind);
+        model::reset_screen(&mut state.settings.ring_shortcuts, screen.unwrap(), kind);
     }
 }
 fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
