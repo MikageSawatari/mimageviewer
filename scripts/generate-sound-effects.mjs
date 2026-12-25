@@ -574,7 +574,7 @@ function normalizeOptionValues(metadata, savedShape, _value, keyPath) {
     }
 }
 const excluded = new Set(['SoundFontPlayerPlugin', 'SpeakerDistortionCorrectionPlugin',
-    'NetworkSendPlugin', 'NetworkReceivePlugin']);
+    'NetworkSendPlugin', 'NetworkReceivePlugin', 'RoomTuningReverbPlugin']);
 const definitions = [];
 let inPlugins = false;
 for (const line of read(path.join(web, 'plugins/plugins.txt')).split(/\r?\n/)) {
@@ -675,6 +675,18 @@ for (const definition of definitions.sort((a, b) => a.type < b.type ? -1 : a.typ
         normalizeParameter(parameter, descriptors, definition.type, source);
         visitSavedDescriptions(parameter, parameter.storage_shape, parameter.default,
             `${definition.type}.${parameter.key}`, normalizeOptionValues);
+    }
+    // mIV supplies stereo audio only. Keep unsupported saved keys out of the
+    // public catalog; presets imported from other hosts may still retain them.
+    if (definition.type === 'SpeakerVirtualizerPlugin') {
+        const layout = parameters.find(parameter => parameter.key === 'ly');
+        if (!layout || !Array.isArray(layout.options) || !layout.options.some(option => option.value === '2.0')) {
+            throw new Error('Speaker Virtualizer 2.0 layout is missing');
+        }
+        layout.options = layout.options.filter(option => option.value === '2.0');
+        for (let index = parameters.length - 1; index >= 0; index--) {
+            if (['su', 'ra', 'ha', 'lg'].includes(parameters[index].key)) parameters.splice(index, 1);
+        }
     }
     effects.push({ type: definition.type, name: definition.name, category: definition.category, description,
         dsp: Object.hasOwn(dspLayouts, definition.type),

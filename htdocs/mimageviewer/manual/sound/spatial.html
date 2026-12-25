@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>空間オーディオプラグイン - クロスフィード・クロストークキャンセル・ステレオ幅調整・アップミックス - mIV Sound｜mImageViewer</title>
-  <meta name="description" content="Crossfeed Filter、Crosstalk Cancellation、MS Matrix、Multiband Balance、Phase Select EQ、Spatial Mapper、Stereo Blendなどの空間オーディオプラグイン。">
+  <meta name="description" content="Crossfeed Filter、Crosstalk Cancellation、MS Matrix、Multiband Balance、Phase Select EQ、Spatial Mapper、Speaker Virtualizer、Stereo Blendなどの空間オーディオプラグイン。">
   <link rel="canonical" href="https://mikage.to/mimageviewer/manual/sound/spatial.html">
   <link rel="stylesheet" href="../style.css">
   <style>.content img { max-width:100%; height:auto; } .content pre { overflow-x:auto; } .content pre.license { white-space:pre-wrap; overflow-wrap:anywhere; } .content li p { margin-bottom:0; } .content ul ul, .content ol ul { margin:0; }</style>
@@ -41,14 +41,15 @@
 <a href="spatial-multiband-balance.html" class="sub">Multiband Balance</a>
 <a href="spatial-phase-select-eq.html" class="sub">Phase Select EQ</a>
 <a href="spatial-spatial-mapper.html" class="sub">Spatial Mapper</a>
+<a href="spatial-speaker-virtualizer.html" class="sub">Speaker Virtualizer</a>
 <a href="spatial-stereo-blend.html" class="sub">Stereo Blend</a>
 <a href="visualizer.html">Visualizerガイド - スペクトラム・VUメーター・アルバムアートを表示する音楽ビジュアライザー</a>
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="空間オーディオプラグイン" class="page-title">空間オーディオプラグイン</h1>
-<div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract、5.1 Upmix、7.1.4 Upmix など、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。</div></div>
+<div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract や多チャンネルへのアップミックスなど、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。</div></div>
 <p>ステレオ(左右)バランスを調整することで、ヘッドホンやスピーカーでの音楽の聴こえ方を向上させるプラグインのコレクションです。これらのエフェクトは、特にヘッドホンでのリスニング時に、音楽をより広がりのある自然な響きにすることができます。</p>
 <h2 id="プラグイン一覧">プラグイン一覧</h2>
 <ul>
@@ -58,6 +59,7 @@
 <li><p><a href="spatial-multiband-balance.html">Multiband Balance</a> - 5バンドの周波数依存ステレオバランス制御</p></li>
 <li><p><a href="spatial-phase-select-eq.html">Phase Select EQ</a> - L/R位相差とBalanceで選んだ周波数成分をブーストまたはカット</p></li>
 <li><p><a href="spatial-spatial-mapper.html">Spatial Mapper</a> - 音をDirect、Diffuse、Residualに分け、チャンネル間で個別にルーティング</p></li>
+<li><p><a href="spatial-speaker-virtualizer.html">Speaker Virtualizer</a> - ヘッドホンでステレオやサラウンドのスピーカーを再現</p></li>
 <li><p><a href="spatial-stereo-blend.html">Stereo Blend</a> - 極性反転したステレオからモノラル、拡張ステレオまでステレオ幅を制御</p></li></ul>
   </main>
 </div>

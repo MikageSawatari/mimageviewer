@@ -3,7 +3,7 @@
     "operation": "insert_note",
     "heading_id": "空間オーディオプラグイン",
     "repeat_on_plugins": true,
-    "note": "mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract、5.1 Upmix、7.1.4 Upmix など、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。",
+    "note": "mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract や多チャンネルへのアップミックスなど、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。",
     "reason": "bridge.rs stereo format; contextualize upstream multichannel examples without implying additional outputs."
   },
   {
@@ -11,5 +11,135 @@
     "heading_id": "crosstalk-cancellation",
     "note": "以下のマイク測定は上流のデスクトップ版で行います。mImageViewer の EffeTune 画面には測定機能がありません。測定JSONの取り込みは Room EQ の **測定をインポート…** ボタンで行い、保存した測定をここで選択します。",
     "reason": "Measurement UI hidden; shared measurement-store IndexedDB and Room EQ importer."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "Speaker Virtualizerは、仮想のリスニング空間に配置されたスピーカーの音を、ヘッドホンやイヤホンで再現します。実測した頭部伝達関数（HRTF）を使い、各スピーカーから両耳に音が届く様子を再現します。ステレオ音源を前方に置いたスピーカーで聴く感覚や、マルチチャンネル音源の周囲・頭上から広がる音場を楽しめます。自分で測定したり、データを手動でダウンロードしたりする必要はありません。",
+    "replacement": "Speaker Virtualizerは、前方に置いたスピーカーで聴く感覚をヘッドホンやイヤホンで再現します。**mIV Sound はステレオ（2.0）だけに対応します。** 測定データは同梱されており、自分で測定したりダウンロードしたりする必要はありません。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "speaker-virtualizer"
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "Web版（インストールしたPWAを含む）でマルチチャンネルのLayoutを初めて使うときは、インターネットに接続してください。必要なデータは自動で取得され、キャッシュが残っていればオフラインでも利用できます。",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "speaker-virtualizer"
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>Layout</strong> — 仮想スピーカーの配置を2.0から9.1.6までの中から選びます。入力のチャンネル配置に合わせてください。2.0ではステレオペアを使います。</p></li>",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "speaker-virtualizer"
+  },
+  {
+    "operation": "remove_section",
+    "heading_id": "マルチチャンネルの配置",
+    "reason": "Only the stereo 2.0 layout is exposed by the fork."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**Strength** — 通常のヘッドホン再生音（0%）と仮想スピーカーの音（100%）の混合比を調整します。マルチチャンネル入力の場合、0%では選択したLayout内の全チャンネルの音をステレオにまとめます。",
+    "replacement": "**Strength** — 通常のヘッドホン再生音（0%）と仮想スピーカーの音（100%）の混合比を調整します。",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "speaker-virtualizer"
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "選択中のLayoutに含まれないスピーカーの調整項目は無効になります。",
+    "replacement": "",
+    "reason": "Match the bundled mIV Sound UI and audio-only host behavior.",
+    "scope_heading_id": "speaker-virtualizer"
+  },
+  {
+    "operation": "insert_note",
+    "heading_id": "speaker-virtualizer",
+    "note": "バイパスされる場合は **Layout** を **2.0** にしてください。対応サンプルレートは44.1、48、88.2、96、176.4、192 kHzです。測定データにはヨーク大学AudioLabの [SADIE II](https://doi.org/10.5281/zenodo.12092466) を使用しています。",
+    "reason": "Preserve SADIE II attribution and valid sample rates without standalone output settings."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>マルチチャンネル音源</strong> — 対応する5.1chのWAV、FLAC、DSDファイルをヘッドホンで聴くには、<strong>オーディオ設定</strong> の <strong>出力チャンネル数</strong> を6にし、エフェクトチェーンの終盤にSpeaker Virtualizerを追加して <strong>Layout</strong> を5.1にします。音源のチャンネル順が異なる場合は、前段に <a href=\"basics.html#matrix\">Matrix</a> を置いて並べ替えてください。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>ステレオ音源のアップミックス</strong> — ステレオ音源からサラウンドの広い音場を作るには、<strong>出力チャンネル数</strong> を6または12にし、<a href=\"#spatial-mapper\">Spatial Mapper</a> の <strong>5.1 Upmix</strong> または <strong>7.1.4 Upmix</strong> プリセットを使います。その後段にSpeaker Virtualizerを置き、対応するLayoutを選びます。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "音楽プレーヤーが対応する入力ファイルは最大6チャンネルです。それより多い配置はSpatial MapperやMatrixでチャンネルを作り、振り分けてください。マルチチャンネルスピーカー向けのエフェクトチェーンの終盤にSpeaker Virtualizerを置くと、ヘッドホンで確認することもできます。",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Only stereo input is available."
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "通常のステレオヘッドホンでも、最大16チャンネルの信号を処理できます。マルチチャンネルのLayoutでは、仮想スピーカーの音をチャンネル1～2に出力し、そのLayout内の残りのチャンネルを無音にします。Layoutの範囲外にあるチャンネルはそのまま通ります。音声ファイルの書き出しでは処理時のチャンネル数が維持され、ヘッドホン用の信号はチャンネル1～2に入ります。",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Only stereo input is available."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>Surround Angle</strong> — 正面から左右のサラウンドスピーカーまでの角度を90°、100°、110°、120°から選びます。大きくするほど後方に移動します。5.1系では110°、7.1系・9.1系では90°からお試しください。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>Rear Angle</strong> — 正面から左右のリアスピーカーまでの角度を120°、135°、150°から選びます。大きくするほど後方で左右の間隔が狭まります。まずは135°でお試しください。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>Height Angle</strong> — 水平面から上方のハイトスピーカーまでの仰角を30°、45°、60°から選びます。大きくするほど頭上に近づきます。まずは45°でお試しください。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_html",
+    "anchor": "<li><p><strong>LFE Gain</strong> — 低域効果音（LFE）チャンネルのレベルを-24～+24 dBの範囲で調整します。LFEは両耳に等しく加わり、Strength、Tone Correction、Roomの影響を受けません。まずは0 dBでお試しください。LFEを+10 dBで再生する前提の音源など、必要に応じて値を上げます。</p></li>",
+    "replacement": "",
+    "scope_heading_id": "speaker-virtualizer",
+    "reason": "Exclude standalone-only operation from the bundled manual."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "speaker-virtualizer",
+    "anchor": "<h3 id=\"リスニング向上ガイド\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"speaker-virtualizer-リスニング向上ガイド\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "speaker-virtualizer",
+    "anchor": "<h3 id=\"パラメータ-6\">パラメータ</h3>",
+    "replacement": "<h3 id=\"speaker-virtualizer-パラメータ-6\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "stereo-blend",
+    "anchor": "<h3 id=\"リスニング向上ガイド-1\">リスニング向上ガイド</h3>",
+    "replacement": "<h3 id=\"リスニング向上ガイド\">リスニング向上ガイド</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
+  },
+  {
+    "operation": "replace_html",
+    "scope_heading_id": "stereo-blend",
+    "anchor": "<h3 id=\"パラメータ-7\">パラメータ</h3>",
+    "replacement": "<h3 id=\"パラメータ-6\">パラメータ</h3>",
+    "reason": "Preserve published subsection fragments; namespace headings of added effects."
   }
 ]

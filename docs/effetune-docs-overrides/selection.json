@@ -132,5 +132,21 @@
   "mastering-presets.md": {
     "include": true,
     "reason": "System Presets > Mastering chains use bundled effects and work on mIV playback. Correct the standalone offline file export workflow in mastering-presets.json."
+  },
+  "room-tuning.md": {
+    "include": false,
+    "reason": "Standalone Room Tuning / AU / VST host / platform setup is unavailable in mIV Sound."
+  },
+  "au.md": {
+    "include": false,
+    "reason": "Standalone Room Tuning / AU / VST host / platform setup is unavailable in mIV Sound."
+  },
+  "vst3.md": {
+    "include": false,
+    "reason": "Standalone Room Tuning / AU / VST host / platform setup is unavailable in mIV Sound."
+  },
+  "platform-comparison.md": {
+    "include": false,
+    "reason": "Standalone Room Tuning / AU / VST host / platform setup is unavailable in mIV Sound."
   }
 }

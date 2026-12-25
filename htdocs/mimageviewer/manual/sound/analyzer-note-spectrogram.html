@@ -32,6 +32,7 @@
 <a href="analyzer-spectrogram.html" class="sub">Spectrogram</a>
 <a href="analyzer-spectrum-analyzer.html" class="sub">Spectrum Analyzer</a>
 <a href="analyzer-stereo-meter.html" class="sub">Stereo Meter</a>
+<a href="analyzer-tuning-meter.html" class="sub">Tuning Meter</a>
 <a href="basics.html">基本プラグイン - ベースマネジメント・チャンネルルーティング・クロスオーバー</a>
 <a href="control.html">制御プラグイン</a>
 <a href="delay.html">ディレイプラグイン - エコーとスピーカーのタイムアライメント</a>
@@ -49,7 +50,7 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="note-spectrogram" class="page-title">Note Spectrogram</h1>
 <div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。以下の多チャンネルの例は、上流のデスクトップ版向けの説明です。</div></div>
 <p><a href="analyzer.html">カテゴリの説明とプラグイン一覧</a></p>
@@ -95,17 +96,17 @@
 <li><p><strong>Lowest Note</strong> / <strong>Highest Note</strong> - 解析・表示する音域を設定します（初期値：E1～G6）。</p></li></ul>
 <h2 id="表示ガイド-3">表示ガイド</h2>
 <ul>
-<li><p><strong>音高の更新</strong>：新しい音はすぐに表示され、約 40、80、160 ms 後に、その後に続く音も手掛かりにして精度が上がります。表示の遅延は増えず、<strong>表示を音声に同期</strong> にも影響しません。</p></li>
+<li><p><strong>音高の更新</strong>：新しい音はすぐに表示され、約 40、80、160 ms 後に、続く音も手掛かりにして音高の表示がより正確になります。サンプリング周波数が 44.1 または 48 kHz の場合、続く音から見落としや誤検出が明らかになれば、約 20 ms 後にも表示が訂正されます。表示の遅延は増えず、<strong>表示を音声に同期</strong> にも影響しません。</p></li>
 <li><p><strong>グリッドと鍵盤</strong>：C ごとの線がオクターブの境界を示し、E と F の間の補助線はどのモードでも表示されます。黒鍵の行は背景が暗くなります。鍵盤は現在の音高推定の確信度に応じて光ります。</p></li>
 <li><p><strong>色の濃さ</strong>：色の濃さは常に音高推定の確信度を示します。入力が小さすぎて解析できないときは、ピアノロールは暗いままです。</p></li>
 <li><p><strong>音色の色と強調</strong>：音色の色は、推定確率に応じて各グループの色を混ぜたものです。音色の推定ができると、履歴の対応する位置に色が付きます。判定待ちの音は中立の灰色で表示されます。凡例には表示中のグループが並び、強調表示中はその後に <strong>Highlight:</strong> と選択したグループが続きます。凡例のグループにマウスを重ねると、一時的にそのグループを強調できます。</p></li>
 <li><p><strong>音量バー</strong>：<strong>Volume</strong> がオンのとき、バーの太さは 24 dB の相対範囲で変わります。鍵盤ぎわの柔らかな半円は、現在の音量に合わせてすぐに上がり、20 dB/s で下がります。</p></li>
-<li><p><strong>コードレーン</strong>：<strong>Horizontal</strong> では右端、<strong>Vertical</strong> では上端の細い帯に、音符と同じ時間軸でコードを表示します。コード名は、音が鳴ってから約 0.22 秒後、推定が確定すると表示します。<strong>C</strong>、<strong>Cm7</strong>、<strong>C/E</strong> などがコードを表し、スラッシュの後は転回形のベース音を示します。コードがない区間は空白になります。短い区間では、名前を表示する幅が足りない場合もあります。コード名は大きな文字で表示します。<strong>Note Colors</strong> では、転回形も含め、コード名と長さを示すバーにルート音の色を使います。</p></li>
-<li><p><strong>Key</strong>：現在の区間から推定したキーを、左下に背景が透明な大きな文字で表示します。判定できないときは非表示になります。<strong>Note Colors</strong> では表示中のキーの主音の色を使います。</p></li></ul>
+<li><p><strong>コードレーン</strong>：<strong>Horizontal</strong> では右端、<strong>Vertical</strong> では上端の細い帯に、音符と同じ時間軸でコードを表示します。音声解析時の <strong>Horizontal</strong> では、推定結果が得られるとすぐに、現在のコード名が <strong>Key</strong> と同じ高さの右下に表示されます。コードが切り替わった位置にも名前が付き、音符とともにスクロールします。<strong>Vertical</strong> では現在のコード名もレーン内に表示されます。現在のコードや直近の履歴は、続く音を手掛かりに訂正されることがあり、置き換えられた古い名前は短時間でフェードアウトします。<strong>C</strong>、<strong>Cm7</strong>、<strong>C/E</strong> などがコードを表し、スラッシュの後は転回形のベース音を示します。バーはコードの持続区間を示し、隣り合うコードが同じ色の場合はバーの間に小さな隙間が入ります。コードがない区間は空白になります。名前が収まらないほど短いコードの変化は、履歴では読みやすいように前後いずれかのコードにまとめることがあります。コード名は大きな文字で表示します。<strong>Note Colors</strong> では、転回形も含め、コード名と長さを示すバーにルート音の色を使います。</p></li>
+<li><p><strong>Key</strong>：現在の区間から推定したキーを、左下に背景が透明な大きな文字で表示します。曲中のキーの変化に追従し、判定できないときは非表示になります。<strong>Note Colors</strong> では表示中のキーの主音の色を使います。</p></li></ul>
 <h2 id="ビジュアル表示-1">ビジュアル表示</h2>
 <ul>
 <li><p>履歴にマウスを重ねるか、タッチしてなぞると、音名、時刻、<strong>Salience</strong>（音高推定の確信度）、<strong>Level</strong>（dB）を読み取れます。音色の解析が動作しているときは、グループの推定確率も表示されます。<strong>Instrument (3)</strong> では <strong>Vocal</strong>、<strong>Bass</strong>、<strong>Other</strong>、それ以外では 9 グループで、<strong>Highlight</strong> のグループがその中にない場合はそれも加わります（推定のない音は <strong>Not classified</strong>）。</p></li>
-<li><p><strong>Chords &amp; Key</strong> がオンのときは、その位置のコードも表示します。確定した推定結果がコードなしの場合は <strong>No chord</strong> と表示します。推定結果が得られるまではコードの読み取り値を表示しません。</p></li></ul>
+<li><p><strong>Chords &amp; Key</strong> がオンのときは、選んだ時刻のコードも読み取れます。レーンにバーだけが表示されている区間でも読み取れます。コードがないと推定された区間は <strong>No chord</strong> と表示します。その位置に表示できる推定結果がないときは、コードの読み取り値は表示しません。</p></li></ul>
 <h2 id="note-spectrogram-limitations">制限事項</h2>
 <ul>
 <li><p>検出するコードは、メジャー、マイナー、ディミニッシュ、オーギュメント、メジャーセブンス、マイナーセブンス、ドミナントセブンス、ディミニッシュセブンス、ハーフディミニッシュセブンス、sus2、sus4 の 11 種とその転回形です。音名とコード名は、現在の瞬時キーに合わせて # と ♭ を使い分けます。その推定結果が得られるまではシャープを使います。</p></li>

@@ -32,6 +32,7 @@
 <a href="analyzer-spectrogram.html" class="sub">Spectrogram</a>
 <a href="analyzer-spectrum-analyzer.html" class="sub">Spectrum Analyzer</a>
 <a href="analyzer-stereo-meter.html" class="sub">Stereo Meter</a>
+<a href="analyzer-tuning-meter.html" class="sub">Tuning Meter</a>
 <a href="basics.html">基本プラグイン - ベースマネジメント・チャンネルルーティング・クロスオーバー</a>
 <a href="control.html">制御プラグイン</a>
 <a href="delay.html">ディレイプラグイン - エコーとスピーカーのタイムアライメント</a>
@@ -49,18 +50,19 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="rhythm-analyzer" class="page-title">Rhythm Analyzer</h1>
 <div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。以下の多チャンネルの例は、上流のデスクトップ版向けの説明です。</div></div>
 <p><a href="analyzer.html">カテゴリの説明とプラグイン一覧</a></p>
 <p>音楽のテンポを求め、ドラムや楽器の発音がどこに来ているか、各パートがどれだけ早めや遅めに演奏されているかを 1 拍ずつ表示します。<strong>Metronome Click</strong> をオンにしない限り、音は変えません。曲の BPM を調べる、スウィングを測る、スネアがビートより後ろにあるかを見る、ドラムのフィルインや展開の変わり目を見つける、といった使い方ができます。</p>
 <p><strong>Display</strong> で <strong>Drums</strong> を選ぶと、キックとスネアのパターンや、ハイハットとシンバルが入る位置を追えます。<strong>Timing lanes</strong>、<strong>Echo rows</strong>、<strong>Beat lens</strong> は共通の4種類で表示します。<strong>Frequency bands</strong> では、楽器を区別せず High/Mid/Low の帯域別に表示します。タムは他の音との誤認識が多いため表示しません。</p>
-<p>ドラムの打点は、安定した拍が見つかる前から表示されます。点が大きいほど、その種類のドラムと判断する根拠が強いことを示します。拍の確信度が下がってもドラムの点は薄くなりません。拍解析によってグリッド上の位置が調整されても、認識した種類や音声上の時刻は変わりません。早い・遅いの表示と Beat lens には拍の推定が必要です。小さな音や重なった打点を見逃したり、他の楽器をドラムと間違えたりすることがあります。正確な採譜ではなく、聴き取りを助ける表示として使ってください。</p>
+<p>ドラムの打点は、安定した拍が見つかる前から表示されます。点が大きいほど、その種類のドラムと判断する根拠が強いことを示します。拍の確信度が下がってもドラムの点は薄くなりません。周囲の拍グリッドが修正されても、発音の点は認識した種類のまま、検出された音声時刻に描かれます。発音の前後の拍が推定されると早い・遅いの表示が現れ、Beat lens には確定した計測値が反映されます。小さな音や重なった打点を見逃したり、他の楽器をドラムと間違えたりすることがあります。聴き取りを助ける表示として使ってください。</p>
 <h2 id="活用ガイド-4">活用ガイド</h2>
 <ul>
 <li><p><strong>テンポを確かめる</strong>：ビートが一定の曲を再生します。確定した BPM と <strong>adopted</strong> の線は音から約 1～2 秒遅れて現れ、<strong>LOCKED</strong> はランプとクリックが拍を刻んでいる状態を示します。感じるテンポの倍や半分にロックした場合は、<strong>×½</strong>、<strong>×2</strong>、<strong>strongest</strong> を見比べます。</p></li>
 <li><p><strong>クリック音も再生・配信される</strong>：<strong>Metronome Click</strong> がオンのときはクリック音が mImageViewer の再生音とリモート配信にも加わります。解析結果を見るだけならオフにしてください。</p></li>
 <li><p><strong>倍テンポ・半テンポのロックを直す</strong>：ゆったりしたバラードが倍のテンポでロックしたら <strong>Max BPM</strong> をその値より下げ、速い曲が半分のテンポでロックしたら <strong>Min BPM</strong> をその値より上げます。</p></li>
+<li><p><strong>拍の検出</strong>：テンポや拍の位置は、再生中の音から検出します。</p></li>
 <li><p><strong>Frequency bands</strong>: <strong>グルーヴと細かなタイミングを読む</strong>：打ち込みのビートでは点がレーンの中央近くに並び、<strong>jitter</strong> は 0 ms 近くになります。スネアがキックより常に 15 ms 遅れていると、2 拍目と 4 拍目で <strong>Mid</strong> の点がレーンの中央より上に並び、Beat lens には <strong>+15</strong> の印が出ます。</p></li>
 <li><p><strong>スウィングを読む</strong>：<strong>swing</strong> は裏拍の遅れの比率を示します（1.00:1 がイーブン、2.00:1 が 3 連符のシャッフル）。スウィングするグルーヴでは、裏拍の発音が Beat lens の <strong>&amp;</strong> ではなく <strong>⅔</strong> の列に集まります。</p></li>
 <li><p><strong>フィルインや展開の変わり目を見つける</strong>：1～2 サイクル前の同じ拍位置では鳴っていなかった発音にリング（<strong>◎</strong>）が付くため、<strong>Echo rows</strong> でドラムのフィルインやセクションの切り替わりが目立ちます。</p></li>
@@ -75,16 +77,16 @@
 <h2 id="表示ガイド-6">表示ガイド</h2>
 <p>横長の画面では <strong>Beat lens</strong> が Timing lanes の右に置かれ、縦長の画面ではすべてのパネルが縦に並びます。<strong>Frequency bands</strong> では発音を <strong>High</strong>（ハイハット、シンバル）、<strong>Mid</strong>（スネア、ボーカル、楽器）、<strong>Low</strong>（キック、ベース）の行に分け、<strong>Drums</strong> では <strong>Kick</strong>、<strong>Snare</strong>、<strong>Hi-hat</strong>、<strong>Cymbals</strong> の行に分けます。</p>
 <ul>
-<li><p><strong>ヘッダー</strong>：拍に合わせて光るランプ（確信度が低いほど弱く、<strong>searching</strong> 中は白抜き）、確定した BPM（<strong>LOCKED</strong> または <strong>searching</strong>）、<strong>×½</strong>、<strong>×2</strong>、Tempogram の <strong>strongest</strong> 候補、<strong>swing</strong> 比（直近 32 拍から算出）、<strong>jitter</strong>（平均位置まわりの発音の典型的なばらつき、ms）、記号の凡例を表示します。まだ得られない値は — と表示されます。</p></li>
+<li><p><strong>ヘッダー</strong>：拍に合わせて光るランプ（確信度が低いほど弱く、<strong>searching</strong> 中は白抜き）、確定した BPM（<strong>LOCKED</strong> または <strong>searching</strong>）、<strong>×½</strong>、<strong>×2</strong>、Tempogram の <strong>strongest</strong> 候補、<strong>swing</strong> 比、<strong>jitter</strong>（平均位置まわりの発音の典型的なばらつき、ms）、記号の凡例を表示します。swing と jitter は確定した直近 32 拍から算出します。まだ得られない値は — と表示されます。</p></li>
 <li><p><strong>Tempogram</strong>：テンポの有力さを直近 20 秒分表示します。<strong>Time</strong> は左から右へ進み、<strong>Tempo (BPM)</strong> は 30～480 の対数目盛りです。実線の <strong>adopted</strong> テンポの線と、破線の <strong>×2</strong> / <strong>×½</strong> の線を重ねます。明るさは各テンポの相対的な有力さを示すもので、そのテンポが正しい確率ではありません。</p></li>
-<li><p><strong>Timing lanes</strong>：直近 <em>N</em> 拍（<strong>Span (beats)</strong>。キャプションは <strong>Last N beats</strong>）の発音を表示します。点が大きいほど確かな発音で、最新の位置は暫定値として約 1～2 秒後に確定します。縦の棒の高さは、最も近い 16 分音符または 3 連符のグリッドに対する細かなタイミングを、直前 16 拍の典型的なタイミングと比べて示します（点線のガイドが <strong>+20</strong> / <strong>−20</strong> ms。中央より上は遅れ、下は早め。±30 ms を超える発音はレーンの端にとどまります）。白抜きの円（<strong>○</strong>）はタイミングが得られない発音（レーンの中央に表示）、網掛けはタイミング解析がない期間、リング（<strong>◎</strong>）は 1～2 サイクル前と比べて新しい発音、縦の破線は拍グリッドの合わせ直しを示します。</p></li>
-<li><p><strong>Echo rows</strong>：過去の <em>N</em> 拍のサイクルを、新しいものを上にして縦に積み重ねるので、繰り返す小節のパターンは列にそろい、フィルインや変化が目立ちます。<strong>Cycles ago</strong> は行に 1 から番号を振ります。<strong>Timing lanes</strong> を隠しているときは、最上段が現在のサイクル（0）です。各発音の周波数帯域またはドラムの種類を示しますが、早い・遅いのずれは示しません。</p></li>
+<li><p><strong>Timing lanes</strong>：直近 <em>N</em> 拍（<strong>Span (beats)</strong>。キャプションは <strong>Last N beats</strong>）の発音を表示します。音声解析時には横方向の距離が経過時間に比例し、間隔の長い拍ほど幅が広くなります。右端の薄い帯の左端にある縦線が現在時刻で、帯の中には予測が得られた場合に次の拍線も表示します。色の薄い拍線は暫定的な推定で、その後約 2 秒の間に移動したり、増えたり、消えたりすることがあります。濃くなった確定済みの拍線はその位置にとどまります。点が大きいほど確かな発音です。縦の棒の高さは、最も近い 16 分音符または 3 連符のグリッドからのずれを、直前 16 拍に共通するずれを補正した上で示します（点線のガイドが <strong>+20</strong> / <strong>−20</strong> ms。中央より上は遅れ、下は早め。±30 ms を超える発音はレーンの端にとどまります）。白抜きの円（<strong>○</strong>）は前後の拍が得られていない発音（レーンの中央に表示）、網掛けはタイミング解析がない期間、リング（<strong>◎</strong>）は 1～2 サイクル前と比べて新しいことが確定した発音、縦の破線は拍グリッドの合わせ直しを示します。</p></li>
+<li><p><strong>Echo rows</strong>：過去の <em>N</em> 拍のサイクルを、新しいものを上にして縦に積み重ねます。拍の間隔が変化しても、繰り返すパターンを比較してフィルインや変化を見つけられます。音声解析時は各行の横方向の距離も経過時間に比例します。<strong>Cycles ago</strong> は行に 1 から番号を振ります。<strong>Timing lanes</strong> を隠しているときは、最上段が現在のサイクル（0）です。各発音は周波数帯域またはドラムの種類と発音時刻で表示します。</p></li>
 <li><p><strong>Beat lens</strong>：確定した直近 32 拍について、拍内の位置（<strong>1</strong>、<strong>e</strong>、<strong>&amp;</strong>、<strong>a</strong>、<strong>⅓</strong>、<strong>⅔</strong>）ごとに各周波数帯域またはドラムの種類が平均してどれだけ早め（印が左）または遅め（印が右）に演奏されているか（±30 ms のスケール）とそのばらつき（網掛けのバー、標準偏差の ±1 倍）をまとめます。ずれはアンサンブル全体に対する相対値で、印が不透明なほどその位置で頻繁に演奏されています。表示には 4 回以上の発音が必要で、3 ms 以上のずれにはラベルが付きます。拍の解析が得られるまでは <strong>waiting for a steady beat</strong> と表示されます。</p></li>
 <li><p><strong>確信度</strong>：表示が暗いのは解析の確信度が低いことを示し、演奏が揺れていることを示すものではありません。</p></li>
 <li><p>曲の切り替えによる自動再解析は独立版のプレーヤー向けの説明です。mImageViewer の同梱版では、曲を切り替えて解析をやり直したいときに <strong>Reset</strong> ボタンを押してください。表示を消去して解析を最初からやり直します。</p></li></ul>
 <h2 id="ビジュアル表示-4">ビジュアル表示</h2>
 <ul>
-<li><p>表示にマウスを重ねるか、タッチしてなぞると値を読み取れます。Timing lanes と Echo rows では最も近い発音の何拍前か・周波数帯域またはドラムの種類・タイミング（得られないときは —）、Tempogram ではテンポ・<strong>Tempo support</strong>・<strong>Adopted</strong> のテンポ、Beat lens では各周波数帯域またはドラムの種類のずれとばらつきを表示します。</p></li></ul>
+<li><p>表示にマウスを重ねるか、タッチしてなぞると値を読み取れます。Timing lanes と Echo rows ではカーソルの位置が何拍前（<strong>beats ago</strong>）または何拍先（<strong>beats ahead</strong>）か、最も近い発音の周波数帯域またはドラムの種類とタイミング（前後の拍が確定するまでは —）を表示します。Tempogram ではテンポ・<strong>Tempo support</strong>・<strong>Adopted</strong> のテンポ、Beat lens では各周波数帯域またはドラムの種類のずれとばらつきを表示します。</p></li></ul>
 <h2 id="制限事項">制限事項</h2>
 <ul>
 <li><p>ルバートのある演奏、クラシック、ピアノ独奏、アンビエントやビートのない部分では、テンポと拍の追跡が不確かになります。拍が、感じるテンポの 2 倍、半分、2/3、1.5 倍、または裏拍にロックすることもあります（範囲を絞るには <strong>Min BPM</strong> / <strong>Max BPM</strong> を使います）。<strong>LOCKED</strong> は拍が正しいことを保証するものではありません。</p></li>

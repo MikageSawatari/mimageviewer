@@ -49,11 +49,11 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="multichannel-panel" class="page-title">MultiChannel Panel</h1>
 <div class="box info"><div class="box-body">mImageViewer の音響調整はステレオ（2チャンネル）で処理します。このページにある3チャンネル以上の構成例や追加出力への振り分けは、mImageViewer では使えません。Matrix や MultiChannel Panel は、利用できる左右2チャンネルの範囲で使用してください。</div></div>
 <p><a href="basics.html">カテゴリの説明とプラグイン一覧</a></p>
-<p>複数のオーディオチャンネルを個別に管理するための総合コントロールパネルです。最大16チャンネルの音量、ミュート、ソロ、ディレイを制御でき、各チャンネルに視覚的なレベルメーターも表示されます。</p>
+<p>最大16チャンネルの音量、ミュート、ソロ、遅延、極性を個別に調整できます。チャンネルごとにレベルメーターが表示されます。</p>
 <p>画面内に収まらないチャンネルは、パネル内をスクロールして表示できます。</p>
 <h2 id="使用シーン-3">使用シーン</h2>
 <ul>
@@ -61,6 +61,7 @@
 <li><p>チャンネルごとに音量バランスを作りたい場合</p></li>
 <li><p>特定のチャンネルに個別の遅延を加えたい場合</p></li>
 <li><p>複数チャンネルのレベルを同時に確認したい場合</p></li></ul>
+<p>mIV Soundでは、音響測定の結果からスピーカーの音量、遅延、相対極性を設定できます。</p>
 <h2 id="機能-1">機能</h2>
 <ul>
 <li><p>最大16つのオーディオチャンネルを個別に制御</p></li>
@@ -77,6 +78,7 @@
 <ul>
 <li><p>どれかのチャンネルがSoloの場合、Soloされたチャンネルだけが再生されます。</p></li>
 <li><p>複数チャンネルを同時にSoloにできます。</p></li></ul></li>
+<li><p><strong>Ø</strong> - チャンネルの信号の極性を反転します。<strong>M</strong> と <strong>S</strong> の右にある四角いボタンで、初期状態はオフです。リンク中もチャンネルごとに設定できます。</p></li>
 <li><p><strong>Volume</strong> - 個別チャンネルの音量を調整します（-20dBから+10dB）。</p>
 <ul>
 <li><p>スライダーまたは直接入力で細かく調整できます。</p></li>
@@ -88,10 +90,8 @@
 <li><p>チャンネル間の位相調整にも使えます。</p></li></ul></li></ul>
 <h3 id="チャンネルリンク">チャンネルリンク</h3>
 <ul>
-<li><p><strong>Link</strong> - 隣り合うチャンネルをつなぎ、同期して制御します。</p>
+<li><p><strong>Link</strong> - 隣り合うチャンネルのミュート、ソロ、音量、遅延の設定を連動させます。</p>
 <ul>
-<li><p>リンクされたチャンネルの1つを変更すると、接続されたすべてのチャンネルに反映されます。</p></li>
-<li><p>リンクされたチャンネルグループの設定をそろえられます。</p></li>
 <li><p>ステレオペアやスピーカーグループに便利です。</p></li></ul></li></ul>
 <h2 id="視覚的モニタリング">視覚的モニタリング</h2>
 <ul>
@@ -107,6 +107,7 @@
 <ul>
 <li><p>サラウンドや複数スピーカー再生のバランス調整</p></li>
 <li><p>スピーカーの距離が違う場合のタイミング合わせ</p></li>
+<li><p>スピーカー1台の極性を反転し、全体の聞こえ方の変化を比較</p></li>
 <li><p>セットアップ中に個別スピーカーを一時的にミュートまたはソロにする。</p></li>
 <li><p>ステレオペアやスピーカーグループをリンクして調整しやすくする。</p></li></ul>
 <nav aria-label="カテゴリ内の前後のエフェクト"><a rel="prev" href="basics-matrix.html">前へ: Matrix</a> / <a rel="next" href="basics-mute.html">次へ: Mute</a></nav>

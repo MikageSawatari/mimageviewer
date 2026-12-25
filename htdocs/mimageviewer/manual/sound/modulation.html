@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>モジュレーションプラグイン - コーラス・フェイザー・ピッチシフター - mIV Sound｜mImageViewer</title>
-  <meta name="description" content="Auto Filter、Auto Pan、Chorus、Doppler Distortion、Frequency Shifter、Phaser、Pitch Shifter、Rotary Speaker、Tremolo、Wow Flutterなどのモジュレーションエフェクト。">
+  <meta name="description" content="Auto Filter、Auto Pan、Chorus、Doppler Distortion、Frequency Shifter、Phaser、Pitch Correction、Pitch Shifter、Rotary Speaker、Tremolo、Wow Flutterなどのモジュレーションエフェクト。">
   <link rel="canonical" href="https://mikage.to/mimageviewer/manual/sound/modulation.html">
   <link rel="stylesheet" href="../style.css">
   <style>.content img { max-width:100%; height:auto; } .content pre { overflow-x:auto; } .content pre.license { white-space:pre-wrap; overflow-wrap:anywhere; } .content li p { margin-bottom:0; } .content ul ul, .content ol ul { margin:0; }</style>
@@ -34,10 +34,14 @@
 <a href="modulation-chorus.html" class="sub">Chorus</a>
 <a href="modulation-doppler-distortion.html" class="sub">Doppler Distortion</a>
 <a href="modulation-frequency-shifter.html" class="sub">Frequency Shifter</a>
+<a href="modulation-just-intonation.html" class="sub">Just Intonation</a>
+<a href="modulation-mode-swap.html" class="sub">Mode Swap</a>
 <a href="modulation-phaser.html" class="sub">Phaser</a>
+<a href="modulation-pitch-correction.html" class="sub">Pitch Correction</a>
 <a href="modulation-pitch-shifter.html" class="sub">Pitch Shifter</a>
 <a href="modulation-pitch-shifter-hq.html" class="sub">Pitch Shifter HQ</a>
 <a href="modulation-rotary-speaker.html" class="sub">Rotary Speaker</a>
+<a href="modulation-swing.html" class="sub">Swing</a>
 <a href="modulation-tremolo.html" class="sub">Tremolo</a>
 <a href="modulation-wow-flutter.html" class="sub">Wow Flutter</a>
 <a href="others.html">その他のプラグイン - テストトーン／ノイズジェネレーターとSoundFont Note Player</a>
@@ -50,7 +54,7 @@
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="モジュレーションプラグイン" class="page-title">モジュレーションプラグイン</h1>
 <p>モジュレーション効果によって、音楽に動きや変化を加えるプラグイン集です。デジタル音源をより有機的で表情豊かに感じさせ、控えめな揺らぎから大胆な変化まで、リスニング体験を好みに合わせて広げられます。</p>
 <h2 id="プラグイン一覧">プラグイン一覧</h2>
@@ -60,10 +64,14 @@
 <li><p><a href="modulation-chorus.html">Chorus</a> - コーラス、アンサンブル、フランジャー、ビブラートの揺らぎを追加</p></li>
 <li><p><a href="modulation-doppler-distortion.html">Doppler Distortion</a> - スピーカーコーンのわずかな動きによる自然で動的な音の変化をシミュレート</p></li>
 <li><p><a href="modulation-frequency-shifter.html">Frequency Shifter</a> - 周波数移動、リング変調、バーバーポールシフトを適用</p></li>
+<li><p><a href="modulation-just-intonation.html">Just Intonation</a> - 音楽や伴奏の音程を純正律に近づける</p></li>
+<li><p><a href="modulation-mode-swap.html">Mode Swap</a> - 主音を変えずに音階や旋法を聴き比べる</p></li>
 <li><p><a href="modulation-phaser.html">Phaser</a> - クラシックまたはバーバーポール方式のピークとノッチの動きを生成</p></li>
+<li><p><a href="modulation-pitch-correction.html">Pitch Correction</a> - 和音も含め、曲中の音を一つずつ音程補正</p></li>
 <li><p><a href="modulation-pitch-shifter.html">Pitch Shifter</a> - 再生速度を変えずに音楽のピッチを変更</p></li>
 <li><p><a href="modulation-pitch-shifter-hq.html">Pitch Shifter HQ</a> - 遅延やCPU負荷より音質を重視し、位相の乱れを抑えてピッチを変更</p></li>
 <li><p><a href="modulation-rotary-speaker.html">Rotary Speaker</a> - ホーンとドラムの異なる回転を組み合わせたロータリースピーカー効果</p></li>
+<li><p><a href="modulation-swing.html">Swing</a> - 音の高さを保ちながら、リズムの跳ね方とスウィングの基準位置を調整します</p></li>
 <li><p><a href="modulation-tremolo.html">Tremolo</a> - 脈打つようなリズミカルな音量変化を作成</p></li>
 <li><p><a href="modulation-wow-flutter.html">Wow Flutter</a> - レコードやテーププレーヤーの穏やかなピッチ揺れを再現</p></li></ul>
   </main>
