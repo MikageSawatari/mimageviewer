@@ -11827,6 +11827,8 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(8);
             if route == 3 {
+                h.get_by_label(&label).focus();
+                h.run_steps(8);
                 h.get_by_label(&label).type_text("見つからない検索語");
             } else {
                 h.get_by_label(&label).click();
@@ -12659,10 +12661,11 @@ fn ux_target_menu_actions_keep_normal_frames_and_screen_choices_are_left_aligned
     let normal = reference
         .frames
         .iter()
-        .find(|(r, _, stroke)| {
-            r.center().distance(reference_rect.center()) <= 1.0
+        .find(|(r, fill, _)| {
+            // Buttons in this theme are drawn by their fill; they have no stroke.
+            fill.a() > 0
+                && r.center().distance(reference_rect.center()) <= 1.0
                 && (r.width() - reference_rect.width()).abs() <= 2.0
-                && *stroke > 0.0
         })
         .copied()
         .expect("normal button reference");

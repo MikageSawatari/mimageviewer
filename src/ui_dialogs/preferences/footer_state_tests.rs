@@ -130,12 +130,12 @@ fn operation_footer_measurement_is_read_only_and_reset_click_is_delivered_once()
         );
     h.run();
     assert_eq!(
-        h.query_all_by_label("このキーをすべての場所で既定に戻す")
+        h.query_all_by_label("このキーをすべての画面で既定に戻す")
             .count(),
         1
     );
     assert_eq!(h.state().1, 0);
-    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.get_by_label("このキーをすべての画面で既定に戻す").click();
     h.run();
     h.run_steps(3);
     assert_eq!(h.state().1, 1);
@@ -198,7 +198,7 @@ fn operation_footer_keeps_geometry_through_capture_cancel_errors_and_completion_
                 let buttons = ["  OK  ", "キャンセル"];
                 let rects = buttons.map(|name| h.get_by_label(name).rect());
                 let reset = (tab == OperationCustomizeTab::Input)
-                    .then(|| h.get_by_label("このキーをすべての場所で既定に戻す").rect());
+                    .then(|| h.get_by_label("このキーをすべての画面で既定に戻す").rect());
                 macro_rules! stable {
                     () => {{
                         // Inspect the first pass after the transition as well as settled frames.
@@ -207,7 +207,7 @@ fn operation_footer_keeps_geometry_through_capture_cancel_errors_and_completion_
                         assert_eq!(reserved.height(), painted.height(), "{size:?}/{scale}/{tab:?}");
                         assert_eq!(h.ctx.memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2"))).unwrap(), window);
                         for (name, rect) in buttons.iter().zip(rects) { assert_eq!(h.get_by_label(name).rect(), rect); }
-                        if let Some(reset) = reset { assert_eq!(h.get_by_label("このキーをすべての場所で既定に戻す").rect(), reset); }
+                        if let Some(reset) = reset { assert_eq!(h.get_by_label("このキーをすべての画面で既定に戻す").rect(), reset); }
                         h.run();
                         assert_eq!(h.ctx.memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2"))).unwrap(), window);
                     }};
