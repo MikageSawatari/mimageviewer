@@ -7099,57 +7099,186 @@ fn stable_recorder_notices_keep_the_reset_button_and_window_in_place() {
     }
 }
 
+fn operation_list_editor_layout(ctx: &egui::Context) -> (egui::Rect, egui::Rect, f32, egui::Rect) {
+    let (list, editor, offset) = ctx.data(|d| {
+        (
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+                .unwrap()
+                .0,
+            d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame"))
+                .unwrap(),
+            d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_scroll_sample"))
+                .unwrap()
+                .0,
+        )
+    });
+    (
+        list,
+        editor,
+        offset,
+        ctx.memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+            .unwrap(),
+    )
+}
+
 #[test]
-fn opening_editor_reveals_only_the_row_covered_by_the_new_frame() {
+fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
     use egui_kittest::kittest::Queryable;
-    for size in [egui::vec2(1093.0, 614.0), egui::vec2(1600.0, 900.0)] {
-        for lower in [false, true] {
+    for (size, scale) in [
+        (egui::vec2(1600.0, 900.0), 1.0),
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        for position in 0..4 {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
             let mut h = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(size)
-                .build_ui_state(by_operation::draw, state());
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
             h.run();
-            let viewport = h
-                .ctx
-                .data(|d| {
-                    d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique(
-                        "operation_scroll_geometry",
-                    ))
-                })
-                .unwrap()
-                .0;
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            let before = operation_list_editor_layout(&h.ctx);
+            let ok = h.get_by_label("  OK  ").rect();
+            let cancel = h.get_by_label("キャンセル").rect();
             let mut rows: Vec<_> = h
                 .query_all_by_label_contains("操作を選ぶ:")
-                .filter(|n| viewport.contains_rect(n.rect()))
+                .filter(|n| n.rect().intersect(before.0).height() > 1.0)
                 .map(|n| (n.accesskit_node().label().unwrap().to_owned(), n.rect()))
                 .collect();
             rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
-            let (name, before) = if lower {
-                rows.last().unwrap()
-            } else {
-                rows.first().unwrap()
+            let chosen = match position {
+                0 => &rows[0],
+                1 => &rows[rows.len() / 2],
+                2 => rows
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| before.0.contains_rect(*r))
+                    .unwrap(),
+                _ => rows
+                    .iter()
+                    .find(|(_, r)| r.bottom() > before.0.bottom())
+                    .expect("partially visible bottom row"),
             };
-            let name = name.clone();
-            let before = *before;
-            h.get_by_label(&name).click();
-            h.run();
-            let (viewport, _) = h
-                .ctx
-                .data(|d| {
-                    d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique(
-                        "operation_scroll_geometry",
-                    ))
-                })
-                .unwrap();
-            let after = h.get_by_label(&name).rect();
-            assert!(viewport.contains_rect(after));
-            if !lower {
-                assert_eq!(before, after);
-            } else {
-                assert!((after.bottom() - viewport.bottom()).abs() < 1.0);
+            let (name, rect) = chosen.clone();
+            let pos = rect.intersect(before.0).center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+            h.run_steps(1);
+            for settled in [false, true] {
+                if settled {
+                    h.run();
+                }
+                assert_eq!(operation_list_editor_layout(&h.ctx), before);
+                assert_eq!(h.get_by_label(&name).rect(), rect);
+                assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+                assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+                assert!(
+                    h.query_by_label("操作を選ぶと、ここで割り当てを変えられます")
+                        .is_none()
+                );
+                let s = h.state().operation_customize_state.as_ref().unwrap();
+                assert!(s.operation_view.selected.is_some());
+                assert!(!s.operation_view.reveal_selected);
+                assert!(
+                    h.ctx
+                        .data(|d| d.get_temp::<EditorOrderGeometry>(egui::Id::unique(
+                            "operation_editor_order"
+                        )))
+                        .is_some()
+                );
             }
+            stage5_search!(h, "操作を検索", "no operation matches this phrase");
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .selected
+                    .is_none()
+            );
+            assert_eq!(h.query_all_by_label_contains("操作を選ぶ:").count(), 0);
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            let empty = operation_list_editor_layout(&h.ctx);
+            assert_eq!(empty.0, before.0);
+            assert_eq!(empty.1, before.1);
+            h.get_by_label("クリア").click();
+            h.run();
+            let cleared = operation_list_editor_layout(&h.ctx);
+            assert_eq!(cleared.0, before.0);
+            assert_eq!(cleared.1, before.1);
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            assert!(
+                h.query_all_by_label_contains("操作を選ぶ:")
+                    .next()
+                    .is_some()
+            );
         }
     }
+}
+
+#[test]
+fn conflict_peer_navigation_still_reveals_a_row_outside_the_reserved_list() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = actual_dialog!();
+    let source = KeyAction::GridCopyFiles;
+    let peer = KeyAction::GridScriptSlot10;
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    for key in [source, peer] {
+        s.settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+    }
+    let target = controls::OperationOverviewTarget::Key(source);
+    s.operation_view.selected = Some(target.clone());
+    by_operation::select_targets(s, &target);
+    s.operation_view.reveal_selected = true;
+    h.run();
+    let before = operation_list_editor_layout(&h.ctx);
+    let peer_prefix = format!(
+        "操作を選ぶ: {} / {}",
+        peer.context().description(),
+        row_owner::key_label(peer)
+    );
+    assert!(
+        h.query_all_by_label_contains(&peer_prefix)
+            .all(|n| !before.0.intersects(n.rect()))
+    );
+    let button = format!(
+        "相手を開く: {}",
+        controls::contextual_key_action_label(peer)
+    );
+    h.get_by_label(&button).scroll_to_me();
+    h.run();
+    h.get_by_label(&button).click();
+    h.run();
+    let after = operation_list_editor_layout(&h.ctx);
+    assert_ne!(after.2, before.2);
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1, before.1);
+    let row = h
+        .query_all_by_label_contains(&peer_prefix)
+        .find(|n| after.0.contains_rect(n.rect()))
+        .expect("peer must be visible");
+    assert!(after.0.contains_rect(row.rect()));
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .selected,
+        Some(controls::OperationOverviewTarget::Key(peer))
+    );
 }
 
 #[test]

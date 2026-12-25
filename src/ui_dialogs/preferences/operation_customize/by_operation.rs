@@ -373,24 +373,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             )
         },
     );
-    let selected_at_start = state.operation_view.selected.clone();
     // Content never changes these budgets. Small windows reserve 65% for the editor.
     let available = ui.available_height().max(0.0);
     let minimum_list = (5.0 * row_step(ui) - ui.spacing().item_spacing.y).min(available);
-    let editing = selected_at_start.is_some() || state.operation_edit.proposal().is_some();
-    let gap = if editing {
-        ui.spacing()
-            .item_spacing
-            .y
-            .min((available - minimum_list).max(0.0))
-    } else {
-        0.0
-    };
-    let reserve = if editing {
-        EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65))
-    } else {
-        0.0
-    };
+    let gap = ui
+        .spacing()
+        .item_spacing
+        .y
+        .min((available - minimum_list).max(0.0));
+    let reserve = EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65));
     let list_height = (available - reserve - gap).max(0.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -537,9 +528,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
             if clicked && state.operation_edit.proposal().is_none() {
-                if selected_at_start.is_none() {
-                    state.operation_view.reveal_selected = true;
-                }
                 cancel_capture(state);
                 state.operation_view.selected = Some(r.target.clone());
                 select_targets(state, &r.target);
@@ -563,12 +551,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    if !editing {
-        if state.operation_view.selected.is_some() {
-            ui.ctx().request_repaint();
-        }
-        return;
-    }
     let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
     let confirmation_open = state.operation_edit.proposal().is_some();
     let key_action = state.operation_edit.key_action();
@@ -605,6 +587,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         confirmation_body(ui, state);
                     } else if let Some(target) = state.operation_view.selected.clone() {
                         editor(ui, state, &target);
+                    } else {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.weak("操作を選ぶと、ここで割り当てを変えられます");
+                        });
                     }
                 })
         })
