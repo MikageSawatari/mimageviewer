@@ -971,7 +971,49 @@ pub(super) const KNOWN: &[Exception] = &[
 pub(super) const ALLOWED: &[Exception] = &[
     key_editor_movement("phase open keys"),
     key_editor_movement("phase close keys"),
+    menu_heading(
+        "operation_customize_target_menu",
+        "1600x900@1",
+        "Label:使う画面:#0",
+    ),
+    menu_heading(
+        "operation_customize_target_menu",
+        "1600x900@1",
+        "GenericContainer:#5",
+    ),
+    menu_heading(
+        "operation_customize_target_menu_small",
+        "1093x614@1.5",
+        "Label:使う画面:#0",
+    ),
+    menu_heading(
+        "operation_customize_target_menu_small",
+        "1093x614@1.5",
+        "GenericContainer:#5",
+    ),
 ];
+const fn menu_heading(
+    case: &'static str,
+    screen: &'static str,
+    component: &'static str,
+) -> Exception {
+    Exception {
+        kind: FindingKind::Compare,
+        case,
+        rule: "menu checkbox",
+        component,
+        screen: Some(screen),
+        limit: Limit {
+            position: 0.0,
+            size: 99.5,
+        },
+        amount: "見出しの文字の幅だけ (使う画面: → 使う画面を選んでください)",
+        operation: "menu checkbox",
+        backlog: "§1.1315 (設計 §21.8)",
+        opening_growth: None,
+        reason: "文字が変わる見出しは長いほうの幅をいつも予約している。変わるのは文字自体の幅だけで、見出しの位置とほかの部品の動きは許さない。",
+    }
+}
 const fn key_editor_movement(operation: &'static str) -> Exception {
     Exception {
         kind: FindingKind::Compare,
