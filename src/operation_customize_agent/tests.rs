@@ -1236,9 +1236,16 @@ fn d3_operations_catalog_lists_unbound_actions_and_picker_search() {
             "{name}"
         );
     }
-    let rows =
-        key_rows(get_operations(&bundle, &query(json!({"query":"お気に入りを選ぶ"}))).unwrap());
-    for name in ["GridOpenFavoritePicker", "FsOpenFavoritePicker"] {
-        assert!(rows.iter().any(|row| row.action == name));
+    for search in [
+        "お気に入りを選ぶ",
+        "お気に入りを選ぶ画面を開く",
+        "お気に入り巡回",
+    ] {
+        let rows = key_rows(get_operations(&bundle, &query(json!({"query":search}))).unwrap());
+        for name in ["GridOpenFavoritePicker", "FsOpenFavoritePicker"] {
+            let row = rows.iter().find(|row| row.action == name).unwrap();
+            assert_eq!(row.label, "お気に入りを選ぶ");
+        }
+        assert!(rows.iter().all(|row| !row.label.contains("お気に入り巡回")));
     }
 }

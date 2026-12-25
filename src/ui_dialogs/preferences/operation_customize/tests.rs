@@ -226,7 +226,7 @@ fn stage10_ring_overview_pairs_have_identical_painted_top_edges() {
 }
 
 #[test]
-fn d2_menu_names_find_existing_and_unified_command_rows() {
+fn menu_names_and_legacy_favorite_name_find_current_command_rows() {
     use egui_kittest::kittest::Queryable;
     for (action, alias, screen) in [
         (
@@ -249,6 +249,16 @@ fn d2_menu_names_find_existing_and_unified_command_rows() {
             KeyAction::GridCopyPath,
             "代表画像のパスをコピー",
             Screen::Grid,
+        ),
+        (
+            KeyAction::GridOpenFavoritePicker,
+            "お気に入り巡回",
+            Screen::Grid,
+        ),
+        (
+            KeyAction::FsOpenFavoritePicker,
+            "お気に入り巡回",
+            Screen::Image,
         ),
     ] {
         for view in 0..3 {
@@ -301,6 +311,12 @@ fn d2_menu_names_find_existing_and_unified_command_rows() {
                 h.query_all_by_label_contains(&name).next().is_some(),
                 "{action:?}, view={view}"
             );
+            if alias == "お気に入り巡回" {
+                assert_eq!(label, "お気に入りを選ぶ");
+                // The query remains in the text box; operation labels and
+                // descriptions must not expose the legacy search alias.
+                assert!(h.query_all_by_label_contains(alias).next().is_none());
+            }
         }
     }
 }
