@@ -133,6 +133,7 @@ impl OperationCustomizeBundle {
     }
 
     /// Compare settings, excluding export metadata, seen hints and normalization-only changes.
+    #[cfg(test)]
     pub(crate) fn settings_eq(&self, other: &Self) -> bool {
         let mut left = self.clone();
         let mut right = other.clone();

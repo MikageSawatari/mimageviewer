@@ -68,6 +68,7 @@ impl OperationEdit {
             None
         }
     }
+    #[cfg(test)]
     pub fn recorder_mut(&mut self) -> Option<&mut OperationMouseGestureRecorder> {
         if let Self::Recording(r) = self {
             Some(r)

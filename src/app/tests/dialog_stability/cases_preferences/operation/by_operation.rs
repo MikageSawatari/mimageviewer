@@ -25,31 +25,6 @@ fn row(key: Key) -> &'static str {
         .into_boxed_str(),
     )
 }
-fn accepts(screen: Screen, input: crate::assigned_route::AssignmentInput) -> bool {
-    let action =
-        crate::assigned_route::canonical(RingActionId::Key(Key::GridCopyFiles), screen, input);
-    let key = if let RingActionId::Key(key) = &action {
-        Some(*key)
-    } else {
-        Key::all()
-            .iter()
-            .copied()
-            .filter(|key| key.is_user_facing())
-            .find(|&key| {
-                crate::ring_shortcut::ring_bindings_for_key_action(key)
-                    .iter()
-                    .any(|(context, value)| {
-                        crate::assigned_route::screen_for_context(*context) == screen
-                            && *value == action
-                    })
-            })
-            .or_else(|| crate::assigned_route::row_key(&action, screen))
-    };
-    key == Some(Key::GridCopyFiles)
-        && crate::assigned_route::assigned_route(&action, screen, input, oc::snapshots::ALL_SCREENS)
-            .selectable
-            .is_ok()
-}
 fn controls(case: &mut Case) {
     case.row_families.push(RowFamily {
         may_be_absent: false,

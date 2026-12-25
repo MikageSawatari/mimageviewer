@@ -323,6 +323,7 @@ pub(crate) enum GestureDestination {
     },
 }
 impl OperationMouseGestureRecorder {
+    #[cfg(test)]
     pub(crate) fn context(&self) -> Option<RightDragContext> {
         match &self.destination {
             GestureDestination::Legacy(c) => Some(*c),
