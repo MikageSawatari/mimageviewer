@@ -874,6 +874,13 @@ impl DspBridge {
         *self.gui_result_wake.lock().unwrap() = Some(wake);
     }
 
+    fn wake_gui_result(&self) {
+        let wake = self.gui_result_wake.lock().unwrap().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     pub fn set_gui_command_dispatch(
         &self,
         dispatch: Arc<dyn Fn(Arc<Bridge>, serde_json::Value) + Send + Sync>,
@@ -1421,16 +1428,19 @@ impl DspBridge {
                 .filter(|s| !s.bypass && matches!(s.state, SlotState::Loaded))
                 .count();
             self.active_slot_count.store(count, Ordering::Release);
+            drop(inner);
+            // Wake once per new auto-bypass decision batch, after releasing the state lock.
+            self.wake_gui_result();
         }
         total
     }
 
     /// UI-thread only: audio-thread sends could wait on the same write lock as large state restores.
+    /// Do not decide here: a stopped plugin's knob may only pass briefly through excessive latency.
     pub fn sync_auto_bypass_to_host(&self) {
         if self.latency_policy != LatencyPolicy::AutoBypass {
             return;
         }
-        self.total_latency_samples();
         let mut updates = Vec::new();
         {
             let mut inner = self.inner.lock().unwrap();
@@ -1869,10 +1879,7 @@ impl DspBridge {
             self.recalc_active_count(&inner);
             idx
         };
-        let wake = self.gui_result_wake.lock().unwrap().clone();
-        if let Some(wake) = wake {
-            wake();
-        }
+        self.wake_gui_result();
         idx
     }
 
