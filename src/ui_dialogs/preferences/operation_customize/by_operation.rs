@@ -642,7 +642,10 @@ fn action(target: &Target) -> RingActionId {
         Target::Ring { action, .. } => action.clone(),
     }
 }
-pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
+pub(in crate::ui_dialogs::preferences) fn select_targets(
+    state: &mut PreferencesState,
+    target: &Target,
+) {
     let available: Vec<_> = model::display_screens(state)
         .into_iter()
         .filter(|&s| {
