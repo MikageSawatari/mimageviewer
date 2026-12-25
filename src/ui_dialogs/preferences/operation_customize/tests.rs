@@ -11571,6 +11571,8 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, 10000.0),
                     modifiers: Default::default(),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                 });
                 h.run_steps(8);
                 for _ in 0..40 {
@@ -11583,6 +11585,8 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0.0, -80.0),
                         modifiers: Default::default(),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
                     });
                     h.run_steps(8);
                 }
