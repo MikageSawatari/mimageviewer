@@ -9203,3 +9203,232 @@ fn typing_operation_key_field_copy_matches_a_directly_bound_field() {
         "Escape must keep the typed text: {draft}"
     );
 }
+
+macro_rules! open_action_add_menu {
+    ($h:ident,$screen:expr,$key:expr,$menu:expr) => {{
+        $h.run_steps(8);
+        $h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_view
+            .filters
+            .filter_screen = Some($screen);
+        let name = row_owner::key_label($key);
+        $h.get_by_label("操作を検索").click();
+        $h.run_steps(2);
+        $h.get_by_label("操作を検索").type_text(&name);
+        $h.run_steps(8);
+        let prefix = format!("操作を選ぶ: {} / {}", $key.context().description(), name);
+        $h.get_by_label_contains(&prefix).click();
+        $h.run_steps(8);
+        $h.get_by_label($menu).scroll_to_me();
+        $h.run_steps(8);
+        $h.get_by_label($menu).click();
+        $h.run_steps(8);
+    }};
+}
+fn assignment_menu_rect(ctx: &egui::Context, row: egui::Rect) -> egui::Rect {
+    ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| l.order == egui::Order::Foreground)
+            .filter_map(|l| m.area_rect(l.id))
+            .filter(|r| r.contains(row.center()))
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+    })
+    .expect("the add menu must be open")
+}
+
+#[test]
+fn add_menu_clicking_current_text_and_input_name_assigns_all_seven_screen_input_combinations() {
+    use egui_kittest::kittest::Queryable;
+    for (screen, key, input, menu) in [
+        (
+            Screen::Erase,
+            KeyAction::EraseUndo,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::LocalAdjust,
+            KeyAction::UndoLastAction,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Erase,
+            KeyAction::EraseUndo,
+            Input::Button(MouseButtonSlot::Back),
+            "ボタンを追加",
+        ),
+        (
+            Screen::Grid,
+            KeyAction::GridCopyFiles,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Image,
+            KeyAction::FsCopyFiles,
+            Input::Button(MouseButtonSlot::Back),
+            "ボタンを追加",
+        ),
+        (
+            Screen::Video,
+            KeyAction::VideoPlayPause,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Grid,
+            KeyAction::GridCopyFiles,
+            Input::Ring(RingDirection::Up),
+            "方向を追加",
+        ),
+    ] {
+        for (right, size, scale) in [
+            (false, egui::vec2(1093.0, 614.0), 1.0),
+            (true, egui::vec2(960.0, 540.0), 2.0),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+                vec![MouseGestureBinding::new(vec![D::Right], RingActionId::None)];
+            model::write(
+                &mut app.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(RingActionId::None),
+            );
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            open_action_add_menu!(h, screen, key, menu);
+            let action = RingActionId::Key(key);
+            let name = format!(
+                "{}に{}を追加",
+                input.label(),
+                row_owner::label(&action, screen)
+            );
+            let row = h.get_by_label(&name).rect();
+            let popup = assignment_menu_rect(&h.ctx, row);
+            assert!(
+                h.ctx.content_rect().contains_rect(popup),
+                "{screen:?}/{scale}: {popup:?}"
+            );
+            assert!(!h.get_by_label(&name).accesskit_node().is_disabled());
+            let pos = egui::pos2(
+                if right {
+                    popup.right() - 48.0
+                } else {
+                    row.left() + 8.0
+                },
+                row.center().y,
+            );
+            h.event(egui::Event::PointerMoved(pos));
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+            h.run_steps(8);
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert!(
+                s.operation_edit.proposal().is_none(),
+                "empty input must apply in one click"
+            );
+            assert_eq!(
+                model::resolved(
+                    &s.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    s.assignment_screens
+                )
+                .action,
+                route::canonical(action, screen, input.kind()),
+                "{screen:?}/{menu}/{right}"
+            );
+        }
+    }
+}
+
+#[test]
+fn add_menu_current_text_requests_confirmation_or_reports_already_assigned_without_writing() {
+    use egui_kittest::kittest::Queryable;
+    for same in [false, true] {
+        let key = KeyAction::GridCopyFiles;
+        let input = Input::Gesture(vec![D::Right]);
+        let mut app = crate::app::setup_app_for_test();
+        let before_action = RingActionId::Key(if same { key } else { KeyAction::GridCopyPath });
+        model::write(
+            &mut app.settings.ring_shortcuts,
+            Screen::Grid,
+            &input,
+            Some(before_action),
+        );
+        let before = app.settings.ring_shortcuts.clone();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        open_action_add_menu!(h, Screen::Grid, key, "形を追加");
+        let name = format!("{}に{}を追加", input.label(), row_owner::key_label(key));
+        let row = h.get_by_label(&name);
+        assert_eq!(row.accesskit_node().is_disabled(), same);
+        let rect = row.rect();
+        let popup = assignment_menu_rect(&h.ctx, rect);
+        if same {
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .unwrap()
+                    .contains("割り当て済み")
+            );
+            fn has_reason(shape: &egui::Shape) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.text().contains("割り当て済み"),
+                    egui::Shape::Vec(v) => v.iter().any(has_reason),
+                    _ => false,
+                }
+            }
+            let ctx = h.ctx.clone();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(ctx.content_rect()),
+                    ..Default::default()
+                },
+                |ui| h.state_mut().show_operation_customize_dialog(ui.ctx()),
+            );
+            assert!(
+                output.shapes.iter().any(|s| has_reason(&s.shape)),
+                "the disabled reason must be painted"
+            );
+            output.textures_delta.clear();
+        }
+        let pos = egui::pos2(popup.right() - 48.0, rect.center().y);
+        h.event(egui::Event::PointerMoved(pos));
+        h.input_mut()
+            .events
+            .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(s.settings.ring_shortcuts, before);
+        if same {
+            assert!(s.operation_edit.proposal().is_none());
+        } else {
+            assert!(s.operation_edit.proposal().is_some());
+            h.get_by_label("入れ替える");
+        }
+    }
+}

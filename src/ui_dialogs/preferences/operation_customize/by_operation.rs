@@ -1379,34 +1379,82 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                         })
                                         .collect::<Vec<_>>()
                                         .join(" / ");
-                                    ui.horizontal(|ui| {
-                                        let r = ui.button(input.label());
-                                        access(
-                                            &r,
-                                            format!(
-                                                "{}に{}を追加",
-                                                input.label(),
-                                                row_owner::label(
-                                                    &a,
-                                                    targets
-                                                        .first()
-                                                        .copied()
-                                                        .unwrap_or(Screen::Image)
-                                                )
-                                            ),
-                                        );
-                                        if r.clicked() {
-                                            addition = Some(input.clone());
-                                            ui.close();
+                                    let proposal = model::Proposal::new(
+                                        &state.settings.ring_shortcuts,
+                                        input.clone(),
+                                        a.clone(),
+                                        &targets,
+                                        state.assignment_screens,
+                                        false,
+                                    );
+                                    let enabled = !proposal.changes.is_empty();
+                                    let mut reasons = Vec::new();
+                                    if !enabled {
+                                        for (_, reason) in proposal.unchanged {
+                                            let reason = match reason {
+                                                model::UnchangedReason::Same => {
+                                                    "割り当て済み".to_owned()
+                                                }
+                                                other => other.full(),
+                                            };
+                                            if !reasons.contains(&reason) {
+                                                reasons.push(reason);
+                                            }
                                         }
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(current.clone()).weak(),
+                                    }
+                                    let detail = if reasons.is_empty() {
+                                        current.clone()
+                                    } else {
+                                        format!("{} / {}", reasons.join(" / "), current)
+                                    };
+                                    let font = egui::TextStyle::Button.resolve(ui.style());
+                                    let mut text = egui::text::LayoutJob::default();
+                                    text.append(
+                                        &input.label(),
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: font.clone(),
+                                            color: ui.visuals().text_color(),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    text.append(
+                                        &format!(" {}", detail),
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: font,
+                                            color: ui.visuals().weak_text_color(),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    let width = ui.available_width();
+                                    let r = ui.add_enabled(
+                                        enabled,
+                                        egui::Button::new(text).truncate().min_size(egui::vec2(
+                                            width,
+                                            ui.spacing().interact_size.y,
+                                        )),
+                                    );
+                                    access(
+                                        &r,
+                                        format!(
+                                            "{}に{}を追加",
+                                            input.label(),
+                                            row_owner::label(
+                                                &a,
+                                                targets.first().copied().unwrap_or(Screen::Image)
                                             )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&current);
+                                        ),
+                                    );
+                                    r.ctx.accesskit_node_builder(r.id, |node| {
+                                        node.set_description(detail.clone())
                                     });
+                                    let clicked = r.clicked();
+                                    r.on_hover_text(&detail).on_disabled_hover_text(&detail);
+                                    if clicked {
+                                        addition = Some(input.clone());
+                                        ui.close();
+                                    }
                                 }
                             });
                     });
