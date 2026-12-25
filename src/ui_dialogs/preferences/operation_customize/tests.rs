@@ -8177,3 +8177,266 @@ fn history_names_match_across_primary_grouped_and_left_summary_and_keep_legacy_s
         );
     }
 }
+
+type EditorOrderGeometry = (f32, f32, f32, Option<egui::Rect>, f32);
+fn editor_order_geometry(ctx: &egui::Context) -> EditorOrderGeometry {
+    ctx.data(|d| d.get_temp::<EditorOrderGeometry>(egui::Id::unique("operation_editor_order")))
+        .unwrap()
+}
+
+#[test]
+fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignments() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(1920.0, 1080.0), 2.0),
+    ] {
+        for (target, peer, expected_count) in [
+            (
+                controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles),
+                Some(KeyAction::GridCopyPath),
+                1,
+            ),
+            (
+                controls::OperationOverviewTarget::Key(KeyAction::FsCopyFiles),
+                Some(KeyAction::FsCopyPath),
+                2,
+            ),
+            (
+                controls::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::ImageFullscreen,
+                    action: RingActionId::CycleFavorite,
+                },
+                None,
+                6,
+            ),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.assignment_screens = if peer.is_some() {
+                model::PRIMARY
+            } else {
+                ALL_SCREENS
+            };
+            s.operation_view.selected = Some(target.clone());
+            if let controls::OperationOverviewTarget::Key(k) = target {
+                for &action in KeyAction::all() {
+                    s.settings.keymap.set_override_chords(action, vec![]);
+                }
+                s.settings
+                    .keymap
+                    .set_override_chords(k, vec![Chord::key(KeyName::F24)]);
+                s.settings
+                    .keymap
+                    .set_override_chords(peer.unwrap(), vec![Chord::key(KeyName::F24)]);
+            }
+            by_operation::select_targets(s, &target);
+            s.operation_view.reveal_selected = true;
+            h.run();
+            let (key, nt, nb, screen, mouse) = editor_order_geometry(&h.ctx);
+            let screen = screen.unwrap();
+            assert!(key < nt && nt <= nb && nb <= screen.top() && screen.bottom() <= mouse);
+            if peer.is_some() {
+                assert!(nb > nt);
+            } else {
+                assert_eq!(nt, nb);
+            }
+            let choices: Vec<_> = Screen::all()
+                .filter_map(|s| {
+                    h.get_all_by_label(s.label())
+                        .find(|n| {
+                            screen.contains(n.rect().center())
+                                && n.accesskit_node().toggled().is_some()
+                        })
+                        .map(|n| (s, n.rect()))
+                })
+                .collect();
+            assert_eq!(choices.len(), expected_count);
+            if expected_count == 2 {
+                let text = h.get_by_label("マウス・ジェスチャ・リングの画面:").rect();
+                for (_, r) in &choices {
+                    assert!(r.top() <= text.bottom() && text.top() <= r.bottom());
+                    assert!(screen.contains_rect(*r));
+                }
+                assert!(screen.contains_rect(text));
+            }
+            let keys = h
+                .state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .keymap
+                .clone();
+            let (changed, rect) = choices[0];
+            h.get_all_by_label(changed.label())
+                .find(|n| n.rect() == rect)
+                .unwrap()
+                .click();
+            h.run_steps(1);
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<Vec<Screen>>(egui::Id::unique(
+                        "operation_editor_mouse_targets"
+                    )))
+                    .unwrap(),
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_view
+                    .targets
+            );
+            assert_eq!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .keymap,
+                keys
+            );
+            assert_eq!(editor_order_geometry(&h.ctx).3, Some(screen));
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert!(!s.operation_view.targets.contains(&changed));
+        }
+    }
+}
+
+#[test]
+fn command_editor_warning_moves_only_following_screen_and_mouse_rows() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(1920.0, 1080.0), 2.0),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        for &action in KeyAction::all() {
+            s.settings.keymap.set_override_chords(action, vec![]);
+        }
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F24)]);
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridCopyPath, vec![Chord::key(KeyName::F23)]);
+        s.operation_view.selected = Some(target.clone());
+        by_operation::select_targets(s, &target);
+        s.operation_view.reveal_selected = true;
+        h.run();
+        let base = editor_order_geometry(&h.ctx);
+        let frame = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
+            .unwrap();
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+            .unwrap();
+        let title = row_owner::key_label(KeyAction::GridCopyFiles);
+        let heading = h
+            .get_all_by_label(&title)
+            .find(|n| frame.contains(n.rect().center()))
+            .unwrap()
+            .rect();
+        let row_name = format!(
+            "操作を選ぶ: {} / {}",
+            KeyAction::GridCopyFiles.context().description(),
+            title
+        );
+        let row = h.get_by_label(&row_name).rect();
+        let ok = h.get_by_label("  OK  ").rect();
+        let cancel = h.get_by_label("キャンセル").rect();
+        for enabled in [true, false] {
+            h.state_mut()
+                .operation_customize_state
+                .as_mut()
+                .unwrap()
+                .settings
+                .keymap
+                .set_override_chords(
+                    KeyAction::GridCopyPath,
+                    vec![Chord::key(if enabled {
+                        KeyName::F24
+                    } else {
+                        KeyName::F23
+                    })],
+                );
+            h.run();
+            let now = editor_order_geometry(&h.ctx);
+            let delta = (now.2 - now.1) - (base.2 - base.1);
+            assert_eq!(now.0, base.0);
+            assert_eq!(now.1, base.1);
+            assert_eq!(now.3.unwrap().top() - base.3.unwrap().top(), delta);
+            assert_eq!(now.4 - base.4, delta);
+            if enabled {
+                assert!(delta > 0.0);
+            } else {
+                assert_eq!(delta, 0.0);
+            }
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
+                    .unwrap()
+                    .top(),
+                frame.top()
+            );
+            assert_eq!(
+                h.ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap(),
+                window
+            );
+            assert_eq!(
+                h.get_all_by_label(&title)
+                    .find(|n| frame.contains(n.rect().center()))
+                    .unwrap()
+                    .rect(),
+                heading
+            );
+            assert_eq!(h.get_by_label(&row_name).rect(), row);
+            assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+            assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+        }
+    }
+}
+
+#[test]
+fn screen_choices_are_hidden_for_script_rows_that_delegate_mouse_assignments() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    let target = controls::OperationOverviewTarget::Key(KeyAction::GridScriptSlot1);
+    assert!(row_owner::shared_script(&target).is_some());
+    s.operation_view.selected = Some(target.clone());
+    by_operation::select_targets(&mut s, &target);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1093.0, 614.0))
+        .build_ui_state(by_operation::draw, s);
+    h.run();
+    assert!(
+        h.query_by_label("マウス・ジェスチャ・リングの画面:")
+            .is_none()
+    );
+    assert!(
+        h.query_all_by_label_contains("全体共通の『")
+            .next()
+            .is_some()
+    );
+}

@@ -886,27 +886,8 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 });
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("割り当てる画面:");
-            for screen in model::display_screens(state) {
-                if !route::AssignmentInput::all().iter().any(|&i| {
-                    row_owner::accepts(target, screen, i, state.assignment_screens)
-                        || row_owner::stored(state, target, screen, i)
-                }) {
-                    continue;
-                }
-                let mut checked = state.operation_view.targets.contains(&screen);
-                if ui.checkbox(&mut checked, screen.label()).changed() {
-                    close_edit(state);
-                    if checked {
-                        state.operation_view.targets.push(screen);
-                    } else {
-                        state.operation_view.targets.retain(|s| *s != screen);
-                    }
-                }
-            }
-        });
-        let targets = state.operation_view.targets.clone();
+        #[cfg(test)]
+        let key_top = ui.cursor().min.y;
         let mut key_toggle = false;
         edit_row(
             ui,
@@ -975,6 +956,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 let cache = state.command_keymap();
                 controls::command_editor_fields(ui, state, &cache.keymap, &cache.conflicts, *k);
                 if state.operation_edit.key_action() != Some(*k) {
+                    ui.ctx().request_discard("operation key editor changed");
                     return;
                 }
                 if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
@@ -1006,16 +988,74 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 }
                 controls::command_editor_conflicts(ui, state, &cache.conflicts, *k);
                 if state.operation_edit.key_action() != Some(*k) {
+                    ui.ctx().request_discard("operation key editor changed");
                     return;
                 }
             }
         }
+        #[cfg(test)]
+        let notices_top = ui.cursor().min.y;
         if let Target::Key(k) = target {
             let cache = state.command_keymap();
             if key_status::draw_notices(ui, state, &cache.conflicts, *k) {
+                ui.ctx()
+                    .request_discard("operation editor opened conflict peer");
                 return;
             }
         }
+        #[cfg(test)]
+        let notices_bottom = ui.cursor().min.y;
+        let screen_row = if row_owner::shared_script(target).is_none() {
+            Some(
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("マウス・ジェスチャ・リングの画面:");
+                    for screen in model::display_screens(state) {
+                        if !route::AssignmentInput::all().iter().any(|&i| {
+                            row_owner::accepts(target, screen, i, state.assignment_screens)
+                                || row_owner::stored(state, target, screen, i)
+                        }) {
+                            continue;
+                        }
+                        let mut checked = state.operation_view.targets.contains(&screen);
+                        if ui.checkbox(&mut checked, screen.label()).changed() {
+                            close_edit(state);
+                            if checked {
+                                state.operation_view.targets.push(screen);
+                            } else {
+                                state.operation_view.targets.retain(|s| *s != screen);
+                            }
+                        }
+                    }
+                })
+                .response
+                .rect,
+            )
+        } else {
+            None
+        };
+        let targets = state.operation_view.targets.clone();
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("operation_editor_mouse_targets"),
+                targets.clone(),
+            )
+        });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("operation_editor_order"),
+                (
+                    key_top,
+                    notices_top,
+                    notices_bottom,
+                    screen_row,
+                    ui.cursor().min.y,
+                ),
+            )
+        });
+        #[cfg(not(test))]
+        let _ = screen_row;
         for (title, kind, inputs, menu) in [
             (
                 "マウスのボタン",
