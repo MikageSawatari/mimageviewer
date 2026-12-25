@@ -10363,7 +10363,7 @@ fn ux_confirmation_buttons_follow_the_table_and_remain_visible_in_both_tabs() {
 fn ux_grouped_ring_names_values_and_accessibility_use_the_grouped_target() {
     use egui_kittest::kittest::Queryable;
     let s = snapshots::OperationCustomizeSnapshot::new("ring").into_state();
-    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
     h.get_by_label("一覧・画像・動画のリング (8方向)");
     for &d in RingDirection::all() {
         let name = format!("リング全体から選ぶ: 一覧・画像・動画 / {}", d.label());

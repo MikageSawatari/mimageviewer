@@ -1764,7 +1764,7 @@ mod tests {
 #[cfg(test)]
 mod screen_choice_edit_state_tests {
     use super::*;
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
 
     fn state() -> PreferencesState {
         let mut s = PreferencesState::for_commit(
@@ -1803,28 +1803,28 @@ mod screen_choice_edit_state_tests {
                     },
                     s,
                 );
-            h.run();
+            h.run_steps(4);
             h.get_by_label("ボタンを追加").click();
             h.run_steps(8);
-            let owner_before = std::mem::discriminant(&h.state().operation_edit);
-            h.get_by_label("ボタンを追加").click();
-            h.run_steps(8);
+            let before = h.get_by_label("ボタンを追加").rect();
             h.get_by_label("追加先: 画像").click();
             h.run_steps(8);
-            assert_eq!(
-                std::mem::discriminant(&h.state().operation_edit),
-                owner_before
-            );
-            assert_eq!(
-                h.state().command_edit_error.as_deref(),
-                Some("編集中の誤り")
-            );
-            assert_eq!(
-                h.state().command_edit_notice.as_deref(),
-                Some("編集中の通知")
-            );
-            assert_eq!(h.state().settings.keymap, keys);
-            assert!(!h.state().operation_view.targets.contains(&Screen::Image));
+            let s = h.state();
+            assert!(s.operation_edit.key_open());
+            let now = s.key_edit();
+            assert_eq!(now.action, draft.action);
+            assert_eq!(now.inputs, draft.inputs);
+            assert_eq!(now.original_inputs, draft.original_inputs);
+            assert_eq!(now.original, draft.original);
+            assert_eq!(now.source, draft.source);
+            assert_eq!(now.capture, draft.capture);
+            assert_eq!(s.operation_assignment_keyboard_context, context);
+            assert_eq!(s.command_edit_error, error);
+            assert_eq!(s.command_edit_notice, notice);
+            assert_eq!(s.settings.keymap, settings);
+            assert_eq!(s.settings.ring_shortcuts, ring);
+            assert!(!s.operation_view.targets.contains(&Screen::Image));
+            assert_eq!(h.get_by_label("ボタンを追加").rect(), before);
         }
     }
 }

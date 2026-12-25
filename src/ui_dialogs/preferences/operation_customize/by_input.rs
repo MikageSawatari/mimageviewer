@@ -1297,7 +1297,7 @@ pub(super) fn key_assignments(
     }
 }
 
-fn ring_target(state: &PreferencesState) -> &str {
+fn ring_target(state: &PreferencesState) -> &'static str {
     state
         .operation_view
         .input_screen
