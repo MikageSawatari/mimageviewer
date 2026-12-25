@@ -8250,7 +8250,7 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
             }
             let choices: Vec<_> = Screen::all()
                 .filter_map(|s| {
-                    h.get_all_by_label(s.label())
+                    h.query_all_by_label(s.label())
                         .find(|n| {
                             screen.contains(n.rect().center())
                                 && n.accesskit_node().toggled().is_some()
@@ -8412,7 +8412,8 @@ fn command_editor_warning_moves_only_following_screen_and_mouse_rows() {
                     .rect(),
                 heading
             );
-            assert_eq!(h.get_by_label(&row_name).rect(), row);
+            // The conflict suffix is appended to the row name while the warning is shown.
+            assert_eq!(h.get_by_label_contains(&row_name).rect(), row);
             assert_eq!(h.get_by_label("  OK  ").rect(), ok);
             assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
         }
