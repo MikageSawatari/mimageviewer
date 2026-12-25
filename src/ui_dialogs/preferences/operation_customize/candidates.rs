@@ -563,7 +563,20 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             &mut state.operation_view.filters.candidate_category,
             "key_candidate_category",
         );
+        let combo_width = point_width(
+            controls::key_assignment_context_filters()
+                .iter()
+                .map(|&c| {
+                    combo_width(
+                        ui,
+                        &format!("画面: {}", operation_keyboard_context_filter_label(c)),
+                    )
+                })
+                .fold(0.0_f32, f32::max),
+            true,
+        );
         let combo = egui::ComboBox::from_id_salt("key_candidate_context")
+            .width(combo_width)
             .selected_text(format!(
                 "画面: {}",
                 operation_keyboard_context_filter_label(

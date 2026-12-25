@@ -14,7 +14,7 @@ fn text(value: impl Into<String>) -> &'static str {
     Box::leak(value.into().into_boxed_str())
 }
 fn family(case: &mut Case, prefix: &'static str) {
-    case.row_families.push(RowFamily { role: Role::Button, prefix,
+    case.row_families.push(RowFamily { may_be_absent: false, role: Role::Button, prefix,
         reason: "by_input.rs:320/candidates.rs:598: repeated draft rows; explicit representatives take precedence" });
 }
 fn set_choice(case: &mut Case, choice: Choice) {
@@ -527,9 +527,7 @@ pub(super) fn cases() -> Vec<Case> {
         "分類で絞り込む",
         "Key candidates appear after the phase; categories are exercised in the entered-key case",
     ));
-    keyboard
-        .choices
-        .push(Choice::combo("キーを割り当てる画面", &["一覧", "すべて"]));
+    keyboard.choices.push(Choice::skip(Role::ComboBox,"キーを割り当てる画面","Context choices are activated by the separately scheduled execution.rs group operation_customize_input_keyboard_candidates"));
     out.push(keyboard);
     let mut keys = pane("operation_customize_input_keyboard_candidates", "keys");
     family(&mut keys, "キーに追加: ");
@@ -542,7 +540,7 @@ pub(super) fn cases() -> Vec<Case> {
         ("分類で絞り込む", &["ファイル", "移動"][..], "分類: "),
         (
             "キーを割り当てる画面",
-            &["一覧", "動画・音声"][..],
+            &["一覧", "すべて", "動画・音声"][..],
             "画面: ",
         ),
     ] {

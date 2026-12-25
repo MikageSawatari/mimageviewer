@@ -123,7 +123,7 @@ pub(super) fn report_row_families(
             family.prefix,
             family.reason
         );
-        if names.is_empty() {
+        if names.is_empty() && !family.may_be_absent {
             report.issue(
                 case.name,
                 screen,
@@ -354,4 +354,35 @@ pub(super) fn position_owner_error(case: &Case, origins: &[(&str, &str)]) -> Opt
                 .any(|&(name, origin)| name == *owner && origin == case.origin)
         })
         .map(|owner| format!("unrelated position owner {owner}"))
+}
+
+#[test]
+fn optional_operation_rows_have_a_required_owner_and_a_bounded_vocabulary() {
+    let registered = super::cases();
+    for case in &registered {
+        for row in case.row_families.iter().filter(|r| r.may_be_absent) {
+            let owner = if row.prefix == "追加先: " {
+                "operation_customize_target_menu"
+            } else if row.prefix == "相手から外す: " {
+                "operation_customize_conflict"
+            } else {
+                assert!(
+                    crate::keymap::OPERATION_FAMILIES
+                        .iter()
+                        .any(|f| f.title == row.prefix),
+                    "unexpected optional row {}",
+                    row.prefix
+                );
+                "operation_customize_family_toggle"
+            };
+            assert!(
+                registered.iter().any(|c| c.origin == owner
+                    && c.row_families
+                        .iter()
+                        .any(|r| r.prefix == row.prefix && r.role == row.role && !r.may_be_absent)),
+                "missing required owner for {}",
+                row.prefix
+            );
+        }
+    }
 }

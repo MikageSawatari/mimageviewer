@@ -33,6 +33,25 @@ fn base(name: &'static str, tab: OperationCustomizeTab) -> Case {
         "操作カスタマイズ",
         open,
     );
+    for family in crate::keymap::OPERATION_FAMILIES {
+        case.row_families.push(RowFamily {
+            may_be_absent: true,
+            role: Role::Button,
+            prefix: family.title,
+            reason: "Numbered families are required and toggled in family_toggle",
+        });
+    }
+    for (role, prefix) in [
+        (Role::Button, "相手から外す: "),
+        (Role::CheckBox, "追加先: "),
+    ] {
+        case.row_families.push(RowFamily {
+            may_be_absent: true,
+            role,
+            prefix,
+            reason: "Required in conflict or target_menu",
+        });
+    }
     case.position_budget = Some((3, 3));
     case.ordered_choices = true;
 
@@ -134,6 +153,7 @@ pub(super) fn cases() -> Vec<Case> {
             }
         {
             case.row_families.push(RowFamily {
+                may_be_absent: false,
                 role: Role::Button,
                 prefix,
                 reason: "Repeated rows are observed during the tab/search sequence",

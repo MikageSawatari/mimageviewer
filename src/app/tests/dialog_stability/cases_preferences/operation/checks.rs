@@ -832,28 +832,56 @@ pub(super) fn target_menu_selection(h: &mut Harness, case: &Case, report: &mut p
 }
 
 pub(super) fn family_toggle(h: &mut Harness, case: &Case, report: &mut probe::Report) {
-    let family = &crate::keymap::OPERATION_FAMILIES[0];
-    let name = format!(
-        "{}{}を開く",
-        family.title,
-        family.actions[0].context().description()
-    );
-    // Virtual rows must be reached by scrolling before the normal choice driver clicks them.
-    for _ in 0..40 {
-        if part(h, Role::Button, &name).is_some() {
-            return;
+    for family in crate::keymap::OPERATION_FAMILIES {
+        let state = h.env.app.operation_customize_state.as_mut().unwrap();
+        state.operation_view.filters.category = family.actions[0].assignment_category().into();
+        h.tick(case, Vec::new(), report);
+        let viewport = h
+            .ctx
+            .data(|d| {
+                d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+            })
+            .unwrap()
+            .0;
+        wheel(h, case, report, viewport.center(), 10000.0);
+        for suffix in ["開く", "閉じる"] {
+            let name = format!(
+                "{}{}を{}",
+                family.title,
+                family.actions[0].context().description(),
+                suffix
+            );
+            let witness = format!(
+                "{}{}を{}",
+                family.title,
+                family.actions[0].context().description(),
+                if suffix == "開く" {
+                    "閉じる"
+                } else {
+                    "開く"
+                }
+            );
+            for _ in 0..40 {
+                if part(h, Role::Button, &name).is_some() {
+                    break;
+                }
+                wheel(h, case, report, viewport.center(), -100.0);
+            }
+            let Some(button) = part(h, Role::Button, &name) else {
+                h.issue(case, report, "scenario", &format!("missing family {name}"));
+                return;
+            };
+            if !h.click(case, report, &button, &button) || part(h, Role::Button, &witness).is_none()
+            {
+                h.issue(
+                    case,
+                    report,
+                    "scenario",
+                    &format!("missing transition {witness}"),
+                );
+                return;
+            }
+            h.activated.insert(button.name());
         }
-        let Some((rect, _)) = h.ctx.data(|d| {
-            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
-        }) else {
-            break;
-        };
-        wheel(h, case, report, rect.center(), -100.0);
     }
-    h.issue(
-        case,
-        report,
-        "scenario",
-        &format!("missing declared family {name}"),
-    );
 }

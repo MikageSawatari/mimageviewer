@@ -100,6 +100,7 @@ struct Choice {
 }
 #[derive(Clone)]
 struct RowFamily {
+    may_be_absent: bool,
     role: accesskit::Role,
     prefix: &'static str,
     reason: &'static str,
@@ -827,6 +828,7 @@ impl Harness {
                 self.snapshot
                     .widgets
                     .iter()
+                    .chain(self.popup_widgets.iter())
                     .filter(|widget| family.matches(widget))
                     .map(|widget| (index, widget.name())),
             );
@@ -925,6 +927,14 @@ impl Harness {
             };
             self.popup_widgets.extend(snapshot.widgets.iter().cloned());
             self.popup_snapshots.push((layer, snapshot));
+        }
+        for (index, family) in case.row_families.iter().enumerate() {
+            self.family_seen.extend(
+                self.popup_widgets
+                    .iter()
+                    .filter(|w| family.matches(w))
+                    .map(|w| (index, w.name())),
+            );
         }
         self.timing[self.timing_kind].0 += 1;
         output.drop_without_applying_deltas();

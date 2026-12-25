@@ -52,11 +52,7 @@ fn accepts(screen: Screen, input: crate::assigned_route::AssignmentInput) -> boo
 }
 fn controls(case: &mut Case) {
     case.row_families.push(RowFamily {
-        role: Role::Button,
-        prefix: "相手から外す: ",
-        reason: "Peer binding removal is exercised by ux_peer actual-dialog tests",
-    });
-    case.row_families.push(RowFamily {
+        may_be_absent: false,
         role: Role::Button,
         prefix: "操作を選ぶ: ",
         reason: "by_operation.rs:439-546 virtual command rows; explicit rows take precedence",
@@ -398,7 +394,9 @@ pub(super) fn cases() -> Vec<Case> {
         command(app, Key::FsOpenFolderInExplorer);
         state(app).operation_view.targets = vec![Screen::Image, Screen::Video];
     };
+    menu.row_families.retain(|r| r.prefix != "追加先: ");
     menu.row_families.push(RowFamily {
+        may_be_absent: false,
         role: Role::CheckBox,
         prefix: "追加先: ",
         reason: "The open target menu is exercised by target_menu_selection",
@@ -409,26 +407,40 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut family);
-    family.row_families.push(RowFamily {
-        role: Role::Button,
-        prefix: "スクリプト操作 1〜20",
-        reason: "This scenario explicitly selects the script category and toggles this family",
-    });
+
+    family
+        .row_families
+        .iter_mut()
+        .filter(|r| {
+            crate::keymap::OPERATION_FAMILIES
+                .iter()
+                .any(|f| f.title == r.prefix)
+        })
+        .for_each(|r| r.may_be_absent = false);
     family.exercise = Some(super::checks::family_toggle);
     family.open = |app, _| {
         open_snapshot(app, "opened");
         state(app).operation_view.filters.category = Key::ScriptSlot1.assignment_category().into();
     };
-    let title = crate::keymap::OPERATION_FAMILIES[0].title;
-    let place = Key::ScriptSlot1.context().description();
-    let open_name: &'static str = Box::leak(format!("{title}{place}を開く").into_boxed_str());
-    let close_name: &'static str = Box::leak(format!("{title}{place}を閉じる").into_boxed_str());
-    family
-        .choices
-        .push(Choice::click_witness(Role::Button, open_name, close_name));
-    family
-        .choices
-        .push(Choice::click_witness(Role::Button, close_name, open_name));
+    for f in crate::keymap::OPERATION_FAMILIES {
+        let open: &'static str = Box::leak(
+            format!("{}{}を開く", f.title, f.actions[0].context().description()).into_boxed_str(),
+        );
+        let close: &'static str = Box::leak(
+            format!(
+                "{}{}を閉じる",
+                f.title,
+                f.actions[0].context().description()
+            )
+            .into_boxed_str(),
+        );
+        family
+            .choices
+            .push(Choice::click_witness(Role::Button, open, close));
+        family
+            .choices
+            .push(Choice::click_witness(Role::Button, close, open));
+    }
     let mut keys = base(
         "operation_customize_key_edit",
         OperationCustomizeTab::Commands,
@@ -479,6 +491,11 @@ pub(super) fn cases() -> Vec<Case> {
         OperationCustomizeTab::Commands,
     );
     controls(&mut conflict);
+    conflict
+        .row_families
+        .iter_mut()
+        .filter(|r| r.prefix == "相手から外す: ")
+        .for_each(|r| r.may_be_absent = false);
     conflict.position_budget = Some((1, 3));
     conflict.open = |app, _| {
         open_snapshot(app, "opened");
@@ -513,6 +530,7 @@ pub(super) fn cases() -> Vec<Case> {
     confirm.open = selected;
     // mod.rs:167-197 renders the proposal's read-only Grid row as a table button.
     confirm.row_families.push(RowFamily {
+        may_be_absent: false,
         role: Role::Button,
         prefix: "一覧:",
         reason: "Inline replacement proposal row; never applies the proposal",

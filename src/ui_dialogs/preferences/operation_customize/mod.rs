@@ -146,6 +146,7 @@ pub(crate) fn confirmation(
     let height = (ui.available_height() - 38.0).max(0.0);
     let content_width = scroll_content_width(ui);
     let output = egui::ScrollArea::vertical()
+        .min_scrolled_height(0.0)
         .id_salt("assignment_confirmation")
         .max_height(height)
         .auto_shrink([false, true])
@@ -260,22 +261,24 @@ pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesSta
     let Some(p) = state.operation_edit.proposal().cloned() else {
         return;
     };
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button("やめる").clicked() {
-            close_edit(state);
-        }
-        if ui
-            .button(if p.grouped {
-                "変更する"
-            } else {
-                "入れ替える"
-            })
-            .clicked()
-        {
-            if let Some(p) = state.operation_edit.take_proposal() {
-                p.apply_to_draft(state);
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("やめる").clicked() {
+                close_edit(state);
             }
-        }
+            if ui
+                .button(if p.grouped {
+                    "変更する"
+                } else {
+                    "入れ替える"
+                })
+                .clicked()
+            {
+                if let Some(p) = state.operation_edit.take_proposal() {
+                    p.apply_to_draft(state);
+                }
+            }
+        });
     });
 }
 

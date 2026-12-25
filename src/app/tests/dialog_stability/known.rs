@@ -968,22 +968,28 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the centered window height.",
     },
 ];
-pub(super) const ALLOWED: &[Exception] = &[Exception {
-    kind: FindingKind::Compare,
-    case: "operation_customize_key_edit",
-    rule: "4",
-    component: "キーを追加",
-    screen: Some("1600x900@1"),
-    limit: Limit {
-        position: 224.0,
-        size: 0.0,
-    },
-    amount: "§1.1315: キー追加中は枠が広がる分だけ上へ動く",
-    operation: "phase open keys",
-    backlog: "§1.1315 (設計 §21.9)",
-    opening_growth: None,
-    reason: "キー追加中だけ一覧5行を残して編集枠を広げる。閉じるphaseの逆移動はこの例外の対象外。",
-}];
+pub(super) const ALLOWED: &[Exception] = &[
+    key_editor_movement("phase open keys"),
+    key_editor_movement("phase close keys"),
+];
+const fn key_editor_movement(operation: &'static str) -> Exception {
+    Exception {
+        kind: FindingKind::Compare,
+        case: "operation_customize_key_edit",
+        rule: "4",
+        component: "キーを追加",
+        screen: Some("1600x900@1"),
+        limit: Limit {
+            position: 214.0,
+            size: 0.0,
+        },
+        amount: "§1.1315: キー追加中は枠が広がる分だけ上へ動く",
+        operation,
+        backlog: "§1.1315 (設計 §21.9)",
+        opening_growth: None,
+        reason: "キー追加中だけ一覧5行を残して編集枠を広げる。開く時の-214と閉じる時の+214だけを許し、復帰位置は実窓の高さ試験で別に比較する。",
+    }
+}
 
 fn same_identity(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
@@ -1002,7 +1008,19 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
     {
         return false;
     }
-    same_identity(e, f) && within_limit(e, f)
+    same_identity(e, f)
+        && within_limit(e, f)
+        && (e.case != "operation_customize_key_edit"
+            || e.component != "キーを追加"
+            || (f.delta[0] == 0.0
+                && f.delta[2] == 0.0
+                && f.delta[3] == 0.0
+                && f.delta[1]
+                    == if e.operation == "phase open keys" {
+                        -214.0
+                    } else {
+                        214.0
+                    }))
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
@@ -1258,9 +1276,27 @@ fn key_editor_expansion_allowance_is_limited_to_its_named_phase() {
         operation: e.operation.into(),
     };
     assert!(matches(e, &finding));
-    finding.operation = "phase close keys".into();
+    finding.operation = "phase unrelated".into();
     assert!(!matches(e, &finding));
     finding.operation = e.operation.into();
     finding.component = "  OK  ".into();
     assert!(!matches(e, &finding));
+}
+
+#[test]
+fn key_editor_close_allowance_requires_the_signed_inverse() {
+    let e = &ALLOWED[1];
+    let mut f = Finding {
+        kind: FindingKind::Compare,
+        case: e.case.into(),
+        screen: e.screen.unwrap().into(),
+        rule: e.rule.into(),
+        component: e.component.into(),
+        delta: [0.0, 214.0, 0.0, 0.0],
+        frame: 1,
+        operation: e.operation.into(),
+    };
+    assert!(matches(e, &f));
+    f.delta[1] = -214.0;
+    assert!(!matches(e, &f));
 }

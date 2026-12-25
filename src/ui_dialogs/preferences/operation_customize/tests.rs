@@ -847,7 +847,7 @@ fn stage3_recording_duplicates_use_the_added_screen_profile() {
         s.operation_edit.recorder_mut().unwrap().pattern = pattern;
     }
     h.run();
-    h.get_by_label("同じジェスチャが既にあります: なし");
+    h.get_by_label("同じジェスチャが既にあります: 切り取り: なし");
 }
 
 #[test]
@@ -856,6 +856,12 @@ fn stage3_actual_recorder_accepts_eight_motions_and_reports_the_ninth() {
     let mut h = actual_dialog!();
     h.get_by_label("入力から決める").click();
     h.run();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .input_screen = Some(Screen::Image);
     h.get_by_label("ジェスチャを追加").click();
     h.run();
     let mut pos = h.get_by_label("ジェスチャを描く領域").rect().center();
@@ -5639,86 +5645,113 @@ fn stage5_management_selection_search_and_grouped_switch_use_only_the_selected_s
 }
 
 #[test]
-fn stage4_actual_candidate_search_closes_key_buffer_without_writing() {
-    use egui_kittest::kittest::Queryable;
-    let mut h = actual_dialog!();
-    let action = KeyAction::GridCopyFiles;
-    h.state_mut()
-        .operation_customize_state
-        .as_mut()
-        .unwrap()
-        .settings
-        .keymap
-        .set_override_chords(
-            action,
-            [KeyName::F13, KeyName::F14, KeyName::F15]
-                .into_iter()
-                .map(Chord::key)
-                .collect(),
+fn stage4_actual_candidate_search_applies_valid_buffer_and_keeps_invalid_buffer() {
+    for invalid in [false, true] {
+        use egui_kittest::kittest::Queryable;
+        let mut h = actual_dialog!();
+        let action = KeyAction::GridCopyFiles;
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .keymap
+            .set_override_chords(
+                action,
+                [KeyName::F13, KeyName::F14, KeyName::F15]
+                    .into_iter()
+                    .map(Chord::key)
+                    .collect(),
+            );
+        h.get_by_label("入力から決める").click();
+        h.run();
+        h.get_by_label("入力を選ぶ: キーボード").scroll_to_me();
+        h.run();
+        h.get_by_label("入力を選ぶ: キーボード").click();
+        h.run();
+        h.get_by_label("キーボードの図から選ぶ").click();
+        h.run();
+        h.get_by_label("ホバーで割り当て状況を表示。クリックしたキーの割り当てを表示します。");
+        stage5_search!(h, "操作を決めるキーの組み合わせ", "F24");
+        stage5_search!(
+            h,
+            "キーに追加する操作を検索",
+            crate::keymap::compact_key_action_label(action)
         );
-    h.get_by_label("入力から決める").click();
-    h.run();
-    h.get_by_label("入力を選ぶ: キーボード").scroll_to_me();
-    h.run();
-    h.get_by_label("入力を選ぶ: キーボード").click();
-    h.run();
-    h.get_by_label("キーボードの図から選ぶ").click();
-    h.run();
-    h.get_by_label("ホバーで割り当て状況を表示。クリックしたキーの割り当てを表示します。");
-    stage5_search!(h, "操作を決めるキーの組み合わせ", "F24");
-    stage5_search!(
-        h,
-        "キーに追加する操作を検索",
-        crate::keymap::compact_key_action_label(action)
-    );
-    h.get_by_label(&format!(
-        "キーに追加: 一覧 / {} / 置き換えが必要",
-        crate::keymap::compact_key_action_label(action)
-    ))
-    .click();
-    h.run();
-    assert_eq!(
-        h.state()
+        h.get_by_label(&format!(
+            "キーに追加: 一覧 / {} / 置き換えが必要",
+            crate::keymap::compact_key_action_label(action)
+        ))
+        .click();
+        h.run();
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_edit
+                .key_action(),
+            Some(action)
+        );
+        h.get_by_label(
+            "ホバーで割り当て状況を表示。選んだキーを編集中の欄への追加・置換に使います。",
+        );
+        let before = h
+            .state()
             .operation_customize_state
             .as_ref()
             .unwrap()
-            .operation_edit
-            .key_action(),
-        Some(action)
-    );
-    h.get_by_label("ホバーで割り当て状況を表示。選んだキーを編集中の欄への追加・置換に使います。");
-    let before = h
-        .state()
-        .operation_customize_state
-        .as_ref()
-        .unwrap()
-        .settings
-        .keymap
-        .clone();
-    h.get_all_by_label("このキーに置換")
-        .next()
-        .unwrap()
-        .scroll_to_me();
-    h.run();
-    h.get_all_by_label("このキーに置換").next().unwrap().click();
-    h.run();
-    assert_eq!(
-        h.state()
-            .operation_customize_state
-            .as_ref()
+            .settings
+            .keymap
+            .clone();
+        h.get_all_by_label("このキーに置換")
+            .next()
             .unwrap()
-            .key_edit()
-            .inputs[0],
-        "F24"
-    );
-    h.get_by_label("キーボードの図から選ぶ").scroll_to_me();
-    h.run();
-    h.get_by_label("キーボードの図から選ぶ").click();
-    h.run();
-    stage5_search!(h, "キーに追加する操作を検索", "別の検索");
-    let s = h.state().operation_customize_state.as_ref().unwrap();
-    assert!(!s.operation_edit.key_open());
-    assert_eq!(s.settings.keymap, before);
+            .scroll_to_me();
+        h.run();
+        h.get_all_by_label("このキーに置換").next().unwrap().click();
+        h.run();
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .key_edit()
+                .inputs[0],
+            "F24"
+        );
+        h.get_by_label("キーボードの図から選ぶ").scroll_to_me();
+        h.run();
+        h.get_by_label("キーボードの図から選ぶ").click();
+        h.run();
+        if invalid {
+            h.state_mut()
+                .operation_customize_state
+                .as_mut()
+                .unwrap()
+                .key_edit_mut()
+                .inputs[0] = "not-a-key".into();
+        }
+        stage5_search!(h, "キーに追加する操作を検索", "別の検索");
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        if invalid {
+            assert!(s.operation_edit.key_open());
+            assert_eq!(s.settings.keymap, before);
+            assert!(
+                s.command_edit_error
+                    .as_ref()
+                    .unwrap()
+                    .starts_with("キー 1「")
+            );
+            assert_ne!(s.operation_view.filters.candidate_search, "別の検索");
+        } else {
+            assert!(!s.operation_edit.key_open());
+            assert_eq!(
+                Keymap::from_settings(&s.settings.keymap).chord_labels(action),
+                vec!["F24", "F14", "F15"]
+            );
+        }
+    }
 }
 
 #[test]
@@ -6731,6 +6764,12 @@ fn stage6_unregistered_shape_disables_none_but_inherited_buttons_keep_it() {
     let mut h = actual_dialog!();
     h.get_by_label("入力から決める").click();
     h.run();
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .input_screen = Some(Screen::Image);
     stage5_record!(h, "ジェスチャを追加");
     let name = candidates::assignment_name(Screen::Image, false, "なし");
     let row = h.get_by_label(&name);
@@ -6869,7 +6908,11 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
                 Chord::key(KeyName::F15),
             ],
         );
-        h.run();
+        open_key_edit(
+            h.state_mut().operation_customize_state.as_mut().unwrap(),
+            KeyAction::GridCopyFiles,
+        );
+        h.run_steps(8);
         assert_eq!(sample(&h.ctx), before);
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
         s.operation_edit.set_proposal(Some(model::Proposal::new(
@@ -9403,16 +9446,26 @@ fn add_menu_clicking_current_text_and_input_name_assigns_all_seven_screen_input_
                 input.label(),
                 row_owner::label(&action, screen)
             );
+            h.get_by_label(&name).scroll_to_me();
+            h.run_steps(8);
             let row = h.get_by_label(&name).rect();
             let popup = assignment_menu_rect(&h.ctx, row);
             assert!(
                 h.ctx.content_rect().contains_rect(popup),
                 "{screen:?}/{scale}: {popup:?}"
             );
+            assert!(
+                h.ctx.content_rect().contains_rect(row),
+                "candidate must be visible: {screen:?}"
+            );
+            assert!(
+                popup.contains_rect(row),
+                "menu candidate is clipped: {screen:?}/{menu}/{right} {row:?} {popup:?}"
+            );
             assert!(!h.get_by_label(&name).accesskit_node().is_disabled());
             let pos = egui::pos2(
                 if right {
-                    popup.right() - 48.0
+                    row.right() - 48.0
                 } else {
                     row.left() + 8.0
                 },
@@ -10361,8 +10414,16 @@ fn ux_bulk_restore_buttons_keep_the_existing_screen_reset_results() {
             if screen != Screen::Grid {
                 h.get_by_label("初期値へ戻す画面").click();
                 h.run_steps(8);
-                h.get_by_role_and_label(egui::accesskit::Role::Button, screen.label())
-                    .click();
+                let option = h
+                    .query_all_by_label(screen.label())
+                    .find(|n| {
+                        n.accesskit_node().role() == egui::accesskit::Role::Button
+                            && h.ctx
+                                .layer_id_at(n.rect().center())
+                                .is_some_and(|l| l.order == egui::Order::Foreground)
+                    })
+                    .expect("screen option in the open reset popup");
+                option.click();
                 h.run_steps(8);
             }
             let label = format!(
@@ -10458,7 +10519,12 @@ fn ux_confirmation_buttons_follow_the_table_and_remain_visible_in_both_tabs() {
                     .map(|text| h.get_by_label(text).rect().bottom())
                     .unwrap_or(table_bottom);
                 assert!(bottom >= table_bottom);
-                assert!(accept.top() >= bottom && accept.top() - bottom < 20.0);
+                assert!(
+                    accept.top() >= bottom && accept.top() - bottom < 20.0,
+                    "{tab:?}/{long}: table_bottom={table_bottom}, note_bottom={bottom}, accept_top={}, gap={}",
+                    accept.top(),
+                    accept.top() - bottom
+                );
             }
             h.get_by_label("やめる").click();
             h.run_steps(8);
@@ -10551,7 +10617,18 @@ fn ux_ring_status_switches_only_its_selected_context_and_keeps_the_next_row_fixe
                 .set_right_drag_mode(context, mode.clone());
             let mut expected = s.settings.ring_shortcuts.clone();
             let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
-            let name = context.label();
+            let name = if context == RightDragContext::ImageFullscreen
+                && h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .assignment_screens
+                    .contains(&Screen::PageOverview)
+            {
+                "画像・ページ一覧"
+            } else {
+                context.label()
+            };
             let label = match mode {
                 M::Disabled => format!("{name}: 未使用 → リングに使う"),
                 M::MouseGesture => format!("{name}: ジェスチャをやめてリングに使う"),
@@ -11287,6 +11364,7 @@ fn ux_height_normal_and_key_editor_preserve_screen_specific_row_budgets() {
             .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
         h.run_steps(8);
         let before = operation_list_editor_layout(&h.ctx);
+        let add = h.get_by_label("キーを追加").rect();
         let ok = h.get_by_label("  OK  ").rect();
         assert!(before.1.height() <= 214.0);
         h.get_by_label("キーを追加").click();
@@ -11322,6 +11400,7 @@ fn ux_height_normal_and_key_editor_preserve_screen_specific_row_budgets() {
         h.get_by_label("変更せずに閉じる").click();
         h.run_steps(8);
         assert_eq!(operation_list_editor_layout(&h.ctx).1, before.1);
+        assert_eq!(h.get_by_label("キーを追加").rect(), add);
     }
 }
 
@@ -11485,6 +11564,29 @@ fn ux_keyedit_all_eight_leave_routes_apply_valid_inputs_and_stop_at_the_invalid_
                 ),
                 _ => "ボタンを追加".into(),
             };
+            if route == 1 {
+                let viewport = operation_list_editor_layout(&h.ctx).0;
+                h.hover_at(viewport.center());
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 10000.0),
+                    modifiers: Default::default(),
+                });
+                h.run_steps(8);
+                for _ in 0..40 {
+                    if h.query_by_label(&label).is_some() {
+                        break;
+                    }
+                    let rect = operation_list_editor_layout(&h.ctx).0;
+                    h.hover_at(rect.center());
+                    h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -80.0),
+                        modifiers: Default::default(),
+                    });
+                    h.run_steps(8);
+                }
+            }
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(8);
             if route == 3 {
@@ -11909,10 +12011,7 @@ fn ux_family_selecting_inside_an_open_candidate_family_keeps_the_row_position() 
     h.run_steps(8);
     assert_eq!(h.get_by_label(&label).rect(), rect);
     assert!(
-        h.get_by_label(&label)
-            .accesskit_node()
-            .is_selected()
-            .unwrap_or(false)
+        h.get_by_label(&label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     );
     let family = &crate::keymap::OPERATION_FAMILIES[0];
     let place = family.actions[0].context().description();
@@ -11922,16 +12021,22 @@ fn ux_family_selecting_inside_an_open_candidate_family_keeps_the_row_position() 
     assert!(
         h.get_by_label(&format!("{}{}を開く", family.title, place))
             .accesskit_node()
-            .is_selected()
-            .unwrap_or(false)
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
     );
 }
 
 #[test]
 fn ux_family_four_script_candidate_headers_show_distinct_owner_places() {
     use egui_kittest::kittest::Queryable;
-    for keyboard in [false, true] {
+    for (keyboard, screen) in [
+        (false, Screen::Grid),
+        (false, Screen::Image),
+        (false, Screen::Video),
+        (true, Screen::Grid),
+    ] {
         let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
         s.operation_view.open_families.clear();
         s.operation_tab = OperationCustomizeTab::Input;
         s.operation_view.input = if keyboard {
@@ -11939,15 +12044,30 @@ fn ux_family_four_script_candidate_headers_show_distinct_owner_places() {
         } else {
             Input::Button(MouseButtonSlot::Back)
         };
-        s.operation_view.input_screen = None;
+        s.operation_view.input_screen = Some(screen);
         s.operation_view.key_input = "Ctrl+F24".into();
         s.operation_view.filters.candidate_category =
             KeyAction::ScriptSlot1.assignment_category().into();
         let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
-        for family in crate::keymap::OPERATION_FAMILIES
-            .iter()
-            .filter(|f| f.title == "スクリプト操作 1〜20")
-        {
+        let rows = candidates::build_rows(
+            model::CandidateTarget::Screen(screen),
+            route::AssignmentInput::MouseButton,
+            ALL_SCREENS,
+        );
+        for family in crate::keymap::OPERATION_FAMILIES.iter().filter(|f| {
+            f.title == "スクリプト操作 1〜20"
+                && (keyboard
+                    || rows.iter().any(|r| {
+                        r.result.is_ok()
+                            && model::CandidateTarget::Screen(screen).allows(
+                                &r.action,
+                                &Input::Button(MouseButtonSlot::Back),
+                                ALL_SCREENS,
+                            )
+                            && row_owner::key(&r.action, screen)
+                                .is_some_and(|key| f.actions.contains(&key))
+                    }))
+        }) {
             let place = family.actions[0].context().description();
             let label = format!("{}{}を開く", family.title, place);
             h.get_by_label(&label).scroll_to_me();
