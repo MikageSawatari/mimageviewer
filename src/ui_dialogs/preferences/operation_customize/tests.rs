@@ -9504,7 +9504,11 @@ fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() 
                 assert_eq!(
                     rect,
                     *first.get_or_insert(rect),
-                    "{scale}/{theme:?}/{tab:?}/{frame}"
+                    "{scale}/{theme:?}/{tab:?}/{frame}: min {},{} max {},{}",
+                    rect.min.x,
+                    rect.min.y,
+                    rect.max.x,
+                    rect.max.y
                 );
             }
         }

@@ -394,6 +394,12 @@ const EXEMPTIONS: &[Entry] = &[
         "操作カスタマイズのキー欄。キー名を解釈するだけで、割り当ては OK で確定する。写しを同じコマで戻すことは operation_customize/tests.rs の typing_operation_key_field_copy_matches_a_directly_bound_field で確かめる",
     ),
     exempt(
+        "src/ui_dialogs/preferences/operation_customize/tests.rs",
+        "add_singleline(ui, value, None",
+        1,
+        "写しの欄と比べるための、試験の中だけの欄",
+    ),
+    exempt(
         "src/ui_dialogs/preferences/operation_customize/by_operation.rs",
         "&mut state.operation_view.filters.command_filter",
         1,
