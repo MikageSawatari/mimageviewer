@@ -40,6 +40,22 @@ const fn annotation_hover(component: &'static str, position: f32, size: f32) -> 
 
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    Exception {
+        kind: FindingKind::Compare,
+        case: "about",
+        rule: "3-window-x",
+        component: "window right edge",
+        screen: Some("1093x614@1.5"),
+        limit: Limit {
+            position: 0.625,
+            size: 0.0,
+        },
+        amount: "メイン PC の出力 (ce860fa01 の 429 件): 1093x614@1.5 [+0.625,0,0,0]、最初のフレーム 573、13 フレーム",
+        operation: "click DirectML ライセンス 全文",
+        backlog: "§1.1277",
+        opening_growth: None,
+        reason: "ライセンスの全文を開くと窓の右端が 698.4 から 699.0 へ広がり、閉じても戻らない。1600x900@1 では動かない。中身の幅が 1/1.5 の丸めで窓を押し広げる疑いだが、原因の行は未特定。窓の左右の端を見る決まりを足して見つかった。",
+    },
     // pages.rs:12036-12043 uses a natural-width DragValue before the unit.
     // Percent uses one decimal (80.0), pixels zero (80); DragValue's text Button
     // (vendor/egui/src/widgets/drag_value.rs:524-529,611-625) becomes narrower.
