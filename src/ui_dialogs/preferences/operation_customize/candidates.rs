@@ -9,14 +9,21 @@ pub(crate) struct Cache {
     edit_common: bool,
     rows: Arc<Vec<CachedRow>>,
 }
-struct CachedRow {
-    action: RingActionId,
-    result: Result<String, Unavailable>,
+pub(super) struct CachedRow {
+    pub(super) action: RingActionId,
+    pub(super) result: Result<String, Unavailable>,
     label: String,
     search: String,
     place: String,
-    accessible: String,
+    pub(super) accessible: String,
     category: &'static str,
+    screen: Screen,
+    equivalents: Vec<RingActionId>,
+}
+impl CachedRow {
+    pub(super) fn matches(&self, current: Option<&RingActionId>) -> bool {
+        current.is_some_and(|a| self.equivalents.contains(a))
+    }
 }
 /// Ordering belongs to the selected input and destination, not the settings revision.
 /// A changed current value moves only the marker until the destination changes.
@@ -233,40 +240,7 @@ fn draw_target(
     let candidates = if let Some(c) = cached {
         Arc::clone(&c.rows)
     } else {
-        let mut values = inventory(screen, input.kind(), state.assignment_screens);
-        if edit_common {
-            let legacy = RingActionId::available_for_right_drag_context(RightDragContext::EditMode);
-            values.retain(|(a, _)| legacy.contains(a));
-            for (a, result) in &mut values {
-                if result.is_ok() {
-                    let r = route::inherited_route(
-                        a,
-                        Screen::Erase,
-                        route::AssignmentInput::Gesture,
-                        state.assignment_screens,
-                    );
-                    if let Err(reason) = r.execution {
-                        if reason != Unavailable::Unconnected {
-                            *result = Ok(reason.message());
-                        }
-                    }
-                }
-            }
-        }
-        if grouped {
-            for &s in model::PRIMARY {
-                for (a, result) in inventory(s, input.kind(), state.assignment_screens) {
-                    if result.is_ok() {
-                        if let Some((_, old)) = values.iter_mut().find(|(old, _)| *old == a) {
-                            *old = result;
-                        } else {
-                            values.push((a, result));
-                        }
-                    }
-                }
-            }
-        }
-        let rows = Arc::new(cache_rows(values, screen));
+        let rows = Arc::new(build_rows(target, input.kind(), state.assignment_screens));
         state.operation_view.candidates = Some(Cache {
             screen,
             input: input.kind(),
@@ -375,10 +349,11 @@ fn draw_target(
         .candidate_order
         .as_ref()
         .and_then(|order| order.first.as_ref());
-    available.sort_by_key(|row| first != Some(&row.action));
+    available.sort_by_key(|row| !row.matches(first));
     virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
         for index in range {
             let row = available[index];
+            let row_screen = row.screen;
             let action = &row.action;
             let result = &row.result;
             let reason = result.as_ref().err().map(|r| r.message());
@@ -387,7 +362,7 @@ fn draw_target(
                 .map(|s| s.as_str())
                 .unwrap_or_else(|_| reason.as_deref().unwrap_or_default());
             let label = &row.label;
-            let label = if current == Some(action) {
+            let label = if row.matches(current) {
                 format!("今の設定: {label}")
             } else {
                 row.label.clone()
@@ -407,7 +382,7 @@ fn draw_target(
                 }
                 labels.join(" / ")
             } else {
-                row_owner::key(action, screen)
+                row_owner::key(action, row_screen)
                     .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                     .unwrap_or_default()
             };
@@ -426,7 +401,7 @@ fn draw_target(
                     candidate_row(
                         ui,
                         action.as_str(),
-                        current == Some(action),
+                        row.matches(current),
                         &assignment_name(screen, grouped, &row.accessible),
                         (!condition.is_empty()).then_some(condition.as_str()),
                         &label,
@@ -468,7 +443,7 @@ fn draw_target(
             let tooltip = format!(
                 "{}\n{}",
                 hover,
-                controls::ring_action_detail_label(action, route::legacy_context(screen))
+                controls::ring_action_detail_label(action, route::legacy_context(row_screen))
             );
             if selectable {
                 response.on_hover_text(tooltip);
@@ -689,13 +664,59 @@ pub(super) fn assignment_name(screen: Screen, grouped: bool, action: impl AsRef<
     }
 }
 
+pub(super) fn build_rows(
+    target: model::CandidateTarget,
+    input: AssignmentInput,
+    opened: &[Screen],
+) -> Vec<CachedRow> {
+    let screen = target.screen();
+    let edit_common = target == model::CandidateTarget::EditCommon;
+    let grouped = target == model::CandidateTarget::Grouped;
+    let mut values = inventory(screen, input, opened);
+    if edit_common {
+        let legacy = RingActionId::available_for_right_drag_context(RightDragContext::EditMode);
+        values.retain(|(a, _)| legacy.contains(a));
+        for (a, result) in &mut values {
+            if result.is_ok() {
+                let r = route::inherited_route(
+                    a,
+                    Screen::Erase,
+                    route::AssignmentInput::Gesture,
+                    opened,
+                );
+                if let Err(reason) = r.execution {
+                    if reason != Unavailable::Unconnected {
+                        *result = Ok(reason.message());
+                    }
+                }
+            }
+        }
+    }
+    if grouped {
+        for &s in model::PRIMARY {
+            for (a, result) in inventory(s, input, opened) {
+                if result.is_ok() {
+                    if let Some((_, old)) = values.iter_mut().find(|(old, _)| *old == a) {
+                        *old = result;
+                    } else {
+                        values.push((a, result));
+                    }
+                }
+            }
+        }
+    }
+    cache_rows(values, target, input, opened)
+}
 fn cache_rows(
     values: Vec<(RingActionId, Result<String, Unavailable>)>,
-    screen: Screen,
+    target: model::CandidateTarget,
+    input: AssignmentInput,
+    opened: &[Screen],
 ) -> Vec<CachedRow> {
     let mut rows: Vec<_> = values
         .into_iter()
         .map(|(action, result)| {
+            let screen = row_owner::label_screen(&action, target, input, opened);
             let label = row_owner::label(&action, screen);
             let owner = row_owner::key(&action, screen);
             let alias = owner.map(|k| k.menu_search_alias()).unwrap_or("");
@@ -710,6 +731,8 @@ fn cache_rows(
             .to_lowercase();
             let category = category(&action, screen);
             CachedRow {
+                equivalents: vec![action.clone()],
+                screen,
                 action,
                 result,
                 accessible: label.clone(),
@@ -720,15 +743,18 @@ fn cache_rows(
             }
         })
         .collect();
+    if target == model::CandidateTarget::Grouped {
+        rows = deduplicate_grouped(rows, input, opened);
+    }
     let mut counts = std::collections::HashMap::new();
     for row in &rows {
         *counts.entry(row.label.clone()).or_insert(0usize) += 1;
     }
     for row in &mut rows {
         if counts[&row.label] > 1 {
-            row.place = row_owner::key(&row.action, screen)
+            row.place = row_owner::key(&row.action, row.screen)
                 .map(controls::key_action_context_label)
-                .unwrap_or_else(|| route::legacy_context(screen).label())
+                .unwrap_or_else(|| route::legacy_context(row.screen).label())
                 .trim_end_matches("モード")
                 .to_owned();
             row.accessible = format!("{} / {}", row.label, row.place);
@@ -842,11 +868,13 @@ mod cached_row_tests {
                 ),
                 (RingActionId::ImageSlideshow, Ok(String::new())),
             ],
-            Screen::Image,
+            model::CandidateTarget::Screen(Screen::Image),
+            AssignmentInput::MouseButton,
+            route::NEW_ASSIGNMENT_SCREENS,
         );
         assert_eq!(rows[0].label, "編集内容をコピー");
         assert_eq!(rows[0].place, "一覧");
-        assert_eq!(rows[1].place, "フルスクリーン共通");
+        assert_eq!(rows[1].place, "画像");
         assert_eq!(rows[0].accessible, "編集内容をコピー / 一覧");
         assert_eq!(rows[2].label, row_owner::key_label(KeyAction::FsSlideshow));
         assert!(candidate_matches(&rows[2], "スライドショー", ""));
@@ -858,9 +886,157 @@ mod cached_row_tests {
         assert!(!candidate_matches(&rows[2], "見つからない", ""));
         let grid = cache_rows(
             vec![(RingActionId::GridSelectAll, Ok(String::new()))],
-            Screen::Grid,
+            model::CandidateTarget::Screen(Screen::Grid),
+            AssignmentInput::MouseButton,
+            route::NEW_ASSIGNMENT_SCREENS,
         );
         assert!(candidate_matches(&grid[0], "チェック可能", ""));
         assert!(candidate_matches(&grid[0], "全チェック", ""));
+    }
+}
+
+type Coverage = Vec<Option<RingActionId>>;
+fn grouped_coverage(action: &RingActionId, input: AssignmentInput, opened: &[Screen]) -> Coverage {
+    model::PRIMARY
+        .iter()
+        .map(|&screen| {
+            let value = route::canonical(action.clone(), screen, input);
+            route::assigned_route(&value, screen, input, opened)
+                .selectable
+                .is_ok()
+                .then_some(value)
+        })
+        .collect()
+}
+fn grouped_relation(a: &Coverage, b: &Coverage) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let mut overlap = false;
+    let mut a_subset = true;
+    let mut b_subset = true;
+    for (a, b) in a.iter().zip(b) {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                if a != b {
+                    return None;
+                }
+                overlap = true;
+            }
+            (Some(_), None) => a_subset = false,
+            (None, Some(_)) => b_subset = false,
+            _ => {}
+        }
+    }
+    if !overlap {
+        return None;
+    }
+    match (a_subset, b_subset) {
+        (true, true) => Some(Ordering::Equal),
+        (true, false) => Some(Ordering::Less),
+        (false, true) => Some(Ordering::Greater),
+        _ => None,
+    }
+}
+fn deduplicate_grouped(
+    mut rows: Vec<CachedRow>,
+    input: AssignmentInput,
+    opened: &[Screen],
+) -> Vec<CachedRow> {
+    use std::cmp::Ordering;
+    let coverage: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            row.result
+                .is_ok()
+                .then(|| grouped_coverage(&row.action, input, opened))
+        })
+        .collect();
+    let mut keep = vec![true; rows.len()];
+    for i in 0..rows.len() {
+        if !keep[i] {
+            continue;
+        }
+        for j in i + 1..rows.len() {
+            if !keep[j] {
+                continue;
+            }
+            let (Some(a), Some(b)) = (&coverage[i], &coverage[j]) else {
+                continue;
+            };
+            match grouped_relation(a, b) {
+                Some(Ordering::Less) => {
+                    keep[i] = false;
+                    break;
+                }
+                Some(Ordering::Equal | Ordering::Greater) => keep[j] = false,
+                None => {}
+            }
+        }
+    }
+    for i in 0..rows.len() {
+        if keep[i] {
+            continue;
+        }
+        let Some(a) = &coverage[i] else {
+            continue;
+        };
+        if let Some(j) = (0..rows.len()).find(|&j| {
+            keep[j]
+                && coverage[j].as_ref().is_some_and(|b| {
+                    matches!(
+                        grouped_relation(a, b),
+                        Some(Ordering::Less | Ordering::Equal)
+                    )
+                })
+        }) {
+            let alias = rows[i].action.clone();
+            rows[j].equivalents.push(alias);
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .filter_map(|(i, row)| keep[i].then_some(row))
+        .collect()
+}
+
+#[cfg(test)]
+mod grouped_relation_tests {
+    use super::*;
+    #[test]
+    fn grouped_comparison_requires_overlap_agreement_and_containment() {
+        use std::cmp::Ordering;
+        let a = RingActionId::ImageHome;
+        let b = RingActionId::ImageEnd;
+        assert_eq!(
+            grouped_relation(
+                &vec![Some(a.clone()), None, None],
+                &vec![Some(a.clone()), Some(b.clone()), None]
+            ),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            grouped_relation(
+                &vec![Some(a.clone()), Some(b.clone()), None],
+                &vec![None, Some(b.clone()), Some(a.clone())]
+            ),
+            None
+        );
+        assert_eq!(
+            grouped_relation(
+                &vec![Some(a.clone()), None, None],
+                &vec![Some(b), None, None]
+            ),
+            None
+        );
+        assert_eq!(
+            grouped_relation(
+                &vec![Some(a.clone()), None, None],
+                &vec![None, Some(a), None]
+            ),
+            None
+        );
+        assert_eq!(
+            grouped_relation(&vec![None, None, None], &vec![None, None, None]),
+            None
+        );
     }
 }

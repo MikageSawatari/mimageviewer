@@ -4666,7 +4666,7 @@ fn revealing_last_operation_settles_and_keeps_the_last_row_visible() {
         let row = rows.last().unwrap();
         let context = match &row.target {
             controls::OperationOverviewTarget::Key(k) => k.context().description(),
-            controls::OperationOverviewTarget::Ring { context, .. } => context.label(),
+            controls::OperationOverviewTarget::Ring { .. } => row.place.as_str(),
         };
         let name = format!("操作を選ぶ: {} / {}", context, row.label);
         by_operation::select_targets(s, &row.target);
@@ -7213,9 +7213,23 @@ fn candidate_order_survives_confirmation_accept_and_cancel_for_screen_and_group(
                     s,
                 );
             h.run();
-            let min = candidates::assignment_name(target.screen(), grouped, "ウィンドウ最小化");
-            let max =
-                candidates::assignment_name(target.screen(), grouped, "ウィンドウ最大化/復元");
+            let name = |action: &RingActionId| {
+                candidates::assignment_name(
+                    target.screen(),
+                    grouped,
+                    row_owner::label(
+                        action,
+                        row_owner::label_screen(
+                            action,
+                            target,
+                            route::AssignmentInput::Ring,
+                            ALL_SCREENS,
+                        ),
+                    ),
+                )
+            };
+            let min = name(&RingActionId::MinimizeWindow);
+            let max = name(&RingActionId::ToggleMaximize);
             let min_rect = h.get_by_label(&min).rect();
             let max_rect = h.get_by_label(&max).rect();
             assert!(min_rect.top() < max_rect.top());
@@ -7452,7 +7466,7 @@ fn grouped_duplicate_candidates_include_their_owner_place_in_accessible_names() 
         );
     h.run();
     h.get_by_label("まとめて割り当てる: 編集内容をコピー / 一覧");
-    h.get_by_label("まとめて割り当てる: 編集内容をコピー / フルスクリーン共通");
+    h.get_by_label("まとめて割り当てる: 編集内容をコピー / 画像");
 }
 
 #[test]
@@ -7490,8 +7504,8 @@ fn unified_candidate_label_is_found_by_both_current_and_legacy_names() {
 }
 
 #[test]
-fn selectable_candidate_name_collisions_do_not_increase_on_any_screen_or_input() {
-    let mut increases = Vec::new();
+fn selectable_candidate_accessible_names_are_unique_on_every_screen_and_input() {
+    let mut collisions = Vec::new();
     let targets: Vec<_> = Screen::all()
         .map(model::CandidateTarget::Screen)
         .chain([
@@ -7506,47 +7520,32 @@ fn selectable_candidate_name_collisions_do_not_increase_on_any_screen_or_input()
             {
                 continue;
             }
-            let screen = target.screen();
-            let screens = if target == model::CandidateTarget::Grouped {
-                model::PRIMARY.to_vec()
-            } else {
-                vec![screen]
+            let physical = match input {
+                route::AssignmentInput::MouseButton => Input::Button(MouseButtonSlot::Back),
+                route::AssignmentInput::Ring => Input::Ring(RingDirection::Up),
+                route::AssignmentInput::Gesture => Input::Gesture(vec![D::Up]),
             };
-            let mut rows = Vec::new();
-            for source in screens {
-                for (a, r) in candidates::inventory(source, input, ALL_SCREENS) {
-                    let physical = match input {
-                        route::AssignmentInput::MouseButton => Input::Button(MouseButtonSlot::Back),
-                        route::AssignmentInput::Ring => Input::Ring(RingDirection::Up),
-                        route::AssignmentInput::Gesture => Input::Gesture(vec![D::Up]),
-                    };
-                    if r.is_ok() && target.allows(&a, &physical, ALL_SCREENS) && !rows.contains(&a)
-                    {
-                        rows.push(a);
-                    }
-                }
-            }
-            for (i, a) in rows.iter().enumerate() {
-                for b in rows.iter().skip(i + 1) {
-                    if row_owner::label(a, screen) == row_owner::label(b, screen)
-                        && a.label_for_context(route::legacy_context(screen))
-                            != b.label_for_context(route::legacy_context(screen))
-                    {
-                        increases.push(format!(
-                            "{target:?}/{input:?}: {} / {} => {}",
-                            a.as_str(),
-                            b.as_str(),
-                            row_owner::label(a, screen)
-                        ));
-                    }
+            let rows = candidates::build_rows(target, input, ALL_SCREENS);
+            let mut names = std::collections::HashMap::new();
+            for row in rows
+                .iter()
+                .filter(|r| r.result.is_ok() && target.allows(&r.action, &physical, ALL_SCREENS))
+            {
+                if let Some(old) = names.insert(&row.accessible, &row.action) {
+                    collisions.push(format!(
+                        "{target:?}/{input:?}: {} / {} => {}",
+                        old.as_str(),
+                        row.action.as_str(),
+                        row.accessible
+                    ));
                 }
             }
         }
     }
     assert!(
-        increases.is_empty(),
-        "new name collisions:\n{}",
-        increases.join("\n")
+        collisions.is_empty(),
+        "duplicate candidate names:\n{}",
+        collisions.join("\n")
     );
 }
 
@@ -7590,7 +7589,7 @@ fn crop_screen_and_edit_right_click_explanations_match_the_selected_mode() {
 }
 
 #[test]
-fn favorite_native_row_reports_page_overview_and_edit_screens_instead_of_image() {
+fn favorite_native_row_reports_only_edit_screens_instead_of_image() {
     use egui_kittest::kittest::Queryable;
     let mut s = state();
     s.assignment_screens = ALL_SCREENS;
@@ -7608,8 +7607,12 @@ fn favorite_native_row_reports_page_overview_and_edit_screens_instead_of_image()
                 .any(|&i| row_owner::accepts(&target, screen, i, ALL_SCREENS))
         })
         .collect();
+    assert_eq!(
+        accepted,
+        Screen::all().filter(|s| s.is_edit()).collect::<Vec<_>>()
+    );
     assert!(!accepted.contains(&Screen::Image));
-    assert!(accepted.contains(&Screen::PageOverview));
+    assert!(!accepted.contains(&Screen::PageOverview));
     assert!(
         Screen::all()
             .filter(|s| s.is_edit())
@@ -7621,17 +7624,17 @@ fn favorite_native_row_reports_page_overview_and_edit_screens_instead_of_image()
         .with_size(egui::vec2(1600.0, 900.0))
         .build_ui_state(by_operation::draw, s);
     h.run();
-    h.get_by_label("操作を選ぶ: ページ一覧・編集画面 / お気に入りを選ぶ")
+    h.get_by_label("操作を選ぶ: 編集画面 / お気に入りを選ぶ")
         .click();
     h.run();
-    h.get_by_label("ページ一覧・編集画面");
+    h.get_by_label("編集画面");
     for screen in [Screen::Image, Screen::PageOverview, Screen::Crop] {
         h.state_mut().operation_view.filters.filter_screen = Some(screen);
         h.run();
         assert_eq!(
-            h.query_by_label("操作を選ぶ: ページ一覧・編集画面 / お気に入りを選ぶ")
+            h.query_by_label("操作を選ぶ: 編集画面 / お気に入りを選ぶ")
                 .is_some(),
-            screen != Screen::Image
+            screen.is_edit()
         );
     }
 }
@@ -7723,4 +7726,128 @@ fn select_all_is_found_by_description_and_compact_name_in_both_assignment_tabs()
             h.get_by_label(&name);
         }
     }
+}
+
+#[test]
+fn grouped_alias_candidates_share_one_row_current_marker_and_canonical_writes() {
+    use egui_kittest::kittest::Queryable;
+    let target = model::CandidateTarget::Grouped;
+    let input = Input::Ring(RingDirection::Up);
+    for (narrow, broad) in [
+        (
+            RingActionId::ImageHome,
+            RingActionId::Key(KeyAction::FsJumpFirst),
+        ),
+        (
+            RingActionId::ImageEnd,
+            RingActionId::Key(KeyAction::FsJumpLast),
+        ),
+        (
+            RingActionId::ToggleDetachedViewer,
+            RingActionId::Key(KeyAction::ToggleDetachedViewerMode),
+        ),
+        (
+            RingActionId::ImageToggleMetadata,
+            RingActionId::Key(KeyAction::FsToggleMetadata),
+        ),
+    ] {
+        let rows = candidates::build_rows(target, input.kind(), ALL_SCREENS);
+        let matching: Vec<_> = rows
+            .iter()
+            .filter(|r| r.result.is_ok() && (r.matches(Some(&narrow)) || r.matches(Some(&broad))))
+            .collect();
+        assert_eq!(matching.len(), 1, "{narrow:?}/{broad:?}");
+        let kept = matching[0].action.clone();
+        assert!(matching[0].matches(Some(&narrow)) && matching[0].matches(Some(&broad)));
+        let name = candidates::assignment_name(target.screen(), true, &matching[0].accessible);
+        for current in [narrow.clone(), broad.clone()] {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            for &screen in model::PRIMARY {
+                s.settings
+                    .ring_shortcuts
+                    .profile_mut(route::legacy_context(screen))
+                    .slots[RingDirection::Up.slot_index()] = current.clone();
+            }
+            assert_eq!(
+                model::common(&s.settings.ring_shortcuts, &input, ALL_SCREENS),
+                Some(current.clone())
+            );
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    |ui, data: &mut (PreferencesState, RingActionId)| {
+                        if data.0.operation_edit.proposal().is_some() {
+                            confirmation(ui, &mut data.0);
+                            return;
+                        }
+                        let input = Input::Ring(RingDirection::Up);
+                        let current =
+                            model::common(&data.0.settings.ring_shortcuts, &input, ALL_SCREENS);
+                        if let Some(Some(action)) = candidates::draw(
+                            ui,
+                            &mut data.0,
+                            model::CandidateTarget::Grouped,
+                            &input,
+                            current.as_ref(),
+                            None,
+                        ) {
+                            propose(&mut data.0, input, action, model::PRIMARY, true);
+                        }
+                    },
+                    (s, current),
+                );
+            h.run();
+            assert_eq!(
+                h.get_by_label(&name).accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            );
+            let first = h
+                .query_all_by_label_contains("まとめて割り当てる:")
+                .filter(|n| {
+                    n.accesskit_node().label().as_deref() != Some("まとめて割り当てる: なし")
+                })
+                .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .unwrap();
+            assert_eq!(
+                first.accesskit_node().label().as_deref(),
+                Some(name.as_str())
+            );
+            h.get_by_label(&name).click();
+            h.run();
+            h.get_by_label("変更する").click();
+            h.run();
+            for &screen in model::PRIMARY {
+                if model::CandidateTarget::Screen(screen).allows(&kept, &input, ALL_SCREENS) {
+                    let expected = route::canonical(kept.clone(), screen, input.kind());
+                    assert_eq!(
+                        model::resolved(
+                            &h.state().0.settings.ring_shortcuts,
+                            screen,
+                            &input,
+                            ALL_SCREENS
+                        )
+                        .action,
+                        expected
+                    );
+                }
+            }
+        }
+    }
+    let rows = candidates::build_rows(target, input.kind(), ALL_SCREENS);
+    let rotation: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            r.result.is_ok()
+                && [
+                    KeyAction::GridRotateCw,
+                    KeyAction::FsRotateCw,
+                    KeyAction::VideoRotateCw,
+                ]
+                .iter()
+                .any(|&key| row_owner::key(&r.action, Screen::Image) == Some(key))
+        })
+        .collect();
+    assert_eq!(rotation.len(), 3);
 }

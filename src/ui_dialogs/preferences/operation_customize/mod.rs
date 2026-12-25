@@ -153,7 +153,19 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
         if !p.removals.is_empty() {
             ui.label(format!(
                 "この形では次から〈{}〉が働きます",
-                row_owner::label(&change.after, change.screen)
+                row_owner::label(
+                    &change.after,
+                    row_owner::label_screen(
+                        &change.after,
+                        if p.grouped {
+                            model::CandidateTarget::Grouped
+                        } else {
+                            change.screen.into()
+                        },
+                        p.input.kind(),
+                        &p.opened
+                    )
+                )
             ));
         }
     }

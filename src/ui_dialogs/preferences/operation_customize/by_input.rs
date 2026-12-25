@@ -71,7 +71,15 @@ fn summary_uncached(state: &PreferencesState, input: &Input) -> String {
             input,
             state.assignment_screens,
         ) {
-            Some(a) => row_owner::label(&a, Screen::Grid),
+            Some(a) => row_owner::label(
+                &a,
+                row_owner::label_screen(
+                    &a,
+                    model::CandidateTarget::Grouped,
+                    input.kind(),
+                    state.assignment_screens,
+                ),
+            ),
             None => "画面ごと".into(),
         },
     }
@@ -462,7 +470,17 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
     };
     let value = common
         .as_ref()
-        .map(|a| row_owner::label(a, Screen::Grid))
+        .map(|a| {
+            row_owner::label(
+                a,
+                row_owner::label_screen(
+                    a,
+                    model::CandidateTarget::Grouped,
+                    input.kind(),
+                    state.assignment_screens,
+                ),
+            )
+        })
         .unwrap_or_else(|| "画面ごとに違います".into());
     if table_row(
         ui,

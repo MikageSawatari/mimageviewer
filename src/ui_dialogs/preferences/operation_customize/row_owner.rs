@@ -184,3 +184,24 @@ pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> S
     }
     names.join("・")
 }
+
+/// Group labels prefer Image, then the first selectable primary screen.
+pub(super) fn label_screen(
+    action: &RingActionId,
+    target: model::CandidateTarget,
+    input: route::AssignmentInput,
+    opened: &[Screen],
+) -> Screen {
+    if target != model::CandidateTarget::Grouped {
+        return target.screen();
+    }
+    std::iter::once(Screen::Image)
+        .chain(model::PRIMARY.iter().copied())
+        .find(|&screen| {
+            let action = route::canonical(action.clone(), screen, input);
+            route::assigned_route(&action, screen, input, opened)
+                .selectable
+                .is_ok()
+        })
+        .unwrap_or(Screen::Image)
+}
