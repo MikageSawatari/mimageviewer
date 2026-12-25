@@ -1,0 +1,211 @@
+use super::*;
+use crate::ring_shortcut::RightDragMode;
+
+// Same surfaces as current_right_drag_context and the page overview guide.
+pub(super) fn right_drag_context(screen: Screen) -> RightDragContext {
+    if screen.is_edit() {
+        RightDragContext::EditMode
+    } else {
+        match screen {
+            Screen::Grid => RightDragContext::Grid,
+            Screen::Video => RightDragContext::VideoFullscreen,
+            _ => RightDragContext::ImageFullscreen,
+        }
+    }
+}
+
+pub(super) fn right_drag_status(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    screens: &[Screen],
+    wanted: RightDragMode,
+    compact: bool,
+) {
+    let contexts: Vec<_> = RightDragContext::all()
+        .iter()
+        .copied()
+        .filter(|c| {
+            !(wanted == RightDragMode::RingShortcut && *c == RightDragContext::EditMode)
+                && screens.iter().any(|&s| right_drag_context(s) == *c)
+        })
+        .collect();
+    if contexts.is_empty() {
+        return;
+    }
+    let gesture = wanted == RightDragMode::MouseGesture;
+    let purpose = if gesture {
+        "ジェスチャ"
+    } else {
+        "リング"
+    };
+    let other = if gesture {
+        "リング"
+    } else {
+        "ジェスチャ"
+    };
+    let used = contexts
+        .iter()
+        .filter(|&&c| state.settings.ring_shortcuts.right_drag_mode(c) == wanted)
+        .count();
+    let unavailable = used != contexts.len();
+    let conflict = contexts.iter().any(|&c| {
+        matches!(
+            state.settings.ring_shortcuts.right_drag_mode(c),
+            RightDragMode::MouseGesture | RightDragMode::RingShortcut
+        ) && state.settings.ring_shortcuts.right_drag_mode(c) != wanted
+    });
+    let messages = [
+        "右ドラッグで使えます".to_owned(),
+        format!("今は働きません。下のボタンで右ドラッグを{purpose}に使えます"),
+        format!("今は働かない画面があります。下のボタンで右ドラッグを{purpose}に使えます"),
+        format!(
+            "今は働きません。下のボタンで切り替えると、その画面では右ドラッグの{other}が働かなくなります"
+        ),
+        format!(
+            "今は働かない画面があります。下のボタンで切り替えると、その画面では右ドラッグの{other}が働かなくなります"
+        ),
+    ];
+    let index = if !unavailable {
+        0
+    } else if conflict {
+        if used == 0 { 3 } else { 4 }
+    } else if used == 0 {
+        1
+    } else {
+        2
+    };
+    let width = point_width(ui.available_width(), false);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text_height = |ui: &egui::Ui, text: &str| {
+        ui.painter()
+            .layout(
+                text.to_owned(),
+                font.clone(),
+                ui.visuals().text_color(),
+                width,
+            )
+            .size()
+            .y
+    };
+    if !compact {
+        let height = point_width(
+            messages
+                .iter()
+                .map(|text| text_height(ui, text))
+                .fold(0.0, f32::max),
+            true,
+        );
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            let color = if unavailable {
+                ui.visuals().warn_fg_color
+            } else {
+                ui.visuals().text_color()
+            };
+            ui.add(egui::Label::new(egui::RichText::new(&messages[index]).color(color)).wrap());
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("右ドラッグ:");
+        if compact {
+            let states = ["使えます", "今は働きません", "働かない画面があります"];
+            let label = states[if !unavailable {
+                0
+            } else if used == 0 {
+                1
+            } else {
+                2
+            }];
+            let status_width = point_width(
+                states
+                    .iter()
+                    .map(|text| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                (*text).to_owned(),
+                                font.clone(),
+                                ui.visuals().text_color(),
+                            )
+                            .size()
+                            .x
+                    })
+                    .fold(0.0, f32::max),
+                true,
+            )
+            .min(width);
+            let color = if unavailable {
+                ui.visuals().warn_fg_color
+            } else {
+                ui.visuals().text_color()
+            };
+            ui.add_sized(
+                [status_width, ui.spacing().interact_size.y],
+                egui::Label::new(egui::RichText::new(label).color(color)).truncate(),
+            )
+            .on_hover_text(label);
+        }
+        for context in contexts.iter().copied() {
+            let name = if context == RightDragContext::EditMode {
+                "編集画面"
+            } else if context == RightDragContext::ImageFullscreen
+                && state.assignment_screens.contains(&Screen::PageOverview)
+            {
+                "画像・ページ一覧"
+            } else {
+                context.label()
+            };
+            let labels = [
+                format!("{name}: {purpose}に使用中"),
+                format!("{name}: 未使用 → {purpose}に使う"),
+                format!("{name}: {other}をやめて{purpose}に使う"),
+            ];
+            let current = state.settings.ring_shortcuts.right_drag_mode(context);
+            let index = if current == wanted {
+                0
+            } else if matches!(current, RightDragMode::Disabled | RightDragMode::Unknown(_)) {
+                1
+            } else {
+                2
+            };
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let button_width = point_width(
+                labels
+                    .iter()
+                    .map(|text| {
+                        ui.painter()
+                            .layout_no_wrap(text.clone(), font.clone(), ui.visuals().text_color())
+                            .size()
+                            .x
+                    })
+                    .fold(0.0, f32::max)
+                    + 2.0 * ui.spacing().button_padding.x,
+                true,
+            )
+            .min(width);
+            let response = ui
+                .add_enabled_ui(
+                    index != 0 && state.operation_edit.proposal().is_none(),
+                    |ui| {
+                        ui.add_sized(
+                            [button_width, ui.spacing().interact_size.y],
+                            egui::Button::new(&labels[index]).truncate(),
+                        )
+                    },
+                )
+                .inner;
+            let clicked = response.clicked();
+            response
+                .on_hover_text(&labels[index])
+                .on_disabled_hover_text(&labels[index]);
+            if clicked {
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(context, wanted.clone());
+            }
+        }
+    });
+    if contexts.contains(&RightDragContext::EditMode) {
+        ui.label("編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません");
+    }
+}

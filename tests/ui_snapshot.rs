@@ -7580,3 +7580,8 @@ fn operation_customize_gesture_add_menu_dark() {
     h.get_by_label_contains("描いて追加");
     h.snapshot("operation_customize_gesture_add_menu_dark");
 }
+
+operation_customize_shot!(operation_customize_ux_gesture_disabled,"ux_gesture_disabled",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_gesture_ring,"ux_gesture_ring",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_operation_status,"ux_operation_status",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_long_confirmation,"ux_long_confirmation",1093.0,614.0,1.0,false);

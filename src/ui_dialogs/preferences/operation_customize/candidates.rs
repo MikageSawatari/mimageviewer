@@ -490,7 +490,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
         );
         let combo = egui::ComboBox::from_id_salt("key_candidate_context")
             .selected_text(format!(
-                "場所: {}",
+                "画面: {}",
                 operation_keyboard_context_filter_label(
                     state.operation_view.filters.candidate_context
                 )
@@ -506,7 +506,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             })
             .response;
         crate::ui_helpers::set_accessibility_label_with(&combo, || {
-            "キーを割り当てる場所".to_owned()
+            "キーを割り当てる画面".to_owned()
         });
     });
     let cache = state.command_keymap();

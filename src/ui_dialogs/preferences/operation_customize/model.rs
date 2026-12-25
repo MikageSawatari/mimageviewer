@@ -596,35 +596,58 @@ pub fn reset_input(settings: &mut RingShortcutSettings, input: &Input, opened: &
         );
         return;
     }
-    let defaults = RingShortcutSettings::default();
+    for screen in Screen::all() {
+        reset_screen_input(settings, screen, input, opened);
+    }
+    // Existing unknown saved screen entries also lose this shape's override.
     if let Input::Gesture(pattern) = input {
-        for &context in RightDragContext::all() {
-            if context == RightDragContext::EditMode {
-                continue;
+        for fields in settings.screens.values_mut() {
+            fields.gestures.retain(|b| b.pattern != *pattern);
+        }
+        settings.screens.retain(|_, f| !f.is_empty());
+    }
+}
+
+pub fn reset_screen_input(
+    settings: &mut RingShortcutSettings,
+    screen: Screen,
+    input: &Input,
+    opened: &[Screen],
+) {
+    if let Input::EditCommon(_) = input {
+        reset_input(settings, input, opened);
+        return;
+    }
+    if screen.is_added() {
+        if let Input::Gesture(pattern) = input {
+            if let Some(fields) = settings.screens.get_mut(screen.name()) {
+                fields.gestures.retain(|b| b.pattern != *pattern);
             }
-            let original = defaults.mouse_gesture_profile(context);
+            settings.screens.retain(|_, f| !f.is_empty());
+        } else {
+            write(settings, screen, input, None);
+        }
+    } else {
+        let defaults = RingShortcutSettings::default();
+        if let Input::Gesture(pattern) = input {
+            let context = super::right_drag_context(screen);
             let bindings = &mut settings.mouse_gesture_profile_mut(context).bindings;
             bindings.retain(|b| b.pattern != *pattern);
             bindings.extend(
-                original
+                defaults
+                    .mouse_gesture_profile(context)
                     .bindings
                     .iter()
                     .filter(|b| b.pattern == *pattern)
                     .cloned(),
             );
-        }
-        for fields in settings.screens.values_mut() {
-            fields.gestures.retain(|b| b.pattern != *pattern);
-        }
-        settings.screens.retain(|_, f| !f.is_empty());
-        return;
-    }
-    for s in Screen::all() {
-        if s.is_added() {
-            write(settings, s, input, None);
         } else {
-            let action = resolved(&defaults, s, input, opened).action;
-            write(settings, s, input, Some(action));
+            write(
+                settings,
+                screen,
+                input,
+                Some(resolved(&defaults, screen, input, opened).action),
+            );
         }
     }
 }

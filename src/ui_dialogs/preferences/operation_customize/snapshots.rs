@@ -64,6 +64,41 @@ impl OperationCustomizeSnapshot {
                     state.assignment_screens = &[];
                 }
             }
+            "ux_gesture_disabled" | "ux_gesture_ring" => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                state.operation_view.input = Input::Gesture(vec![D::Down]);
+                state.operation_view.input_screen = None;
+                for context in [
+                    RightDragContext::Grid,
+                    RightDragContext::ImageFullscreen,
+                    RightDragContext::VideoFullscreen,
+                ] {
+                    state.settings.ring_shortcuts.set_right_drag_mode(
+                        context,
+                        if scene == "ux_gesture_disabled" {
+                            crate::ring_shortcut::RightDragMode::Disabled
+                        } else {
+                            crate::ring_shortcut::RightDragMode::RingShortcut
+                        },
+                    );
+                }
+            }
+            "ux_operation_status" => {
+                state.operation_view.targets = model::PRIMARY.to_vec();
+            }
+            "ux_long_confirmation" => {
+                let mut p = model::Proposal::new(
+                    &state.settings.ring_shortcuts,
+                    Input::Button(MouseButtonSlot::Back),
+                    RingActionId::CopyFiles,
+                    &[Screen::Grid],
+                    state.assignment_screens,
+                    false,
+                );
+                let change = p.changes[0].clone();
+                p.changes = vec![change; 24];
+                state.operation_edit.set_proposal(Some(p));
+            }
             "many" => {
                 for s in model::screens(state.assignment_screens) {
                     for b in [

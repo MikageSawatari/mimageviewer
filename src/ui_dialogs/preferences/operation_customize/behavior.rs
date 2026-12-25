@@ -29,6 +29,47 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     }
     ui.separator();
     ui.heading("初期値");
+    let id = ui.make_persistent_id("reset_assignment_screen");
+    let mut screen = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<Screen>(id))
+        .unwrap_or(Screen::Grid);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("画面ごとに戻す:");
+        let response = egui::ComboBox::from_id_salt(id)
+            .selected_text(screen.label())
+            .show_ui(ui, |ui| {
+                for value in model::screens(state.assignment_screens) {
+                    ui.selectable_value(&mut screen, value, value.label());
+                }
+            })
+            .response;
+        access(&response, "初期値へ戻す画面");
+        response.on_hover_text("初期値へ戻す画面を選びます");
+        ui.ctx().data_mut(|d| d.insert_temp(id, screen));
+        let suffix = if screen.is_added() {
+            "元の動作に戻す"
+        } else {
+            "既定に戻す"
+        };
+        for (label, kind) in [
+            ("マウスのボタン 3 つを", route::AssignmentInput::MouseButton),
+            ("リング 8 方向を", route::AssignmentInput::Ring),
+            ("ジェスチャを全部", route::AssignmentInput::Gesture),
+        ] {
+            if ui
+                .add_enabled(
+                    !(screen.is_edit() && kind == route::AssignmentInput::Ring),
+                    egui::Button::new(format!("{label}{suffix}")),
+                )
+                .on_disabled_hover_text("編集画面ではリングを使いません")
+                .clicked()
+            {
+                close_edit(state);
+                model::reset_screen(&mut state.settings.ring_shortcuts, screen, kind);
+            }
+        }
+    });
     if ui.button("すべてのキーを既定に戻す").clicked() {
         state.settings.keymap.overrides.clear();
         operation_customize::close_edit(state);

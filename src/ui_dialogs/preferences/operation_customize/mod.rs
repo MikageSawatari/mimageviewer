@@ -14,7 +14,9 @@ mod candidates;
 pub(crate) mod controls;
 mod key_status;
 pub mod model;
+mod right_drag;
 mod row_owner;
+use right_drag::{right_drag_context, right_drag_status};
 pub(crate) mod snapshots;
 #[cfg(test)]
 mod tests;
@@ -134,10 +136,13 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
     state.operation_view.cache.in_operation_render = false;
 }
 
-pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
+pub(crate) fn confirmation(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+) -> egui::scroll_area::ScrollAreaOutput<()> {
     let height = (ui.available_height() - 38.0).max(0.0);
     let content_width = scroll_content_width(ui);
-    egui::ScrollArea::vertical()
+    let output = egui::ScrollArea::vertical()
         .id_salt("assignment_confirmation")
         .max_height(height)
         .auto_shrink([false, true])
@@ -147,6 +152,7 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
             confirmation_body(ui, state);
         });
     confirmation_buttons(ui, state);
+    output
 }
 
 pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -251,7 +257,10 @@ pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesSta
     let Some(p) = state.operation_edit.proposal().cloned() else {
         return;
     };
-    ui.horizontal(|ui| {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.button("やめる").clicked() {
+            close_edit(state);
+        }
         if ui
             .button(if p.grouped {
                 "変更する"
@@ -263,9 +272,6 @@ pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesSta
             if let Some(p) = state.operation_edit.take_proposal() {
                 p.apply_to_draft(state);
             }
-        }
-        if ui.button("やめる").clicked() {
-            close_edit(state);
         }
     });
 }
@@ -665,7 +671,7 @@ pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
         )
         .ok()
         .flatten()
-        .map(|_| "このキーをすべての場所で既定に戻す".to_owned())
+        .map(|_| "このキーをすべての画面で既定に戻す".to_owned())
     } else if let Input::EditCommon(pattern) = input {
         Some(format!(
             "編集画面で共通の{}を既定に戻す",

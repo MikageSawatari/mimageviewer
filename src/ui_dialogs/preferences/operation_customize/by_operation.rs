@@ -553,7 +553,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let _ = output;
     let confirmation_open = state.operation_edit.proposal().is_some();
     let key_action = state.operation_edit.key_action();
-    let footer_height = if confirmation_open || key_action.is_some() {
+    let footer_height = if key_action.is_some() && !confirmation_open {
         32.0_f32.min(reserve)
     } else {
         0.0
@@ -566,6 +566,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     );
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            if confirmation_open {
+                return confirmation(ui, state);
+            }
             let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
@@ -584,9 +587,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .show(ui, |ui| {
                     ui.set_max_width(content_width);
                     align_wrapping_content(ui);
-                    if confirmation_open {
-                        confirmation_body(ui, state);
-                    } else if let Some(target) = state.operation_view.selected.clone() {
+                    if let Some(target) = state.operation_view.selected.clone() {
                         editor(ui, state, &target);
                     } else {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -602,9 +603,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         let footer = egui::Rect::from_min_max(egui::pos2(frame.left(), body.bottom()), frame.max);
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             ui.set_clip_rect(footer.intersect(ui.clip_rect()));
-            if confirmation_open {
-                confirmation_buttons(ui, state);
-            } else if let Some(action) = state.operation_edit.key_action() {
+            if let Some(action) = state.operation_edit.key_action() {
                 controls::command_editor_buttons(ui, state, action);
             }
         });
@@ -1459,6 +1458,27 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     });
                 },
             );
+            if matches!(
+                kind,
+                route::AssignmentInput::Gesture | route::AssignmentInput::Ring
+            ) {
+                let screens: Vec<_> = targets
+                    .iter()
+                    .copied()
+                    .filter(|&s| row_owner::accepts(target, s, kind, state.assignment_screens))
+                    .collect();
+                right_drag_status(
+                    ui,
+                    state,
+                    &screens,
+                    if kind == route::AssignmentInput::Gesture {
+                        crate::ring_shortcut::RightDragMode::MouseGesture
+                    } else {
+                        crate::ring_shortcut::RightDragMode::RingShortcut
+                    },
+                    true,
+                );
+            }
             for (s, input) in removal {
                 close_edit(state);
                 model::remove(&mut state.settings.ring_shortcuts, s, &input);

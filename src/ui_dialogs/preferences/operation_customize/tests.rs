@@ -74,10 +74,12 @@ fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_emp
             .top();
         let bottom = texts
             .iter()
-            .find(|(t, _)| t == "リング (右ドラッグとパッド X+方向で共通)")
-            .unwrap()
-            .1
-            .top();
+            .filter(|(t, r)| {
+                r.top() > top && (t.starts_with("今は働きません") || t == "右ドラッグで使えます")
+            })
+            .map(|(_, r)| r.top())
+            .min_by(f32::total_cmp)
+            .unwrap();
         let none: Vec<_> = texts
             .iter()
             .filter(|(t, r)| t == "なし" && r.top() >= top && r.top() < bottom)
@@ -216,8 +218,11 @@ fn stage10_ring_overview_pairs_have_identical_painted_top_edges() {
         let rects: Vec<_> = pair
             .iter()
             .map(|d| {
-                h.get_by_label(&format!("リング全体から選ぶ: 画像 / {}", d.label()))
-                    .rect()
+                h.get_by_label(&format!(
+                    "リング全体から選ぶ: 一覧・画像・動画 / {}",
+                    d.label()
+                ))
+                .rect()
             })
             .collect();
         assert!((rects[0].top() - rects[1].top()).abs() < 0.5);
@@ -1099,9 +1104,9 @@ fn stage3_long_key_is_available_in_real_five_columns_and_editor() {
 fn stage2_f_screen_restore_keeps_other_screens_and_edit_common() {
     use egui_kittest::kittest::Queryable;
     for (input, label) in [
-        (Input::Button(MouseButtonSlot::Back), "マウスのボタン"),
-        (Input::Ring(RingDirection::Up), "リング"),
-        (Input::Gesture(vec![D::Up]), "ジェスチャ"),
+        (Input::Button(MouseButtonSlot::Back), "戻るボタン"),
+        (Input::Ring(RingDirection::Up), "リング ↑"),
+        (Input::Gesture(vec![D::Up]), "ジェスチャ ↑"),
     ] {
         let mut h = actual_dialog!();
         let (grid, common) = {
@@ -1811,7 +1816,7 @@ fn stage1_actual_restore_key_refuses_a_fourth_binding_and_names_the_action() {
         s.settings.keymap.override_chord_labels(action).unwrap()
     };
     h.run();
-    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.get_by_label("このキーをすべての画面で既定に戻す").click();
     h.run();
     let s = h.state().operation_customize_state.as_ref().unwrap();
     assert_eq!(
@@ -3224,7 +3229,9 @@ fn all_unchanged_reasons_fit_confirmation_column_at_default_width() {
             )),
             ..Default::default()
         },
-        |ui| confirmation(ui, &mut s),
+        |ui| {
+            confirmation(ui, &mut s);
+        },
     );
     let labels: Vec<_> = s
         .operation_edit
@@ -3588,7 +3595,7 @@ fn reset_key_button_removes_default_equivalent_records() {
             s,
         );
     h.run();
-    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.get_by_label("このキーをすべての画面で既定に戻す").click();
     h.run();
     assert!(h.state().settings.keymap.override_chord_labels(a).is_none());
 }
@@ -3666,7 +3673,7 @@ fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
             0,
             &["画面で絞り込む", "分類で絞り込む", "入力の種類で絞り込む"][..],
         ),
-        (1, &["分類で絞り込む", "キーを割り当てる場所"][..]),
+        (1, &["分類で絞り込む", "キーを割り当てる画面"][..]),
         (2, &["分類で絞り込む"][..]),
         (3, &["動画・音声の通常ホイール"][..]),
     ] {
@@ -5762,7 +5769,7 @@ fn stage4_many_key_losses_keep_the_small_dialog_footer_visible() {
         }
     }
     h.run();
-    h.get_by_label("このキーをすべての場所で既定に戻す").click();
+    h.get_by_label("このキーをすべての画面で既定に戻す").click();
     h.run_steps(3);
     let s = h.state().operation_customize_state.as_ref().unwrap();
     let map = Keymap::from_settings(&s.settings.keymap);
@@ -7002,7 +7009,7 @@ fn stable_screen_restore_reserves_the_disabled_row() {
             .with_size(size)
             .build_ui_state(by_input::draw, s);
         h.run();
-        let name = "一覧のリングを既定に戻す";
+        let name = "一覧のリング ↑ を既定に戻す";
         let before = h.get_by_label(name).rect();
         h.get_by_label(name).click();
         h.run();
@@ -7550,7 +7557,7 @@ fn input_changes_clear_candidate_filters_but_screen_changes_and_reselection_keep
         .build_ui_state(by_input::draw, s);
     h.run();
     h.get_by_label(&format!(
-        "リングの方向を選ぶ: {}",
+        "リングの方向を選ぶ: 一覧・画像・動画 / {}",
         RingDirection::Up.label()
     ))
     .click();
@@ -7567,7 +7574,7 @@ fn input_changes_clear_candidate_filters_but_screen_changes_and_reselection_keep
     h.run();
     assert_eq!(h.state().operation_view.filters.candidate_category, "表示");
     h.get_by_label(&format!(
-        "リングの方向を選ぶ: {}",
+        "リングの方向を選ぶ: 一覧・画像・動画 / {}",
         RingDirection::Down.label()
     ))
     .click();
@@ -9977,5 +9984,597 @@ fn replacement_confirmation_uses_inline_conditions_without_nested_parentheses() 
             assert!(!text.contains("(動画のとき ("), "{text}");
             assert!(!text.contains("(音楽のとき ("), "{text}");
         }
+    }
+}
+
+macro_rules! ux_dialog {
+    ($s:expr, $size:expr) => {{
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        app.operation_customize_state = Some(Box::new($s));
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size($size)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        h
+    }};
+}
+
+#[test]
+fn ux_right_drag_all_screens_and_modes_change_only_the_matching_draft_and_keep_geometry() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    for screen in Screen::all() {
+        let expected_context = if screen.is_edit() {
+            RightDragContext::EditMode
+        } else {
+            match screen {
+                Screen::Grid => RightDragContext::Grid,
+                Screen::Video => RightDragContext::VideoFullscreen,
+                _ => RightDragContext::ImageFullscreen,
+            }
+        };
+        assert_eq!(right_drag_context(screen), expected_context);
+        for mode in [M::Disabled, M::RingShortcut, M::MouseGesture] {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = Input::Gesture(vec![D::Down]);
+            s.operation_view.input_screen = Some(screen);
+            s.settings
+                .ring_shortcuts
+                .set_right_drag_mode(expected_context, mode.clone());
+            let before = s.settings.ring_shortcuts.clone();
+            let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+            let name = if screen.is_edit() {
+                "編集画面"
+            } else if matches!(screen, Screen::Image | Screen::PageOverview) {
+                "画像・ページ一覧"
+            } else {
+                expected_context.label()
+            };
+            let button = match mode {
+                M::Disabled => format!("{name}: 未使用 → ジェスチャに使う"),
+                M::RingShortcut => format!("{name}: リングをやめてジェスチャに使う"),
+                _ => format!("{name}: ジェスチャに使用中"),
+            };
+            h.get_by_label(&button).scroll_to_me();
+            h.run_steps(8);
+            let window = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                .unwrap();
+            let lower = h.get_by_label("割り当て候補を検索").rect();
+            let rect = h.get_by_label(&button).rect();
+            assert_eq!(
+                h.get_by_label(&button).accesskit_node().is_disabled(),
+                mode == M::MouseGesture
+            );
+            assert_eq!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts,
+                before,
+                "drawing must not enable gestures"
+            );
+            if mode != M::MouseGesture {
+                h.get_by_label(&button).click();
+                h.run_steps(8);
+                let mut expected = before.clone();
+                expected.set_right_drag_mode(expected_context, M::MouseGesture);
+                assert_eq!(
+                    h.state()
+                        .operation_customize_state
+                        .as_ref()
+                        .unwrap()
+                        .settings
+                        .ring_shortcuts,
+                    expected
+                );
+                assert_eq!(
+                    h.get_by_label(&format!("{name}: ジェスチャに使用中"))
+                        .rect(),
+                    rect
+                );
+                assert_eq!(h.get_by_label("割り当て候補を検索").rect(), lower);
+                assert_eq!(
+                    h.ctx
+                        .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                        .unwrap(),
+                    window
+                );
+            }
+            let live = h.state().settings.ring_shortcuts.clone();
+            h.get_by_label("キャンセル").click();
+            h.run_steps(8);
+            if let Some(discard) = h.query_by_label("破棄して閉じる") {
+                discard.click();
+            }
+            h.run_steps(8);
+            assert_eq!(h.state().settings.ring_shortcuts, live);
+        }
+    }
+}
+
+#[test]
+fn ux_right_drag_status_exists_in_management_common_and_operation_entries_without_clearing_keys() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    for entry in 0..4 {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        let (context, name) = if entry == 0 {
+            (RightDragContext::Grid, "一覧")
+        } else if entry < 3 {
+            (RightDragContext::EditMode, "編集画面")
+        } else {
+            (RightDragContext::Grid, "一覧")
+        };
+        s.settings
+            .ring_shortcuts
+            .set_right_drag_mode(context, M::RingShortcut);
+        if entry == 3 {
+            let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+            s.operation_view.selected = Some(target.clone());
+            s.operation_view.targets = vec![Screen::Grid];
+            open_key_edit(&mut s, KeyAction::GridCopyFiles);
+            s.key_edit_mut().inputs[0] = "Ctrl+F24".into();
+            s.command_edit_error = Some("編集中の誤り".into());
+            s.command_edit_notice = Some("編集中の通知".into());
+        } else {
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = match entry {
+                0 => Input::Gestures,
+                1 => Input::EditCommonProfiles,
+                _ => Input::EditCommon(vec![D::Right]),
+            };
+            s.operation_view.input_screen = Some(Screen::Grid);
+        }
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let label = format!("{name}: リングをやめてジェスチャに使う");
+        h.get_by_label(&label).scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label(&label).click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(
+            s.settings.ring_shortcuts.right_drag_mode(context),
+            M::MouseGesture
+        );
+        if entry == 3 {
+            assert!(s.operation_edit.key_open());
+            assert_eq!(s.command_edit_error.as_deref(), Some("編集中の誤り"));
+            assert_eq!(s.command_edit_notice.as_deref(), Some("編集中の通知"));
+        }
+    }
+}
+
+#[test]
+fn ux_screen_input_restore_preserves_every_other_input_and_screen() {
+    use egui_kittest::kittest::Queryable;
+    for screen in Screen::all() {
+        for input in [
+            Input::Button(MouseButtonSlot::Back),
+            Input::Ring(RingDirection::Up),
+            Input::Gesture(vec![D::Up, D::Down, D::Right]),
+        ] {
+            if screen.is_edit() && matches!(input, Input::Ring(_)) {
+                continue;
+            }
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = input.clone();
+            s.operation_view.input_screen = Some(screen);
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(RingActionId::CopyFiles),
+            );
+            let mut expected = s.settings.ring_shortcuts.clone();
+            if let Input::Gesture(pattern) = &input {
+                if screen.is_added() {
+                    if let Some(fields) = expected.screens.get_mut(screen.name()) {
+                        fields.gestures.retain(|b| b.pattern != *pattern);
+                    }
+                    expected.screens.retain(|_, f| !f.is_empty());
+                } else {
+                    expected
+                        .mouse_gesture_profile_mut(right_drag_context(screen))
+                        .bindings
+                        .retain(|b| b.pattern != *pattern);
+                }
+            } else if screen.is_added() {
+                model::write(&mut expected, screen, &input, None);
+            } else {
+                let original = model::resolved(
+                    &RingShortcutSettings::default(),
+                    screen,
+                    &input,
+                    ALL_SCREENS,
+                )
+                .action;
+                model::write(&mut expected, screen, &input, Some(original));
+            }
+            let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+            let input_name = if matches!(input, Input::Gesture(_)) {
+                format!("ジェスチャ {}", input.label())
+            } else {
+                input.label()
+            };
+            let label = format!(
+                "{}の{}を{}",
+                screen.label(),
+                input_name,
+                if screen.is_added() {
+                    "元の動作に戻す"
+                } else {
+                    "既定に戻す"
+                }
+            );
+            h.get_by_label(&label).click();
+            h.run_steps(8);
+            assert_eq!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts,
+                expected
+            );
+            if let Input::Gesture(pattern) = &input {
+                assert!(
+                    !model::gesture_rows(&expected, screen)
+                        .iter()
+                        .any(|b| b.pattern == *pattern)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ux_bulk_restore_buttons_keep_the_existing_screen_reset_results() {
+    use egui_kittest::kittest::Queryable;
+    for screen in Screen::all() {
+        for (label, kind) in [
+            ("マウスのボタン 3 つを", route::AssignmentInput::MouseButton),
+            ("リング 8 方向を", route::AssignmentInput::Ring),
+            ("ジェスチャを全部", route::AssignmentInput::Gesture),
+        ] {
+            let mut s = snapshots::OperationCustomizeSnapshot::new("many").into_state();
+            s.operation_tab = OperationCustomizeTab::Settings;
+            for input in [
+                Input::Button(MouseButtonSlot::Back),
+                Input::Ring(RingDirection::Up),
+                Input::Gesture(vec![D::Down]),
+            ] {
+                model::write(
+                    &mut s.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    Some(RingActionId::CopyFiles),
+                );
+            }
+            let mut expected = s.settings.ring_shortcuts.clone();
+            model::reset_screen(&mut expected, screen, kind);
+            let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+            h.get_by_label("初期値へ戻す画面").scroll_to_me();
+            h.run_steps(8);
+            if screen != Screen::Grid {
+                h.get_by_label("初期値へ戻す画面").click();
+                h.run_steps(8);
+                h.get_by_label(screen.label()).click();
+                h.run_steps(8);
+            }
+            let label = format!(
+                "{}{}",
+                label,
+                if screen.is_added() {
+                    "元の動作に戻す"
+                } else {
+                    "既定に戻す"
+                }
+            );
+            if screen.is_edit() && kind == route::AssignmentInput::Ring {
+                assert!(h.get_by_label(&label).accesskit_node().is_disabled());
+                continue;
+            }
+            h.get_by_label(&label).scroll_to_me();
+            h.run_steps(8);
+            h.get_by_label(&label).click();
+            h.run_steps(8);
+            assert_eq!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts,
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn ux_confirmation_buttons_follow_the_table_and_remain_visible_in_both_tabs() {
+    use egui_kittest::kittest::Queryable;
+    for tab in [
+        OperationCustomizeTab::Commands,
+        OperationCustomizeTab::Input,
+    ] {
+        for long in [false, true] {
+            let mut s = snapshots::OperationCustomizeSnapshot::new(if long {
+                "ux_long_confirmation"
+            } else {
+                "replace"
+            })
+            .into_state();
+            s.operation_tab = tab;
+            let change = &s.operation_edit.proposal().unwrap().changes[0];
+            let row = format!(
+                "{}: {} → {}",
+                change.screen.label(),
+                row_owner::label(&change.before, change.screen),
+                row_owner::label(&change.after, change.screen)
+            );
+            let mut h = ux_dialog!(s, egui::vec2(1093.0, 614.0));
+            let accept = h.get_by_label("入れ替える").rect();
+            let cancel = h.get_by_label("やめる").rect();
+            assert!(h.ctx.content_rect().contains_rect(accept));
+            assert!(h.ctx.content_rect().contains_rect(cancel));
+            assert!(accept.left() > h.get_by_label("キャンセル").rect().right());
+            if !long {
+                let bottom = h.get_by_label(&row).rect().bottom();
+                assert!(accept.top() >= bottom && accept.top() - bottom < 20.0);
+            }
+            h.get_by_label("やめる").click();
+            h.run_steps(8);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_edit
+                    .proposal()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn ux_grouped_ring_names_values_and_accessibility_use_the_grouped_target() {
+    use egui_kittest::kittest::Queryable;
+    let s = snapshots::OperationCustomizeSnapshot::new("ring").into_state();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.get_by_label("一覧・画像・動画のリング (8方向)");
+    for &d in RingDirection::all() {
+        let name = format!("リング全体から選ぶ: 一覧・画像・動画 / {}", d.label());
+        let row = h.get_by_label(&name);
+        assert!(row.rect().is_positive());
+        h.get_by_label(&format!(
+            "リングの方向を選ぶ: 一覧・画像・動画 / {}",
+            d.label()
+        ));
+    }
+    assert!(h.query_by_label("画像のリング (8方向)").is_none());
+}
+
+#[test]
+fn ux_registering_an_assignment_does_not_enable_right_drag() {
+    use crate::ring_shortcut::RightDragMode;
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.settings
+        .ring_shortcuts
+        .set_right_drag_mode(RightDragContext::EditMode, RightDragMode::Disabled);
+    app.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+        vec![MouseGestureBinding::new(vec![D::Right], RingActionId::None)];
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    open_action_add_menu!(h, Screen::Erase, KeyAction::EraseUndo, "形を追加");
+    let label = format!(
+        "{}に{}を追加",
+        Input::Gesture(vec![D::Right]).label(),
+        row_owner::key_label(KeyAction::EraseUndo)
+    );
+    h.get_by_label(&label).click();
+    h.run_steps(8);
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(!matches!(
+        model::resolved(
+            &s.settings.ring_shortcuts,
+            Screen::Erase,
+            &Input::Gesture(vec![D::Right]),
+            s.assignment_screens
+        )
+        .action,
+        RingActionId::None
+    ));
+    assert_eq!(
+        s.settings
+            .ring_shortcuts
+            .right_drag_mode(RightDragContext::EditMode),
+        RightDragMode::Disabled
+    );
+}
+
+#[test]
+fn ux_ring_status_switches_only_its_selected_context_and_keeps_the_next_row_fixed() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    for &screen in model::PRIMARY {
+        for mode in [M::Disabled, M::MouseGesture, M::RingShortcut] {
+            let mut s = state();
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = Input::Ring(RingDirection::Up);
+            s.operation_view.input_screen = Some(screen);
+            let context = right_drag_context(screen);
+            s.settings
+                .ring_shortcuts
+                .set_right_drag_mode(context, mode.clone());
+            let mut expected = s.settings.ring_shortcuts.clone();
+            let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+            let name = context.label();
+            let label = match mode {
+                M::Disabled => format!("{name}: 未使用 → リングに使う"),
+                M::MouseGesture => format!("{name}: ジェスチャをやめてリングに使う"),
+                _ => format!("{name}: リングに使用中"),
+            };
+            h.get_by_label(&label).scroll_to_me();
+            h.run_steps(8);
+            let rect = h.get_by_label(&label).rect();
+            let next = h.get_by_label("割り当て候補を検索").rect();
+            if mode != M::RingShortcut {
+                h.get_by_label(&label).click();
+                h.run_steps(8);
+                expected.set_right_drag_mode(context, M::RingShortcut);
+            }
+            assert_eq!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts,
+                expected
+            );
+            assert_eq!(
+                h.get_by_label(&format!("{name}: リングに使用中")).rect(),
+                rect
+            );
+            assert_eq!(h.get_by_label("割り当て候補を検索").rect(), next);
+        }
+    }
+}
+
+#[test]
+fn ux_keyboard_filter_and_restore_use_screen_wording_in_the_real_dialog() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    s.operation_view.key_input = "Ctrl+F24".into();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.get_by_label("キーを割り当てる画面").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("キーを割り当てる画面");
+    h.get_by_label("このキーをすべての画面で既定に戻す");
+    assert!(h.query_by_label("キーを割り当てる場所").is_none());
+}
+
+#[test]
+fn ux_mixed_right_drag_status_reports_partial_availability_and_switches_independently() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Gesture(vec![D::Down]);
+    s.operation_view.input_screen = None;
+    s.settings
+        .ring_shortcuts
+        .set_right_drag_mode(RightDragContext::Grid, M::MouseGesture);
+    s.settings
+        .ring_shortcuts
+        .set_right_drag_mode(RightDragContext::ImageFullscreen, M::Disabled);
+    s.settings
+        .ring_shortcuts
+        .set_right_drag_mode(RightDragContext::VideoFullscreen, M::RingShortcut);
+    let mut expected = s.settings.ring_shortcuts.clone();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let warning = "今は働かない画面があります。下のボタンで切り替えると、その画面では右ドラッグのリングが働かなくなります";
+    h.get_by_label(warning);
+    let used = "一覧: ジェスチャに使用中";
+    assert!(h.get_by_label(used).accesskit_node().is_disabled());
+    h.get_by_label(used).click();
+    h.run_steps(8);
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        expected
+    );
+    let video = format!(
+        "{}: リングをやめてジェスチャに使う",
+        RightDragContext::VideoFullscreen.label()
+    );
+    for (label, context) in [
+        (
+            "画像・ページ一覧: 未使用 → ジェスチャに使う",
+            RightDragContext::ImageFullscreen,
+        ),
+        (video.as_str(), RightDragContext::VideoFullscreen),
+    ] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(8);
+        let lower = h.get_by_label("割り当て候補を検索").rect();
+        h.get_by_label(label).click();
+        h.run_steps(8);
+        expected.set_right_drag_mode(context, M::MouseGesture);
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .ring_shortcuts,
+            expected
+        );
+        assert_eq!(h.get_by_label("割り当て候補を検索").rect(), lower);
+        if context == RightDragContext::ImageFullscreen {
+            h.get_by_label(warning);
+        }
+    }
+    h.get_by_label("右ドラッグで使えます");
+}
+
+#[test]
+fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_default_window() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    for mode in [M::Disabled, M::RingShortcut, M::MouseGesture] {
+        let mut s = state();
+        let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+        s.operation_view.selected = Some(target);
+        s.operation_view.targets = vec![Screen::Grid];
+        s.settings
+            .ring_shortcuts
+            .set_right_drag_mode(RightDragContext::Grid, mode.clone());
+        let mut h = ux_dialog!(s, egui::vec2(1920.0, 1200.0));
+        let button = match mode {
+            M::Disabled => "一覧: 未使用 → ジェスチャに使う",
+            M::RingShortcut => "一覧: リングをやめてジェスチャに使う",
+            _ => "一覧: ジェスチャに使用中",
+        };
+        h.get_by_label(button).scroll_to_me();
+        h.run_steps(8);
+        let rect = h.get_by_label(button).rect();
+        let status = if mode == M::MouseGesture {
+            "使えます"
+        } else {
+            "今は働きません"
+        };
+        let labels: Vec<_> = h.get_all_by_label(status).map(|n| n.rect()).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|r| (r.top() - rect.top()).abs() <= 6.0 && r.right() <= rect.left()),
+            "{mode:?}: {labels:?} vs {rect:?}"
+        );
     }
 }

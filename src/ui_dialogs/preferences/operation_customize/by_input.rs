@@ -272,17 +272,14 @@ fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
     }
     let screen = state.operation_view.input_screen;
     let enabled = screen.is_some_and(|s| !(s.is_edit() && matches!(input, Input::Ring(_))));
-    let kind = input.kind();
-    let category = match kind {
-        route::AssignmentInput::MouseButton => "マウスのボタン",
-        route::AssignmentInput::Ring => "リング",
-        route::AssignmentInput::Gesture => "ジェスチャ",
-    };
     let label = match screen {
         Some(s) if enabled => format!(
             "{}の{}を{}",
             s.label(),
-            category,
+            match input {
+                Input::Gesture(_) => format!("ジェスチャ {}", input.label()),
+                _ => input.label(),
+            },
             if s.is_added() {
                 "元の動作に戻す"
             } else {
@@ -298,7 +295,12 @@ fn screen_restore(ui: &mut egui::Ui, state: &mut PreferencesState) {
     );
     if response.on_disabled_hover_text(&label).clicked() {
         close_edit(state);
-        model::reset_screen(&mut state.settings.ring_shortcuts, screen.unwrap(), kind);
+        model::reset_screen_input(
+            &mut state.settings.ring_shortcuts,
+            screen.unwrap(),
+            &state.operation_view.input,
+            state.assignment_screens,
+        );
     }
 }
 fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -316,13 +318,12 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         egui::Button::new(d.label())
                             .selected(state.operation_view.input == Input::Ring(d)),
                     );
-                    access(&r, format!("リングの方向を選ぶ: {}", d.label()));
-                    r.clone().on_hover_text(model::description(
-                        &state.settings.ring_shortcuts,
-                        state.operation_view.input_screen.unwrap_or(Screen::Image),
-                        &Input::Ring(d),
-                        state.assignment_screens,
-                    ));
+                    let text = ring_description(state, d);
+                    access(
+                        &r,
+                        format!("リングの方向を選ぶ: {} / {}", ring_target(state), d.label()),
+                    );
+                    r.clone().on_hover_text(text);
                     if r.clicked() && state.operation_edit.proposal().is_none() {
                         edit::switch_candidate_target(state, Input::Ring(d), None);
                     }
@@ -434,6 +435,13 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
             if state.operation_view.input_screen != Some(screen) {
                 edit::switch_candidate_target(state, Input::Gestures, Some(screen));
             }
+            right_drag_status(
+                ui,
+                state,
+                &[screen],
+                crate::ring_shortcut::RightDragMode::MouseGesture,
+                false,
+            );
             if screen.is_added() {
                 screen_gestures(ui, state, screen);
             } else {
@@ -446,6 +454,13 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
             return;
         }
         Input::EditCommon(ref pattern) => {
+            right_drag_status(
+                ui,
+                state,
+                &[Screen::Crop],
+                crate::ring_shortcut::RightDragMode::MouseGesture,
+                false,
+            );
             let target = input.candidate_target(state.operation_view.input_screen);
             let action = state
                 .settings
@@ -462,6 +477,13 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
             return;
         }
         Input::EditCommonProfiles => {
+            right_drag_status(
+                ui,
+                state,
+                &[Screen::Crop],
+                crate::ring_shortcut::RightDragMode::MouseGesture,
+                false,
+            );
             gesture_profile(ui, state, RightDragContext::EditMode);
             return;
         }
@@ -560,6 +582,22 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
             }
         });
     }
+    if matches!(input, Input::Gesture(_) | Input::Ring(_)) {
+        let screens = state
+            .operation_view
+            .input_screen
+            .map(|s| vec![s])
+            .unwrap_or_else(|| model::PRIMARY.to_vec());
+        let mode = if matches!(input, Input::Ring(_)) {
+            crate::ring_shortcut::RightDragMode::RingShortcut
+        } else {
+            crate::ring_shortcut::RightDragMode::MouseGesture
+        };
+        right_drag_status(ui, state, &screens, mode, false);
+        if matches!(input, Input::Ring(_)) && !state.settings.gamepad_enabled {
+            ui.small("ゲームパッドは無効です。動きの設定で有効にできます。");
+        }
+    }
     let screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
     let current = model::resolved(
         &state.settings.ring_shortcuts,
@@ -614,20 +652,8 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
             }
         }
     }
-    if matches!(input, Input::Ring(_)) {
-        if !state
-            .settings
-            .ring_shortcuts
-            .mouse_ring_enabled(route::legacy_context(screen))
-        {
-            ui.small("右ドラッグのリングは無効です。動きの設定で用途を変更できます。");
-        }
-        if !state.settings.gamepad_enabled {
-            ui.small("ゲームパッドは無効です。動きの設定で有効にできます。");
-        }
-    }
     if let Input::Gesture(_) = &input {
-        let ctx = controls::right_drag_context_for_ring_context(route::legacy_context(screen));
+        let ctx = right_drag_context(screen);
         egui::CollapsingHeader::new("形の描き直し・順番・削除")
             .id_salt(("gesture_detail", input.label(), screen))
             .default_open(state.operation_view.expanded_gestures)
@@ -1271,24 +1297,35 @@ pub(super) fn key_assignments(
     }
 }
 
+fn ring_target(state: &PreferencesState) -> &str {
+    state
+        .operation_view
+        .input_screen
+        .map(|s| s.label())
+        .unwrap_or("一覧・画像・動画")
+}
+fn ring_description(state: &mut PreferencesState, direction: RingDirection) -> String {
+    let input = Input::Ring(direction);
+    let value = match state.operation_view.input_screen {
+        Some(screen) => model::description(
+            &state.settings.ring_shortcuts,
+            screen,
+            &input,
+            state.assignment_screens,
+        ),
+        None => summary(state, &input),
+    };
+    format!("{}: {}", direction.label(), value)
+}
 fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    let screen = state.operation_view.input_screen.unwrap_or(Screen::Image);
-    ui.strong(format!("{}のリング (8方向)", screen.label()));
+    let target = ring_target(state);
+    ui.strong(format!("{}のリング (8方向)", target));
     let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
     for pair in RingDirection::all().chunks(2) {
         ui.horizontal_top(|ui| {
             for &direction in pair {
                 let input = Input::Ring(direction);
-                let text = format!(
-                    "{}: {}",
-                    direction.label(),
-                    model::description(
-                        &state.settings.ring_shortcuts,
-                        screen,
-                        &input,
-                        state.assignment_screens
-                    )
-                );
+                let text = ring_description(state, direction);
                 let r = ui.add_sized(
                     [width, ui.spacing().interact_size.y],
                     egui::Button::new(egui::RichText::new(&text))
@@ -1297,11 +1334,7 @@ fn ring_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 );
                 access(
                     &r,
-                    format!(
-                        "リング全体から選ぶ: {} / {}",
-                        screen.label(),
-                        direction.label()
-                    ),
+                    format!("リング全体から選ぶ: {} / {}", target, direction.label()),
                 );
                 let clicked = r.clicked();
                 r.on_hover_text(&text);
