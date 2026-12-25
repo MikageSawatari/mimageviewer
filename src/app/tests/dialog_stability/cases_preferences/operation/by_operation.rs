@@ -53,6 +53,11 @@ fn accepts(screen: Screen, input: crate::assigned_route::AssignmentInput) -> boo
 fn controls(case: &mut Case) {
     case.row_families.push(RowFamily {
         role: Role::Button,
+        prefix: "相手から外す: ",
+        reason: "Peer binding removal is exercised by ux_peer actual-dialog tests",
+    });
+    case.row_families.push(RowFamily {
+        role: Role::Button,
         prefix: "操作を選ぶ: ",
         reason: "by_operation.rs:439-546 virtual command rows; explicit rows take precedence",
     });

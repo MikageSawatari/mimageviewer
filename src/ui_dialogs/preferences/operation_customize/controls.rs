@@ -327,9 +327,9 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
     let mut add_pattern = false;
     let mut close_requested = false;
     let title = if recorder.replace_index.is_some() {
-        format!("マウスジェスチャ再記録: {}", recorder.destination_label())
+        format!("ジェスチャを描き直す: {}", recorder.destination_label())
     } else {
-        format!("マウスジェスチャ追加: {}", recorder.destination_label())
+        format!("ジェスチャを描く: {}", recorder.destination_label())
     };
     let modal = crate::ui_dialogs::modal_backdrop::ModalWindow::new(egui::Id::unique(
         "operation_gesture_recorder",
@@ -1032,6 +1032,10 @@ pub(crate) fn command_editor_fields(
     action: KeyAction,
 ) {
     ensure_command_editor_loaded(state, keymap, action);
+    if state.operation_edit.key_action() != Some(action) {
+        return;
+    }
+    let focus = state.key_edit_mut().error_focus.take();
     let modifier_hold = action.trigger() == KeyTrigger::ModifierHold;
     if modifier_hold {
         modifier_hold_command_editor(ui, state);
@@ -1053,6 +1057,11 @@ pub(crate) fn command_editor_fields(
                             ""
                         }))
                     .labelled_by(key_label.id);
+                    if response.changed() { state.operation_view.peer_notice = None; }
+                    if focus == Some(idx) {
+                        crate::ime_focus::request_singleline_focus(&response);
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
                     if response.has_focus() { state.key_edit_mut().capture = None; }
                 }
                 let capture_active = state.key_edit().capture == Some(idx);
@@ -1087,6 +1096,7 @@ pub(crate) fn command_editor_fields(
                     .on_hover_text("この行のキー割り当てだけを解除します");
                 crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",row_owner::key_label(action),idx+1));
                 if remove.clicked() {
+                    state.operation_view.peer_notice = None;
                     state.key_edit_mut().inputs[idx].clear();
                     if state.key_edit().capture == Some(idx) {
                         state.key_edit_mut().capture = None;
@@ -1113,6 +1123,7 @@ pub(crate) fn command_editor_fields(
                         ))
                         .clicked()
                     {
+                        state.operation_view.peer_notice = None;
                         state.key_edit_mut().inputs[idx] = source_label;
                         state.key_edit_mut().capture = None;
                         state.command_edit_error = None;
@@ -1174,7 +1185,7 @@ pub(crate) fn command_editor_buttons(
             state.command_edit_error = None;
             close_assignment_editors(state);
         }
-        if ui.button("閉じる").clicked() {
+        if ui.button("変更せずに閉じる").clicked() {
             close_assignment_editors(state);
         }
         if let Some((message, color)) = state
@@ -1340,6 +1351,7 @@ pub(crate) fn modifier_hold_command_editor(ui: &mut egui::Ui, state: &mut Prefer
         }
         let disabled = modifier_hold_editor_choice(&state.key_edit().inputs).is_none();
         if ui.selectable_label(disabled, "割り当て解除").clicked() {
+            state.operation_view.peer_notice = None;
             state.key_edit_mut().inputs = std::array::from_fn(|_| String::new());
             state.key_edit_mut().capture = None;
             state.command_edit_error = None;
@@ -1366,10 +1378,14 @@ pub(crate) fn set_single_command_chord_input(state: &mut PreferencesState, label
         }
     });
     state.key_edit_mut().capture = None;
+    state.operation_view.peer_notice = None;
     state.command_edit_error = None;
 }
 
 pub(crate) fn select_command_action(state: &mut PreferencesState, action: KeyAction) {
+    if !operation_customize::finish_key_edit(state) {
+        return;
+    }
     if state.operation_tab == OperationCustomizeTab::Commands {
         let target = OperationOverviewTarget::Key(action);
         super::by_operation::select_targets(state, &target);
@@ -1393,47 +1409,41 @@ pub(crate) fn ensure_command_editor_loaded(
         || state.key_edit().original_inputs != original
     {
         operation_customize::open_key_edit(state, action);
+        if state.operation_edit.key_action() != Some(action) {
+            return;
+        }
         state.key_edit_mut().inputs = original.clone();
         state.key_edit_mut().original_inputs = original;
     }
 }
 
-pub(crate) fn apply_command_editor(state: &mut PreferencesState, action: KeyAction) {
-    let deduped = match parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) {
-        Ok(chords) => chords,
-        Err(message) => {
-            state.command_edit_error = Some(message);
-            return;
-        }
-    };
-    if let Err(error) = super::model::write_keys(&mut state.settings.keymap, action, deduped) {
-        state.command_edit_error = Some(error);
-        return;
-    }
-    operation_customize::close_edit(state);
-    state.command_edit_error = None;
+pub(crate) fn apply_command_editor(state: &mut PreferencesState, _action: KeyAction) {
+    operation_customize::finish_key_edit(state);
 }
 
 pub(crate) fn parse_command_chord_inputs_for_editor(
     action: KeyAction,
     inputs: &[String; 3],
 ) -> Result<Vec<Chord>, String> {
+    parse_command_chord_inputs_indexed(action, inputs)
+        .map_err(|(slot, error)| format!("{}: {error}", inputs[slot].trim()))
+}
+
+pub(super) fn parse_command_chord_inputs_indexed(
+    action: KeyAction,
+    inputs: &[String; 3],
+) -> Result<Vec<Chord>, (usize, String)> {
     let mut deduped = Vec::new();
-    for input in inputs
-        .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
-    {
-        match parse_chord_for_action(action, &input) {
+    for (slot, input) in inputs.iter().enumerate() {
+        let input = input.trim();
+        match parse_chord_for_action(action, input) {
             Ok(Some(chord)) => {
                 if !deduped.contains(&chord) {
                     deduped.push(chord);
                 }
             }
             Ok(None) => {}
-            Err(err) => {
-                return Err(format!("{input}: {err}"));
-            }
+            Err(error) => return Err((slot, error.to_string())),
         }
     }
     Ok(deduped.into_iter().take(3).collect())
@@ -1947,42 +1957,43 @@ fn recording_duplicate_label(
     settings: &RingShortcutSettings,
     recorder: &OperationMouseGestureRecorder,
 ) -> Option<String> {
+    use operation_customize::GestureDestination;
     let destinations: Vec<_> = match &recorder.destination {
-        operation_customize::GestureDestination::Assign { targets: s, .. } => {
-            s.iter().map(|s| (*s, s.label())).collect()
-        }
-        operation_customize::GestureDestination::Screen(s) => {
-            return operation_customize::model::gesture_rows(settings, *s)
-                .iter()
-                .enumerate()
-                .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| super::row_owner::label(&b.action, *s));
-        }
-        _ => {
+        GestureDestination::Assign { targets, .. } => targets.clone(),
+        GestureDestination::Screen(s) => vec![*s],
+        GestureDestination::Grouped => super::model::PRIMARY.to_vec(),
+        GestureDestination::Legacy(context) => {
+            let screen =
+                crate::assigned_route::screen_for_context(context.gesture_action_context());
             return settings
-                .mouse_gesture_profile(recorder.context())
+                .mouse_gesture_profile(*context)
                 .bindings
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
                 .map(|(_, b)| {
-                    super::row_owner::label(
-                        &b.action,
-                        crate::assigned_route::screen_for_context(
-                            recorder.context().gesture_action_context(),
-                        ),
+                    format!(
+                        "{}: {}",
+                        recorder.destination_label(),
+                        super::row_owner::label(&b.action, screen)
                     )
                 });
         }
     };
     let duplicates: Vec<_> = destinations
         .into_iter()
-        .filter_map(|(screen, label)| {
+        .filter_map(|screen| {
             operation_customize::model::gesture_rows(settings, screen)
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| format!("{}: {}", label, super::row_owner::label(&b.action, screen)))
+                .map(|(_, b)| {
+                    format!(
+                        "{}: {}",
+                        screen.label(),
+                        super::row_owner::label(&b.action, screen)
+                    )
+                })
         })
         .collect();
     (!duplicates.is_empty()).then(|| duplicates.join(" / "))
@@ -2016,7 +2027,9 @@ pub(crate) fn finish_recording(
         GestureDestination::Screen(screen) => {
             (Input::Gesture(recorder.pattern.clone()), Some(*screen))
         }
-        GestureDestination::Assign { .. } => (Input::Gesture(recorder.pattern.clone()), None),
+        GestureDestination::Grouped | GestureDestination::Assign { .. } => {
+            (Input::Gesture(recorder.pattern.clone()), None)
+        }
     };
     if let Some(index) = recorder.replace_index {
         let (rows, key) = match &recorder.destination {
@@ -2036,7 +2049,7 @@ pub(crate) fn finish_recording(
                 };
                 (&mut fields.gestures, screen.name().to_owned())
             }
-            GestureDestination::Assign { .. } => {
+            GestureDestination::Grouped | GestureDestination::Assign { .. } => {
                 operation_customize::close_edit(state);
                 return;
             }
@@ -2096,7 +2109,8 @@ fn recording_will_be_shadowed(
         operation_customize::GestureDestination::Screen(s) => {
             operation_customize::model::gesture_rows(settings, *s)
         }
-        operation_customize::GestureDestination::Assign { .. } => return false,
+        operation_customize::GestureDestination::Grouped
+        | operation_customize::GestureDestination::Assign { .. } => return false,
     };
     rows.iter()
         .take(index)

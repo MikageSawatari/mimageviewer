@@ -16,7 +16,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     ui.heading("共有ファイル");
     if ui
         .add_enabled(
-            !state.operation_share_dirty(),
+            !state.draft_changed(),
             egui::Button::new("共有ファイルの読み書き・比較"),
         )
         .on_disabled_hover_text("変更を OK で確定するか、キャンセルしてから開いてください")
@@ -24,7 +24,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     {
         state.operation_view.share_requested = true;
     }
-    if state.operation_share_dirty() {
+    if state.draft_changed() {
         ui.label("変更を OK で確定するか、キャンセルしてから開いてください");
     }
     ui.separator();

@@ -121,6 +121,9 @@ pub fn remove_gesture_rows(
     state: &mut super::PreferencesState,
     rows: Vec<(Screen, usize, MouseGestureBinding)>,
 ) {
+    if !super::finish_key_edit(state) {
+        return;
+    }
     let mut proposal = Proposal {
         input: Input::Gesture(
             rows.first()

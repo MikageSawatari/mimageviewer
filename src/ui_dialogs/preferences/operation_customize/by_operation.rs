@@ -256,6 +256,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let editor_width = (ui.available_width() * pixels_per_point).floor() / pixels_per_point;
     let filters_before = state.operation_view.filters.clone();
     filters(ui, state);
+    if filters_before != state.operation_view.filters && !finish_key_edit(state) {
+        state.operation_view.filters = filters_before.clone();
+    }
     let cache = state.command_keymap();
     let overridden = controls::raw_overridden_actions(&state.settings.keymap);
     let rows = build(state);
@@ -491,7 +494,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     families::header(ui,state,*id,selected,&[
                         Cell::new(family.title,0.26).inset(16.0).suffix(Some(family.actions[0].context().description())),
                         Cell::new(&key_label,0.28),Cell::new(&values[1],0.14),Cell::new(&values[2],0.16),Cell::new(&values[3],0.16)
-                    ],&description);
+                    ],&description,conflict);
                     continue;
                 }
             };
@@ -581,7 +584,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     }
                 }
             });
-            if clicked && state.operation_edit.proposal().is_none() {
+            if clicked && state.operation_edit.proposal().is_none() && finish_key_edit(state) {
                 cancel_capture(state);
                 state.operation_view.selected = Some(r.target.clone());
                 select_targets(state, &r.target);
@@ -985,7 +988,8 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                                 chord.display_name()
                                             ),
                                         );
-                                        if r.clicked() {
+                                        if r.clicked() && finish_key_edit(state) {
+                                            let cache = state.command_keymap();
                                             let chords = cache
                                                 .keymap
                                                 .effective_chords(*k)
@@ -1015,7 +1019,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         );
         if key_toggle {
             if state.operation_edit.key_open() {
-                close_edit(state);
+                finish_key_edit(state);
             } else if let Target::Key(k) = target {
                 open_key_edit(state, *k);
             }
@@ -1538,6 +1542,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 );
             }
             for (s, input) in removal {
+                if !finish_key_edit(state) {
+                    break;
+                }
                 close_edit(state);
                 model::remove(&mut state.settings.ring_shortcuts, s, &input);
             }
@@ -1548,13 +1555,14 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 propose(state, input, a.clone(), &targets, false);
             }
             if draw_new {
-                by_input::record(state, None);
-                if let Some(recorder) = state.operation_edit.recorder_mut() {
-                    recorder.destination = GestureDestination::Assign {
+                by_input::record_for(
+                    state,
+                    None,
+                    GestureDestination::Assign {
                         targets: targets.clone(),
                         action: a.clone(),
-                    };
-                }
+                    },
+                );
             }
         }
         ui.weak("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");

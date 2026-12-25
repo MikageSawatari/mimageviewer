@@ -7613,3 +7613,8 @@ operation_customize_shot!(operation_customize_family_small,"family_closed",1093.
 operation_customize_shot!(operation_customize_height_keys,"height_keys",1400.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_height_keys_small,"height_keys",1093.0,614.0,1.0,false);
 operation_customize_shot!(operation_customize_height_recorded,"height_recorded",1400.0,900.0,1.0,false);
+
+operation_customize_shot!(operation_customize_peer_conflict,"peer_conflict",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_peer_removed,"peer_removed",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_keyedit_error,"keyedit_error",1400.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_record_grouped,"record_grouped",1400.0,900.0,1.0,false);

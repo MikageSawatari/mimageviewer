@@ -5,7 +5,7 @@ pub(super) enum Entry {
     Action(usize),
     Family { id: usize, members: Vec<usize> },
 }
-/// Preserve the first member's position; callers can exclude a pinned current row.
+/// Preserve the first member's position; callers can exclude the initially pinned row.
 pub(super) fn arrange<T>(
     rows: &[T],
     action: impl Fn(&T) -> Option<KeyAction>,
@@ -47,6 +47,7 @@ pub(super) fn header(
     selected: bool,
     cells: &[Cell<'_>],
     description: &str,
+    conflict: bool,
 ) {
     let family = &crate::keymap::OPERATION_FAMILIES[id];
     let open = state.operation_view.open_families.contains(&id);
@@ -57,28 +58,9 @@ pub(super) fn header(
         place,
         if open { "閉じる" } else { "開く" }
     );
-    let cache = state.command_keymap();
-    let count: usize = family
-        .actions
-        .iter()
-        .map(|&key| cache.keymap.chord_labels(key).len())
-        .sum();
-    let conflict = cache.conflicts.iter().any(|c| {
-        family.actions.contains(&c.action)
-            || c.other_action
-                .is_some_and(|key| family.actions.contains(&key))
-    });
-    let description = format!(
-        "{description} / キー割り当て: {count} 件{}",
-        if conflict {
-            " / キーの重なりがあります"
-        } else {
-            ""
-        }
-    );
     let response = table_row(ui, ("operation_family", id), &name, selected, false, cells);
     response.ctx.accesskit_node_builder(response.id, |node| {
-        node.set_description(description.clone())
+        node.set_description(description.to_owned())
     });
     let rect = response.rect;
     if conflict {

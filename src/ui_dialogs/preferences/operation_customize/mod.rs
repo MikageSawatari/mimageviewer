@@ -6,7 +6,7 @@ mod cache;
 mod edit;
 #[cfg(test)]
 pub(crate) use edit::open_selected_key_edit;
-pub(crate) use edit::{OperationEdit, close_edit, open_key_edit};
+pub(crate) use edit::{OperationEdit, close_edit, finish_key_edit, open_key_edit};
 mod behavior;
 mod by_input;
 pub(in crate::ui_dialogs::preferences) mod by_operation;
@@ -40,6 +40,7 @@ impl OperationCustomizeTab {
 }
 #[derive(Default)]
 pub(crate) struct View {
+    pub peer_notice: Option<String>,
     pub open_families: std::collections::BTreeSet<usize>,
     pub filters: edit::Filters,
     pub cache: cache::DraftCache,
@@ -285,6 +286,9 @@ fn propose(
     targets: &[Screen],
     grouped: bool,
 ) {
+    if !finish_key_edit(state) {
+        return;
+    }
     close_edit(state);
     let p = model::Proposal::new(
         &state.settings.ring_shortcuts,
@@ -308,6 +312,7 @@ fn access(response: &egui::Response, label: impl Into<String>) {
 #[derive(Clone, Debug)]
 pub(crate) enum GestureDestination {
     Legacy(RightDragContext),
+    Grouped,
     Screen(Screen),
     Assign {
         targets: Vec<Screen>,
@@ -315,30 +320,40 @@ pub(crate) enum GestureDestination {
     },
 }
 impl OperationMouseGestureRecorder {
-    pub(crate) fn context(&self) -> RightDragContext {
+    pub(crate) fn context(&self) -> Option<RightDragContext> {
         match &self.destination {
-            GestureDestination::Legacy(c) => *c,
-            GestureDestination::Screen(s) => {
-                controls::right_drag_context_for_ring_context(route::legacy_context(*s))
-            }
-            GestureDestination::Assign { targets: s, .. } => {
-                controls::right_drag_context_for_ring_context(route::legacy_context(
-                    s.first().copied().unwrap_or(Screen::Image),
-                ))
+            GestureDestination::Legacy(c) => Some(*c),
+            GestureDestination::Screen(s) => Some(right_drag_context(*s)),
+            GestureDestination::Grouped => None,
+            GestureDestination::Assign { targets, .. } => {
+                if targets.len() == 1 {
+                    Some(right_drag_context(targets[0]))
+                } else {
+                    None
+                }
             }
         }
     }
-    pub(crate) fn destination_label(&self) -> &'static str {
+    pub(crate) fn destination_label(&self) -> String {
         match &self.destination {
-            GestureDestination::Legacy(c) => drag_context_label(*c),
-            GestureDestination::Screen(s) => s.label(),
-            GestureDestination::Assign { .. } => "選んだ画面",
+            GestureDestination::Legacy(RightDragContext::EditMode) => "編集画面で共通".into(),
+            GestureDestination::Legacy(c) => drag_context_label(*c).into(),
+            GestureDestination::Screen(s) => s.label().into(),
+            GestureDestination::Grouped => "一覧・画像・動画".into(),
+            GestureDestination::Assign { targets, .. } => targets
+                .iter()
+                .map(|s| s.label())
+                .collect::<Vec<_>>()
+                .join("・"),
         }
     }
 }
 
 pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTab) {
     if state.operation_tab == tab {
+        return;
+    }
+    if !finish_key_edit(state) {
         return;
     }
     close_edit(state);

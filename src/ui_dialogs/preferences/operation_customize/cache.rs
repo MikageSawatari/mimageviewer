@@ -99,7 +99,7 @@ impl PreferencesState {
             .push((key, revision, Arc::clone(&rows), Arc::clone(&ids)));
         (rows, ids)
     }
-    pub(crate) fn operation_share_dirty(&self) -> bool {
+    pub(crate) fn draft_changed(&self) -> bool {
         self.initial_keymap != self.settings.keymap
             || self.initial_ring_shortcuts != self.settings.ring_shortcuts
             || self.initial_gamepad_enabled != self.settings.gamepad_enabled

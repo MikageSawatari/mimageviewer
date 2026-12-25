@@ -336,6 +336,18 @@ fn ring_picker(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
+    if is_unregistered(state, &input) {
+        let label = format!("{} (操作を選んでください)", input.label());
+        let button = ui.add(
+            egui::Button::new(format!("{}\n操作を選んでください", input.label()))
+                .selected(state.operation_view.input == input),
+        );
+        access(&button, format!("入力を選ぶ: {label}"));
+        if button.clicked() {
+            edit::switch_candidate_target(state, input, None);
+        }
+        return;
+    }
     let identity = input.label();
     let label = selection_label(state, &input);
     let value = summary(state, &input);
@@ -368,32 +380,35 @@ fn selector(ui: &mut egui::Ui, state: &mut PreferencesState, input: Input) {
     }
 }
 pub fn record(state: &mut PreferencesState, index: Option<usize>) {
-    close_edit(state);
-    let context = if matches!(
+    let destination = if matches!(
         state.operation_view.input,
         Input::EditCommonProfiles | Input::EditCommon(_)
     ) {
-        RightDragContext::EditMode
+        GestureDestination::Legacy(RightDragContext::EditMode)
+    } else if let Some(screen) = state.operation_view.input_screen {
+        if screen.is_added() {
+            GestureDestination::Screen(screen)
+        } else {
+            GestureDestination::Legacy(right_drag_context(screen))
+        }
     } else {
-        controls::right_drag_context_for_ring_context(route::legacy_context(
-            state.operation_view.input_screen.unwrap_or(Screen::Image),
-        ))
+        GestureDestination::Grouped
     };
+    record_for(state, index, destination);
+}
+pub(super) fn record_for(
+    state: &mut PreferencesState,
+    index: Option<usize>,
+    destination: GestureDestination,
+) {
+    if !finish_key_edit(state) {
+        return;
+    }
+    close_edit(state);
     state
         .operation_edit
         .set_recorder(Some(OperationMouseGestureRecorder {
-            destination: state
-                .operation_view
-                .input_screen
-                .filter(|s| s.is_added())
-                .filter(|_| {
-                    !matches!(
-                        state.operation_view.input,
-                        Input::EditCommonProfiles | Input::EditCommon(_)
-                    )
-                })
-                .map(GestureDestination::Screen)
-                .unwrap_or(GestureDestination::Legacy(context)),
+            destination,
             replace_index: index,
             pattern: vec![],
             points: vec![],
@@ -671,7 +686,7 @@ fn screen_gestures(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Scre
         model::gesture_rows(settings, screen).to_vec()
     });
     if ui.button("この画面に描いて追加").clicked() {
-        record(state, None);
+        record_for(state, None, GestureDestination::Screen(screen));
     }
     if ui.button("この画面のジェスチャを元の動作に戻す").clicked() {
         close_edit(state);
@@ -699,7 +714,9 @@ fn screen_gestures(ui: &mut egui::Ui, state: &mut PreferencesState, screen: Scre
                     Input::Gesture(b.pattern.clone()),
                     Some(screen),
                 ),
-                Some(GestureRowAction::Redraw) => record(state, Some(index)),
+                Some(GestureRowAction::Redraw) => {
+                    record_for(state, Some(index), GestureDestination::Screen(screen))
+                }
                 Some(action) => {
                     if let Some(fields) =
                         state.settings.ring_shortcuts.screens.get_mut(screen.name())
@@ -771,9 +788,7 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
             .reset_mouse_gesture_profile(context);
     }
     if ui.button("描いて追加").clicked() {
-        record(state, None);
-        state.operation_edit.recorder_mut().unwrap().destination =
-            GestureDestination::Legacy(context);
+        record_for(state, None, GestureDestination::Legacy(context));
     }
     let (rows, ids) = state.operation_gestures(format!("legacy:{context:?}"), |settings| {
         settings.mouse_gesture_profile(context).bindings.clone()
@@ -803,7 +818,9 @@ pub fn gesture_profile(ui: &mut egui::Ui, state: &mut PreferencesState, context:
                         .then(|| route::screen_for_context(context.gesture_action_context()));
                     edit::switch_candidate_target(state, input, screen);
                 }
-                Some(GestureRowAction::Redraw) => record(state, Some(index)),
+                Some(GestureRowAction::Redraw) => {
+                    record_for(state, Some(index), GestureDestination::Legacy(context))
+                }
                 Some(action) => {
                     close_edit(state);
                     let bindings = &mut state
@@ -1112,14 +1129,14 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
             e.desired_width(180.0).hint_text("キーの組み合わせ")
         });
         access(&response, "操作を決めるキーの組み合わせ");
-        if response.changed() {
+        if response.changed() && finish_key_edit(state) {
             edit::set_candidate_key(state, key_input.clone());
             close_edit(state);
         }
-        if response.has_focus() && state.operation_edit.capturing() {
+        if response.has_focus() && matches!(state.operation_edit, OperationEdit::InputCapture) {
             close_edit(state);
         }
-        if ui.button("押して選ぶ").clicked() {
+        if ui.button("押して選ぶ").clicked() && finish_key_edit(state) {
             close_edit(state);
             if let Some(id) = ui.ctx().memory(|m| m.focused()) {
                 ui.ctx().memory_mut(|m| m.surrender_focus(id));
@@ -1149,7 +1166,10 @@ fn keyboard(ui: &mut egui::Ui, state: &mut PreferencesState) {
     key_assignments(ui, state, &cache.keymap, &cache.conflicts, chord);
     ui.strong("キーに追加する操作");
     if let Some(action) = candidates::draw_keys(ui, state) {
-        let mut chords = cache.keymap.effective_chords(action);
+        if !finish_key_edit(state) {
+            return;
+        }
+        let mut chords = state.command_keymap().keymap.effective_chords(action);
         // Trigger-specific restrictions are checked by the live editor rather
         // than writing an invalid override from the candidate list.
         let valid = crate::keymap::parse_chord_for_action(action, &chord.display_name()).is_ok();
@@ -1255,8 +1275,10 @@ pub(super) fn key_assignments(
                     chord.display_name()
                 ),
             );
-            if r.clicked() {
-                let chords = keymap
+            if r.clicked() && finish_key_edit(state) {
+                let chords = state
+                    .command_keymap()
+                    .keymap
                     .effective_chords(action)
                     .into_iter()
                     .filter(|c| *c != chord)
@@ -1385,7 +1407,7 @@ fn is_unregistered(state: &PreferencesState, input: &Input) -> bool {
 fn selection_label(state: &PreferencesState, input: &Input) -> String {
     let mut label = input.label();
     if *input == state.operation_view.input && is_unregistered(state, input) {
-        label.push_str(" (未登録)");
+        label.push_str(" (操作を選んでください)");
     }
     label
 }

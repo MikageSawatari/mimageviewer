@@ -361,7 +361,7 @@ fn draw_target(
     let arranged = families::arrange(
         &available,
         |row| {
-            if grouping && !row.matches(current) && !row.matches(first.as_ref()) {
+            if grouping && !row.matches(first.as_ref()) {
                 row_owner::key(&row.action, row.screen)
             } else {
                 None
@@ -375,18 +375,49 @@ fn draw_target(
                 families::Entry::Action(index) => *index,
                 families::Entry::Family { id, members } => {
                     let title = crate::keymap::OPERATION_FAMILIES[*id].title;
-                    let count = format!("{} 件", members.len());
+                    let family = &crate::keymap::OPERATION_FAMILIES[*id];
+                    let keys: Vec<_> = members
+                        .iter()
+                        .filter_map(|&index| {
+                            let row = available[index];
+                            row_owner::key(&row.action, row.screen)
+                        })
+                        .collect();
+                    let count: usize = keys
+                        .iter()
+                        .map(|&key| keymap.keymap.chord_labels(key).len())
+                        .sum();
+                    let conflict = keymap.conflicts.iter().any(|c| {
+                        keys.contains(&c.action)
+                            || c.other_action.is_some_and(|key| keys.contains(&key))
+                    });
+                    let description = format!(
+                        "キー割り当て: {count} 件{}",
+                        if conflict {
+                            " / キーの重なりがあります"
+                        } else {
+                            ""
+                        }
+                    );
+                    let count = if count == 0 {
+                        String::new()
+                    } else {
+                        format!("{count} 件")
+                    };
                     families::header(
                         ui,
                         state,
                         *id,
-                        false,
+                        members.iter().any(|&i| available[i].matches(current)),
                         &[
-                            Cell::new(title, 0.54).inset(16.0),
-                            Cell::new("", 0.24),
+                            Cell::new(title, 0.54)
+                                .inset(16.0)
+                                .suffix(Some(family.actions[0].context().description())),
+                            Cell::new(family.actions[0].assignment_category(), 0.24),
                             Cell::new(&count, 0.22),
                         ],
-                        &count,
+                        &description,
+                        false,
                     );
                     continue;
                 }
@@ -442,7 +473,6 @@ fn draw_target(
                         action.as_str(),
                         row.matches(current),
                         grouping
-                            && !row.matches(current)
                             && !row.matches(first.as_ref())
                             && row_owner::key(action, row_screen)
                                 .and_then(crate::keymap::operation_family)
@@ -610,19 +640,44 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
             let index = match &arranged[index] {
                 families::Entry::Action(index) => *index,
                 families::Entry::Family { id, members } => {
-                    let count = format!("{} 件", members.len());
+                    let family = &crate::keymap::OPERATION_FAMILIES[*id];
+                    let count: usize = family
+                        .actions
+                        .iter()
+                        .map(|&key| cache.keymap.chord_labels(key).len())
+                        .sum();
+                    let conflict = cache.conflicts.iter().any(|c| {
+                        family.actions.contains(&c.action)
+                            || c.other_action
+                                .is_some_and(|key| family.actions.contains(&key))
+                    });
+                    let description = format!(
+                        "キー割り当て: {count} 件{}",
+                        if conflict {
+                            " / キーの重なりがあります"
+                        } else {
+                            ""
+                        }
+                    );
+                    let count = if count == 0 {
+                        String::new()
+                    } else {
+                        format!("{count} 件")
+                    };
                     families::header(
                         ui,
                         state,
                         *id,
                         false,
                         &[
-                            Cell::new(crate::keymap::OPERATION_FAMILIES[*id].title, 0.54)
-                                .inset(16.0),
-                            Cell::new("", 0.24),
+                            Cell::new(family.title, 0.54)
+                                .inset(16.0)
+                                .suffix(Some(family.actions[0].context().description())),
+                            Cell::new(family.actions[0].assignment_category(), 0.24),
                             Cell::new(&count, 0.22),
                         ],
-                        &count,
+                        &description,
+                        false,
                     );
                     continue;
                 }

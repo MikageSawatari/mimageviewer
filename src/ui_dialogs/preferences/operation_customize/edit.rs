@@ -9,6 +9,7 @@ pub(crate) struct KeyEdit {
     pub original: KeymapSettings,
     pub capture: Option<usize>,
     pub source: Option<Chord>,
+    pub error_focus: Option<usize>,
 }
 
 #[derive(Default, Debug)]
@@ -80,12 +81,45 @@ impl OperationEdit {
 }
 
 pub(crate) fn close_edit(state: &mut PreferencesState) {
+    state.operation_view.peer_notice = None;
     state.operation_edit = OperationEdit::Idle;
     state.operation_assignment_keyboard_context = None;
     state.command_edit_error = None;
     state.command_edit_notice = None;
 }
+pub(crate) fn finish_key_edit(state: &mut PreferencesState) -> bool {
+    let OperationEdit::Keys(key) = &state.operation_edit else {
+        return true;
+    };
+    if key.inputs == key.original_inputs {
+        close_edit(state);
+        return true;
+    }
+    let action = key.action;
+    let inputs = key.inputs.clone();
+    let chords = match controls::parse_command_chord_inputs_indexed(action, &inputs) {
+        Ok(chords) => chords,
+        Err((slot, error)) => {
+            let message = format!("キー {}「{}」: {}", slot + 1, inputs[slot], error);
+            state.key_edit_mut().error_focus = Some(slot);
+            state.command_edit_error = Some(message);
+            state.command_edit_notice = None;
+            state.operation_view.reveal_selected = true;
+            return false;
+        }
+    };
+    if let Err(error) = model::write_keys(&mut state.settings.keymap, action, chords) {
+        state.command_edit_error = Some(error);
+        return false;
+    }
+    close_edit(state);
+    true
+}
+
 pub(crate) fn open_key_edit(state: &mut PreferencesState, action: KeyAction) {
+    if !finish_key_edit(state) {
+        return;
+    }
     state.operation_view.reveal_selected = true;
     close_edit(state);
     state.operation_assignment_keyboard_context = Some(action.context());
@@ -102,6 +136,7 @@ pub(crate) fn open_key_edit(state: &mut PreferencesState, action: KeyAction) {
         original: state.settings.keymap.clone(),
         capture: None,
         source: None,
+        error_focus: None,
     });
 }
 #[cfg(test)]
@@ -148,6 +183,7 @@ pub(crate) fn capture(ctx: &egui::Context, state: &mut PreferencesState, blocked
         use controls::CommandChordCapture::*;
         match (&mut state.operation_edit, result) {
             (OperationEdit::Keys(k), Captured(label)) => {
+                state.operation_view.peer_notice = None;
                 if let Some(i) = k.capture.take() {
                     if let Some(input) = k.inputs.get_mut(i) {
                         *input = label;
@@ -187,6 +223,9 @@ pub(crate) fn switch_candidate_target(
     input: Input,
     screen: Option<Screen>,
 ) {
+    if !finish_key_edit(state) {
+        return;
+    }
     close_edit(state);
     if state.operation_view.input != input {
         clear_candidate_filters(state);
@@ -199,11 +238,15 @@ pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyActi
     let mut chords =
         match controls::parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) {
             Ok(v) => v,
-            Err(error) => {
-                state.command_edit_error = Some(error);
+            Err(_) => {
+                finish_key_edit(state);
                 return;
             }
         };
+    if chords.contains(&chord) {
+        finish_key_edit(state);
+        return;
+    }
     if !chords.contains(&chord) {
         if chords.len() == 3 {
             state.command_edit_error = Some(format!(
@@ -248,6 +291,10 @@ impl Filters {
                 .is_some_and(|a| Some(a) != previous_key);
             let screen_changed = self.filter_screen != s.operation_view.filters.filter_screen;
             if !opened_new_owner {
+                if !finish_key_edit(s) {
+                    s.operation_view.filters = self;
+                    return;
+                }
                 close_edit(s);
             }
             if screen_changed {

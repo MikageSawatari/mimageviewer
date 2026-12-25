@@ -232,6 +232,7 @@ pub(super) fn right_drag_status_for_selection(
                 .on_hover_text(&labels[index])
                 .on_disabled_hover_text(&labels[index]);
             if clicked {
+                state.operation_view.peer_notice = None;
                 state
                     .settings
                     .ring_shortcuts

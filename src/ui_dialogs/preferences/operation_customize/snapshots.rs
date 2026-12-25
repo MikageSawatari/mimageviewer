@@ -166,6 +166,35 @@ impl OperationCustomizeSnapshot {
                     );
                 }
             }
+            "peer_conflict" | "peer_removed" | "keyedit_error" | "record_grouped" => {
+                state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                    KeyAction::GridCopyFiles,
+                ));
+                state.operation_view.targets = vec![Screen::Grid];
+                for key in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+                    state
+                        .settings
+                        .keymap
+                        .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+                }
+                if scene == "peer_removed" {
+                    key_status::remove_peer_key(
+                        &mut state,
+                        KeyAction::GridCopyPath,
+                        Chord::key(KeyName::F13),
+                    );
+                }
+                if scene == "keyedit_error" {
+                    open_key_edit(&mut state, KeyAction::GridCopyFiles);
+                    state.key_edit_mut().inputs[1] = "not-a-key".into();
+                    finish_key_edit(&mut state);
+                }
+                if scene == "record_grouped" {
+                    state.operation_tab = OperationCustomizeTab::Input;
+                    state.operation_view.input_screen = None;
+                    by_input::record(&mut state, None);
+                }
+            }
             "many" => {
                 for s in model::screens(state.assignment_screens) {
                     for b in [
@@ -386,5 +415,6 @@ impl OperationCustomizeSnapshot {
                 let intent = contents(ui, &mut self.state, true);
                 apply_footer_intent(&mut self.state, intent.2);
             });
+        controls::draw_mouse_gesture_recorder_dialog(ctx, &mut self.state);
     }
 }

@@ -3555,11 +3555,7 @@ impl App {
         let Some(state) = self.operation_customize_state.as_ref() else {
             return false;
         };
-        let edited = self.operation_customize_edited_bundle(state);
-        let live = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
-            &self.settings,
-        );
-        !edited.settings_eq(&live)
+        state.draft_changed()
     }
 
     fn request_close_preferences_dialog(&mut self) {
@@ -4992,6 +4988,10 @@ impl App {
         let keyboard_capture_blocked = child_blocks_parent
             || self.ime_input_active(ctx)
             || self.preferences_transfer_dialog_open();
+        let capture_or_proposal_before = self
+            .operation_customize_state
+            .as_ref()
+            .is_some_and(|s| s.operation_edit.capturing() || s.operation_edit.proposal().is_some());
         let escape_pressed = self.dialog_escape_pressed(ctx);
         if escape_pressed
             && !keyboard_capture_blocked
@@ -5067,7 +5067,7 @@ impl App {
             && self
                 .operation_customize_state
                 .as_ref()
-                .is_some_and(|s| !s.operation_share_dirty())
+                .is_some_and(|s| !s.draft_changed())
         {
             self.operation_customize_state = None;
             self.show_operation_customize = false;
@@ -5080,6 +5080,32 @@ impl App {
             apply = false;
             cancel = false;
             open = true;
+        }
+        if apply
+            && !operation_customize::finish_key_edit(
+                self.operation_customize_state.as_mut().unwrap(),
+            )
+        {
+            apply = false;
+            if let Some(state) = self.operation_customize_state.as_mut() {
+                if let Some(key) = state.operation_edit.key_action() {
+                    let target = operation_customize::controls::OperationOverviewTarget::Key(key);
+                    operation_customize::by_operation::select_targets(state, &target);
+                    state.operation_view.selected = Some(target);
+                }
+                state.operation_tab = OperationCustomizeTab::Commands;
+            }
+            ctx.request_repaint();
+        }
+        if escape_pressed
+            && !capture_or_proposal_before
+            && !keyboard_capture_blocked
+            && self
+                .operation_customize_state
+                .as_ref()
+                .is_some_and(|s| s.draft_changed())
+        {
+            cancel = true;
         }
         let mut close_requested_this_frame = false;
         if apply {

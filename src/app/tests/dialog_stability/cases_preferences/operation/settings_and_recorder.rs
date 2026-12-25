@@ -357,7 +357,7 @@ pub(super) fn cases() -> Vec<Case> {
     );
     dirty.expect_disabled = Some("共有ファイルの読み書き・比較");
     dirty.condition = Some(|app, snap| {
-        state_ref(app).operation_share_dirty()
+        state_ref(app).draft_changed()
             && snap
                 .widgets
                 .iter()
@@ -373,7 +373,7 @@ pub(super) fn cases() -> Vec<Case> {
         &[(Role::Button, "共有ファイルの読み書き・比較")],
     );
     clean.condition = Some(|app, snap| {
-        !state_ref(app).operation_share_dirty()
+        !state_ref(app).draft_changed()
             && snap
                 .widgets
                 .iter()
