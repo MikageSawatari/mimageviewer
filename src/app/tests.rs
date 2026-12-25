@@ -122471,6 +122471,10 @@ mod audio_idle_upgrade_tests;
 #[path = "tests/effetune_auto_open.rs"]
 mod effetune_auto_open_tests;
 
+#[cfg(windows)]
+#[path = "tests/auto_bypass_host.rs"]
+mod auto_bypass_host_tests;
+
 #[path = "tests/merge_adoption.rs"]
 mod merge_adoption_tests;
 

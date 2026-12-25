@@ -1519,6 +1519,22 @@ impl DspBridge {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_fake_host_slot_for_test(
+        &self,
+        host: Arc<Bridge>,
+        slot_id: u64,
+        plugin_path: String,
+    ) {
+        self.install_fake_host_for_test(host);
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner.slots.last_mut().unwrap();
+        slot.slot_id = slot_id;
+        slot.plugin_path = plugin_path;
+        inner.next_slot_id = inner.next_slot_id.max(slot_id + 1);
+        self.recalc_active_count(&inner);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_fake_slot_id_for_test(&self, slot_id: u64) {
         self.inner.lock().unwrap().slots[0].slot_id = slot_id;
     }
