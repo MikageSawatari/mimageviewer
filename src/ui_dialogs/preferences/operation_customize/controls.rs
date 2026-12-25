@@ -1061,8 +1061,19 @@ pub(crate) fn command_editor_fields(
                 } else {
                     "押して入力"
                 };
+                // Both states use the same font and horizontal padding as a small button.
+                let padding: egui::Margin = ui.spacing().button_padding.into();
+                let capture_width = ["押して入力", "入力待ち..."]
+                    .into_iter()
+                    .map(|text| {
+                        egui::WidgetText::from(text)
+                            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                            .size().x
+                    })
+                    .fold(0.0_f32, f32::max)
+                    + if ui.visuals().button_frame { padding.sum().x } else { 0.0 };
                 if ui
-                    .add(egui::Button::new(capture_label).small())
+                    .add(egui::Button::new(capture_label).small().min_size(egui::vec2(capture_width, 0.0)))
                     .on_hover_text("次に押したキーをこの欄へ入れます。Esc でキャンセルします")
                     .clicked()
                 {

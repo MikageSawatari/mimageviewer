@@ -1040,3 +1040,60 @@ mod grouped_relation_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod grouped_coverage_tests {
+    use super::*;
+    #[test]
+    fn four_grouped_alias_pairs_cover_every_dropped_screen_for_buttons_rings_and_gestures() {
+        for (narrow, broad) in [
+            (
+                RingActionId::ImageHome,
+                RingActionId::Key(KeyAction::FsJumpFirst),
+            ),
+            (
+                RingActionId::ImageEnd,
+                RingActionId::Key(KeyAction::FsJumpLast),
+            ),
+            (
+                RingActionId::ToggleDetachedViewer,
+                RingActionId::Key(KeyAction::ToggleDetachedViewerMode),
+            ),
+            (
+                RingActionId::ImageToggleMetadata,
+                RingActionId::Key(KeyAction::FsToggleMetadata),
+            ),
+        ] {
+            for input in AssignmentInput::all() {
+                let a = grouped_coverage(&narrow, input, route::NEW_ASSIGNMENT_SCREENS);
+                let b = grouped_coverage(&broad, input, route::NEW_ASSIGNMENT_SCREENS);
+                assert!(a.iter().any(Option::is_some), "{narrow:?}/{input:?}");
+                for (screen, (a, b)) in model::PRIMARY.iter().zip(a.iter().zip(&b)) {
+                    if a.is_some() {
+                        assert_eq!(a, b, "{narrow:?}/{broad:?}/{input:?}/{screen:?}");
+                    }
+                }
+                assert!(matches!(
+                    grouped_relation(&a, &b),
+                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                ));
+                let rows = build_rows(
+                    model::CandidateTarget::Grouped,
+                    input,
+                    route::NEW_ASSIGNMENT_SCREENS,
+                );
+                let rows: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.matches(Some(&narrow)) || r.matches(Some(&broad)))
+                    .collect();
+                assert_eq!(rows.len(), 1, "{narrow:?}/{broad:?}/{input:?}");
+                let kept = grouped_coverage(&rows[0].action, input, route::NEW_ASSIGNMENT_SCREENS);
+                for (a, kept) in a.iter().zip(&kept) {
+                    if a.is_some() {
+                        assert_eq!(a, kept);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -7851,3 +7851,210 @@ fn grouped_alias_candidates_share_one_row_current_marker_and_canonical_writes() 
         .collect();
     assert_eq!(rotation.len(), 3);
 }
+
+#[test]
+fn legacy_v660_and_shared_alias_assignments_survive_unedited_ok_and_keep_resolved_routes() {
+    use crate::operation_customize_share as share;
+    use egui_kittest::kittest::Queryable;
+    fn assignments(r: &RingShortcutSettings) -> serde_json::Value {
+        let value = serde_json::to_value(r).unwrap();
+        serde_json::json!({
+            "image": value["image"],
+            "mouse_buttons_image": value["mouse_buttons_image"],
+            "mouse_gestures_image": value["mouse_gestures_image"],
+        })
+    }
+    fn routes(
+        r: &RingShortcutSettings,
+        inputs: &[Input],
+    ) -> Vec<(RingActionId, Result<route::Route, route::Unavailable>)> {
+        Screen::all()
+            .flat_map(|screen| {
+                inputs.iter().map(move |input| {
+                    let resolved = route::resolve(r, screen, input.slot(), ALL_SCREENS);
+                    let assigned = if resolved.source == route::AssignmentSource::Screen {
+                        route::assigned_route(&resolved.action, screen, input.kind(), ALL_SCREENS)
+                    } else {
+                        route::inherited_route(&resolved.action, screen, input.kind(), ALL_SCREENS)
+                    };
+                    (resolved.action, assigned.execution)
+                })
+            })
+            .collect()
+    }
+    for old in [
+        RingActionId::ImageHome,
+        RingActionId::ImageEnd,
+        RingActionId::ToggleDetachedViewer,
+        RingActionId::ImageToggleMetadata,
+    ] {
+        for shared in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            // Shipped v6.6.0 fields and old IDs, without added-screen assignments.
+            let mut json = serde_json::to_value(RingShortcutSettings::default()).unwrap();
+            json["image"]["slots"][RingDirection::Up.slot_index()] =
+                serde_json::json!(old.as_str());
+            json["mouse_buttons_image"]["back"] = serde_json::json!(old.as_str());
+            json["mouse_gestures_image"]["bindings"] = serde_json::json!([
+                {"pattern": ["up"], "action": old.as_str()}
+            ]);
+            app.settings.ring_shortcuts = serde_json::from_value(json).unwrap();
+            let original = assignments(&app.settings.ring_shortcuts);
+            let inputs = [
+                Input::Button(MouseButtonSlot::Back),
+                Input::Ring(RingDirection::Up),
+                Input::Gesture(vec![D::Up]),
+            ];
+            let expected_routes = routes(&app.settings.ring_shortcuts, &inputs);
+            if shared {
+                let mut bundle = share::OperationCustomizeBundle::from_settings(&app.settings);
+                bundle.app_version = "6.6.0".into();
+                let parsed = share::parse_json(&share::to_json(&bundle).unwrap()).unwrap();
+                parsed.bundle.apply_to(&mut app.settings);
+                assert_eq!(
+                    assignments(&app.settings.ring_shortcuts),
+                    original,
+                    "shared {old:?}"
+                );
+                assert_eq!(
+                    routes(&app.settings.ring_shortcuts, &inputs),
+                    expected_routes
+                );
+            }
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            for input in &inputs {
+                let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+                change_tab(s, OperationCustomizeTab::Input);
+                edit::switch_candidate_target(s, input.clone(), Some(Screen::Image));
+                h.run();
+                let rows = candidates::build_rows(Screen::Image.into(), input.kind(), ALL_SCREENS);
+                let row = rows.iter().find(|r| r.matches(Some(&old))).unwrap();
+                let name = candidates::assignment_name(Screen::Image, false, &row.accessible);
+                assert_eq!(
+                    h.get_by_label(&name).accesskit_node().toggled(),
+                    Some(egui::accesskit::Toggled::True)
+                );
+                let draft = &h
+                    .state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts;
+                assert_eq!(assignments(draft), original);
+                assert_eq!(routes(draft, &inputs), expected_routes);
+                assert_eq!(
+                    model::description(draft, Screen::Image, input, ALL_SCREENS),
+                    row_owner::label(&old, Screen::Image)
+                );
+                assert!(model::common(draft, input, ALL_SCREENS).is_none());
+                let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+                edit::switch_candidate_target(s, input.clone(), None);
+                h.run();
+                assert_eq!(
+                    h.query_all_by_label_contains("まとめて割り当てる:")
+                        .filter(|n| n.accesskit_node().toggled()
+                            == Some(egui::accesskit::Toggled::True))
+                        .count(),
+                    0
+                );
+            }
+            h.get_by_label("  OK  ").click();
+            h.run();
+            assert!(!h.state().show_operation_customize);
+            assert_eq!(
+                assignments(&h.state().settings.ring_shortcuts),
+                original,
+                "OK {old:?}/{shared}"
+            );
+            assert_eq!(
+                routes(&h.state().settings.ring_shortcuts, &inputs),
+                expected_routes
+            );
+            let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+            let persisted = db.load_into_settings().unwrap();
+            assert_eq!(
+                assignments(&persisted.ring_shortcuts),
+                original,
+                "saved {old:?}/{shared}"
+            );
+            assert_eq!(routes(&persisted.ring_shortcuts, &inputs), expected_routes);
+        }
+    }
+}
+
+#[test]
+fn capture_and_remove_buttons_and_pinned_actions_stay_fixed_through_wait_cancel_notice_and_error() {
+    use egui_kittest::kittest::Queryable;
+    for size in [egui::vec2(1600.0, 900.0), egui::vec2(1093.0, 614.0)] {
+        for scale in [1.0, 1.5, 2.0] {
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run();
+            let action = KeyAction::GridCopyFiles;
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            let target = controls::OperationOverviewTarget::Key(action);
+            s.operation_view.selected = Some(target.clone());
+            by_operation::select_targets(s, &target);
+            h.run();
+            h.get_by_label("キーを追加").click();
+            h.run();
+            let capture = h.get_all_by_label("押して入力").next().unwrap().rect();
+            let remove_name = format!("{}のキー1を外す", row_owner::key_label(action));
+            let remove = h.get_by_label(&remove_name).rect();
+            let labels = ["キーの変更を適用", "既定に戻す", "閉じる"];
+            let pinned = labels.map(|label| h.get_by_label(label).rect());
+            h.get_all_by_label("押して入力").next().unwrap().click();
+            h.run();
+            assert_eq!(h.get_by_label("入力待ち...").rect(), capture);
+            assert_eq!(h.get_by_label(&remove_name).rect(), remove);
+            h.key_press(egui::Key::Escape);
+            h.run();
+            assert_eq!(
+                h.get_all_by_label("押して入力").next().unwrap().rect(),
+                capture
+            );
+            assert_eq!(h.get_by_label(&remove_name).rect(), remove);
+            for (label, rect) in labels.iter().zip(pinned) {
+                assert_eq!(h.get_by_label(label).rect(), rect);
+            }
+            h.get_by_label(&remove_name).click();
+            h.run();
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .command_edit_notice
+                    .is_some()
+            );
+            for (label, rect) in labels.iter().zip(pinned) {
+                assert_eq!(h.get_by_label(label).rect(), rect);
+            }
+            h.state_mut()
+                .operation_customize_state
+                .as_mut()
+                .unwrap()
+                .command_edit_error = Some("キーの指定が正しくありません。".into());
+            h.run();
+            for (label, rect) in labels.iter().zip(pinned) {
+                assert_eq!(h.get_by_label(label).rect(), rect);
+            }
+            assert_eq!(
+                h.get_all_by_label("押して入力").next().unwrap().rect(),
+                capture
+            );
+            assert_eq!(h.get_by_label(&remove_name).rect(), remove);
+        }
+    }
+}
