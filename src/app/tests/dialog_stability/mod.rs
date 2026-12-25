@@ -190,6 +190,8 @@ struct Phase {
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
     expect_visible: Option<&'static str>,
+    scroll_before: Option<(accesskit::Role, &'static str)>,
+    reveal: Vec<(accesskit::Role, &'static str)>,
     condition: Option<fn(&App, &probe::Snapshot) -> bool>,
 }
 #[derive(Clone)]
@@ -1362,6 +1364,74 @@ impl Harness {
             .map(|w| w.name())
             .collect()
     }
+    fn click_choice(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        widget: &probe::Widget,
+        choice: &Choice,
+        returns: &mut Vec<(probe::Widget, Option<String>)>,
+    ) {
+        match &choice.action {
+            ChoiceAction::ClickWitness(text) => {
+                let observer = self
+                    .snapshot
+                    .widgets
+                    .iter()
+                    .chain(&self.snapshot.invisible)
+                    .find(|w| w.role == widget.role && w.text == *text && w.occurrence == 0)
+                    .cloned();
+                if let Some(observer) = observer {
+                    if self.click_observing(case, report, &widget, &widget, &observer) {
+                        if click_state_changed(&observer.state, self.last_click_state.as_deref()) {
+                            self.activated.insert(widget.name());
+                        } else {
+                            self.issue(
+                                case,
+                                report,
+                                "3",
+                                &format!(
+                                    "selection witness did not change {} -> {}",
+                                    widget.name(),
+                                    observer.name()
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        &format!("missing selection witness {text} for {}", widget.name()),
+                    );
+                }
+            }
+            ChoiceAction::Click => {
+                if widget.role == accesskit::Role::DisclosureTriangle {
+                    returns.push((widget.clone(), None));
+                }
+                if self.click(case, report, &widget, &widget) {
+                    if !click_state_changed(&widget.state, self.last_click_state.as_deref()) {
+                        self.issue(
+                            case,
+                            report,
+                            "3",
+                            &format!("selection did not change {}", widget.name()),
+                        );
+                    } else {
+                        self.activated.insert(widget.name());
+                    }
+                }
+            }
+            _ => self.issue(
+                case,
+                report,
+                "choices",
+                "representative is not a click choice",
+            ),
+        }
+    }
     fn choices(&mut self, case: &Case, report: &mut probe::Report) {
         let mut visited = HashSet::new();
         let mut witnessed = self.activated.clone();
@@ -1445,65 +1515,10 @@ impl Harness {
             previous = self.enabled_choices(case);
             visited.insert(action_key(&widget));
             match &choice.action {
-                ChoiceAction::ClickWitness(text) => {
-                    let observer = self
-                        .snapshot
-                        .widgets
-                        .iter()
-                        .chain(&self.snapshot.invisible)
-                        .find(|w| w.role == widget.role && w.text == *text && w.occurrence == 0)
-                        .cloned();
-                    if let Some(observer) = observer {
-                        if self.click_observing(case, report, &widget, &widget, &observer) {
-                            if self
-                                .last_click_state
-                                .as_ref()
-                                .is_some_and(|state| *state != observer.state)
-                            {
-                                self.activated.insert(choice.name());
-                                witnessed.insert(choice.name());
-                            } else {
-                                self.issue(
-                                    case,
-                                    report,
-                                    "3",
-                                    &format!(
-                                        "selection witness did not change {} -> {}",
-                                        widget.name(),
-                                        observer.name()
-                                    ),
-                                );
-                            }
-                        }
-                    } else {
-                        self.issue(
-                            case,
-                            report,
-                            "choices",
-                            &format!("missing selection witness {text} for {}", widget.name()),
-                        );
-                    }
-                }
-                ChoiceAction::Click => {
-                    if widget.role == accesskit::Role::DisclosureTriangle {
-                        returns.push((widget.clone(), None));
-                    }
-                    if self.click(case, report, &widget, &widget) {
-                        if self
-                            .last_click_state
-                            .as_ref()
-                            .is_none_or(|state| *state == widget.state)
-                        {
-                            self.issue(
-                                case,
-                                report,
-                                "3",
-                                &format!("selection did not change {}", widget.name()),
-                            );
-                        } else {
-                            self.activated.insert(choice.name());
-                            witnessed.insert(choice.name());
-                        }
+                ChoiceAction::Click | ChoiceAction::ClickWitness(_) => {
+                    self.click_choice(case, report, &widget, choice, &mut returns);
+                    if self.activated.contains(&choice.name()) {
+                        witnessed.insert(choice.name());
                     }
                 }
                 ChoiceAction::Combo(items) => {
@@ -1588,10 +1603,120 @@ impl Harness {
             }
         }
     }
+    fn reveal_part(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        role: accesskit::Role,
+        text: &str,
+    ) {
+        let part = self
+            .snapshot
+            .widgets
+            .iter()
+            .chain(&self.snapshot.invisible)
+            .find(|w| w.role == role && w.text == text)
+            .cloned();
+        if let Some(part) = part {
+            if part.clipped || !self.snapshot.widgets.iter().any(|w| w.id == part.id) {
+                self.scroll_to(case, report, &part);
+            }
+        } else {
+            self.issue(
+                case,
+                report,
+                "phase-visible",
+                &format!("missing phase target: {text}"),
+            );
+        }
+    }
+    fn restore_phase_scroll(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        origin: &probe::Snapshot,
+    ) {
+        let mut bodies = origin.scroll_bodies();
+        bodies.sort_by_key(|body| std::cmp::Reverse(body.ancestors.len()));
+        for body in bodies {
+            let Some(now) = self.snapshot.find_any(&body).cloned() else {
+                self.issue(
+                    case,
+                    report,
+                    "phase-visible",
+                    "missing scroll body on return",
+                );
+                continue;
+            };
+            let delta = body.rect.min - now.rect.min;
+            if delta.x.abs() <= probe::EPSILON && delta.y.abs() <= probe::EPSILON {
+                continue;
+            }
+            let before = self.snapshot.clone();
+            let wheel = |phase, delta| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // wheel_state.rs:126-175: a touch sequence applies point deltas without smoothing.
+            self.set_operation("restore phase scroll".into());
+            self.tick(
+                case,
+                vec![
+                    egui::Event::PointerMoved(now.interact.center()),
+                    wheel(egui::TouchPhase::Start, egui::Vec2::ZERO),
+                    wheel(egui::TouchPhase::Move, delta),
+                ],
+                report,
+            );
+            for frame in 0..=4 {
+                let roots = before.moving_roots(&self.snapshot, &now);
+                report.stable(
+                    case.name,
+                    &self.screen.label(),
+                    "scroll exterior",
+                    &outside_scroll(&before, &roots),
+                    &outside_scroll(&self.snapshot, &roots),
+                    self.frame,
+                    &self.operation,
+                );
+                if frame < 4 {
+                    let events = if frame == 0 {
+                        vec![
+                            wheel(egui::TouchPhase::End, egui::Vec2::ZERO),
+                            egui::Event::PointerGone,
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    self.tick(case, events, report);
+                }
+            }
+        }
+        for (id, position) in origin.position_key() {
+            if !self.snapshot.position_key().iter().any(|(now, current)| {
+                *now == id
+                    && (current.x - position.x).abs() <= probe::EPSILON
+                    && (current.y - position.y).abs() <= probe::EPSILON
+            }) {
+                self.issue(
+                    case,
+                    report,
+                    "phase-visible",
+                    &format!("phase scroll position not restored: {id:?}"),
+                );
+            }
+        }
+    }
     fn phases(&mut self, case: &Case, report: &mut probe::Report) {
         let mut history = Vec::new();
         for phase in &case.phases {
             self.checked_positions.clear();
+            if let Some((role, text)) = phase.scroll_before {
+                self.reveal_part(case, report, role, text);
+            }
             let baseline = self.snapshot.clone();
             // window.rs:700 exports the visible Area as Window; its remembered
             // rect alone can survive a phase's layer-order change.
@@ -1792,6 +1917,52 @@ impl Harness {
             }
             if case.row_families.is_empty() {
                 self.scroll_remaining(case, report);
+            } else {
+                // Transition comparisons finish before any visibility scroll.
+                let origin = self.snapshot.clone();
+                let targets = if phase.reveal.is_empty() {
+                    phase
+                        .anchors
+                        .iter()
+                        .rev()
+                        .find_map(|anchor| match anchor {
+                            Anchor::Widget(role, text) | Anchor::Row(role, _, text) => {
+                                Some((*role, *text))
+                            }
+                            _ => None,
+                        })
+                        .into_iter()
+                        .collect()
+                } else {
+                    phase.reveal.clone()
+                };
+                if targets.is_empty() {
+                    self.issue(case, report, "4", "phase has no visibility target");
+                }
+                for (role, text) in targets {
+                    self.reveal_part(case, report, role, text);
+                    for _ in 0..4 {
+                        self.tick(case, Vec::new(), report);
+                    }
+                    let visible = self.snapshot.clone();
+                    for _ in 0..12 {
+                        self.stable_tick(case, report, &visible, "phase-visible", Vec::new());
+                        if !self
+                            .snapshot
+                            .widgets
+                            .iter()
+                            .any(|w| w.role == role && w.text == text && !w.clipped)
+                        {
+                            self.issue(
+                                case,
+                                report,
+                                "phase-visible",
+                                &format!("phase target not visible: {text}"),
+                            );
+                        }
+                    }
+                }
+                self.restore_phase_scroll(case, report, &origin);
             }
         }
     }
@@ -1904,9 +2075,7 @@ impl Harness {
                 .snapshot
                 .widgets
                 .iter()
-                .filter(|widget| {
-                    widget.role == role && widget.text.starts_with(prefix) && widget.enabled
-                })
+                .filter(|widget| representative_row(case, widget, role, prefix))
                 .cloned()
                 .collect();
             rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
@@ -1938,12 +2107,19 @@ impl Harness {
                         .snapshot
                         .widgets
                         .iter()
-                        .filter(|widget| {
-                            widget.role == role && widget.text.starts_with(prefix) && widget.enabled
-                        })
+                        .filter(|widget| representative_row(case, widget, role, prefix))
                         .cloned()
                         .collect();
                     rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+                    if rows.len() < 3 {
+                        self.issue(
+                            case,
+                            report,
+                            "choices",
+                            "fewer than three eligible representative rows",
+                        );
+                        break;
+                    }
                     let picked = match index {
                         0 => rows.last(),
                         1 => rows.get(rows.len() / 2),
@@ -1951,22 +2127,11 @@ impl Harness {
                     }
                     .cloned();
                     if let Some(current) = picked {
-                        if self.click(case, report, &current, &current) {
-                            if self
-                                .last_click_state
-                                .as_ref()
-                                .is_some_and(|state| *state != current.state)
-                            {
-                                self.activated.insert(current.name());
-                            } else {
-                                self.issue(
-                                    case,
-                                    report,
-                                    "3",
-                                    &format!("row selection did not change: {}", current.name()),
-                                );
-                            }
-                        }
+                        let fallback = Choice::click(current.role, "");
+                        let declared = case.choices.iter().find(|choice| current.matches(choice));
+                        let choice = declared.unwrap_or(&fallback);
+                        let mut returns = Vec::new();
+                        self.click_choice(case, report, &current, choice, &mut returns);
                     } else {
                         self.issue(
                             case,

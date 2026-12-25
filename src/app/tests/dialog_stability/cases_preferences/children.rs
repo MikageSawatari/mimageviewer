@@ -567,6 +567,8 @@ pub(super) fn cases() -> Vec<Case> {
                 idle_frames: 60,
                 expect_disabled: None,
                 expect_visible: None,
+                scroll_before: None,
+                reveal: Vec::new(),
             });
         }
     }

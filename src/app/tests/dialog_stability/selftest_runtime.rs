@@ -1,5 +1,30 @@
 //! Pass-wide audits, sample completeness, and logical time.
 use super::*;
+#[test]
+fn dialog_stability_selftest_representative_respects_individual_choices() {
+    let mut case = cases_a::cases().remove(0);
+    let mut row = control();
+    row.role = accesskit::Role::Button;
+    row.text = "Row: one".into();
+    case.choices = vec![Choice::skip(row.role, "Row: one", "Sibling case")];
+    assert!(!representative_row(&case, &row, row.role, "Row: "));
+    case.choices[0] = Choice::not_shown(row.role, "Row: one", "Other state");
+    assert!(!representative_row(&case, &row, row.role, "Row: "));
+    case.choices[0] = Choice::click_witness(row.role, "Row: one", "Witness");
+    assert!(representative_row(&case, &row, row.role, "Row: "));
+    assert!(matches!(
+        case.choices
+            .iter()
+            .find(|choice| row.matches(choice))
+            .unwrap()
+            .action,
+        ChoiceAction::ClickWitness("Witness")
+    ));
+    // A changed row cannot substitute for an unchanged declared witness.
+    assert!(click_state_changed("row before", Some("row after")));
+    assert!(!click_state_changed("witness", Some("witness")));
+    assert!(!click_state_changed("witness", None));
+}
 fn control() -> probe::Widget {
     let id = egui::Id::unique("transient");
     let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(60.0, 20.0));

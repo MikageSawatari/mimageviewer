@@ -265,6 +265,8 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
             idle_frames: 0,
             expect_disabled: None,
             expect_visible: None,
+            scroll_before: None,
+            reveal: Vec::new(),
         });
     }
     case

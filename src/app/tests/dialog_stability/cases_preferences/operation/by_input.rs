@@ -145,6 +145,8 @@ fn phase(
         idle_frames: 0,
         expect_disabled: None,
         expect_visible: None,
+        scroll_before: None,
+        reveal: Vec::new(),
     }
 }
 fn selected(app: &App, snapshot: &probe::Snapshot) -> bool {

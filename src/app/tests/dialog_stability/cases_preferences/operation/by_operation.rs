@@ -95,6 +95,8 @@ fn phase(
         idle_frames: 0,
         expect_disabled: None,
         expect_visible: None,
+        scroll_before: None,
+        reveal: Vec::new(),
         condition: Some(condition),
     }
 }
@@ -229,9 +231,19 @@ fn replacing(app: &App, snapshot: &probe::Snapshot) -> bool {
         && snapshot.marker("の割り当てを入れ替えますか")
 }
 fn notice(app: &mut App, _: &egui::Context) {
-    state(app).command_edit_notice = Some("キー割り当てを保存しました。".into());
+    // controls.rs:1052-1060: release clears this input without closing the editor.
+    let s = state(app);
+    s.key_edit_mut().inputs[0].clear();
+    if s.key_edit().capture == Some(0) {
+        s.key_edit_mut().capture = None;
+    }
+    s.command_edit_error = None;
+    s.command_edit_notice = Some("キー 1 の割り当てを解除しました。".into());
 }
-fn notice_clear(app: &mut App, _: &egui::Context) {
+fn notice_clear(app: &mut App, ctx: &egui::Context) {
+    // controls.rs:1042-1047: restarting capture clears the notification.
+    key_wait(app, ctx);
+    state(app).command_edit_error = None;
     state(app).command_edit_notice = None;
 }
 fn has_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
@@ -239,8 +251,23 @@ fn has_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
         .as_ref()
         .unwrap()
         .command_edit_notice
-        .is_some()
-        && editor_part(snapshot, Role::Label, "キー割り当てを保存しました。")
+        .as_deref()
+        == Some("キー 1 の割り当てを解除しました。")
+        && app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .key_edit()
+            .inputs[0]
+            .is_empty()
+        && app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .key_edit()
+            .capture
+            .is_none()
+        && editor_part(snapshot, Role::Label, "キー 1 の割り当てを解除しました。")
 }
 fn lacks_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
     app.operation_customize_state
@@ -248,7 +275,14 @@ fn lacks_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
         .unwrap()
         .command_edit_notice
         .is_none()
-        && !editor_part(snapshot, Role::Label, "キー割り当てを保存しました。")
+        && app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .key_edit()
+            .capture
+            == Some(0)
+        && !editor_part(snapshot, Role::Label, "キー 1 の割り当てを解除しました。")
 }
 
 pub(super) fn cases() -> Vec<Case> {
@@ -359,6 +393,16 @@ pub(super) fn cases() -> Vec<Case> {
         phase("stop capture", key_stop, is_open),
         phase("close keys", close, is_idle),
     ];
+    for (index, p) in keys.phases.iter_mut().enumerate() {
+        p.reveal = vec![(
+            Role::Button,
+            if index == 3 {
+                "キーを追加"
+            } else {
+                "キーの変更を適用"
+            },
+        )];
+    }
     let mut assignment = base(
         "operation_customize_assignments_change",
         OperationCustomizeTab::Commands,
@@ -429,6 +473,7 @@ pub(super) fn cases() -> Vec<Case> {
         selected(app, ctx);
         // by_operation.rs:1283-1286 / controls.rs:1115-1117 render notices only in key edit.
         key_open(app, ctx);
+        state(app).key_edit_mut().capture = None;
     };
     for modifier in ["Ctrl", "Shift", "Alt"] {
         key_notice.choices.push(Choice::skip(
@@ -441,6 +486,22 @@ pub(super) fn cases() -> Vec<Case> {
         phase("show key notice", notice, has_notice),
         phase("clear key notice", notice_clear, lacks_notice),
     ];
+    let release: &'static str = Box::leak(
+        format!(
+            "{}のキー1を外す",
+            crate::keymap::compact_key_action_label(Key::GridCopyFiles)
+        )
+        .into_boxed_str(),
+    );
+    // controls.rs:1050-1060: release is a non-selection button, so model it as a phase.
+    for p in &mut key_notice.phases {
+        p.scroll_before = Some((Role::Button, "キーの変更を適用"));
+        p.anchors = anchors(&[(Role::Button, release), (Role::Button, "キーの変更を適用")]);
+        p.reveal = vec![(Role::Button, "キーの変更を適用")];
+    }
+    key_notice.phases[0]
+        .reveal
+        .insert(0, (Role::Label, "キー 1 の割り当てを解除しました。"));
     vec![
         browse,
         select_rows,

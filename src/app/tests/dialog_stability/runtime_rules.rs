@@ -1,5 +1,28 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+pub(super) fn click_state_changed(before: &str, after: Option<&str>) -> bool {
+    after.is_some_and(|state| state != before)
+}
+pub(super) fn representative_row(
+    case: &Case,
+    widget: &probe::Widget,
+    role: accesskit::Role,
+    prefix: &str,
+) -> bool {
+    widget.role == role
+        && widget.text.starts_with(prefix)
+        && widget.enabled
+        && case
+            .choices
+            .iter()
+            .find(|choice| widget.matches(choice))
+            .is_none_or(|choice| {
+                matches!(
+                    choice.action,
+                    ChoiceAction::Click | ChoiceAction::ClickWitness(_)
+                )
+            })
+}
 pub(super) fn compare_window_x(
     report: &mut probe::Report,
     case: &str,
