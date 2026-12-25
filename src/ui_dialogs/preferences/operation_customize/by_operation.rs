@@ -387,7 +387,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         0.0
     };
     let reserve = if editing {
-        EDITOR_HEIGHT.min((available - minimum_list).max(available * 0.65))
+        EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65))
     } else {
         0.0
     };

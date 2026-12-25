@@ -614,19 +614,29 @@ fn input_assignment_1212_no_unconnected_production_screen() {
 }
 #[test]
 fn input_assignment_1212_inherited_unavailable_messages() {
+    use crate::ui_dialogs::preferences::operation_customize::model::{Input, description};
     let mut settings = RingShortcutSettings::default();
     settings.mouse_buttons_image.middle = RingActionId::QuitApplication;
-    for screen in [Screen::Erase, Screen::PageOverview] {
+    let input = Input::Button(MouseButtonSlot::Middle);
+    for (screen, reason) in [
+        (Screen::Erase, "編集中は働きません"),
+        (Screen::PageOverview, "ページ一覧では働きません"),
+    ] {
         let r = resolve(
             &settings,
             screen,
             AssignmentSlot::Button(MouseButtonSlot::Middle),
             &opened(),
         );
-        assert!(
+        assert_eq!(r.source, AssignmentSource::Image);
+        assert_eq!(
             r.unavailable_message(screen, AssignmentInput::MouseButton, &opened())
-                .unwrap()
-                .starts_with("画像と同じ (")
+                .as_deref(),
+            Some(reason)
+        );
+        assert_eq!(
+            description(&settings, screen, &input, &opened()),
+            format!("{reason} (画像と同じ設定: アプリを終了する)")
         );
     }
     settings.mouse_gestures_edit.bindings = vec![MouseGestureBinding::new(
@@ -641,6 +651,82 @@ fn input_assignment_1212_inherited_unavailable_messages() {
     );
     assert!(r.retain && r.selectable.is_ok());
     assert_eq!(r.execution, Err(Unavailable::Editing));
+    let r = resolve(
+        &settings,
+        Screen::Erase,
+        AssignmentSlot::Gesture(&[MouseGestureDirection::Up]),
+        &opened(),
+    );
+    assert_eq!(r.source, AssignmentSource::EditCommon);
+    assert_eq!(
+        r.unavailable_message(Screen::Erase, AssignmentInput::Gesture, &opened())
+            .as_deref(),
+        Some("編集中は働きません")
+    );
+    let name = crate::keymap::compact_key_action_label(
+        RingActionId::ScriptSlot20.script_slot_key_action().unwrap(),
+    );
+    assert_eq!(
+        description(
+            &settings,
+            Screen::Erase,
+            &Input::Gesture(vec![MouseGestureDirection::Up]),
+            &opened()
+        ),
+        format!("編集中は働きません (編集画面で共通の設定: {name})")
+    );
+    // Explicit per-screen settings and legacy settings use the same plain-setting suffix.
+    settings
+        .screens
+        .entry(Screen::Erase.name().into())
+        .or_default()
+        .middle = Some(RingActionId::QuitApplication);
+    let r = resolve(
+        &settings,
+        Screen::Erase,
+        AssignmentSlot::Button(MouseButtonSlot::Middle),
+        &opened(),
+    );
+    assert_eq!(r.source, AssignmentSource::Screen);
+    let reason = r
+        .unavailable_message(Screen::Erase, AssignmentInput::MouseButton, &opened())
+        .unwrap();
+    assert_eq!(
+        description(&settings, Screen::Erase, &input, &opened()),
+        format!("{reason} (設定: アプリを終了する)")
+    );
+    settings.mouse_buttons_grid.middle = RingActionId::Key(crate::keymap::KeyAction::FsZoomIn);
+    let r = resolve(
+        &settings,
+        Screen::Grid,
+        AssignmentSlot::Button(MouseButtonSlot::Middle),
+        &opened(),
+    );
+    assert_eq!(r.source, AssignmentSource::Legacy);
+    let reason = r
+        .unavailable_message(Screen::Grid, AssignmentInput::MouseButton, &opened())
+        .unwrap();
+    let name = crate::keymap::compact_key_action_label(crate::keymap::KeyAction::FsZoomIn);
+    assert_eq!(
+        description(&settings, Screen::Grid, &input, &opened()),
+        format!("{reason} (設定: {name})")
+    );
+    // Working inherited-none and non-inherited Back retain their distinct descriptions.
+    settings.screens.clear();
+    settings.mouse_buttons_image.middle = RingActionId::None;
+    assert_eq!(
+        description(&settings, Screen::Erase, &input, &opened()),
+        "画像と同じ (なし)"
+    );
+    assert_eq!(
+        description(
+            &settings,
+            Screen::Erase,
+            &Input::Button(MouseButtonSlot::Back),
+            &opened()
+        ),
+        "何も起きない"
+    );
 }
 
 #[test]

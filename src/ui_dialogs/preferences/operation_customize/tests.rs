@@ -6774,8 +6774,9 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
             .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
             .unwrap();
         let five_rows = 5.0 * (ROW_HEIGHT + spacing) - spacing;
+        let gap = spacing.min((available - five_rows.min(available)).max(0.0));
         let expected = by_operation::EDITOR_HEIGHT
-            .min((available - five_rows.min(available)).max(available * 0.65));
+            .min((available - five_rows.min(available) - gap).max(available * 0.65));
         assert_eq!(before.1.1, expected);
         assert!(before.1.2 >= 0.0);
         // Additional bindings and notices grow only the editor's scroll content.
@@ -7681,4 +7682,45 @@ fn unsupported_saved_native_row_keeps_its_legacy_place_label() {
         .build_ui_state(by_operation::draw, s);
     h.run();
     h.get_by_label("操作を選ぶ: 一覧 / スライドショー");
+}
+
+#[test]
+fn select_all_is_found_by_description_and_compact_name_in_both_assignment_tabs() {
+    use egui_kittest::kittest::Queryable;
+    for query in ["チェック可能", "全チェック"] {
+        for candidate_view in [false, true] {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_view.filters.filter_screen = Some(Screen::Grid);
+            s.operation_view.filters.command_filter = query.into();
+            s.operation_view.filters.candidate_search = query.into();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    move |ui, s| {
+                        if candidate_view {
+                            let _ = candidates::draw(
+                                ui,
+                                s,
+                                Screen::Grid,
+                                &Input::Button(MouseButtonSlot::Back),
+                                None,
+                                None,
+                            );
+                        } else {
+                            by_operation::draw(ui, s);
+                        }
+                    },
+                    s,
+                );
+            h.run();
+            let name = if candidate_view {
+                candidates::assignment_name(Screen::Grid, false, "表示中を全チェック")
+            } else {
+                "操作を選ぶ: 一覧 / 表示中を全チェック".into()
+            };
+            h.get_by_label(&name);
+        }
+    }
 }

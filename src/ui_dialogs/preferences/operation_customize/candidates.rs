@@ -697,14 +697,15 @@ fn cache_rows(
         .into_iter()
         .map(|(action, result)| {
             let label = row_owner::label(&action, screen);
-            let alias = row_owner::key(&action, screen)
-                .map(|k| k.menu_search_alias())
-                .unwrap_or("");
+            let owner = row_owner::key(&action, screen);
+            let alias = owner.map(|k| k.menu_search_alias()).unwrap_or("");
+            let description = owner.map(KeyAction::description).unwrap_or("");
             let search = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 label,
                 action.label_for_context(route::legacy_context(screen)),
-                alias
+                alias,
+                description
             )
             .to_lowercase();
             let category = category(&action, screen);
@@ -855,5 +856,11 @@ mod cached_row_tests {
             ""
         ));
         assert!(!candidate_matches(&rows[2], "見つからない", ""));
+        let grid = cache_rows(
+            vec![(RingActionId::GridSelectAll, Ok(String::new()))],
+            Screen::Grid,
+        );
+        assert!(candidate_matches(&grid[0], "チェック可能", ""));
+        assert!(candidate_matches(&grid[0], "全チェック", ""));
     }
 }

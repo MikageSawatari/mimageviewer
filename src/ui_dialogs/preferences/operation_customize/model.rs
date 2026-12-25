@@ -288,7 +288,15 @@ pub fn description(
         return route::Unavailable::EditRing.message();
     }
     let name = super::row_owner::label(&r.action, screen);
-    let text = match r.source {
+    if let Some(reason) = r.unavailable_message(screen, input.kind(), opened) {
+        let source = match r.source {
+            AssignmentSource::Image => "画像と同じ設定",
+            AssignmentSource::EditCommon => "編集画面で共通の設定",
+            _ => "設定",
+        };
+        return format!("{reason} ({source}: {name})");
+    }
+    match r.source {
         AssignmentSource::Image => format!("画像と同じ ({name})"),
         AssignmentSource::EditCommon => format!("編集画面で共通 ({name})"),
         AssignmentSource::NoAction => "何も起きない".into(),
@@ -297,10 +305,6 @@ pub fn description(
         }
         AssignmentSource::Screen => format!("この画面の設定: {name}"),
         AssignmentSource::Legacy => name.into(),
-    };
-    match r.unavailable_message(screen, input.kind(), opened) {
-        Some(reason) => format!("{text} / {reason}"),
-        None => text,
     }
 }
 pub fn equivalent(
