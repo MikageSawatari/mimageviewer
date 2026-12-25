@@ -37877,6 +37877,9 @@ impl App {
         if self.effetune.has_pending_ui_work() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.dsp_bridge.is_enabled() {
+            self.dsp_bridge.sync_auto_bypass_to_host();
+        }
         self.poll_effetune_latency();
         // Same snapshot path for user-hide, checked button Hide, and exit saving.
         self.save_effetune_gui_rect();

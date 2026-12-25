@@ -657,6 +657,8 @@ pub(crate) struct PluginSlot {
     pub state: SlotState,
     pub latency_samples: u32,
     pub bypass: bool,
+    /// Last bypass value sent to the host; automatic decisions may differ until UI sync.
+    pub host_bypass: bool,
     /// プラグイン GUI HWND (0 = まだ作成されていない)。
     /// **一度作成されたら slot 削除まで非 0** のまま保持される (= 永続 GuiHost 設計)。
     /// 表示・非表示の切替は `gui_visible` フラグで管理し、ShowWindow(SW_HIDE/SW_SHOWNA)
@@ -1355,6 +1357,7 @@ impl DspBridge {
     ///    選ばれた有効スロットごとにログを 1 回出す。
     ///
     /// settings には永続化しない (= ランタイム保護、再起動後は再評価される)。
+    /// Host delivery is handled by `sync_auto_bypass_to_host` on the UI thread.
     pub fn total_latency_samples(&self) -> u32 {
         #[cfg(test)]
         if let Some(processor) = self.test_audio_processor.get() {
@@ -1420,6 +1423,27 @@ impl DspBridge {
             self.active_slot_count.store(count, Ordering::Release);
         }
         total
+    }
+
+    /// UI-thread only: audio-thread sends could wait on the same write lock as large state restores.
+    pub fn sync_auto_bypass_to_host(&self) {
+        if self.latency_policy != LatencyPolicy::AutoBypass {
+            return;
+        }
+        self.total_latency_samples();
+        let mut updates = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for slot in &mut inner.slots {
+                if matches!(slot.state, SlotState::Loaded) && slot.bypass && !slot.host_bypass {
+                    slot.host_bypass = true;
+                    updates.push((Arc::clone(&slot.bridge), slot.slot_id));
+                }
+            }
+        }
+        for (bridge, slot_id) in updates {
+            let _ = bridge.set_bypass_slot(slot_id, true);
+        }
     }
 
     pub fn state(&self) -> DspState {
@@ -1500,6 +1524,7 @@ impl DspBridge {
             state: SlotState::Loaded,
             latency_samples: 0,
             bypass: false,
+            host_bypass: false,
             gui_hwnd: 0,
             normal_screen_rect: None,
             gui_visible: false,
@@ -1801,6 +1826,7 @@ impl DspBridge {
             state: SlotState::Loaded,
             latency_samples,
             bypass,
+            host_bypass: bypass,
             gui_hwnd: 0,
             normal_screen_rect: None,
             gui_visible: false,
@@ -3534,6 +3560,7 @@ impl DspBridge {
                     ));
                     if let Some(s) = inner.slots.get_mut(idx) {
                         s.bypass = true; // refuse: 維持
+                        s.host_bypass = true;
                         s.auto_bypassed_for_latency = true;
                         bridge_update = Some((s.bridge.clone(), s.slot_id, true));
                     }
@@ -3548,6 +3575,7 @@ impl DspBridge {
             // 通常経路: bypass を反映、ON に戻すなら auto-bypass フラグもクリア
             if let Some(s) = inner.slots.get_mut(idx) {
                 s.bypass = bypass;
+                s.host_bypass = bypass;
                 if !bypass {
                     s.auto_bypassed_for_latency = false;
                 }
