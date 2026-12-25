@@ -56,6 +56,8 @@ struct Case {
     declaration_errors: Vec<String>,
     origin: &'static str,
     combo_displays: Vec<(&'static str, &'static str, ComboExpected)>,
+    row_families: Vec<RowFamily>,
+    visible_rows: Option<(accesskit::Role, &'static str)>,
     screen_exceptions: Vec<(&'static str, String, &'static str)>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
@@ -78,6 +80,12 @@ struct Choice {
     text: &'static str,
     occurrence: usize,
     action: ChoiceAction,
+}
+#[derive(Clone)]
+struct RowFamily {
+    role: accesskit::Role,
+    prefix: &'static str,
+    reason: &'static str,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ComboExpected {
@@ -213,6 +221,19 @@ fn cases() -> Vec<Case> {
         }
         case.declaration_errors
             .extend(choice_reason_errors(&case.choices));
+        case.declaration_errors
+            .extend(row_family_errors(&case.row_families));
+        if let Some((role, prefix)) = case.visible_rows {
+            if prefix.is_empty()
+                || !case
+                    .row_families
+                    .iter()
+                    .any(|family| family.role == role && family.prefix == prefix)
+            {
+                case.declaration_errors
+                    .push("visible row picks require an exact declared family".into());
+            }
+        }
         let display_errors = combo_display_errors(case);
         case.declaration_errors.extend(display_errors);
         if let Some(error) = position_owner_error(case, &origins) {
@@ -355,6 +376,7 @@ struct Harness {
     activated: HashSet<String>,
     combo_selected: HashSet<(String, String)>,
     undeclared: HashSet<String>,
+    family_seen: HashSet<(usize, String)>,
     hidden: usize,
     pressed: usize,
     clicked_parts: HashSet<String>,
@@ -449,6 +471,7 @@ impl Harness {
             activated: HashSet::new(),
             combo_selected: HashSet::new(),
             undeclared: HashSet::new(),
+            family_seen: HashSet::new(),
             hidden: 0,
             pressed: 0,
             clicked_parts: HashSet::new(),
@@ -498,6 +521,15 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        for (index, family) in case.row_families.iter().enumerate() {
+            self.family_seen.extend(
+                self.snapshot
+                    .widgets
+                    .iter()
+                    .filter(|widget| family.matches(widget))
+                    .map(|widget| (index, widget.name())),
+            );
+        }
         audit_choices(
             case,
             &self.snapshot,
@@ -935,20 +967,10 @@ impl Harness {
         self.positions_checked += 1;
         let baseline = self.snapshot.clone();
         self.set_operation("idle".into());
-        if case
-            .execution
-            .is_none_or(|part| part.stage != execution::Stage::Hover)
-        {
-            for _ in 0..60 {
-                self.stable_tick(case, report, &baseline, "1", Vec::new());
-            }
+        for _ in 0..60 {
+            self.stable_tick(case, report, &baseline, "1", Vec::new());
         }
-        if case
-            .execution
-            .is_some_and(|part| part.stage == execution::Stage::Idle)
-        {
-            return;
-        }
+
         if let Some(rect) = baseline.rect {
             let clickable: Vec<_> = baseline
                 .widgets
@@ -1019,8 +1041,7 @@ impl Harness {
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
         if let Some(declaration) = case.representative {
             let declaration = declaration(&mut self.env.app);
-            let mut errors = representative_errors(&declaration);
-            errors.extend(execution::representative_errors(case, &declaration));
+            let errors = representative_errors(&declaration);
             if !errors.is_empty() {
                 for error in errors {
                     self.issue(case, report, "declaration", &error);
@@ -1067,25 +1088,7 @@ impl Harness {
             names.push(declaration.all.first().unwrap().clone());
             names.push(declaration.all.last().unwrap().clone());
             let mut visited = HashSet::new();
-            for (index, name) in names.clone().into_iter().enumerate() {
-                if case.execution.is_some_and(|part| {
-                    matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
-                }) && self.positions_checked >= 3
-                {
-                    eprintln!(
-                        "delegated case={} kind=representative-navigation owner={}_{}_survey count={} names={:?}",
-                        case.name,
-                        case.execution.unwrap().owner,
-                        if self.screen.scale > 1.0 {
-                            "small"
-                        } else {
-                            "large"
-                        },
-                        names.len() - index,
-                        &names[index..]
-                    );
-                    break;
-                }
+            for name in names.clone() {
                 if !visited.insert(name.clone()) {
                     continue;
                 }
@@ -1108,15 +1111,8 @@ impl Harness {
                     })
                     .cloned();
                 if let Some(target) = target {
-                    // Operation lists scroll vertically. Fully visible rows do
-                    // not create a new position; survey still checks every send.
-                    if case.execution.is_some_and(|part| {
-                        matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
-                    }) && target.rect.top() >= target.interact.top() - probe::EPSILON
-                        && target.rect.bottom() <= target.interact.bottom() + probe::EPSILON
-                    {
-                        continue;
-                    }
+                    // Representative rows keep the same scroll exterior checks.
+
                     self.scroll_to(case, report, &target);
                 } else {
                     self.issue(
@@ -1210,6 +1206,10 @@ impl Harness {
                     break;
                 }
                 moved = true;
+                if !case.row_families.is_empty() {
+                    self.check_position(case, report);
+                    self.choices(case, report);
+                }
             }
             if !stopped {
                 self.issue(
@@ -1738,7 +1738,9 @@ impl Harness {
             if phase.exercise_choices {
                 self.choices(case, report);
             }
-            self.scroll_remaining(case, report);
+            if case.row_families.is_empty() {
+                self.scroll_remaining(case, report);
+            }
         }
     }
     fn opening_growth(&mut self, case: &Case, report: &mut probe::Report) {
@@ -1842,51 +1844,84 @@ impl Harness {
             }
         }
         self.check_position(case, report);
-        if case.representative.is_some()
-            && case
-                .execution
-                .is_none_or(|part| part.stage != execution::Stage::Actions)
-        {
+        if case.representative.is_some() {
             self.scroll_remaining(case, report);
         }
-        if case
-            .execution
-            .is_some_and(|part| part.stage == execution::Stage::Actions)
-        {
-            if let Some(make) = case.representative {
-                if let Some(name) = make(&mut self.env.app).all.last() {
-                    let target = self
-                        .snapshot
-                        .widgets
-                        .iter()
-                        .chain(&self.snapshot.invisible)
-                        .find(|w| {
-                            w.role == accesskit::Role::Label
-                                && format!("{}#{}", w.text, w.occurrence) == *name
-                        })
-                        .cloned();
-                    if let Some(target) = target {
-                        self.scroll_to(case, report, &target);
+        if let Some((role, prefix)) = case.visible_rows {
+            let mut rows: Vec<_> = self
+                .snapshot
+                .widgets
+                .iter()
+                .filter(|widget| {
+                    widget.role == role && widget.text.starts_with(prefix) && widget.enabled
+                })
+                .cloned()
+                .collect();
+            rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+            if rows.first().is_none_or(|row| {
+                !self
+                    .snapshot
+                    .scroll_bodies()
+                    .iter()
+                    .any(|body| row.ancestors.contains(&body.id))
+            }) {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    "representative list must fill its scrolling viewport",
+                );
+            }
+            if rows.len() < 3 {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    "fewer than three visible representative rows",
+                );
+            } else {
+                let picks = [
+                    rows[0].clone(),
+                    rows[rows.len() / 2].clone(),
+                    rows[rows.len() - 1].clone(),
+                ];
+                for row in picks {
+                    if let Some(current) = self.snapshot.find(&row).cloned() {
+                        if self.click(case, report, &current, &current) {
+                            if self
+                                .last_click_state
+                                .as_ref()
+                                .is_some_and(|state| *state != current.state)
+                            {
+                                self.activated.insert(row.name());
+                            } else {
+                                self.issue(
+                                    case,
+                                    report,
+                                    "3",
+                                    &format!("row selection did not change: {}", row.name()),
+                                );
+                            }
+                        }
                     } else {
                         self.issue(
                             case,
                             report,
-                            "representative",
-                            "missing final row before actions",
+                            "3",
+                            &format!("representative row became hidden: {}", row.name()),
                         );
                     }
                 }
             }
         }
-        if case.execution.is_none_or(|part| {
-            matches!(
-                part.stage,
-                execution::Stage::Complete | execution::Stage::Actions
-            )
-        }) {
-            self.choices(case, report);
+
+        self.choices(case, report);
+        if case.row_families.is_empty() {
             self.scroll_remaining(case, report);
-            self.phases(case, report);
+        }
+        self.phases(case, report);
+        if !case.row_families.is_empty() {
+            self.scroll_remaining(case, report);
         }
     }
 }
@@ -2052,37 +2087,38 @@ fn run(name: &str) {
         coverage
             .samples
             .extend(harness.combo_selected.iter().cloned());
-        if case.execution.is_none_or(|part| {
-            matches!(
-                part.stage,
-                execution::Stage::Complete | execution::Stage::Actions
-            )
-        }) {
-            for (screen_name, name, _) in &case.screen_exceptions {
-                if *screen_name == screen.label() && coverage.pressed.contains(name) {
-                    report.issue(
-                        case.name,
-                        &screen.label(),
-                        "choices",
-                        name,
-                        harness.frame,
-                        "stale screen exception: control was activated",
-                    );
-                }
+        for (screen_name, name, _) in &case.screen_exceptions {
+            if *screen_name == screen.label() && coverage.pressed.contains(name) {
+                report.issue(
+                    case.name,
+                    &screen.label(),
+                    "choices",
+                    name,
+                    harness.frame,
+                    "stale screen exception: control was activated",
+                );
             }
-            let mut choices = case.choices.clone();
-            choices.retain(|choice| {
-                !case.screen_exceptions.iter().any(|(label, name, reason)| {
-                    *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
-                })
-            });
-            coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
         }
+        let mut choices = case.choices.clone();
+        choices.retain(|choice| {
+            !case.screen_exceptions.iter().any(|(label, name, reason)| {
+                *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
+            })
+        });
+        coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
+
         let unseen_choices = case
             .choices
             .iter()
             .filter(|c| !harness.seen.contains(&c.name()))
             .count();
+        report_row_families(
+            &case,
+            &harness.family_seen,
+            &harness.activated,
+            &screen.label(),
+            &mut report,
+        );
         eprintln!(
             "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
             case.name,

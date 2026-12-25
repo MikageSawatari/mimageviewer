@@ -1,0 +1,429 @@
+//! Draft-only commands view and inline-editor transitions.
+use super::*;
+use crate::keymap::{Chord, KeyAction as Key, KeyName, OperationScreenId as Screen};
+use crate::ring_shortcut::{MouseButtonSlot, RingActionId, RingDirection};
+use crate::ui_dialogs::preferences::operation_customize::{self as oc, OperationEdit, model};
+use oc::controls::OperationOverviewTarget as Target;
+
+fn command(app: &mut App, key: Key) {
+    let s = state(app);
+    s.operation_view.selected = Some(Target::Key(key));
+    s.operation_view.targets = vec![Screen::Grid];
+    s.operation_view.reveal_selected = true;
+}
+fn selected(app: &mut App, _: &egui::Context) {
+    open_snapshot(app, "opened");
+    command(app, Key::GridCopyFiles);
+}
+fn row(key: Key) -> &'static str {
+    Box::leak(
+        format!(
+            "操作を選ぶ: {} / {}",
+            key.context().description(),
+            crate::keymap::compact_key_action_label(key)
+        )
+        .into_boxed_str(),
+    )
+}
+fn accepts(screen: Screen, input: crate::assigned_route::AssignmentInput) -> bool {
+    let action =
+        crate::assigned_route::canonical(RingActionId::Key(Key::GridCopyFiles), screen, input);
+    let key = if let RingActionId::Key(key) = &action {
+        Some(*key)
+    } else {
+        Key::all()
+            .iter()
+            .copied()
+            .filter(|key| key.is_user_facing())
+            .find(|&key| {
+                crate::ring_shortcut::ring_bindings_for_key_action(key)
+                    .iter()
+                    .any(|(context, value)| {
+                        crate::assigned_route::screen_for_context(*context) == screen
+                            && *value == action
+                    })
+            })
+            .or_else(|| crate::assigned_route::row_key(&action, screen))
+    };
+    key == Some(Key::GridCopyFiles)
+        && crate::assigned_route::assigned_route(&action, screen, input, oc::snapshots::ALL_SCREENS)
+            .selectable
+            .is_ok()
+}
+fn controls(case: &mut Case) {
+    case.row_families.push(RowFamily {
+        role: Role::Button,
+        prefix: "操作を選ぶ: ",
+        reason: "by_operation.rs:439-546 virtual command rows; explicit rows take precedence",
+    });
+    for name in ["画面で絞り込む", "分類で絞り込む", "入力の種類で絞り込む"]
+    {
+        case.choices.push(Choice::skip(
+            Role::ComboBox,
+            name,
+            "Filters are exercised by operation_customize_browse",
+        ));
+    }
+    case.choices.push(Choice::skip(
+        Role::CheckBox,
+        "割り当てのあるものだけ",
+        "Keep transition rows in the same filter",
+    ));
+    // by_operation.rs:837-855 checks only the target's eligible screen subset.
+    for screen in Screen::all() {
+        case.choices.push(Choice::skip(
+            Role::CheckBox,
+            screen.label(),
+            "Target screen activation is exercised by operation_customize_selected",
+        ));
+    }
+}
+fn phase(
+    name: &'static str,
+    apply: fn(&mut App, &egui::Context),
+    condition: fn(&App, &probe::Snapshot) -> bool,
+) -> Phase {
+    Phase {
+        name,
+        marker: "操作カスタマイズ",
+        apply,
+        anchors: anchors(&[
+            (Role::Button, "キーを追加"),
+            (Role::ComboBox, "画面で絞り込む"),
+        ]),
+        exercise_choices: false,
+        idle_frames: 0,
+        expect_disabled: None,
+        condition: Some(condition),
+    }
+}
+fn key_open(app: &mut App, _: &egui::Context) {
+    oc::open_key_edit(state(app), Key::GridCopyFiles);
+}
+fn key_wait(app: &mut App, ctx: &egui::Context) {
+    if let Some(id) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    state(app).key_edit_mut().capture = Some(0);
+}
+fn key_stop(app: &mut App, _: &egui::Context) {
+    state(app).key_edit_mut().capture = None;
+}
+fn close(app: &mut App, _: &egui::Context) {
+    oc::close_edit(state(app));
+}
+fn is_open(app: &App, snapshot: &probe::Snapshot) -> bool {
+    matches!(&app.operation_customize_state.as_ref().unwrap().operation_edit, OperationEdit::Keys(k) if k.capture.is_none())
+        && snapshot.marker("キーの変更を適用")
+}
+fn is_wait(app: &App, snapshot: &probe::Snapshot) -> bool {
+    matches!(&app.operation_customize_state.as_ref().unwrap().operation_edit, OperationEdit::Keys(k) if k.capture == Some(0))
+        && snapshot.marker("キー入力待ち中です")
+}
+fn is_idle(app: &App, _: &probe::Snapshot) -> bool {
+    matches!(
+        app.operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_edit,
+        OperationEdit::Idle
+    )
+}
+fn remove(app: &mut App, _: &egui::Context) {
+    model::write(
+        &mut state(app).settings.ring_shortcuts,
+        Screen::Grid,
+        &model::Input::Button(MouseButtonSlot::Back),
+        Some(RingActionId::None),
+    );
+}
+fn many(app: &mut App, _: &egui::Context) {
+    for b in [
+        MouseButtonSlot::Back,
+        MouseButtonSlot::Forward,
+        MouseButtonSlot::Middle,
+    ] {
+        model::write(
+            &mut state(app).settings.ring_shortcuts,
+            Screen::Grid,
+            &model::Input::Button(b),
+            Some(RingActionId::CopyFiles),
+        );
+    }
+    for d in RingDirection::all() {
+        model::write(
+            &mut state(app).settings.ring_shortcuts,
+            Screen::Grid,
+            &model::Input::Ring(*d),
+            Some(RingActionId::CopyFiles),
+        );
+    }
+}
+fn removed(app: &App, _: &probe::Snapshot) -> bool {
+    app.operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_buttons_grid
+        .back
+        == RingActionId::None
+}
+fn added(app: &App, _: &probe::Snapshot) -> bool {
+    app.operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_buttons_grid
+        .back
+        == RingActionId::CopyFiles
+}
+fn conflict_add(app: &mut App, _: &egui::Context) {
+    // snapshots.rs:99-105 uses these same draft F13 overrides.
+    for key in [Key::GridCopyFiles, Key::GridCopyPath] {
+        state(app)
+            .settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+    }
+}
+fn conflict_remove(app: &mut App, _: &egui::Context) {
+    for key in [Key::GridCopyFiles, Key::GridCopyPath] {
+        state(app).settings.keymap.remove_override(key);
+    }
+}
+fn conflict_present(_: &App, snapshot: &probe::Snapshot) -> bool {
+    snapshot.marker("重なりだけ表示")
+}
+fn conflict_absent(_: &App, snapshot: &probe::Snapshot) -> bool {
+    !snapshot.marker("重なりだけ表示")
+}
+fn replace(app: &mut App, _: &egui::Context) {
+    let s = state(app);
+    s.operation_edit.set_proposal(Some(model::Proposal::new(
+        &s.settings.ring_shortcuts,
+        model::Input::Button(MouseButtonSlot::Back),
+        RingActionId::CopyFiles,
+        &[Screen::Grid],
+        s.assignment_screens,
+        false,
+    )));
+}
+fn replacing(app: &App, snapshot: &probe::Snapshot) -> bool {
+    app.operation_customize_state
+        .as_ref()
+        .unwrap()
+        .operation_edit
+        .proposal()
+        .is_some()
+        && snapshot.marker("の割り当てを入れ替えますか")
+}
+fn notice(app: &mut App, _: &egui::Context) {
+    state(app).command_edit_notice = Some("キー割り当てを保存しました。".into());
+}
+fn notice_clear(app: &mut App, _: &egui::Context) {
+    state(app).command_edit_notice = None;
+}
+fn has_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
+    app.operation_customize_state
+        .as_ref()
+        .unwrap()
+        .command_edit_notice
+        .is_some()
+        && snapshot.marker("キー割り当てを保存しました。")
+}
+fn lacks_notice(app: &App, snapshot: &probe::Snapshot) -> bool {
+    app.operation_customize_state
+        .as_ref()
+        .unwrap()
+        .command_edit_notice
+        .is_none()
+        && !snapshot.marker("キー割り当てを保存しました。")
+}
+
+pub(super) fn cases() -> Vec<Case> {
+    let mut browse = base(
+        "operation_customize_browse",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut browse);
+    browse
+        .choices
+        .retain(|choice| !matches!(choice.role, Role::ComboBox | Role::CheckBox));
+    // by_operation.rs:715-775 / candidates.rs:51: pure view filters.
+    browse.choices.extend([
+        Choice::combo("画面で絞り込む", &["一覧", "すべて"]),
+        Choice::combo("分類で絞り込む", &["表示", "すべて"]),
+        Choice::combo("入力の種類で絞り込む", &["キーあり", "すべて"]),
+        Choice::click(Role::CheckBox, "割り当てのあるものだけ"),
+    ]);
+    for (name, item, value) in [
+        ("ComboBox:画面で絞り込む#0", "一覧", "画面: 一覧"),
+        ("ComboBox:画面で絞り込む#0", "すべて", "画面: すべて"),
+        ("ComboBox:分類で絞り込む#0", "表示", "分類: 表示"),
+        ("ComboBox:分類で絞り込む#0", "すべて", "分類: すべて"),
+        (
+            "ComboBox:入力の種類で絞り込む#0",
+            "キーあり",
+            "入力: キーあり",
+        ),
+        ("ComboBox:入力の種類で絞り込む#0", "すべて", "入力: すべて"),
+    ] {
+        browse
+            .combo_displays
+            .push((name, item, ComboExpected::Value(value)));
+    }
+    let mut select_rows = base(
+        "operation_customize_select_rows",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut select_rows);
+    select_rows.open = |app, _| {
+        // snapshots.rs:74-91 supplies dense CopyFiles assignments without applying them.
+        open_snapshot(app, "many");
+        let s = state(app);
+        s.operation_view.selected = None;
+        s.operation_view.targets.clear();
+        s.operation_view.filters.command_filter = "コピー".into();
+    };
+    // by_operation.rs:88-165 appends native Ring rows after all Key rows.
+    // These initial-viewport picks do not guarantee a mixed Key/Ring sample.
+    select_rows.visible_rows = Some((Role::Button, "操作を選ぶ: "));
+    let mut chosen = base(
+        "operation_customize_selected",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut chosen);
+    chosen.open = selected;
+    let mut native = base(
+        "operation_customize_selected_ring",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut native);
+    native.open = |app, _| {
+        // row_owner.rs:20-24 keeps this toggle distinct from the held FsZoomMode key.
+        open_snapshot(app, "opened");
+        let s = state(app);
+        s.operation_view.selected = Some(Target::Ring {
+            context: crate::ring_shortcut::RingShortcutContext::Image,
+            action: RingActionId::ImageZoomMode,
+        });
+        s.operation_view.targets = vec![Screen::Image];
+        s.operation_view.reveal_selected = true;
+    };
+    for choice in &mut chosen.choices {
+        if choice.role == Role::CheckBox
+            && choice.text != "割り当てのあるものだけ"
+            && Screen::all().any(|screen| {
+                screen.label() == choice.text
+                    && crate::assigned_route::AssignmentInput::all()
+                        .iter()
+                        .any(|&input| accepts(screen, input))
+            })
+        {
+            // by_operation.rs:849 toggles draft target screens only.
+            choice.action = ChoiceAction::Click;
+        }
+    }
+    let mut keys = base(
+        "operation_customize_key_edit",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut keys);
+    keys.open = selected;
+    for modifier in ["Ctrl", "Shift", "Alt"] {
+        // controls.rs:534-536: diagram modifiers stay fixed in this key-capture phase case.
+        keys.choices.push(Choice::skip(
+            Role::CheckBox,
+            modifier,
+            "Keyboard diagram modifier activation belongs to input_keyboard",
+        ));
+    }
+    keys.phases = vec![
+        phase("open keys", key_open, is_open),
+        phase("capture first field", key_wait, is_wait),
+        phase("stop capture", key_stop, is_open),
+        phase("close keys", close, is_idle),
+    ];
+    let mut assignment = base(
+        "operation_customize_assignments_change",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut assignment);
+    assignment.open = |app, _| open_snapshot(app, "many");
+    assignment.phases = vec![
+        phase("remove assignment", remove, removed),
+        phase("add wrapping assignments", many, added),
+    ];
+    let mut conflict = base(
+        "operation_customize_conflict",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut conflict);
+    conflict.open = |app, _| {
+        open_snapshot(app, "opened");
+        command(app, Key::GlobalOpenFolder);
+    };
+    conflict.phases = vec![
+        phase("add conflict", conflict_add, conflict_present),
+        phase("remove conflict", conflict_remove, conflict_absent),
+    ];
+    for p in &mut conflict.phases {
+        p.anchors = anchors(&[
+            (Role::ComboBox, "画面で絞り込む"),
+            (Role::Label, "操作"),
+            (Role::Button, row(Key::GlobalOpenFolder)),
+        ]);
+    }
+    let mut only = base(
+        "operation_customize_conflict_only",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut only);
+    only.open = |app, _| open_snapshot(app, "conflict");
+    let mut confirm = base(
+        "operation_customize_replace_confirm",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut confirm);
+    confirm.open = selected;
+    // mod.rs:167-197 renders the proposal's read-only Grid row as a table button.
+    confirm.row_families.push(RowFamily {
+        role: Role::Button,
+        prefix: "一覧:",
+        reason: "Inline replacement proposal row; never applies the proposal",
+    });
+    confirm.phases = vec![
+        phase("open replacement", replace, replacing),
+        phase("cancel replacement", close, is_idle),
+    ];
+    for p in &mut confirm.phases {
+        p.anchors = anchors(&[
+            (Role::ComboBox, "画面で絞り込む"),
+            (Role::Button, row(Key::GridCopyFiles)),
+        ]);
+    }
+    let mut key_notice = base(
+        "operation_customize_key_notice",
+        OperationCustomizeTab::Commands,
+    );
+    controls(&mut key_notice);
+    key_notice.open = selected;
+    key_notice.phases = vec![
+        phase("show key notice", notice, has_notice),
+        phase("clear key notice", notice_clear, lacks_notice),
+    ];
+    vec![
+        browse,
+        select_rows,
+        chosen,
+        native,
+        keys,
+        assignment,
+        conflict,
+        only,
+        confirm,
+        key_notice,
+    ]
+}

@@ -209,6 +209,8 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 declaration_errors: case.declaration_errors.clone(),
                 origin: case.origin,
                 screen_exceptions: case.screen_exceptions.clone(),
+                row_families: case.row_families.clone(),
+                visible_rows: case.visible_rows,
                 combo_displays: case.combo_displays.clone(),
                 execution: case.execution,
                 before_frame: case.before_frame,

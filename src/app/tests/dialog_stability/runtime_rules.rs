@@ -1,5 +1,62 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+impl RowFamily {
+    pub(super) fn matches(&self, widget: &probe::Widget) -> bool {
+        widget.role == self.role && widget.text.starts_with(self.prefix)
+    }
+}
+pub(super) fn row_family_errors(families: &[RowFamily]) -> Vec<String> {
+    families
+        .iter()
+        .filter(|family| family.prefix.trim().is_empty() || family.reason.trim().is_empty())
+        .map(|_| "row family requires prefix and reason".into())
+        .collect()
+}
+pub(super) fn report_row_families(
+    case: &Case,
+    seen: &HashSet<(usize, String)>,
+    activated: &HashSet<String>,
+    screen: &str,
+    report: &mut probe::Report,
+) {
+    for (index, family) in case.row_families.iter().enumerate() {
+        let mut names: Vec<_> = seen
+            .iter()
+            .filter(|(i, _)| *i == index)
+            .map(|(_, name)| name)
+            .collect();
+        names.sort();
+        let pressed = names
+            .iter()
+            .filter(|name| activated.contains(name.as_str()))
+            .count();
+        let omitted: Vec<_> = names
+            .iter()
+            .filter(|name| !activated.contains(name.as_str()))
+            .collect();
+        eprintln!(
+            "omitted case={} screen={} kind=row-family total={} pressed={} omitted={} names={:?} prefix={:?} reason={}",
+            case.name,
+            screen,
+            names.len(),
+            pressed,
+            omitted.len(),
+            omitted,
+            family.prefix,
+            family.reason
+        );
+        if names.is_empty() {
+            report.issue(
+                case.name,
+                screen,
+                "choices",
+                family.prefix,
+                0,
+                "row family never seen",
+            );
+        }
+    }
+}
 pub(super) fn combo_display<'a>(case: &Case, name: &str, item: &'a str) -> &'a str {
     case.combo_displays
         .iter()
@@ -136,6 +193,10 @@ pub(super) fn audit_choices(
     for widget in snapshot.widgets.iter().chain(&snapshot.invisible) {
         if widget.selection
             && !case.choices.iter().any(|choice| widget.matches(choice))
+            && !case
+                .row_families
+                .iter()
+                .any(|family| family.matches(widget))
             && seen.insert(widget.name())
         {
             report.issue(

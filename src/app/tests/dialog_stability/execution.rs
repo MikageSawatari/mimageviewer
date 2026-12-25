@@ -3,10 +3,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Complete,
-    Idle,
-    Hover,
-    Survey,
-    Actions,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Execution {
@@ -16,6 +12,209 @@ pub(super) struct Execution {
 }
 // The first name owns each screen/work group.
 const GROUPS: &[(&[&str], &[Stage])] = &[
+    (
+        &[
+            "operation_customize_selected_ring",
+            "operation_customize_selected_ring_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_assignments_change",
+            "operation_customize_assignments_change_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_browse",
+            "operation_customize_browse_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_conflict",
+            "operation_customize_conflict_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_conflict_only",
+            "operation_customize_conflict_only_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_key_edit",
+            "operation_customize_key_edit_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_key_notice",
+            "operation_customize_key_notice_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_replace_confirm",
+            "operation_customize_replace_confirm_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_select_rows",
+            "operation_customize_select_rows_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_selected",
+            "operation_customize_selected_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_button",
+            "operation_customize_input_button_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_choose",
+            "operation_customize_input_choose_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_edit_common",
+            "operation_customize_input_edit_common_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_gamepad",
+            "operation_customize_input_gamepad_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_gesture",
+            "operation_customize_input_gesture_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_gestures",
+            "operation_customize_input_gestures_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_gestures_repeated",
+            "operation_customize_input_gestures_repeated_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_group_confirm",
+            "operation_customize_input_group_confirm_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_keyboard",
+            "operation_customize_input_keyboard_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_keyboard_candidates",
+            "operation_customize_input_keyboard_candidates_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_ring",
+            "operation_customize_input_ring_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_screens",
+            "operation_customize_input_screens_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_input_switch",
+            "operation_customize_input_switch_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_recorder_recorded",
+            "operation_customize_recorder_recorded_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_recorder_rerecord",
+            "operation_customize_recorder_rerecord_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_settings",
+            "operation_customize_settings_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_settings_reset",
+            "operation_customize_settings_reset_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_settings_right_drag",
+            "operation_customize_settings_right_drag_small",
+        ],
+        &[Stage::Complete],
+    ),
+    (
+        &[
+            "operation_customize_settings_share_blocked",
+            "operation_customize_settings_share_blocked_small",
+        ],
+        &[Stage::Complete],
+    ),
     (
         &[
             "preferences_context_menu_layout",
@@ -104,10 +303,6 @@ pub(super) fn split(case: Case) -> Vec<Case> {
                 small: index >= stages.len(),
                 stage,
             });
-            if stage != Stage::Complete {
-                part.position_owner = Some(case.name);
-                part.position_checks = matches!(stage, Stage::Idle | Stage::Hover);
-            }
             part
         })
         .collect()
@@ -153,20 +348,6 @@ pub(super) fn validate(cases: &mut [Case]) {
             case.declaration_errors
                 .push("work partitions require max_positions in 1..=3".into());
         }
-        // Complete preserves the source budget, including unbounded pages.
-        if case.position_budget.is_none()
-            && case.representative.is_none()
-            && part.stage != Stage::Complete
-        {
-            case.declaration_errors
-                .push("work partitions require a declared position bound".into());
-        }
-        if part.stage != Stage::Complete
-            && case.position_checks != matches!(part.stage, Stage::Idle | Stage::Hover)
-        {
-            case.declaration_errors
-                .push("work stage has inconsistent position checks".into());
-        }
         let group: Vec<_> = signatures
             .iter()
             .filter(|entry| entry.0 == part.owner)
@@ -206,22 +387,5 @@ pub(super) fn validate(cases: &mut [Case]) {
                 }
             }
         }
-    }
-}
-
-pub(super) fn representative_errors(case: &Case, value: &Representative) -> Vec<String> {
-    if case.execution.is_some()
-        && !case
-            .position_budget
-            .map(|budget| budget.0)
-            .or(value.max_positions)
-            .is_some_and(|positions| (1..=3).contains(&positions))
-    {
-        vec![
-            "work partitions require max_positions in 1..=3; Survey does not own idle/hover checks"
-                .into(),
-        ]
-    } else {
-        Vec::new()
     }
 }

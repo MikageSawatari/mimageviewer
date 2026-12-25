@@ -12,6 +12,8 @@ fn case(
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
+        row_families: Vec::new(),
+        visible_rows: None,
         combo_displays: Vec::new(),
         execution: None,
         name,
