@@ -981,6 +981,7 @@ impl App {
         self.settings.save();
         let items = std::mem::take(&mut state.items);
         let request = crate::export_batch::BatchExportRequest {
+            ai_runtime_init: self.ai_runtime_init.clone(),
             options: state.options.clone(),
             items,
             raw: Some(crate::raw::RawDecodeContext::new(

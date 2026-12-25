@@ -15,6 +15,7 @@ const MANGAJANAI_SESSION_LIMIT: usize = 2;
 pub(super) enum SessionGroup {
     Upscale = 0,
     MangaJaNai = 1,
+    Retained = 2,
 }
 
 impl SessionGroup {
@@ -22,6 +23,7 @@ impl SessionGroup {
         match self {
             Self::Upscale => upscale_limit.load(Ordering::Relaxed).clamp(1, 5) as usize,
             Self::MangaJaNai => MANGAJANAI_SESSION_LIMIT,
+            Self::Retained => usize::MAX,
         }
     }
 }
@@ -32,9 +34,21 @@ pub(super) fn session_group(kind: impl Into<UpscaleModelRef>) -> Option<SessionG
         return Some(SessionGroup::Upscale);
     };
     if let Some(entry) = super::super::model_catalog::builtin(kind) {
-        return entry.upscale_session.then_some(SessionGroup::Upscale);
+        return Some(if entry.upscale_session {
+            SessionGroup::Upscale
+        } else {
+            SessionGroup::Retained
+        });
     }
-    kind.is_mangajanai().then_some(SessionGroup::MangaJaNai)
+    if kind == ModelKind::SubjectMatte {
+        None
+    } else {
+        Some(if kind.is_mangajanai() {
+            SessionGroup::MangaJaNai
+        } else {
+            SessionGroup::Retained
+        })
+    }
 }
 
 struct SessionUse {
@@ -43,12 +57,12 @@ struct SessionUse {
 }
 
 /// Each group has request pins and a most-recently-acquired-first LRU.
-/// Ungrouped sessions remain until explicitly removed. All creation/destruction
+/// Retained sessions have no capacity limit. All creation/destruction
 /// and bookkeeping use the runtime's existing sessions mutex; no extra lock.
 pub(super) struct ModelSessions<S> {
     pub(super) seen_epoch: u64,
     sessions: HashMap<UpscaleModelRef, S>,
-    group_lru: [VecDeque<SessionUse>; 2],
+    group_lru: [VecDeque<SessionUse>; 3],
     upscale_resident_limit: Arc<AtomicU32>,
 }
 
@@ -101,7 +115,7 @@ impl<S> ModelSessions<S> {
         self.sessions.get_mut(&kind)
     }
 
-    /// Test fixtures for ungrouped sessions need no lease metadata.
+    /// Test fixtures insert an unpinned cached session.
     #[cfg(test)]
     pub(super) fn insert(&mut self, kind: impl Into<UpscaleModelRef>, session: S) -> Option<S> {
         let kind: UpscaleModelRef = kind.into();
@@ -110,11 +124,14 @@ impl<S> ModelSessions<S> {
             UpscaleModelRef::Builtin(ModelKind::SubjectMatte),
             "SubjectMatte is transient"
         );
-        assert!(
-            session_group(kind).is_none(),
-            "grouped models require acquire_with"
-        );
-        self.sessions.insert(kind, session)
+        let previous = self.sessions.insert(kind, session);
+        if let Some(group) = session_group(kind) {
+            let lru = &mut self.group_lru[group as usize];
+            if !lru.iter().any(|entry| entry.kind == kind) {
+                lru.push_front(SessionUse { kind, pins: 0 });
+            }
+        }
+        previous
     }
 
     #[cfg(test)]
@@ -183,20 +200,6 @@ impl<S> ModelSessions<S> {
         Ok(())
     }
 
-    /// The runtime rejects grouped models before this internal unleased path.
-    pub(super) fn load_unleased_with<E>(
-        &mut self,
-        kind: impl Into<UpscaleModelRef>,
-        create: impl FnOnce() -> Result<S, E>,
-    ) -> Result<(), E> {
-        let kind: UpscaleModelRef = kind.into();
-        assert!(
-            session_group(kind).is_none(),
-            "grouped models require acquire_with"
-        );
-        self.acquire_with(kind, create)
-    }
-
     /// Called by the request lease's Drop, including during unwinding.
     pub(super) fn release(&mut self, kind: impl Into<UpscaleModelRef>) {
         let kind: UpscaleModelRef = kind.into();
@@ -211,6 +214,21 @@ impl<S> ModelSessions<S> {
                 self.trim_to(group, group.limit(&self.upscale_resident_limit));
             }
         }
+    }
+
+    pub(super) fn release_unpinned(&mut self) -> Vec<UpscaleModelRef> {
+        let mut removed = Vec::new();
+        for lru in &mut self.group_lru {
+            lru.retain(|entry| {
+                if entry.pins != 0 {
+                    return true;
+                }
+                self.sessions.remove(&entry.kind);
+                removed.push(entry.kind);
+                false
+            });
+        }
+        removed
     }
 
     fn trim_to(&mut self, group: SessionGroup, limit: usize) {
@@ -519,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn ungrouped_sessions_have_no_pin_or_lru_metadata_and_are_never_evicted() {
+    fn idle_1308_retained_models_are_pinned_and_have_no_capacity_eviction() {
         let lifetime = Rc::default();
         let mut sessions = ModelSessions::new();
         for kind in [
@@ -529,7 +547,7 @@ mod tests {
         ] {
             acquire(&mut sessions, kind, &lifetime);
         }
-        assert!(sessions.group_lru.iter().all(VecDeque::is_empty));
+        assert_eq!(sessions.group_lru[SessionGroup::Retained as usize].len(), 3);
         for kind in ORDINARY.into_iter().chain([A, B, C, D]) {
             cache(&mut sessions, kind, &lifetime);
         }
@@ -583,22 +601,29 @@ mod tests {
     }
 
     #[test]
-    fn unleased_ungrouped_loading_reuses_and_can_unload_session() {
+    fn idle_1308_retained_double_acquisition_keeps_session_until_both_return() {
         let lifetime = Rc::default();
         let mut sessions = ModelSessions::new();
         sessions
-            .load_unleased_with(ModelKind::DenoiseRealplksr, || {
+            .acquire_with(ModelKind::DenoiseRealplksr, || {
                 Ok::<_, ()>(FakeSession::new(ModelKind::DenoiseRealplksr, &lifetime))
             })
             .unwrap();
         sessions
-            .load_unleased_with(
+            .acquire_with(
                 ModelKind::DenoiseRealplksr,
                 || -> Result<FakeSession, ()> { panic!("already loaded") },
             )
             .unwrap();
         assert!(sessions.group_lru[SessionGroup::MangaJaNai as usize].is_empty());
-        drop(sessions.remove(&ModelKind::DenoiseRealplksr));
+        assert!(sessions.release_unpinned().is_empty());
+        sessions.release(ModelKind::DenoiseRealplksr);
+        assert!(sessions.release_unpinned().is_empty());
+        sessions.release(ModelKind::DenoiseRealplksr);
+        assert_eq!(
+            sessions.release_unpinned(),
+            vec![ModelKind::DenoiseRealplksr.into()]
+        );
         assert_eq!(lifetime.borrow().live, 0);
     }
 
@@ -612,6 +637,33 @@ mod tests {
         assert_eq!(lifetime.borrow().live, 4);
         drop(sessions);
         assert_eq!(lifetime.borrow().live, 0);
+    }
+
+    #[test]
+    fn idle_1308_release_all_groups_recreate_and_reject_old_epoch_return() {
+        let lifetime = Rc::default();
+        let mut sessions = ModelSessions::new();
+        let kinds = [COLOR, A, ModelKind::DepthDa3MonoLarge];
+        for kind in kinds {
+            acquire(&mut sessions, kind, &lifetime);
+        }
+        assert!(sessions.release_unpinned().is_empty());
+        for kind in kinds {
+            sessions.release(kind);
+        }
+        assert_eq!(sessions.release_unpinned().len(), 3);
+        assert_eq!(lifetime.borrow().live, 0);
+        for kind in kinds {
+            acquire(&mut sessions, kind, &lifetime);
+        }
+        assert_eq!(lifetime.borrow().live, 3);
+        sessions.sync(1);
+        for kind in kinds {
+            acquire(&mut sessions, kind, &lifetime);
+            sessions.release_epoch(kind, 0);
+            assert_eq!(sessions.lease_count(kind), 1);
+        }
+        assert!(sessions.release_unpinned().is_empty());
     }
 
     const ORDINARY: [ModelKind; 6] = [

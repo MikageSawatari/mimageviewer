@@ -117,6 +117,7 @@ pub(crate) fn spawn(
     count: usize,
     raw: Option<crate::raw::RawDecodeContext>,
     lease: crate::app::LocalAiActivityLease,
+    runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     ctx: egui::Context,
 ) -> Result<Connection, String> {
     let (tx, commands) = mpsc::channel();
@@ -129,6 +130,11 @@ pub(crate) fn spawn(
             let _lease = lease;
             let mut materializer = crate::export_material::ExportMaterializer::new(raw);
             let mut worker = Worker {
+                ai_use_tracker: runtime_init.trt_worker_lifecycle().ai_use_tracker(),
+                #[cfg(test)]
+                before_recv: None,
+                #[cfg(test)]
+                before_command: None,
                 items: HashMap::new(),
                 load: Box::new(move |item, cancel| {
                     let loaded = materializer.load(item, cancel)?;
@@ -191,6 +197,11 @@ impl Drop for ImageCountGuard {
 }
 
 struct Worker {
+    ai_use_tracker: Arc<crate::ai::idle_release::AiUseTracker>,
+    #[cfg(test)]
+    before_recv: Option<Box<dyn FnMut() + Send>>,
+    #[cfg(test)]
+    before_command: Option<Box<dyn FnMut(&Command) + Send>>,
     items: HashMap<usize, LoadedItem>,
     load: Materializer,
     analyze_pdf: PdfAnalyzer,
@@ -219,11 +230,25 @@ impl Worker {
         events: mpsc::Sender<Event>,
         ctx: egui::Context,
     ) {
-        while let Ok(command) = commands.recv() {
+        loop {
+            #[cfg(test)]
+            if let Some(hook) = &mut self.before_recv {
+                hook();
+            }
+            let Ok(command) = commands.recv() else {
+                break;
+            };
+            // Keep one hold through the drained batch and its final preview, but
+            // release it before blocking for the next command (also on return).
+            let _ai_hold = self.ai_use_tracker.hold();
             let mut latest = None;
             let mut next = Some(command);
             // Drain only queued requests, preserving Prepare/Remove/Write ordering.
             while let Some(command) = next {
+                #[cfg(test)]
+                if let Some(hook) = &mut self.before_command {
+                    hook(&command);
+                }
                 match command {
                     Command::Prepare { id, mut item } => {
                         let start = Instant::now();

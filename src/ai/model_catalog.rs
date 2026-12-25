@@ -642,7 +642,6 @@ mod tests {
             );
             assert_eq!(entry.allows_light, light);
             assert_eq!(entry.upscale_session, session);
-            assert_eq!(super::super::runtime::model_requires_lease(kind), session);
             assert_eq!(entry.trt_worker, trt);
             assert_eq!(
                 super::super::trt_worker_lifecycle::model_uses_trt_worker(kind),

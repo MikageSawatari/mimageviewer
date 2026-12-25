@@ -174,23 +174,25 @@ pub(crate) fn run_inpaint_pure(
         let kind = crate::ai::ModelKind::InpaintMiGan;
         match manager.model_path(kind) {
             Some(model_path) => {
-                if !runtime.is_loaded(kind)
-                    && let Err(error) = runtime.load_model(kind, &model_path)
-                {
-                    crate::logger::log(format!(
-                        "[erase] {log_prefix} MI-GAN load failed: {error}, falling back to diffusion"
-                    ));
-                    crate::ui_erase::report_inpaint_progress(
-                        progress_tx,
-                        EraseInpaintProgress::DiffusionFallback,
-                    );
-                    return crate::ui_erase::InpaintOutcome {
-                        image: crate::ui_erase::inpaint_diffuse(original, composite, w, h),
-                        used_diffusion_fallback: true,
-                    };
-                }
+                let lease = match runtime.acquire_model(kind, &model_path) {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        crate::logger::log(format!(
+                            "[erase] {log_prefix} MI-GAN load failed: {error}, falling back to diffusion"
+                        ));
+                        crate::ui_erase::report_inpaint_progress(
+                            progress_tx,
+                            EraseInpaintProgress::DiffusionFallback,
+                        );
+                        return crate::ui_erase::InpaintOutcome {
+                            image: crate::ui_erase::inpaint_diffuse(original, composite, w, h),
+                            used_diffusion_fallback: true,
+                        };
+                    }
+                };
                 match crate::ui_erase::inpaint_migan(
                     runtime,
+                    &lease,
                     original,
                     composite,
                     w,

@@ -287,6 +287,8 @@ impl TrtTaskSpawner for DetachedTrtTaskSpawner {
 struct TrtRetireGroupState {
     active: usize,
     closed: bool,
+    #[cfg(test)]
+    wait_started: Option<mpsc::Sender<usize>>,
 }
 
 struct TrtRetireGroup {
@@ -360,6 +362,13 @@ impl TrtRetireBarrier {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         while !state.closed || state.active != 0 {
+            #[cfg(test)]
+            if let Some(wait_started) = state.wait_started.take() {
+                // Notify only after observing the actual barrier predicate, under
+                // its mutex. The retire activity cannot complete before wait()
+                // atomically releases that mutex.
+                let _ = wait_started.send(state.active);
+            }
             state = self
                 .group
                 .changed
@@ -477,10 +486,12 @@ enum TrtWorkerState {
     Eligible {
         revision: TrtLifecycleRevision,
         budget: TrtRecoveryBudget,
+        resume_pool_id: Option<TrtWorkerPoolId>,
     },
     Starting {
         ticket: TrtStartTicket,
         budget: TrtRecoveryBudget,
+        resume_pool_id: Option<TrtWorkerPoolId>,
     },
     Attached {
         revision: TrtLifecycleRevision,
@@ -562,7 +573,8 @@ struct BuiltinEngineCache {
 }
 
 pub struct TrtWorkerLifecycleOwner {
-    // Lock order: inner -> builtin_engines only. Never do I/O holding either.
+    // Lock order: inner -> builtin_engines or AI use tracker, never the reverse.
+    // Never do I/O holding these locks.
     builtin_engines: Mutex<BuiltinEngineCache>,
     inner: Mutex<TrtWorkerInner>,
     changed: Condvar,
@@ -572,9 +584,43 @@ pub struct TrtWorkerLifecycleOwner {
     worker_exe: Option<PathBuf>,
     retire_tx: Mutex<Option<mpsc::Sender<TrtRetireJob>>>,
     upscale_resident_limit: Arc<AtomicU32>,
+    ai_use_tracker: Arc<crate::ai::idle_release::AiUseTracker>,
 }
 
 impl TrtWorkerLifecycleOwner {
+    pub(crate) fn ai_use_tracker(&self) -> Arc<crate::ai::idle_release::AiUseTracker> {
+        Arc::clone(&self.ai_use_tracker)
+    }
+
+    /// Retire an unused pool without invalidating results produced by this generation.
+    pub(crate) fn release_idle_worker(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let TrtWorkerState::Attached {
+            revision,
+            pool_id,
+            pool,
+            budget,
+        } = &inner.state
+        else {
+            return false;
+        };
+        // Routes clone the pool only under inner. Recheck activity after acquiring it,
+        // so an old release decision cannot retire a newly used worker.
+        if Arc::strong_count(pool) != 1 || !self.ai_use_tracker.still_idle() {
+            return false;
+        }
+        let next = TrtWorkerState::Eligible {
+            revision: *revision,
+            budget: *budget,
+            resume_pool_id: Some(*pool_id),
+        };
+        let retired = Self::pool_from_state(std::mem::replace(&mut inner.state, next));
+        self.retire_pool(retired);
+        drop(inner);
+        self.changed.notify_all();
+        true
+    }
+
     /// Read-only UI projection: this never touches the filesystem.
     pub fn builtin_engine_set(&self) -> Option<Arc<BuiltinEngineSet>> {
         self.builtin_engines
@@ -720,6 +766,7 @@ impl TrtWorkerLifecycleOwner {
             retry_backoff: START_RETRY_BACKOFF,
             worker_exe,
             retire_tx: Mutex::new(None),
+            ai_use_tracker: Arc::new(crate::ai::idle_release::AiUseTracker::default()),
             upscale_resident_limit: Arc::new(AtomicU32::new(
                 crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
             )),
@@ -751,6 +798,7 @@ impl TrtWorkerLifecycleOwner {
             retry_backoff: Duration::ZERO,
             worker_exe: None,
             retire_tx: Mutex::new(None),
+            ai_use_tracker: Arc::new(crate::ai::idle_release::AiUseTracker::default()),
             upscale_resident_limit: Arc::new(AtomicU32::new(
                 crate::settings::AI_UPSCALE_RESIDENT_LIMIT_DEFAULT,
             )),
@@ -770,6 +818,7 @@ impl TrtWorkerLifecycleOwner {
             TrtWorkerState::Eligible {
                 revision,
                 budget: TrtRecoveryBudget::default(),
+                resume_pool_id: None,
             }
         } else {
             TrtWorkerState::Disabled {
@@ -817,6 +866,7 @@ impl TrtWorkerLifecycleOwner {
                 TrtWorkerState::Starting {
                     ticket,
                     budget: TrtRecoveryBudget::default(),
+                    resume_pool_id: None,
                 }
             } else {
                 TrtWorkerState::Disabled {
@@ -875,6 +925,7 @@ impl TrtWorkerLifecycleOwner {
                 TrtWorkerState::Starting {
                     ticket,
                     budget: TrtRecoveryBudget::default(),
+                    resume_pool_id: None,
                 },
             );
             (ticket, Self::pool_from_state(old), retired_group, revision)
@@ -901,6 +952,7 @@ impl TrtWorkerLifecycleOwner {
             inner.state = TrtWorkerState::Starting {
                 ticket,
                 budget: TrtRecoveryBudget::default(),
+                resume_pool_id: None,
             };
             (ticket, retired_group, revision)
         };
@@ -1017,6 +1069,7 @@ impl TrtWorkerLifecycleOwner {
                 TrtWorkerState::Eligible {
                     revision,
                     budget: TrtRecoveryBudget::default(),
+                    resume_pool_id: None,
                 }
             } else {
                 TrtWorkerState::Disabled {
@@ -1059,19 +1112,22 @@ impl TrtWorkerLifecycleOwner {
         source: Option<&TrtModelSource>,
     ) -> TrtRouteGeneration {
         let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if TrtModelSource::for_route(kind, source, self.builtin_engine_set().as_deref()).is_some()
-            && let TrtWorkerState::Attached {
-                revision, pool_id, ..
-            } = &inner.state
-        {
-            TrtRouteGeneration::Worker {
-                revision: *revision,
-                pool_id: *pool_id,
+        if TrtModelSource::for_route(kind, source, self.builtin_engine_set().as_deref()).is_some() {
+            let pool_id = match &inner.state {
+                TrtWorkerState::Attached { pool_id, .. } => Some(*pool_id),
+                TrtWorkerState::Eligible { resume_pool_id, .. }
+                | TrtWorkerState::Starting { resume_pool_id, .. } => *resume_pool_id,
+                _ => None,
+            };
+            if let Some(pool_id) = pool_id {
+                return TrtRouteGeneration::Worker {
+                    revision: inner.state.revision(),
+                    pool_id,
+                };
             }
-        } else {
-            TrtRouteGeneration::DirectMl {
-                revision: inner.state.revision(),
-            }
+        }
+        TrtRouteGeneration::DirectMl {
+            revision: inner.state.revision(),
         }
     }
 
@@ -1084,6 +1140,7 @@ impl TrtWorkerLifecycleOwner {
         cancel: &AtomicBool,
     ) -> Result<TrtInferenceRoute, AiError> {
         let mut wait_started = None;
+        let mut ai_use = None;
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let (result, outcome, reason) = loop {
             // Cancellation wins over every lifecycle terminal, including a concurrently
@@ -1136,6 +1193,9 @@ impl TrtWorkerLifecycleOwner {
                     "model outside pack".to_owned(),
                 );
             }
+            // Begin only for a worker route, before waiting for startup. Moving this
+            // guard into the lease keeps the whole request covered without a gap.
+            ai_use.get_or_insert_with(|| self.ai_use_tracker.begin());
             match &inner.state {
                 TrtWorkerState::Attached {
                     revision,
@@ -1150,16 +1210,26 @@ impl TrtWorkerLifecycleOwner {
                             Arc::clone(pool),
                             Arc::downgrade(self),
                             route_source.expect("eligible route owns a source"),
+                            ai_use.take().expect("worker route owns AI activity"),
                         )),
                         "trt",
                         "attached".to_owned(),
                     );
                 }
-                TrtWorkerState::Eligible { revision, budget } => {
+                TrtWorkerState::Eligible {
+                    revision,
+                    budget,
+                    resume_pool_id,
+                } => {
                     let revision = *revision;
                     let budget = *budget;
+                    let resume_pool_id = *resume_pool_id;
                     let ticket = inner.allocate_ticket(revision, TrtStartCause::LazyDemand);
-                    inner.state = TrtWorkerState::Starting { ticket, budget };
+                    inner.state = TrtWorkerState::Starting {
+                        ticket,
+                        budget,
+                        resume_pool_id,
+                    };
                     wait_started.get_or_insert_with(Instant::now);
                     drop(inner);
                     self.changed.notify_all();
@@ -1246,7 +1316,9 @@ impl TrtWorkerLifecycleOwner {
             return;
         };
         let owner = Arc::clone(self);
+        let ai_use = self.ai_use_tracker.begin();
         let task: Box<dyn FnOnce() + Send> = Box::new(move || {
+            let _ai_use = ai_use;
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 owner.run_attempt(ticket, delay)
             }));
@@ -1372,12 +1444,13 @@ impl TrtWorkerLifecycleOwner {
         let mut stale_pool = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-            let budget = match &inner.state {
+            let (budget, resume_pool_id) = match &inner.state {
                 TrtWorkerState::Starting {
                     ticket: current,
                     budget,
+                    resume_pool_id,
                 } if *current == ticket && inner.requested_backend == ticket.requested_backend => {
-                    *budget
+                    (*budget, *resume_pool_id)
                 }
                 _ => {
                     if let TrtStartOutcome::Started(pool) = outcome {
@@ -1407,7 +1480,7 @@ impl TrtWorkerLifecycleOwner {
                             return;
                         }
                     };
-                    let pool_id = inner.allocate_pool_id();
+                    let pool_id = resume_pool_id.unwrap_or_else(|| inner.allocate_pool_id());
                     let mut budget = budget;
                     budget.start_retries_used = 0;
                     inner.state = TrtWorkerState::Attached {
@@ -1441,6 +1514,7 @@ impl TrtWorkerLifecycleOwner {
                     inner.state = TrtWorkerState::Starting {
                         ticket: next,
                         budget,
+                        resume_pool_id,
                     };
                     crate::logger::log(format!(
                         "[AI] TRT worker transient start failure; retry #{} / {}: {}",
@@ -1530,7 +1604,11 @@ impl TrtWorkerLifecycleOwner {
                         budget.start_retries_used = 0;
                         let ticket =
                             inner.allocate_ticket(revision, TrtStartCause::InferDeathRetry);
-                        inner.state = TrtWorkerState::Starting { ticket, budget };
+                        inner.state = TrtWorkerState::Starting {
+                            ticket,
+                            budget,
+                            resume_pool_id: None,
+                        };
                         crate::logger::log(format!(
                             "[AI] TRT worker death pool={} recovery #{} / {}: {}",
                             pool_id.0,
@@ -1663,6 +1741,7 @@ struct TrtWorkerLease {
     pool: Arc<TrtAttachedPool>,
     owner: Weak<TrtWorkerLifecycleOwner>,
     source: TrtModelSource,
+    _ai_use: crate::ai::idle_release::AiUse,
 }
 
 impl TrtInferenceRoute {
@@ -1685,6 +1764,7 @@ impl TrtInferenceRoute {
         pool: Arc<TrtAttachedPool>,
         owner: Weak<TrtWorkerLifecycleOwner>,
         source: TrtModelSource,
+        ai_use: crate::ai::idle_release::AiUse,
     ) -> Self {
         Self {
             generation: TrtRouteGeneration::Worker { revision, pool_id },
@@ -1694,6 +1774,7 @@ impl TrtInferenceRoute {
                 pool,
                 owner,
                 source,
+                _ai_use: ai_use,
             }),
         }
     }
@@ -2292,6 +2373,7 @@ mod tests {
         load_error: AtomicBool,
         sources: Arc<Mutex<Vec<TrtModelSource>>>,
         output: FakeOutput,
+        on_drop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FakeEndpoint {
@@ -2302,12 +2384,21 @@ mod tests {
                 load_error: AtomicBool::new(false),
                 sources: Arc::new(Mutex::new(Vec::new())),
                 output: FakeOutput::Legacy,
+                on_drop: Mutex::new(None),
             })
         }
 
         fn kill(&self) {
             self.dead.store(true, Ordering::Release);
             self.fail.store(true, Ordering::Release);
+        }
+    }
+
+    impl Drop for FakeEndpoint {
+        fn drop(&mut self) {
+            if let Some(on_drop) = self.on_drop.lock().unwrap().take() {
+                on_drop();
+            }
         }
     }
 
@@ -3453,6 +3544,259 @@ mod tests {
         owner.retire();
         drop(owner);
         assert_eq!(disabled_route.generation(), disabled_generation);
+    }
+
+    #[test]
+    fn idle_release_1308_requires_no_route_and_restarts_with_model_load() {
+        let first = FakeEndpoint::healthy();
+        let second = FakeEndpoint::healthy();
+        let old_endpoint = Arc::downgrade(&first);
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        *first.on_drop.lock().unwrap() = Some(Box::new(move || {
+            dropped_tx.send(()).unwrap();
+        }));
+        let factory = FakeFactory::new([
+            FactoryOutcome::Success(first),
+            FactoryOutcome::Success(second.clone()),
+        ]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        let tracker = owner.ai_use_tracker();
+        let request = route(&owner, anime_kind());
+        tracker.request_early_release();
+        assert!(!tracker.consume_release_for_test());
+        assert!(!owner.release_idle_worker());
+        drop(request);
+        assert!(tracker.consume_release_for_test());
+        assert!(owner.release_idle_worker());
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Eligible);
+
+        dropped_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(old_endpoint.upgrade().is_none());
+        let next = route(&owner, anime_kind());
+        assert!(next.uses_worker());
+        assert!(second.sources.lock().unwrap().is_empty());
+        next.infer(
+            anime_kind(),
+            &Array4::zeros((1, 3, 1, 1)),
+            &mut Vec::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(second.sources.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn idle_release_1308_generation_survives_restart_and_start_retry() {
+        let factory = FakeFactory::new([
+            FactoryOutcome::Success(FakeEndpoint::healthy()),
+            FactoryOutcome::Failure(WorkerStartFailureKind::ProcessSpawn),
+            FactoryOutcome::Success(FakeEndpoint::healthy()),
+        ]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.select_backend(AiBackend::TensorRt);
+        let tracker = owner.ai_use_tracker();
+        assert_eq!(tracker.active_count_for_test(), 1);
+        tracker.request_early_release();
+        assert!(
+            !tracker.consume_release_for_test(),
+            "queued start owns AI use"
+        );
+        spawner.run_next();
+        assert_eq!(tracker.active_count_for_test(), 0);
+        let first = route(&owner, anime_kind());
+        assert_eq!(tracker.active_count_for_test(), 1);
+        let generation = first.generation();
+        drop(first);
+        assert!(tracker.consume_release_for_test());
+        assert!(owner.release_idle_worker());
+        assert_eq!(owner.route_generation(anime_kind(), None), generation);
+        let outside = ModelKind::InpaintMiGan;
+        assert!(matches!(
+            owner.route_generation(outside, None),
+            TrtRouteGeneration::DirectMl { .. }
+        ));
+        let (_, request) = spawn_request(&owner);
+        spawner.wait_for_pending(1);
+        assert_eq!(owner.route_generation(anime_kind(), None), generation);
+        assert!(!owner.release_idle_worker());
+        spawner.run_next();
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Starting);
+        assert_eq!(owner.route_generation(anime_kind(), None), generation);
+        assert!(!owner.release_idle_worker());
+        spawner.run_next();
+        let replacement = receive_route(&request);
+        assert_eq!(replacement.generation(), generation);
+        assert_eq!(factory.starts.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn idle_release_1308_rejects_new_use_after_release_decision() {
+        let factory = FakeFactory::new([FactoryOutcome::Success(FakeEndpoint::healthy())]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.select_backend(AiBackend::TensorRt);
+        let tracker = owner.ai_use_tracker();
+        tracker.request_early_release();
+        assert!(tracker.consume_release_for_test());
+        drop(route(&owner, anime_kind()));
+        assert!(
+            !owner.release_idle_worker(),
+            "completed new use invalidates old decision"
+        );
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Attached);
+        tracker.request_early_release();
+        assert!(tracker.consume_release_for_test());
+        let pool = {
+            let inner = owner.inner.lock().unwrap();
+            match &inner.state {
+                TrtWorkerState::Attached { pool, .. } => Arc::clone(pool),
+                _ => unreachable!(),
+            }
+        };
+        assert!(
+            !owner.release_idle_worker(),
+            "pool reference protects independently"
+        );
+        drop(pool);
+        assert!(owner.release_idle_worker());
+    }
+
+    #[test]
+    fn idle_release_1308_generation_is_reset_by_backend_change_or_death() {
+        let first = FakeEndpoint::healthy();
+        let factory = FakeFactory::new([
+            FactoryOutcome::Success(first.clone()),
+            FactoryOutcome::Success(FakeEndpoint::healthy()),
+            FactoryOutcome::Success(FakeEndpoint::healthy()),
+        ]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.select_backend(AiBackend::TensorRt);
+        let request = route(&owner, anime_kind());
+        let initial = request.generation();
+        first.kill();
+        assert!(
+            request
+                .infer(
+                    anime_kind(),
+                    &Array4::zeros((1, 3, 1, 1)),
+                    &mut Vec::new(),
+                    false,
+                )
+                .is_err()
+        );
+        drop(request);
+        let after_death = route(&owner, anime_kind());
+        assert_ne!(after_death.generation(), initial);
+        let resumed = after_death.generation();
+        drop(after_death);
+        let tracker = owner.ai_use_tracker();
+        tracker.request_early_release();
+        assert!(tracker.consume_release_for_test());
+        assert!(owner.release_idle_worker());
+        owner.select_backend(AiBackend::DirectMl);
+        owner.select_backend(AiBackend::TensorRt);
+        assert_ne!(route(&owner, anime_kind()).generation(), resumed);
+    }
+
+    #[test]
+    fn idle_release_1308_uninstall_waits_for_reaper_child_termination() {
+        let endpoint = FakeEndpoint::healthy();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        *endpoint.on_drop.lock().unwrap() = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            finish_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }));
+        let factory = FakeFactory::new([FactoryOutcome::Success(endpoint)]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        owner.select_backend(AiBackend::TensorRt);
+        let tracker = owner.ai_use_tracker();
+        tracker.request_early_release();
+        assert!(tracker.consume_release_for_test());
+        assert!(owner.release_idle_worker());
+        entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let permit = owner.begin_pack_uninstall().unwrap();
+        assert!(!owner.release_idle_worker());
+        let (wait_started_tx, wait_started_rx) = mpsc::channel();
+        permit
+            .retire_barrier
+            .group
+            .state
+            .lock()
+            .unwrap()
+            .wait_started = Some(wait_started_tx);
+        let (done_tx, done_rx) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            permit.wait_for_retirement();
+            done_tx.send(permit).unwrap();
+        });
+        assert_eq!(
+            wait_started_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap(),
+            1,
+            "uninstall must observe the reaper's unfinished child activity"
+        );
+        finish_tx.send(()).unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .complete();
+        join.join().unwrap();
+        assert!(!owner.release_idle_worker());
+        owner.retire();
+        assert!(!owner.release_idle_worker());
+    }
+
+    #[test]
+    fn idle_release_1308_does_nothing_for_failed_or_unstarted_owner() {
+        let factory =
+            FakeFactory::new([FactoryOutcome::Failure(WorkerStartFailureKind::RuntimeInit)]);
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory, InlineSpawner::success());
+        assert!(!owner.release_idle_worker());
+        owner.configure_at_app_start(AiBackend::TensorRt);
+        assert!(!owner.release_idle_worker());
+        assert!(!route(&owner, anime_kind()).uses_worker());
+        assert_eq!(owner.snapshot().phase, TrtWorkerPhase::Failed);
+        assert!(!owner.release_idle_worker());
+    }
+
+    #[test]
+    fn idle_release_1308_preserves_start_retry_uninstall_and_retired_states() {
+        let factory = FakeFactory::new([FactoryOutcome::Failure(
+            WorkerStartFailureKind::ProcessSpawn,
+        )]);
+        let spawner = QueuedSpawner::new();
+        let owner = TrtWorkerLifecycleOwner::new_for_test(factory.clone(), spawner.clone());
+        owner.select_backend(AiBackend::TensorRt);
+        let starting = owner.snapshot();
+        assert_eq!(starting.phase, TrtWorkerPhase::Starting);
+        assert!(!owner.release_idle_worker());
+        assert_eq!(owner.snapshot(), starting);
+        spawner.run_next();
+        let retry = owner.snapshot();
+        assert_eq!(retry.phase, TrtWorkerPhase::Starting);
+        assert_eq!(spawner.pending(), 1);
+        assert!(!owner.release_idle_worker());
+        assert_eq!(owner.snapshot(), retry);
+        assert_eq!(spawner.pending(), 1);
+
+        let permit = owner.begin_pack_uninstall().unwrap();
+        let uninstalling = owner.snapshot();
+        assert!(uninstalling.is_pack_uninstalling());
+        assert!(!owner.release_idle_worker());
+        assert_eq!(owner.snapshot(), uninstalling);
+        spawner.run_next();
+        permit.wait_for_retirement();
+        permit.complete();
+        assert_eq!(factory.starts.load(Ordering::Acquire), 1);
+        assert_eq!(owner.ai_use_tracker().active_count_for_test(), 0);
+        owner.retire();
+        let retired = owner.snapshot();
+        assert!(!owner.release_idle_worker());
+        assert_eq!(owner.snapshot(), retired);
+        assert_eq!(spawner.pending(), 0);
     }
 
     #[test]
