@@ -1348,3 +1348,65 @@ portable zip実物の生成・内容確認、署名あり配布とVirusTotal (�
 - mIV は同じ役割をユーザー VST チェーン (`crates/vst3-host` の bridge) で持っている。違いは順序だけ (mIV は「ユーザー VST → mIV Sound」で固定)。
 - **利用者の決定 (2026-12-10): 今のまま** (利用者の言葉「今のままで」)。上流のホストを派生版へ移植しない。ユーザー VST の前後の位置の設定も、今は起票しない。
 - 0.21.0 への更新 (Just Intonation・Headphone EQ の複数測定の合成・IR Reverb の安定化・診断情報の保存) は VST とは別件。試し merge で 14 ファイル 25 か所の衝突、手間は §21 と同程度。入れる版は未定 (v6.1 以降)。
+
+## 23. 0.24.0-miv.1 への更新 (2026-12-25 着手、backlog §1.1271)
+
+以下は設計担当がソースと差分を読んだ結果。ビルド・実行・計測はまだ行っていない (時点: 2026-12-25)。
+
+### 23.1 範囲と試し merge
+
+- 上流 `v0.19.0` → `v0.24.0` (`6046e6f`)。57 ファイル、+7,531 / -792。`external/effetune` は `87c8771a` (EffeTune 2.24.0、`dsp-v0.24.0`)、choc は `80dac825`。
+- `miv-0.19` への試し merge は **17 ファイル・40 か所**の衝突 (0.23.0 は 17 ファイル・39 か所)。
+  名称・版だけのもの 6 か所、テスト 18 か所、画面の生成と検査 (`tools/`) 8 か所、残り 8 か所が処理の中身。
+  中身で重いのは次の 3 つ。
+  1. `plugin_processor.cpp`: 上流が初期化を `initializeCore` / `startEditorRuntime` / `serviceControl` に分けた。派生版の保存先の検査と、WebView2 を作る前に行う初回起動の判定の順を保つ。
+  2. `tools/build-ui-assets.mjs`: 上流が起動・音楽再生・Headphone EQ の置換を書き直した。
+  3. 歌詞: 上流の `EffeTune.NowPlayingLyrics` が広がった (`docs/host-lyrics.md`)。派生版の方式を保つ (§21 の決定 1)。
+
+### 23.2 上流の変更のうち mIV に効くもの
+
+| 版 | 変更 | mIV での扱い |
+| --- | --- | --- |
+| 0.20 | Rhythm Analyzer と Visualizer がホストの拍に従う | **そのまま入れると壊れる** (23.3) |
+| 0.20 | 効果を足し引きしても IR Reverb の残響が切れない。診断情報の保存 | 取り込む。診断情報の文言とファイル名は mIV Sound にする |
+| 0.21 | Just Intonation。Headphone EQ で複数の測定を合成 | 取り込む。通信先は AutoEQ だけのまま |
+| 0.22 | FIR Crossover の短いフィルタ。Channel Divider の大きな音の修正。歌詞のふりがな。一覧のキーボード操作 | 取り込む。派生版の歌詞も上流の `parseLrc` を通るので、`漢字(かんじ)`・`漢字[かんじ]`・`漢字《かんじ》` の LRC でふりがなが付く見込み (画面では未確認) |
+| 0.23 | Swing・Mode Swap・Speaker Virtualizer・Room Tuning Reverb | 取り込む。Room Tuning Reverb は 23.6 の判断待ち |
+| 0.24 | F0 Saturation・Harmonic EQ・Pitch Correction・Tuning Meter・3D 表示 7 種・Speaker Virtualizer のサラウンド配置 | 取り込む。サラウンド配置は mIV では使えない (23.5) |
+| 0.21〜 | macOS の Audio Unit | mIV には関係なし (Windows だけ) |
+
+- **EffeTune 本体 v2.24.0 の解析の改善は 0.24.0 に入っている。** 参照先が本体 v2.24.0 と同じ commit で、音程 (HarmNet)・和音と調・楽器・拍の重みと処理がどれも 0.19.0 から変わっている。ドラムの重みは、出力ファイルの形式だけが変わった。
+
+### 23.3 拍の誤り (必ず直す)
+
+- mIV の `crates/vst3-host/src/plugin_loader.cpp` は、どのプラグインにも「再生中・120 BPM・拍の位置あり」を常に渡す (アナライザを止めないための値で、曲のテンポではない)。
+- 0.19.0 の画面はこの値を拍として使っていなかった。0.20 以降の Rhythm Analyzer・Visualizer の拍の表示と、0.23 の Swing は、ホストの拍があるとそれに従う。そのままでは、どの曲も 120 BPM の拍として扱う。
+- 直し方: 派生版の処理の入口 1 か所で、ProcessContext のテンポ・拍の位置・小節・拍子を無効として扱う。Swing と表示は、音から拍を検出する経路になる。ユーザーの VST に渡す値は変えない。
+
+### 23.4 遅れ・互換・大きさ・ライセンス
+
+- **遅れ** (上流のソースと説明書): Swing 280 ms、Pitch Correction と Mode Swap 約 250 ms、F0 Saturation 約 220〜228 ms、Just Intonation 約 125 ms、Harmonic EQ 約 100〜109 ms。
+  どれも VST3 の標準の仕組みで遅れを知らせ、mIV は既存の経路 (`latency_changed` → PDC) で映像を合わせる。mIV の上限は、ユーザー VST と合わせて 2 秒。上の 6 種を 1 つずつ全部重ねても約 1.3 秒。
+  実際に映像と合うかは実機で確かめる。
+- **保存済みの設定**: 既存の 117 種の効果 (742 項目) を `params.json` で比べ、削除は無い。範囲の変更は Cassette Artifacts の Wow/Flutter (上限 1% → 3%、今までの値はそのまま有効) の 1 件、項目の追加は Note Spectrogram 2・MultiChannel Panel 1・SoundFont Player 2。自動化の対応に版番号が足されたが、mIV は自動化を使わない。0.24 で足した効果を 0.19 で読めないのは、これまでの更新と同じ扱い (§21 の決定 4)。
+- **MCP** (`sound_chain`・`sound_effects`): 一覧は `scripts/generate-sound-effects.mjs` が承認済みの配布物から作る。作り直せば新しい効果が載る。通信の形は変えない。
+- **大きさ**: 上流の Windows 版の zip は 16.9 MB → 19.5 MB (+2.5 MB)。mIV の配布物の増え方は候補のビルド後に測る。
+- **ライセンス**: Speaker Virtualizer が SADIE II の頭部伝達関数 (Apache License 2.0) を使う。上流の `THIRD-PARTY-NOTICES.txt` には記載が無いので、派生版の通知と mIV のライセンス表示へ全文を足す。
+- **CPU**: 音の処理全体が AVX2・FMA を使うようになった。mIV は 0.19 の時点から AVX2・FMA の無い CPU では mIV Sound を起動しないので、動作条件は変わらない。
+
+### 23.5 チャンネル数
+
+- mIV はどの曲・動画も 2 チャンネルにしてから音響調整へ渡す (`src/video/audio.rs`、`plugin_loader.cpp`)。Speaker Virtualizer は 2.0 (ステレオ) だけ働き、5.1・7.1 などの配置を選ぶと素通しになる。
+- サラウンドで使えるようにするには、mIV のデコードから出力までを多チャンネルにする別の作業が要る。
+
+### 23.6 利用者に決めてもらうこと (未決)
+
+1. Speaker Virtualizer のサラウンド配置: この更新では「ステレオだけ」とし、説明書にそう書く案を推奨。
+2. Room Tuning Reverb: 使うには EffeTune のデスクトップ版で部屋の測定・生成をして、バックアップで移す必要がある。mIV だけでは使えないので、Distortion Correction と同じく追加の候補から隠す案を推奨 (保存済みのものは読める)。
+3. 既定のビジュアライザー: 案の画像ができてから聞く。既定のまま使っている人の表示は保存されない作りなので (`visualizer-view.js` の `initialize` は変更があるまで書き込まない)、一覧の先頭を差し替えれば、変更していない人だけが新しい表示になる。
+
+### 23.7 音楽の画面の解析 (別の項目としての提案。この作業では実装しない)
+
+- mIV の鍵盤は DSP 0.13.0 の HarmNet L (重み 188 KB) を Rust へ移植したもの。0.24.0 の HarmNet は構造が違い (畳み込み 3 層 → 8 層、隠れ層 48 → 64、音の始まりと終わりの出力が追加)、重みだけの差し替えはできない。推論を移植し直し、数値の一致・速度・助走を確かめ直す作業になる。
+- 大きさ: HarmNet 376 KB、和音と調 166 KB、楽器 249 KB、拍 266 KB。ライセンスは上流の MIT。学習データの一覧に MAESTRO など、非商用の条件が付くものが含まれるので、採用の前に条件を確かめる。
+- 精度がどれだけ良くなるかは、上流の数値も手元の計測も無い (未確認)。先に、同じ曲で新旧を比べる小さな計測をするのがよい。
