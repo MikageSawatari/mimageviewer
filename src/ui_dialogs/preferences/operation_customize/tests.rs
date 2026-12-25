@@ -1253,7 +1253,7 @@ fn stage2_h_empty_gestures_keep_screen_tools_and_common_entry() {
             .recorder()
             .unwrap()
             .context(),
-        RightDragContext::EditMode
+        Some(RightDragContext::EditMode)
     );
 }
 
@@ -3830,7 +3830,7 @@ fn behavior_and_edit_common_controls_remain_reachable_from_real_renderers() {
     enabled_gesture_button!(h, "描き直し").click();
     h.run();
     let recorder = h.state().operation_edit.recorder().unwrap();
-    assert_eq!(recorder.context(), RightDragContext::EditMode);
+    assert_eq!(recorder.context(), Some(RightDragContext::EditMode));
     assert_eq!(recorder.replace_index, Some(0));
     let name = format!(
         "{}のジェスチャ1を削除: {}",
