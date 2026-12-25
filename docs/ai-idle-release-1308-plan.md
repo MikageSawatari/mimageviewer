@@ -205,10 +205,12 @@ Remote の AI 結果は `TrtRouteGeneration` (revision と pool の番号) を�
 トレイ側は `App::release_gpu_resources` の先頭 (別ウィンドウが残るときの早い戻りより前) で、
 `AiUseTracker` と着色の service に要求を出すだけ。
 
-## 8. 後の版とのつなぎ (§1.1268)
+## 8. 後の版とのつなぎ (§1.1268・§1.1311)
 
 空き時間の用意も同じ `AiUseTracker` に乗る。用意の作業は §3.3 と同じく
 `AiJobHold` を 1 つ持ち、終わったときに `request_early_release()` を呼べば、専用の後始末は要らない。Sana の 60 秒の持ち主をここへまとめるかは、§1.1268 で決める。
+
+- §1.1311 (動画の面の解放): 載せられる。`AiUseTracker` の印・5 分・前倒しの判断は AI の型に依存しないので、動画は**別の 1 個**を持ち (AI と時刻を共有すると互いに解放を遅らせる)、`run` が直接呼んでいる `AiRuntimeInitOwner::release_idle_resources` を差し替えられる形にして `GpuVideoDevice::release_idle_pools` を呼ぶ。今回はどちらも実装しない。
 
 ## 9. テスト (実 GPU を使わない)
 
