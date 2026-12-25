@@ -7139,6 +7139,23 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                 .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
             h.run();
             h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            if position == 3 {
+                // Some heights end exactly between rows, so scroll until a row is cut.
+                let list = operation_list_editor_layout(&h.ctx).0;
+                let cut = h.query_all_by_label_contains("操作を選ぶ:").any(|n| {
+                    n.rect().bottom() > list.bottom() && n.rect().top() < list.bottom() - 1.0
+                });
+                if !cut {
+                    h.event(egui::Event::PointerMoved(list.center()));
+                    h.event(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -12.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Default::default(),
+                    });
+                    h.run();
+                }
+            }
             let before = operation_list_editor_layout(&h.ctx);
             let ok = h.get_by_label("  OK  ").rect();
             let cancel = h.get_by_label("キャンセル").rect();
