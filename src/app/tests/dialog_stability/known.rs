@@ -63,8 +63,74 @@ const fn animated_opening(
     }
 }
 
+// w8.log visible frames 1 -> 12. Fixed, animated-0 and animated-3 agree.
+// The fractional values are also confirmed by the full-precision opening/idle deltas.
+const DELETE_OPENINGS: &[(&str, &str, [f32; 4], &str)] = &[
+    (
+        "delete_confirm_many",
+        "1600x900@1",
+        [-41.0, -136.0, 0.0, 237.0],
+        "w8.log: dx -41 dy -136 dw 0 dh +237",
+    ),
+    (
+        "delete_confirm_many",
+        "1093x614@1.5",
+        [-41.3125, -134.65625, 0.0, 233.03125],
+        "w8.log: dx -41.3125 dy -134.65625 dw 0 dh +233.03125",
+    ),
+    (
+        "delete_confirm_many",
+        "1920x1129@1",
+        [-41.0, -137.0, 0.0, 237.0],
+        "w8.log: dx -41 dy -137 dw 0 dh +237",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1600x900@1",
+        [-41.0, -139.0, 0.0, 242.0],
+        "w8.log: dx -41 dy -139 dw 0 dh +242",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1093x614@1.5",
+        [-41.3125, -139.34375, 0.0, 243.03125],
+        "w8.log: dx -41.3125 dy -139.34375 dw 0 dh +243.03125",
+    ),
+    (
+        "delete_confirm_many_long",
+        "1920x1129@1",
+        [-41.0, -139.0, 0.0, 242.0],
+        "w8.log: dx -41 dy -139 dw 0 dh +242",
+    ),
+];
+const fn delete_opening(index: usize) -> Exception {
+    let row = DELETE_OPENINGS[index];
+    Exception {
+        kind: FindingKind::Compare,
+        case: row.0,
+        rule: "opening",
+        component: "window",
+        screen: Some(row.1),
+        limit: Limit {
+            position: -row.2[1],
+            size: row.2[3],
+        },
+        amount: row.3,
+        operation: "open after a single confirmation, visible frames 1..12",
+        backlog: "§1.1277",
+        opening_growth: None,
+        reason: "§1.1277: 1 件の確認の後に開くと、前の小さい大きさから伸びる。サブ PC2 の実機でも観測",
+    }
+}
+
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    delete_opening(0),
+    delete_opening(1),
+    delete_opening(2),
+    delete_opening(3),
+    delete_opening(4),
+    delete_opening(5),
     animated_opening(
         "agent_integration",
         "1600x900@1",
@@ -917,6 +983,17 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
+    if e.rule == "opening" && e.component == "window" {
+        if let Some(row) = DELETE_OPENINGS
+            .iter()
+            .find(|r| r.0 == e.case && Some(r.1) == e.screen)
+        {
+            // Keep independent bounds: a large height allowance must not allow width drift.
+            return f.delta.iter().zip(row.2).all(|(actual, bound)| {
+                actual.is_finite() && actual.abs() <= bound.abs() + super::probe::EPSILON
+            });
+        }
+    }
     if f.rule == "animated-opening" {
         return f.delta[0] == 0.0
             && f.delta[1] == 0.0
@@ -1061,4 +1138,85 @@ pub(super) fn classify_openings(report: &Report, scopes: &[(&str, String, usize)
         .collect();
     let cases: Vec<_> = scopes.iter().map(|(case, _, _)| *case).collect();
     classify(report, &cases, &known, &[])
+}
+
+#[test]
+fn dialog_stability_selftest_delete_opening_limits_and_post_opening() {
+    use super::egui::{Rect, pos2, vec2};
+    use super::probe::Snapshot;
+    let snapshot = |rect| Snapshot {
+        rect: Some(rect),
+        widgets: vec![],
+        invisible: vec![],
+        hidden: 0,
+    };
+    for row in DELETE_OPENINGS {
+        let entry = KNOWN
+            .iter()
+            .find(|e| e.case == row.0 && e.screen == Some(row.1) && e.rule == "opening")
+            .unwrap();
+        let first = Rect::from_min_size(pos2(500.0, 400.0), vec2(534.0, 168.0));
+        let after = |d: [f32; 4]| {
+            Rect::from_min_size(
+                first.min + vec2(d[0], d[1]),
+                first.size() + vec2(d[2], d[3]),
+            )
+        };
+        let mut exact = Report::default();
+        exact.opening(
+            row.0,
+            row.1,
+            &snapshot(first),
+            &snapshot(after(row.2)),
+            12,
+            "open",
+        );
+        assert!(
+            classify(&exact, &[row.0], &[*entry], &[])
+                .findings
+                .is_empty()
+        );
+        for axis in 0..4 {
+            let mut excessive = row.2;
+            excessive[axis] += if excessive[axis] < 0.0 { -1.0 } else { 1.0 };
+            let mut report = Report::default();
+            report.opening(
+                row.0,
+                row.1,
+                &snapshot(first),
+                &snapshot(after(excessive)),
+                12,
+                "open",
+            );
+            assert!(
+                classify(&report, &[row.0], &[*entry], &[])
+                    .findings
+                    .iter()
+                    .any(|f| f.rule == "opening"),
+                "axis {axis}"
+            );
+        }
+        let settled = after(row.2);
+        for moved in [
+            settled.translate(vec2(1.0, 0.0)),
+            settled.translate(vec2(0.0, 1.0)),
+            Rect::from_min_size(settled.min, settled.size() + vec2(1.0, 0.0)),
+            Rect::from_min_size(settled.min, settled.size() + vec2(0.0, 1.0)),
+        ] {
+            let mut post = Report {
+                findings: exact.findings.clone(),
+            };
+            post.stable(
+                row.0,
+                row.1,
+                "1",
+                &snapshot(settled),
+                &snapshot(moved),
+                13,
+                "idle after opening",
+            );
+            let unexpected = classify(&post, &[row.0], &[*entry], &[]);
+            assert!(unexpected.findings.iter().any(|f| f.rule == "1"));
+        }
+    }
 }

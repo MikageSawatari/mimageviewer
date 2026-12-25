@@ -1,6 +1,13 @@
 //! Real wheel input only. Never send a confirmation key or click either button.
 use super::*;
 
+pub(super) fn extended_opening(case: &Case) -> bool {
+    matches!(
+        case.name,
+        "delete_confirm_many" | "delete_confirm_many_long"
+    )
+}
+
 pub(super) fn open(app: &mut App, _: &egui::Context) {
     open_names(app, false, 120);
 }
@@ -63,7 +70,7 @@ pub(super) fn prepare_previous(h: &mut Harness, case: &Case) {
     h.first_visible = None;
     h.first_visible_frame = 0;
     h.opening.clear();
-    h.opening_remaining = 5;
+    h.opening_remaining = if extended_opening(case) { 12 } else { 5 };
     h.measured.clear();
     h.seen.clear();
     h.activated.clear();

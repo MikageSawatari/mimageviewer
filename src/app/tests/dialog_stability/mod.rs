@@ -637,7 +637,7 @@ impl Harness {
         delete_many::observe_opening(self, case, report);
         if let Some(clock) = &mut self.animated_clock {
             if let Some(first) = &self.first_visible {
-                if self.operation == "open" {
+                if self.operation == "open" && !delete_many::extended_opening(case) {
                     clock.witness(first.rect, self.snapshot.rect, self.frame);
                     animated::compare_frame(
                         case,
@@ -675,6 +675,24 @@ impl Harness {
                 tracker.pointer_after(&self.snapshot, self.ctx.input(|i| i.pointer.hover_pos()));
             } else if let Some(tracker) = self.size_trackers.get_mut(&(case.area)()) {
                 tracker.finish(case.name, &self.screen.label(), report);
+            }
+        }
+        if self.size_armed && delete_many::extended_opening(case) {
+            if let (Some(clock), Some(baseline)) =
+                (&mut self.animated_clock, &self.settled_baseline)
+            {
+                clock.witness(baseline.rect, self.snapshot.rect, self.frame);
+                animated::compare_frame(
+                    case,
+                    self.screen,
+                    clock.start,
+                    self.frame,
+                    self.logical_time,
+                    baseline,
+                    &self.snapshot,
+                    &self.operation,
+                    report,
+                );
             }
         }
         if let (Some(clock), Some((_, previous))) =
@@ -2378,23 +2396,55 @@ impl Harness {
                 ),
             );
         }
-        if self.animated_clock.is_some() {
-            self.settle_animated_opening(case, report);
-        }
-        self.opening_growth(case, report);
-        let settled = self.growth_complete.then(|| self.snapshot.clone());
-        for _ in 0..4 {
-            self.tick(case, Vec::new(), report);
-            if let Some(baseline) = &settled {
-                report.stable(
-                    case.name,
-                    &self.screen.label(),
-                    "1",
-                    baseline,
-                    &self.snapshot,
-                    self.frame,
-                    "after opening-growth",
+        if delete_many::extended_opening(case) {
+            // Finish exactly at visible frame 12, without waiting away any later movement.
+            let deadline = self.frame + 120;
+            while self.opening_remaining != 0 && self.frame < deadline {
+                self.tick(case, Vec::new(), report);
+            }
+            if self.opening_remaining != 0 {
+                self.issue(
+                    case,
+                    report,
+                    "opening",
+                    "12 visible opening frames were not reached",
                 );
+            }
+            if let (Some(first), Some(last)) = (
+                self.first_visible.as_ref().and_then(|s| s.rect),
+                self.snapshot.rect,
+            ) {
+                eprintln!(
+                    "delete-opening case={} screen={} first={first:?} last={last:?} edges=[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]",
+                    case.name,
+                    self.screen.label(),
+                    last.left() - first.left(),
+                    last.top() - first.top(),
+                    last.right() - first.right(),
+                    last.bottom() - first.bottom(),
+                    last.width() - first.width(),
+                    last.height() - first.height()
+                );
+            }
+        } else {
+            if self.animated_clock.is_some() {
+                self.settle_animated_opening(case, report);
+            }
+            self.opening_growth(case, report);
+            let settled = self.growth_complete.then(|| self.snapshot.clone());
+            for _ in 0..4 {
+                self.tick(case, Vec::new(), report);
+                if let Some(baseline) = &settled {
+                    report.stable(
+                        case.name,
+                        &self.screen.label(),
+                        "1",
+                        baseline,
+                        &self.snapshot,
+                        self.frame,
+                        "after opening-growth",
+                    );
+                }
             }
         }
         self.size_armed = true;
