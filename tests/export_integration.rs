@@ -174,6 +174,7 @@ fn request(
     entries: Vec<ExportEntry>,
 ) -> ExportRequest {
     ExportRequest {
+        ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
         source: ExportSource::File {
             path: source_path.to_path_buf(),
         },
@@ -676,6 +677,7 @@ fn export_zip_source_no_path() {
         entry_name: "entry.png".to_string(),
     };
     let export = ExportRequest {
+        ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
         source: ExportSource::ZipEntry {
             zip_path,
             entry_name: "entry.png".to_string(),
@@ -720,6 +722,7 @@ fn export_zip_di2_orientation_canonical_after_display_rotation() {
         entry_name: "rotated.jpg".to_string(),
     };
     let export = ExportRequest {
+        ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
         source: ExportSource::ZipEntry {
             zip_path,
             entry_name: "rotated.jpg".to_string(),
@@ -755,6 +758,7 @@ fn metadata_copy_still_uses_the_original_source() {
     let marker = b"Exif\0\0ctrl-e-worker-composite";
     std::fs::write(&source, jpeg_with_app1(marker)).unwrap();
     let mut export = ExportRequest {
+        ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
         source: ExportSource::File {
             path: source.clone(),
         },
@@ -911,6 +915,7 @@ fn batch_export_still_uses_the_shared_saved_edit_compositor() {
 
     let pending = mimageviewer::export_batch::spawn_batch_export_worker(
         mimageviewer::export_batch::BatchExportRequest {
+            ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
             options: mimageviewer::export_batch::BatchExportOptions::from_legacy(
                 output.clone(),
                 "<dirname>_<filename>".into(),
@@ -951,6 +956,7 @@ fn batch_export_keeps_going_after_a_missing_source() {
 
     let pending = mimageviewer::export_batch::spawn_batch_export_worker(
         mimageviewer::export_batch::BatchExportRequest {
+            ai_runtime_init: mimageviewer::ai::runtime::AiRuntimeInitOwner::new(),
             options: mimageviewer::export_batch::BatchExportOptions::from_legacy(
                 output.clone(),
                 "<filename>".into(),

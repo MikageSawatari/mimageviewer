@@ -804,6 +804,19 @@ impl EditRenderer {
         cancel: &Arc<AtomicBool>,
         ensure_current: &dyn Fn() -> Result<(), String>,
     ) -> Result<MaterializedPixels, String> {
+        // Both sides come from the same App runtime. Scope this to one render,
+        // since the reference-board renderer survives between placements.
+        let _ai_hold = page_edits.map(|edits| {
+            let context = match edits {
+                MaterializePageEdits::Single(context) => context,
+                MaterializePageEdits::Spread { left, .. } => left,
+            };
+            context
+                .ai_runtime_init
+                .trt_worker_lifecycle()
+                .ai_use_tracker()
+                .hold()
+        });
         ensure_current()?;
         let mut edits = self.load_edits(source, page_edits, cancel, ensure_current)?;
         // A reference-board worker reuses this renderer across requests. Keep
@@ -2706,6 +2719,10 @@ mod tests {
                     service.set_admission(Admission::Accepting("fixture-models".into()));
                 }
                 let materials = ai_colorize_v6_materials(&sana, &v6);
+                let owner =
+                    crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("fake spread runtime");
+                let tracker = owner.trt_worker_lifecycle().ai_use_tracker();
+                drop(tracker.begin());
                 let mut contexts = Vec::new();
                 for (index, method) in [ColorizeMethod::Ai, ColorizeMethod::LightV6Rgb]
                     .into_iter()
@@ -2717,6 +2734,7 @@ mod tests {
                         page_edit_context(Default::default(), Default::default(), true);
                     context.page_key = format!("fresh-spread-{index}");
                     context.ai_materials = Some(materials.clone());
+                    context.ai_runtime_init = owner.clone();
                     db.set_page_params(&context.page_key, &params).unwrap();
                     contexts.push(context);
                 }
@@ -2774,6 +2792,13 @@ mod tests {
                         entered
                             .recv_timeout(std::time::Duration::from_secs(10))
                             .unwrap();
+                        if !session_scope {
+                            // The left side may have completed before the right
+                            // starts: neither side has an AiUse in this fixture.
+                            assert_eq!(tracker.hold_count_for_test(), 1);
+                            tracker.request_early_release();
+                            assert!(!tracker.consume_release_for_test());
+                        }
                         assert_eq!(sana.export_lease_count_for_test(), 1);
                         assert_eq!(v6.export_lease_count_for_test(), 1);
                         resume.send(()).unwrap();
@@ -2782,6 +2807,10 @@ mod tests {
                     assert_eq!(results.len(), 2);
                     assert!(results.iter().all(|result| !result.ai_colorize_skipped));
                 });
+                if !session_scope {
+                    assert_eq!(tracker.hold_count_for_test(), 0);
+                    assert!(tracker.consume_release_for_test());
+                }
                 assert_eq!(
                     sana.export_lease_count_for_test(),
                     usize::from(session_scope)

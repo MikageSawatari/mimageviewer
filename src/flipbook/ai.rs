@@ -15,6 +15,7 @@ pub(crate) struct FlipbookAi {
     runner: Mutex<BookAiSnapshot>,
     limit: AiProcessSizeLimit,
     _activity: crate::LocalAiActivityLease,
+    runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
 }
 
 fn auto_params() -> crate::adjustment::AdjustParams {
@@ -33,11 +34,12 @@ impl FlipbookAi {
         let limit = materials.policy.upscale_limit;
         // This only closes over frozen materials and the runtime owner. Runtime
         // waiting, source classification and inference happen on the worker.
-        let runner = crate::books::book_ai_snapshot(materials, runtime_init, auto_params());
+        let runner = crate::books::book_ai_snapshot(materials, runtime_init.clone(), auto_params());
         Self {
             runner: Mutex::new(runner),
             limit,
             _activity: activity,
+            runtime_init,
         }
     }
 
@@ -51,7 +53,21 @@ impl FlipbookAi {
             runner: Mutex::new(runner),
             limit,
             _activity: activity,
+            runtime_init: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("fake runner"),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ai_use_tracker_for_test(&self) -> Arc<crate::ai::idle_release::AiUseTracker> {
+        self.runtime_init.trt_worker_lifecycle().ai_use_tracker()
+    }
+
+    /// Playback keeps its per-frame leases; only an export holds this job scope.
+    pub(crate) fn hold_export_job(&self) -> crate::ai::idle_release::AiJobHold {
+        self.runtime_init
+            .trt_worker_lifecycle()
+            .ai_use_tracker()
+            .hold()
     }
 }
 

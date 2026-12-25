@@ -136,6 +136,8 @@ Remote は同じ枠を選べ、結果の拡大なしも完了として返す。M
 設定の書き出し・取り込みでは枠を移せる。コンパイル・テスト・実機確認は未実施。
 
 具体モデルごとの `PreparedModel` が解決済みパスと TRT / 本体の経路、本体の `ModelLease` を保持し、共通のタイル処理へ渡す。
+App に 1 つの `AiUseTracker` (`src/ai/idle_release.rs`) が AI の利用の有無と最後の利用の終わりを持ち、5 分使わないかトレイに入れると、
+使っていないモデルと TensorRT worker を専用の thread が外す ([設計](ai-idle-release-1308-plan.md))。
 §1.1073 段1では `ai::model_catalog` に通常の拡大5種とDeJPGの性質を集約し、保存文字列を
 `UpscaleRequest::{None, Auto, Model, Unknown}` として解釈する。`PreparedModel` が倍率・タイル・
 入出力精度も値で保持し、推論中にIDから引き直さない。既存の選択・保存形式・キャッシュ鍵は維持する。

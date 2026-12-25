@@ -68112,6 +68112,7 @@ impl App {
             .take()
             .expect("validated export dialog state must still exist");
         let request = crate::export_dialog::ExportRequest {
+            ai_runtime_init: self.ai_runtime_init.clone(),
             source: state.source,
             original_format: state.original_format,
             output_format: state.output_format,

@@ -251,6 +251,9 @@ mod composite_tests {
                 }
             };
             let request = ExportRequest {
+                ai_runtime_init: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test(
+                    "fake runner",
+                ),
                 source: ExportSource::RenderedSpread,
                 original_format: SrcFormat::Png,
                 output_format: ExportFormat::Png,
@@ -374,6 +377,7 @@ mod composite_tests {
 
     fn lease_test_request(composite: ExportComposite, output_dir: &Path) -> ExportRequest {
         ExportRequest {
+            ai_runtime_init: crate::ai::runtime::AiRuntimeInitOwner::failed_for_test("fake runner"),
             source: ExportSource::RenderedSpread,
             original_format: SrcFormat::Png,
             output_format: ExportFormat::Png,
@@ -961,6 +965,7 @@ pub struct ExportEntry {
 }
 
 pub struct ExportRequest {
+    pub ai_runtime_init: Arc<crate::ai::runtime::AiRuntimeInitOwner>,
     pub source: ExportSource,
     pub original_format: SrcFormat,
     pub output_format: ExportFormat,
@@ -1364,6 +1369,11 @@ fn session_targets_available(
 }
 
 fn run_export(mut request: ExportRequest, cancel: Arc<AtomicBool>, tx: mpsc::Sender<ExportEvent>) {
+    let _ai_hold = request
+        .ai_runtime_init
+        .trt_worker_lifecycle()
+        .ai_use_tracker()
+        .hold();
     // ローカル AI 利用中であることを worker 終端まで remote の acquire barrier へ見せる。
     let plane_view = matches!(&request.composite, ExportComposite::PlaneView(_));
     if let ExportComposite::PlaneView(frame) = &mut request.composite {

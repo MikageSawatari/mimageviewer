@@ -163,6 +163,99 @@ fn first_request_950_cold_remote_result_is_cached_under_acquired_worker_generati
 }
 
 #[test]
+fn idle_release_1308_remote_cache_hit_keeps_worker_eligible_without_starting() {
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let worker = test_support::controlled_pipeline();
+    let (engine, request, _) = fixture(data.path(), &worker);
+    let (join, done) = spawn_request(
+        engine.clone(),
+        request.clone(),
+        Arc::new(NoRemoteAiProgress),
+    );
+    worker.wait_for_start();
+    worker.run_start();
+    finish(join, done);
+    let stored_key = engine
+        .remote_ai_native_cache
+        .lock()
+        .unwrap()
+        .entries
+        .back()
+        .unwrap()
+        .key
+        .clone();
+    let generation = worker.owner.route_generation(KIND, None);
+    let tracker = worker.owner.ai_use_tracker();
+    assert_eq!(tracker.active_count_for_test(), 0);
+    tracker.request_early_release();
+    assert!(tracker.consume_release_for_test());
+    assert!(worker.owner.release_idle_worker());
+    assert_eq!(worker.owner.snapshot().phase, TrtWorkerPhase::Eligible);
+    assert_eq!(worker.owner.route_generation(KIND, None), generation);
+
+    // A cache miss would wait for a queued fake startup. Completing without running
+    // that task proves the normal Remote lookup reused the completed pixels.
+    let (join, done) = spawn_request(engine.clone(), request, Arc::new(NoRemoteAiProgress));
+    finish(join, done);
+    assert_eq!(worker.owner.snapshot().phase, TrtWorkerPhase::Eligible);
+    assert_eq!(worker.starts.load(Ordering::Acquire), 1);
+    assert_eq!(worker.infer_calls.load(Ordering::Acquire), 1);
+    assert_eq!(tracker.active_count_for_test(), 0);
+    assert!(
+        engine
+            .remote_ai_native_cache
+            .lock()
+            .unwrap()
+            .entries
+            .back()
+            .unwrap()
+            .key
+            == stored_key
+    );
+}
+
+#[test]
+fn idle_release_1308_remote_non_worker_model_epoch_does_not_change() {
+    use crate::ai::final_pipeline::SelectedFinalAiModels;
+    use crate::mangajanai_addon::{InstallationState, MangaAdmitted, Snapshot};
+    let data = crate::data_dir::TestDataDirGuard::new();
+    let worker = test_support::controlled_pipeline();
+    let runtime =
+        crate::ai::runtime::AiRuntime::empty_with_lifecycle_for_test(worker.owner.clone());
+    let manager = crate::hq_model_addon::test_support::manager(data.path().join("models"));
+    // This HQ model exists in the manager, but is outside the fake worker's
+    // original engine set. Its DirectML epoch must stay independent of the pool.
+    let kind = crate::ai::ModelKind::UpscaleNomosUni2x;
+    manager.require_model_path(kind).unwrap();
+    let selected = SelectedFinalAiModels {
+        upscale: Some(kind.into()),
+        ..Default::default()
+    };
+    let manga = MangaAdmitted::models_only(Arc::new(Snapshot {
+        generation: 0,
+        state: InstallationState::Missing,
+    }));
+    worker.owner.select_backend(crate::ai::AiBackend::TensorRt);
+    worker.run_start();
+    let before = remote_ai_model_epoch(&runtime, &manager, selected, &manga, None);
+    assert!(matches!(
+        before.routes.upscale,
+        Some(TrtRouteGeneration::DirectMl { .. })
+    ));
+    let tracker = worker.owner.ai_use_tracker();
+    tracker.request_early_release();
+    assert!(tracker.consume_release_for_test());
+    assert!(worker.owner.release_idle_worker());
+    assert_eq!(
+        before,
+        remote_ai_model_epoch(&runtime, &manager, selected, &manga, None)
+    );
+    assert_eq!(worker.starts.load(Ordering::Acquire), 1);
+    assert_eq!(worker.infer_calls.load(Ordering::Acquire), 0);
+    assert_eq!(worker.owner.snapshot().phase, TrtWorkerPhase::Eligible);
+}
+
+#[test]
 fn first_request_950_old_pool_completion_cannot_hit_during_same_revision_restart() {
     let data = crate::data_dir::TestDataDirGuard::new();
     let worker = Arc::new(test_support::controlled_pipeline());

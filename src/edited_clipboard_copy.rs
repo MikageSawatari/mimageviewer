@@ -158,23 +158,33 @@ fn flattened_rgba(image: &egui::ColorImage, matte: crate::capture::JpegMatte) ->
 }
 
 fn run_copy(
+    tracker: &Arc<crate::ai::idle_release::AiUseTracker>,
     pages: &mut EditedClipboardPages,
     raw: &crate::raw::RawDecodeContext,
     request: EditedClipboardWriteRequest,
     cancel: &Arc<AtomicBool>,
 ) -> EditedCopyResult {
-    run_copy_with_writer(pages, raw, request, cancel, |rgba, size, request| {
-        write_edited_rgba_to_clipboard(size[0] as u32, size[1] as u32, rgba, request)
-    })
+    run_copy_with_writer(
+        tracker,
+        pages,
+        raw,
+        request,
+        cancel,
+        |rgba, size, request| {
+            write_edited_rgba_to_clipboard(size[0] as u32, size[1] as u32, rgba, request)
+        },
+    )
 }
 
 fn run_copy_with_writer(
+    tracker: &Arc<crate::ai::idle_release::AiUseTracker>,
     pages: &mut EditedClipboardPages,
     raw: &crate::raw::RawDecodeContext,
     request: EditedClipboardWriteRequest,
     cancel: &Arc<AtomicBool>,
     write: impl FnOnce(&[u8], [usize; 2], EditedClipboardWriteRequest) -> ClipboardImageWriteResult,
 ) -> EditedCopyResult {
+    let _ai_hold = tracker.hold();
     let started = std::time::Instant::now();
     let mut size = None;
     let mut ai_results = Vec::new();
@@ -285,8 +295,9 @@ impl App {
             Arc::clone(&self.raw_develop_executor),
             self.settings.raw_brightness,
         );
+        let tracker = self.ai_runtime_init.trt_worker_lifecycle().ai_use_tracker();
         match spawn_worker(ctx.clone(), self.local_ai_activity_lease(), move |cancel| {
-            run_copy(&mut pages, &raw, request, cancel)
+            run_copy(&tracker, &mut pages, &raw, request, cancel)
         }) {
             Ok(pending) => self.edited_clipboard_copy = Some(pending),
             Err(message) => {
@@ -479,6 +490,7 @@ mod worker_tests {
             crate::raw::RawBrightness::None,
         );
         for terminal in ["success", "error", "cancel"] {
+            let tracker = Arc::new(crate::ai::idle_release::AiUseTracker::default());
             let (sana, v6) = fixture::services();
             let tmp = tempfile::tempdir().unwrap();
             let path = tmp.path().join("source.png");
@@ -489,8 +501,15 @@ mod worker_tests {
                 let sana = Arc::clone(&sana);
                 let v6 = Arc::clone(&v6);
                 let calls = Arc::clone(&calls);
+                let tracker = tracker.clone();
                 item.edits.ai = Some(crate::books::BookAiSnapshot {
                     run: Box::new(move |image, cancel| {
+                        assert_eq!(tracker.hold_count_for_test(), 1);
+                        // End the left page's fake inference, then request release
+                        // while the next page has not acquired its lease yet.
+                        drop(tracker.begin());
+                        tracker.request_early_release();
+                        assert!(!tracker.consume_release_for_test());
                         assert_eq!(sana.export_lease_count_for_test(), 1);
                         assert_eq!(v6.export_lease_count_for_test(), 1);
                         calls.fetch_add(1, Ordering::Relaxed);
@@ -518,6 +537,7 @@ mod worker_tests {
             };
             let mut written = false;
             let result = run_copy_with_writer(
+                &tracker,
                 &mut pages,
                 &raw,
                 request_edited_clipboard_write(),
@@ -532,6 +552,8 @@ mod worker_tests {
                     ClipboardImageWriteResult::Written
                 },
             );
+            assert_eq!(tracker.hold_count_for_test(), 0);
+            assert!(tracker.consume_release_for_test());
             assert_eq!(
                 calls.load(Ordering::Relaxed),
                 if terminal == "success" { 2 } else { 1 }
@@ -588,6 +610,7 @@ mod worker_tests {
                     },
                     || {
                         run_copy_with_writer(
+                            &Arc::new(crate::ai::idle_release::AiUseTracker::default()),
                             &mut pages,
                             &raw,
                             request_edited_clipboard_write(),
@@ -672,6 +695,7 @@ mod worker_tests {
                     },
                     || {
                         run_copy_with_writer(
+                            &Arc::new(crate::ai::idle_release::AiUseTracker::default()),
                             &mut pages,
                             &raw,
                             request_edited_clipboard_write(),
@@ -961,7 +985,13 @@ mod worker_tests {
         )));
         let request = request_edited_clipboard_write();
         let pending = spawn_worker(ctx, LocalAiActivityLease::new(count), move |cancel| {
-            run_copy(&mut pages, &raw, request, cancel)
+            run_copy(
+                &Arc::new(crate::ai::idle_release::AiUseTracker::default()),
+                &mut pages,
+                &raw,
+                request,
+                cancel,
+            )
         })
         .unwrap();
         assert!(matches!(
