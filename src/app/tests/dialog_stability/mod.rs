@@ -34,6 +34,7 @@ mod selftest_order;
 mod selftest_probe;
 mod selftest_review;
 mod selftest_runtime;
+mod selftest_scroll_fit;
 mod selftest_settled_size;
 mod selftest_size_return;
 mod selftest_stage2;
