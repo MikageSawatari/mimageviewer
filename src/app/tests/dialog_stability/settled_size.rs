@@ -1,6 +1,27 @@
 //! Compare completed operations, without changing in-flight rules.
 use super::*;
 pub(super) const SETTLED_SIZE_EPSILON: f32 = 0.1;
+pub(super) fn pointer_hit(
+    snapshot: &probe::Snapshot,
+    point: Option<egui::Pos2>,
+) -> Option<probe::Widget> {
+    let point = point?;
+    snapshot
+        .widgets
+        .iter()
+        .filter(|w| {
+            w.clickable
+                && w.interact.contains(point)
+                && !matches!(
+                    w.role,
+                    accesskit::Role::GenericContainer
+                        | accesskit::Role::Window
+                        | accesskit::Role::Dialog
+                )
+        })
+        .min_by(|a, b| a.interact.area().total_cmp(&b.interact.area()))
+        .cloned()
+}
 
 pub(super) struct SettledSize {
     first_width: f32,
@@ -11,6 +32,12 @@ pub(super) struct SettledSize {
     pending: Option<(u64, String, u64, bool, bool)>,
     frame: u64,
     parent: bool,
+    previous_permitted: Option<(egui::Vec2, egui::Vec2)>,
+    pointer_started: bool,
+    pointer_only: bool,
+    pointer_moved: bool,
+    pointer_hit: Option<probe::Widget>,
+    pointer_outside: bool,
 }
 impl SettledSize {
     pub(super) fn is_settled(&self) -> bool {
@@ -26,6 +53,12 @@ impl SettledSize {
             pending: None,
             frame,
             parent,
+            previous_permitted: None,
+            pointer_started: false,
+            pointer_only: false,
+            pointer_moved: false,
+            pointer_hit: None,
+            pointer_outside: false,
         }
     }
     pub(super) fn begin(
@@ -59,7 +92,39 @@ impl SettledSize {
             ));
             self.identical = 0;
             self.quiet = 0;
+            self.pointer_started = false;
+            self.pointer_only = false;
+            self.pointer_moved = false;
+            self.pointer_hit = None;
+            self.pointer_outside = false;
         }
+    }
+    pub(super) fn pointer_input(
+        &mut self,
+        hit: Option<probe::Widget>,
+        only_moves: bool,
+        moved: bool,
+    ) {
+        if !self.pointer_started {
+            self.pointer_started = true;
+            self.pointer_hit = hit;
+            self.pointer_only = only_moves;
+        } else {
+            self.pointer_only &= only_moves;
+        }
+        self.pointer_moved |= moved;
+    }
+    pub(super) fn pointer_after(&mut self, snapshot: &probe::Snapshot, point: Option<egui::Pos2>) {
+        self.pointer_outside = self.pointer_hit.as_ref().is_some_and(|hit| {
+            snapshot
+                .widgets
+                .iter()
+                .chain(&snapshot.invisible)
+                .find(|w| {
+                    w.role == hit.role && w.text == hit.text && w.occurrence == hit.occurrence
+                })
+                .is_some_and(|w| point.is_none_or(|p| !w.interact.contains(p)))
+        });
     }
     pub(super) fn observe(&mut self, rect: egui::Rect, frame: u64, input: bool) {
         if frame == self.frame {
@@ -80,6 +145,7 @@ impl SettledSize {
             return;
         };
         if self.identical < 2 {
+            self.previous_permitted = None;
             report.issue(
                 case,
                 screen,
@@ -100,7 +166,7 @@ impl SettledSize {
         }
         let delta = self.last - self.before;
         // Reuse only witnessed exceptions for this window and operation's frame range.
-        let permitted = |axis: usize| {
+        let permitted = |axis: usize, known_only: bool| {
             !self.parent
                 && report.findings.iter().any(|f| {
                     f.case == case
@@ -115,12 +181,33 @@ impl SettledSize {
                                 && f.delta[0].abs() > probe::EPSILON)
                         && known::KNOWN
                             .iter()
-                            .chain(known::ALLOWED)
+                            .chain(known::ALLOWED.iter().filter(|_| !known_only))
                             .any(|e| known::matches(e, f))
                 })
         };
-        let width_allowed = delta.x.abs() > probe::EPSILON && (width_unbounded || permitted(0));
-        let height_allowed = delta.y.abs() > probe::EPSILON && (height_unbounded || permitted(1));
+        let close = |a: egui::Vec2, b: egui::Vec2| {
+            (a.x - b.x).abs() <= SETTLED_SIZE_EPSILON && (a.y - b.y).abs() <= SETTLED_SIZE_EPSILON
+        };
+        let return_shape = !self.parent
+            && self.previous_permitted.is_some_and(|(before, after)| {
+                close(self.before, after) && close(self.last, before)
+            });
+        let return_name = if return_shape
+            && self.pointer_started
+            && self.pointer_only
+            && self.pointer_moved
+            && self.pointer_outside
+        {
+            self.pointer_hit.as_ref().map(|w| w.name())
+        } else {
+            None
+        };
+        let known_change = delta.y.abs() > probe::EPSILON && permitted(1, true);
+        let width_allowed =
+            delta.x.abs() > probe::EPSILON && (width_unbounded || permitted(0, false));
+        // An inverse of a witnessed exception must still be reported for non-pointer input.
+        let height_allowed = delta.y.abs() > probe::EPSILON
+            && ((height_unbounded && !return_shape) || permitted(1, false));
         let detail = format!(
             "{operation} / before=({:.6},{:.6}) after=({:.6},{:.6})",
             self.before.x, self.before.y, self.last.x, self.last.y
@@ -148,7 +235,14 @@ impl SettledSize {
                     case: case.into(),
                     screen: screen.into(),
                     rule: "settled-size".into(),
-                    component: format!("{scope} {axis}"),
+                    component: if axis == "height" {
+                        return_name.as_ref().map_or_else(
+                            || format!("{scope} {axis}"),
+                            |name| format!("{scope} {axis} return from {name}"),
+                        )
+                    } else {
+                        format!("{scope} {axis}")
+                    },
                     delta: d,
                     frame: self.frame,
                     operation: detail.clone(),
@@ -188,6 +282,7 @@ impl SettledSize {
                 operation: format!("{detail} / reference_width={:.6}", self.first_width),
             });
         }
+        self.previous_permitted = known_change.then_some((self.before, self.last));
         self.before = self.last;
     }
 }

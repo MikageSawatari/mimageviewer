@@ -35,6 +35,7 @@ mod selftest_probe;
 mod selftest_review;
 mod selftest_runtime;
 mod selftest_settled_size;
+mod selftest_size_return;
 mod selftest_stage2;
 
 // vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
@@ -537,6 +538,23 @@ impl Harness {
         self.operation = operation;
     }
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
+        let size_pointer_only = events.iter().all(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        });
+        let size_pointer_moved = events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        });
+        let size_hit = if size_pointer_moved {
+            settled_size::pointer_hit(&self.snapshot, self.ctx.input(|i| i.pointer.hover_pos()))
+        } else {
+            None
+        };
         let size_input = !events.is_empty();
         let size_wheel = events
             .iter()
@@ -567,7 +585,9 @@ impl Harness {
                     &self.screen.label(),
                     report,
                 );
+                tracker.pointer_input(size_hit.clone(), size_pointer_only, size_pointer_moved);
                 tracker.observe(rect, self.frame, size_input);
+                tracker.pointer_after(&self.snapshot, self.ctx.input(|i| i.pointer.hover_pos()));
             } else if let Some(tracker) = self.size_trackers.get_mut(&(case.area)()) {
                 tracker.finish(case.name, &self.screen.label(), report);
             }
@@ -620,7 +640,9 @@ impl Harness {
                         &self.screen.label(),
                         report,
                     );
+                    tracker.pointer_input(size_hit.clone(), size_pointer_only, size_pointer_moved);
                     tracker.observe(rect, self.frame, size_input);
+                    tracker.pointer_after(&parent, self.ctx.input(|i| i.pointer.hover_pos()));
                 }
             }
             if let Some(before) = &self.parent_baseline {

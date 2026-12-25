@@ -40,6 +40,13 @@ const fn annotation_hover(component: &'static str, position: f32, size: f32) -> 
 
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    {
+        let mut entry = annotation_hover("window height return from Button:赤#0", 0.0, 1.0);
+        entry.rule = "settled-size";
+        entry.amount = "all5.log: 両画面 dh +1.0";
+        entry.operation = "pointer leaves Button:赤#0";
+        entry
+    },
     Exception {
         kind: FindingKind::Compare,
         case: "about",
@@ -867,12 +874,17 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
+    let tolerance = if f.rule == "settled-size" {
+        0.0
+    } else {
+        super::probe::EPSILON
+    };
     let bound = |values: &[f32], limit: f32| {
         limit.is_finite()
             && limit >= 0.0
             && values
                 .iter()
-                .all(|value| value.is_finite() && value.abs() <= limit + super::probe::EPSILON)
+                .all(|value| value.is_finite() && value.abs() <= limit + tolerance)
     };
     bound(&f.delta[..2], e.limit.position) && bound(&f.delta[2..], e.limit.size)
 }
