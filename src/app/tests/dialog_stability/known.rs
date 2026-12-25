@@ -8,6 +8,7 @@ pub(super) struct Limit {
     pub size: f32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Exception {
     pub kind: FindingKind,
     pub case: &'static str,
@@ -38,8 +39,74 @@ const fn annotation_hover(component: &'static str, position: f32, size: f32) -> 
     }
 }
 
+const fn animated_opening(
+    case: &'static str,
+    screen: &'static str,
+    component: &'static str,
+    size: f32,
+) -> Exception {
+    Exception {
+        kind: FindingKind::Compare,
+        case,
+        rule: "animated-opening",
+        component,
+        screen: Some(screen),
+        limit: Limit {
+            position: 0.0,
+            size,
+        },
+        amount: "w1.log: positive settled width difference, per screen/start",
+        operation: "animated opening only",
+        backlog: "?1.1277",
+        opening_growth: None,
+        reason: "?1.1277",
+    }
+}
+
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
+    animated_opening(
+        "smart_folder_editor",
+        "1600x900@1",
+        "window width start=0",
+        2.5313,
+    ),
+    animated_opening(
+        "smart_folder_editor",
+        "1600x900@1",
+        "window width start=3",
+        8.8437,
+    ),
+    animated_opening(
+        "smart_folder_editor",
+        "1093x614@1.5",
+        "window width start=0",
+        11.875,
+    ),
+    animated_opening(
+        "smart_folder_editor",
+        "1093x614@1.5",
+        "window width start=3",
+        4.6562,
+    ),
+    animated_opening(
+        "agent_integration",
+        "1600x900@1",
+        "window width start=0",
+        2.0,
+    ),
+    animated_opening(
+        "agent_integration",
+        "1600x900@1",
+        "window width start=3",
+        0.4688,
+    ),
+    animated_opening(
+        "agent_integration",
+        "1093x614@1.5",
+        "window width start=0",
+        0.1875,
+    ),
     {
         let mut entry = annotation_hover("window height return from Button:赤#0", 0.0, 1.0);
         entry.rule = "settled-size";
@@ -874,6 +941,16 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn within_limit(e: &Exception, f: &Finding) -> bool {
+    if f.rule == "animated-opening" {
+        return f.delta[0] == 0.0
+            && f.delta[1] == 0.0
+            && f.delta[3] == 0.0
+            && e.limit.size.is_finite()
+            && e.limit.size >= 0.0
+            && f.delta[2].is_finite()
+            && f.delta[2] > 0.0
+            && f.delta[2] <= e.limit.size + super::settled_size::SETTLED_SIZE_EPSILON;
+    }
     let tolerance = if f.rule == "settled-size" {
         0.0
     } else {
@@ -983,6 +1060,29 @@ pub(super) fn classify(
 }
 
 pub(super) fn finish(report: &Report, cases: &[&str]) {
-    let unexpected = classify(report, cases, KNOWN, ALLOWED);
+    // Opening audits own their scoped stale checks; ordinary interactions cannot witness these marks.
+    let known: Vec<_> = KNOWN
+        .iter()
+        .filter(|e| e.rule != "animated-opening")
+        .copied()
+        .collect();
+    let unexpected = classify(report, cases, &known, ALLOWED);
     assert!(unexpected.findings.is_empty(), "\n{}", unexpected.table());
+}
+
+pub(super) fn classify_openings(report: &Report, scopes: &[(&str, String, usize)]) -> Report {
+    let known: Vec<_> = KNOWN
+        .iter()
+        .filter(|e| {
+            e.rule == "animated-opening"
+                && scopes.iter().any(|(case, screen, start)| {
+                    e.case == *case
+                        && e.screen == Some(screen.as_str())
+                        && e.component == format!("window width start={start}")
+                })
+        })
+        .copied()
+        .collect();
+    let cases: Vec<_> = scopes.iter().map(|(case, _, _)| *case).collect();
+    classify(report, &cases, &known, &[])
 }

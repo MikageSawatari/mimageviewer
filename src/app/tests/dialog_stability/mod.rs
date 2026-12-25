@@ -384,6 +384,7 @@ impl Screen {
 }
 struct Harness {
     animated_clock: Option<animated::Clock>,
+    fixed_clock: animated::Clock,
     logical_time: f64,
     size_allow_width: Option<&'static str>,
     size_phase_allowed: bool,
@@ -523,6 +524,7 @@ impl Harness {
             settled_baseline: None,
             parent_baseline: None,
             animated_clock: None,
+            fixed_clock: animated::Clock::fixed(),
             logical_time: 0.0,
             size_allow_width: None,
             size_phase_allowed: false,
@@ -581,11 +583,12 @@ impl Harness {
         let size_wheel = events
             .iter()
             .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
-        let dt = self
-            .animated_clock
-            .as_mut()
-            .map_or(1.0 / 60.0, |clock| clock.next_dt());
-        self.logical_time += dt;
+        let (dt, time) = if let Some(clock) = &mut self.animated_clock {
+            clock.step()
+        } else {
+            self.fixed_clock.step()
+        };
+        self.logical_time = time;
         self.frame += 1;
         let output = self.backend.update(
             &mut FixtureApp {
@@ -606,9 +609,10 @@ impl Harness {
             }
         }
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
-        if let Some(clock) = &self.animated_clock {
+        if let Some(clock) = &mut self.animated_clock {
             if let Some(first) = &self.first_visible {
                 if self.operation == "open" {
+                    clock.witness(first.rect, self.snapshot.rect, self.frame);
                     animated::compare_frame(
                         case,
                         self.screen,
@@ -647,8 +651,10 @@ impl Harness {
                 tracker.finish(case.name, &self.screen.label(), report);
             }
         }
-        if let (Some(clock), Some((_, previous))) = (&self.animated_clock, &self.sequence_baselines)
+        if let (Some(clock), Some((_, previous))) =
+            (&mut self.animated_clock, &self.sequence_baselines)
         {
+            clock.witness(previous.rect, self.snapshot.rect, self.frame);
             animated::compare_frame(
                 case,
                 self.screen,
@@ -1025,7 +1031,7 @@ impl Harness {
         }
         if self.animated_clock.is_none() {
             self.frame += 30; // Separate clicks in the animation-free fixture.
-            self.logical_time += 30.0 / 60.0;
+            self.fixed_clock.separate_clicks();
         }
         let pos = widget.interact.center();
         if !widget.enabled
@@ -2582,7 +2588,7 @@ fn run(name: &str) {
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
-    let screens = execution::width_screens(case.origin).unwrap_or_else(|| {
+    let screens = execution::run_screens(case.origin).unwrap_or_else(|| {
         vec![
             Screen {
                 size: [1600.0, 900.0],
@@ -2593,8 +2599,16 @@ fn run(name: &str) {
                 scale: 1.5,
             },
         ]
+        .into_iter()
+        .enumerate()
+        .collect()
     });
-    for (index, screen) in screens.into_iter().enumerate() {
+    eprintln!(
+        "animated-mode case={} full={}",
+        case.name,
+        animated::full_mode()
+    );
+    for (index, screen) in screens {
         if case.execution.is_some_and(|part| {
             part.screen
                 .map_or((screen.scale > 1.0) != part.small, |wanted| index != wanted)
@@ -2643,6 +2657,15 @@ fn run(name: &str) {
             }
             for tracker in harness.size_trackers.values_mut() {
                 tracker.finish(case.name, &screen.label(), &mut report);
+            }
+            if let Some(clock) = &harness.animated_clock {
+                animated::result(
+                    case.name,
+                    screen,
+                    start,
+                    clock.first_change,
+                    harness.snapshot.rect.map(|r| r.width()),
+                );
             }
             harness.set_operation(harness.operation.clone());
             let t = &harness.timing;

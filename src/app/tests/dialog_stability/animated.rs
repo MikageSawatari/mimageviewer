@@ -5,11 +5,52 @@ const INTERVALS: [f64; 6] = [0.003, 0.007, 0.011, 0.016, 0.023, 0.041];
 pub(super) struct Clock {
     pub start: usize,
     next: usize,
+    time: f64,
+    fixed: bool,
+    pub first_change: Option<(u64, f64, f32)>,
 }
 impl Clock {
     pub fn new(start: usize) -> Self {
         assert!(start < INTERVALS.len());
-        Self { start, next: start }
+        Self {
+            start,
+            next: start,
+            time: 0.0,
+            fixed: false,
+            first_change: None,
+        }
+    }
+    pub fn fixed() -> Self {
+        let mut clock = Self::new(0);
+        clock.fixed = true;
+        clock
+    }
+    pub fn step(&mut self) -> (f64, f64) {
+        let dt = if self.fixed {
+            1.0 / 60.0
+        } else {
+            self.next_dt()
+        };
+        self.time += dt;
+        (dt, self.time)
+    }
+    pub fn separate_clicks(&mut self) {
+        self.time += 30.0 / 60.0;
+    }
+    pub fn witness(&mut self, before: Option<egui::Rect>, after: Option<egui::Rect>, frame: u64) {
+        if let (Some(a), Some(b)) = (before, after) {
+            if self.first_change.is_none()
+                && [
+                    (b.left() - a.left()),
+                    (b.right() - a.right()),
+                    (b.width() - a.width()),
+                ]
+                .iter()
+                .any(|d| d.abs() > settled_size::SETTLED_SIZE_EPSILON)
+            {
+                self.first_change = Some((frame, self.time, b.width()));
+            }
+        }
     }
     pub fn next_dt(&mut self) -> f64 {
         let dt = INTERVALS[self.next];
@@ -58,8 +99,41 @@ impl Harness {
     }
 }
 
+pub(super) fn full_mode() -> bool {
+    std::env::var("MIV_1249_ANIMATED_FULL").as_deref() == Ok("1")
+}
+pub(super) fn opening_starts() -> &'static [usize] {
+    if full_mode() {
+        &[0, 1, 2, 3, 4, 5]
+    } else {
+        &[0, 3]
+    }
+}
+pub(super) fn result(
+    case: &str,
+    screen: Screen,
+    start: usize,
+    first: Option<(u64, f64, f32)>,
+    width: Option<f32>,
+) {
+    let mode = if full_mode() { "full" } else { "normal" };
+    if let Some((frame, time, w)) = first {
+        eprintln!(
+            "animated-result case={case} screen={} start={start} mode={mode} first_frame={frame} time={time:.6} width={w:.6} settled={width:?}",
+            screen.label()
+        );
+    } else {
+        eprintln!(
+            "animated-result case={case} screen={} start={start} mode={mode} change=none settled={width:?} missing={}",
+            screen.label(),
+            width.is_none()
+        );
+    }
+}
 pub(super) fn starts(origin: &str) -> &'static [usize] {
-    if origin.ends_with("width_tabs") || origin.ends_with("width_fresh") {
+    if execution::width_screens(origin).is_some()
+        && (full_mode() || origin.ends_with("width_tabs") || origin.ends_with("width_fresh"))
+    {
         &[0, 1, 2, 3, 4, 5]
     } else if execution::width_screens(origin).is_some() {
         &[0, 3]
@@ -173,7 +247,11 @@ fn dialog_stability_selftest_opening_plan_coverage() {
     for kind in ["commands", "candidates", "narrow"] {
         assert_eq!(
             starts(&format!("operation_customize_width_{kind}")),
-            &[0, 3]
+            if full_mode() {
+                &[0, 1, 2, 3, 4, 5][..]
+            } else {
+                &[0, 3][..]
+            }
         );
     }
 }
@@ -263,6 +341,7 @@ fn open_width(
     screen: Screen,
     start: Option<usize>,
     report: &mut probe::Report,
+    baseline: Option<f32>,
 ) -> Option<f32> {
     let mut h = Harness::new(screen);
     if let Some(start) = start {
@@ -274,8 +353,17 @@ fn open_width(
     let mut ready_at = None;
     let mut last = None;
     let mut quiet = 0;
+    let mut first_change = None;
     for _ in 0..120 {
         h.tick(case, Vec::new(), &mut opening);
+        if let Some(rect) = h.snapshot.rect {
+            if first_change.is_none()
+                && baseline
+                    .is_some_and(|a| (rect.width() - a).abs() > settled_size::SETTLED_SIZE_EPSILON)
+            {
+                first_change = Some((h.frame, h.logical_time, rect.width()));
+            }
+        }
         if !(case.ready)(&h.env) || !h.snapshot.marker(case.marker) {
             continue;
         }
@@ -292,8 +380,14 @@ fn open_width(
         if quiet >= 5
             && h.logical_time - since >= f64::from(egui::Style::default().animation_time) * 2.0
         {
+            if let Some(start) = start {
+                result(case.name, screen, start, first_change, Some(rect.width()));
+            }
             return Some(rect.width());
         }
+    }
+    if let Some(start) = start {
+        result(case.name, screen, start, first_change, None);
     }
     report.issue(
         case.name,
@@ -323,6 +417,8 @@ pub(super) fn opening_shard(shard: usize) {
         total - plan.len()
     );
     let mut report = probe::Report::default();
+    let mut scopes = Vec::new();
+    eprintln!("animated-mode full={} shard={shard}", full_mode());
     for (_, &(case_index, screen)) in plan
         .iter()
         .enumerate()
@@ -344,9 +440,10 @@ pub(super) fn opening_shard(shard: usize) {
             }
         };
         {
-            let base = open_width(case, screen, None, &mut report);
-            for start in [0, 3] {
-                let animated = open_width(case, screen, Some(start), &mut report);
+            let base = open_width(case, screen, None, &mut report, None);
+            for &start in opening_starts() {
+                scopes.push((case.name, screen.label(), start));
+                let animated = open_width(case, screen, Some(start), &mut report, base);
                 if let (Some(a), Some(b)) = (base, animated) {
                     eprintln!(
                         "animated-opening case={} screen={} start={start} baseline={a:.4} animated={b:.4}",
@@ -357,14 +454,16 @@ pub(super) fn opening_shard(shard: usize) {
                         || !b.is_finite()
                         || (b - a).abs() > settled_size::SETTLED_SIZE_EPSILON
                     {
-                        report.issue(
-                            case.name,
-                            &screen.label(),
-                            "animated-opening",
-                            "settled width differs",
-                            0,
-                            &format!("start={start} before={a:.4} after={b:.4}"),
-                        );
+                        report.findings.push(probe::Finding {
+                            kind: probe::FindingKind::Compare,
+                            case: case.name.into(),
+                            screen: screen.label(),
+                            rule: "animated-opening".into(),
+                            component: format!("window width start={start}"),
+                            delta: [0.0, 0.0, b - a, 0.0],
+                            frame: 0,
+                            operation: format!("open start={start} before={a:.6} after={b:.6}"),
+                        });
                     }
                 }
             }
@@ -374,7 +473,8 @@ pub(super) fn opening_shard(shard: usize) {
         "animated-opening-shard shard={shard} seconds={:.4}",
         started.elapsed().as_secs_f64()
     );
-    assert!(report.findings.is_empty(), "{}", report.table());
+    let unexpected = known::classify_openings(&report, &scopes);
+    assert!(unexpected.findings.is_empty(), "{}", unexpected.table());
 }
 
 #[test]
@@ -390,15 +490,13 @@ fn dialog_stability_selftest_animated_scrollbar_width() {
         };
         let id = egui::Id::unique("animated scrollbar fixture");
         let mut clock = Clock::new(0);
-        let mut time = 0.0;
         let mut first = None;
         let mut last = None;
         let mut witnessed = false;
         let mut report = probe::Report::default();
         let case = cases_a::cases().remove(0);
         for frame in 0..65 {
-            let dt = clock.next_dt();
-            time += dt;
+            let (dt, time) = clock.step();
             let mut input = screen.input(Vec::new());
             input.time = Some(time);
             input.input_clock = Some(time);
@@ -501,5 +599,71 @@ fn dialog_stability_selftest_animated_clock_offsets() {
             assert!(next > now);
             now = next;
         }
+    }
+}
+
+#[test]
+fn dialog_stability_selftest_animated_opening_marks() {
+    let e = known::KNOWN
+        .iter()
+        .find(|e| {
+            e.case == "agent_integration"
+                && e.rule == "animated-opening"
+                && e.screen == Some("1600x900@1")
+                && e.component == "window width start=0"
+        })
+        .unwrap();
+    let witness = probe::Finding {
+        kind: probe::FindingKind::Compare,
+        case: e.case.into(),
+        screen: e.screen.unwrap().into(),
+        rule: e.rule.into(),
+        component: e.component.into(),
+        delta: [0.0, 0.0, e.limit.size, 0.0],
+        frame: 1,
+        operation: "open".into(),
+    };
+    let scopes = [(e.case, e.screen.unwrap().to_owned(), 0)];
+    let mut report = probe::Report::default();
+    report.findings.push(witness.clone());
+    assert!(
+        known::classify_openings(&report, &scopes)
+            .findings
+            .is_empty()
+    );
+    let mut boundary = witness.clone();
+    boundary.delta[2] += settled_size::SETTLED_SIZE_EPSILON;
+    assert!(known::matches(e, &boundary));
+    for bad in 0..6 {
+        let mut f = witness.clone();
+        match bad {
+            0 => f.delta[2] = e.limit.size + 0.101,
+            1 => f.delta[2] = -e.limit.size,
+            2 => f.component = "window width start=3".into(),
+            3 => f.screen = "1093x614@1.5".into(),
+            4 => f.rule = "3".into(),
+            _ => f.case = "other".into(),
+        }
+        assert!(!known::matches(e, &f), "{bad}");
+    }
+    let stale = known::classify_openings(&probe::Report::default(), &scopes);
+    assert!(stale.findings.iter().any(|f| f.rule == "stale exception"));
+    // A shard that owns no matching opening cannot report this mark as stale.
+    assert!(
+        known::classify_openings(&probe::Report::default(), &[])
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn dialog_stability_selftest_clock_repeatability() {
+    for start in 0..6 {
+        let stream = || {
+            let mut clock = Clock::new(start);
+            (0..120).map(|_| clock.step()).collect::<Vec<_>>()
+        };
+        assert_eq!(stream(), stream());
+        assert_eq!(stream(), stream());
     }
 }

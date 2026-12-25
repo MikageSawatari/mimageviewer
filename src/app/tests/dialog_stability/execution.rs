@@ -553,3 +553,48 @@ fn dialog_stability_selftest_width_screen_partitions() {
         }
     }
 }
+
+// Full-mode extras share existing screen partitions; registration remains unchanged.
+pub(super) fn run_screens(origin: &str) -> Option<Vec<(usize, Screen)>> {
+    run_screens_mode(origin, super::animated::full_mode())
+}
+fn run_screens_mode(origin: &str, full: bool) -> Option<Vec<(usize, Screen)>> {
+    let mut screens: Vec<_> = width_screens(origin)?.into_iter().enumerate().collect();
+    if full && (origin.ends_with("commands") || origin.ends_with("candidates")) {
+        for (slot, scale) in [(3, 1.1), (4, 1.3), (5, 1.5)] {
+            screens.push((
+                slot,
+                Screen {
+                    size: [1920.0 / scale, (1200.0 - (48.0 + 23.0) * scale) / scale],
+                    scale,
+                },
+            ));
+        }
+    }
+    Some(screens)
+}
+
+#[test]
+fn dialog_stability_selftest_full_animation_screens() {
+    for kind in ["commands", "candidates"] {
+        let origin = format!("operation_customize_width_{kind}");
+        let normal = run_screens_mode(&origin, false).unwrap();
+        let full = run_screens_mode(&origin, true).unwrap();
+        assert_eq!(normal.len(), 6);
+        assert_eq!(full.len(), 9);
+        assert_eq!(
+            full.iter()
+                .map(|(_, s)| s.label())
+                .collect::<HashSet<_>>()
+                .len(),
+            9
+        );
+        for (index, screen) in normal {
+            assert!(
+                full.iter()
+                    .any(|(slot, s)| *slot == index && s.label() == screen.label())
+            );
+        }
+        assert!(full.iter().all(|(slot, _)| *slot < 6));
+    }
+}
