@@ -7585,3 +7585,22 @@ operation_customize_shot!(operation_customize_ux_gesture_disabled,"ux_gesture_di
 operation_customize_shot!(operation_customize_ux_gesture_ring,"ux_gesture_ring",1400.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_ux_operation_status,"ux_operation_status",1400.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_ux_long_confirmation,"ux_long_confirmation",1093.0,614.0,1.0,false);
+
+operation_customize_shot!(operation_customize_target_assignments,"target_assignments",1400.0,900.0,1.0,false);
+
+#[test]
+fn operation_customize_target_menus() {
+    for (name, scene, size) in [
+        ("operation_customize_target_menu", "target_menu", egui::vec2(1400.0,900.0)),
+        ("operation_customize_target_empty", "target_empty", egui::vec2(1400.0,900.0)),
+        ("operation_customize_target_menu_small", "target_menu", egui::vec2(1093.0,614.0)),
+    ] {
+        let mut h = test_ui::builder().with_size(size).with_context_setup(install_app_fonts)
+            .build_ui_state(|ui, fixture: &mut mimageviewer::OperationCustomizeSnapshot| {
+                mimageviewer::os_theme::apply_resolved(ui.ctx(), mimageviewer::os_theme::ResolvedTheme::Dark);
+                fixture.draw(ui.ctx());
+            }, mimageviewer::OperationCustomizeSnapshot::new(scene));
+        h.run_steps(8); h.get_by_label("形を追加").scroll_to_me(); h.run_steps(8);
+        h.get_by_label("形を追加").click(); h.run_steps(8); h.snapshot(name);
+    }
+}

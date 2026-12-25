@@ -21,6 +21,17 @@ pub(super) fn right_drag_status(
     wanted: RightDragMode,
     compact: bool,
 ) {
+    right_drag_status_for_selection(ui, state, screens, screens, wanted, compact);
+}
+
+pub(super) fn right_drag_status_for_selection(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    screens: &[Screen],
+    selected: &[Screen],
+    wanted: RightDragMode,
+    compact: bool,
+) {
     let contexts: Vec<_> = RightDragContext::all()
         .iter()
         .copied()
@@ -43,12 +54,17 @@ pub(super) fn right_drag_status(
     } else {
         "ジェスチャ"
     };
-    let used = contexts
+    let selected_contexts: Vec<_> = contexts
+        .iter()
+        .copied()
+        .filter(|c| selected.iter().any(|&s| right_drag_context(s) == *c))
+        .collect();
+    let used = selected_contexts
         .iter()
         .filter(|&&c| state.settings.ring_shortcuts.right_drag_mode(c) == wanted)
         .count();
-    let unavailable = used != contexts.len();
-    let conflict = contexts.iter().any(|&c| {
+    let unavailable = used != selected_contexts.len();
+    let conflict = selected_contexts.iter().any(|&c| {
         matches!(
             state.settings.ring_shortcuts.right_drag_mode(c),
             RightDragMode::MouseGesture | RightDragMode::RingShortcut
@@ -102,20 +118,34 @@ pub(super) fn right_drag_status(
             } else {
                 ui.visuals().text_color()
             };
-            ui.add(egui::Label::new(egui::RichText::new(&messages[index]).color(color)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(if selected_contexts.is_empty() {
+                        ""
+                    } else {
+                        &messages[index]
+                    })
+                    .color(color),
+                )
+                .wrap(),
+            );
         });
     }
     ui.horizontal_wrapped(|ui| {
         ui.label("右ドラッグ:");
         if compact {
             let states = ["使えます", "今は働きません", "働かない画面があります"];
-            let label = states[if !unavailable {
-                0
-            } else if used == 0 {
-                1
+            let label = if selected_contexts.is_empty() {
+                ""
             } else {
-                2
-            }];
+                states[if !unavailable {
+                    0
+                } else if used == 0 {
+                    1
+                } else {
+                    2
+                }]
+            };
             let status_width = point_width(
                 states
                     .iter()
@@ -182,6 +212,10 @@ pub(super) fn right_drag_status(
                 true,
             )
             .min(width);
+            if !selected_contexts.contains(&context) {
+                ui.allocate_space(egui::vec2(button_width, ui.spacing().interact_size.y));
+                continue;
+            }
             let response = ui
                 .add_enabled_ui(
                     index != 0 && state.operation_edit.proposal().is_none(),
@@ -206,6 +240,11 @@ pub(super) fn right_drag_status(
         }
     });
     if contexts.contains(&RightDragContext::EditMode) {
-        ui.label("編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません");
+        ui.add_visible(
+            selected_contexts.contains(&RightDragContext::EditMode),
+            egui::Label::new(
+                "編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません",
+            ),
+        );
     }
 }

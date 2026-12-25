@@ -1020,42 +1020,13 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         }
         #[cfg(test)]
         let notices_bottom = ui.cursor().min.y;
-        let screen_row = if row_owner::shared_script(target).is_none() {
-            Some(
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("マウス・ジェスチャ・リングを割り当てる画面:");
-                    for screen in model::display_screens(state) {
-                        if !route::AssignmentInput::all().iter().any(|&i| {
-                            row_owner::accepts(target, screen, i, state.assignment_screens)
-                                || row_owner::stored(state, target, screen, i)
-                        }) {
-                            continue;
-                        }
-                        let mut checked = state.operation_view.targets.contains(&screen);
-                        if ui.checkbox(&mut checked, screen.label()).changed() {
-                            if !state.operation_edit.key_open() {
-                                close_edit(state);
-                            }
-                            if checked {
-                                state.operation_view.targets.push(screen);
-                            } else {
-                                state.operation_view.targets.retain(|s| *s != screen);
-                            }
-                        }
-                    }
-                })
-                .response
-                .rect,
-            )
-        } else {
-            None
-        };
-        let targets = state.operation_view.targets.clone();
+        let screen_row: Option<egui::Rect> = None;
+        let display_screens = model::display_screens(state);
         #[cfg(test)]
         ui.ctx().data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique("operation_editor_mouse_targets"),
-                targets.clone(),
+                state.operation_view.targets.clone(),
             )
         });
         #[cfg(test)]
@@ -1130,9 +1101,69 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 }
                 continue;
             }
-            let usable = targets
+            let available: Vec<_> = display_screens
                 .iter()
-                .any(|&s| row_owner::accepts(target, s, kind, state.assignment_screens));
+                .copied()
+                .filter(|&s| row_owner::accepts(target, s, kind, state.assignment_screens))
+                .collect();
+            let usable = !available.is_empty();
+            let mut targets: Vec<_> = if available.len() == 1 {
+                available.clone()
+            } else {
+                state
+                    .operation_view
+                    .targets
+                    .iter()
+                    .copied()
+                    .filter(|s| available.contains(s))
+                    .collect()
+            };
+            let assigned_screens: Vec<_> = display_screens
+                .iter()
+                .copied()
+                .filter(|&s| {
+                    (row_owner::stored(state, target, s, kind)
+                        || inputs.iter().any(|input| {
+                            matches(
+                                target,
+                                &model::resolved(
+                                    &state.settings.ring_shortcuts,
+                                    s,
+                                    input,
+                                    state.assignment_screens,
+                                )
+                                .action,
+                                s,
+                            )
+                        }))
+                })
+                .collect();
+            let rows = assignment_rows(state, target, kind, &inputs, &display_screens);
+            let reasons: Vec<_> = display_screens
+                .iter()
+                .filter_map(|&screen| {
+                    route::assigned_route(&a, screen, kind, state.assignment_screens)
+                        .selectable
+                        .err()
+                })
+                .collect();
+            let generic = format!(
+                "{}では使えない操作です",
+                if kind == route::AssignmentInput::Ring {
+                    "リング"
+                } else {
+                    title
+                }
+            );
+            let reason = if reasons
+                .iter()
+                .any(|r| matches!(r, route::Unavailable::WrongScreen(_)))
+                || reasons.windows(2).any(|r| r[0] != r[1])
+            {
+                generic
+            } else {
+                reasons.first().map(|r| r.message()).unwrap_or(generic)
+            };
             let mut removal = Vec::new();
             let mut gesture_removals = Vec::new();
             let mut addition = None;
@@ -1143,330 +1174,303 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 title != "ジェスチャ",
                 |ui| {
                     if !usable {
-                        let reason = route::assigned_route(
-                            &a,
-                            targets
-                                .first()
-                                .copied()
-                                .or(state.operation_view.filters.filter_screen)
-                                .unwrap_or(Screen::Image),
-                            kind,
-                            state.assignment_screens,
-                        )
-                        .selectable
-                        .err()
-                        .unwrap_or(route::Unavailable::KeyOnly)
-                        .message();
-                        ui.label(reason);
+                        ui.add(egui::Label::new(&reason).truncate());
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        let mut any = false;
-                        if kind == route::AssignmentInput::Gesture {
-                            let mut removals = Vec::new();
-                            for &screen in &targets {
-                                let rows =
-                                    model::gesture_rows(&state.settings.ring_shortcuts, screen);
-                                for (index, binding) in rows.iter().enumerate() {
-                                    if !matches(target, &binding.action, screen) {
-                                        continue;
-                                    }
-                                    any = true;
-                                    ui.monospace(format!(
-                                        "{} ({})",
-                                        format_mouse_gesture_pattern(&binding.pattern),
-                                        screen.label()
-                                    ));
-                                    let r = ui.small_button("×");
-                                    access(
-                                        &r,
-                                        format!(
-                                            "{}のジェスチャ{}を外す: {}",
-                                            screen.label(),
-                                            index + 1,
-                                            format_mouse_gesture_pattern(&binding.pattern)
-                                        ),
-                                    );
-                                    if r.clicked() {
-                                        removals.push((screen, index, binding.clone()));
-                                    }
-                                }
-                            }
-                            gesture_removals.extend(removals);
-                        }
-                        for input in &inputs {
-                            let assigned: Vec<_> = targets
-                                .iter()
-                                .copied()
-                                .filter(|s| {
-                                    let r = model::resolved(
-                                        &state.settings.ring_shortcuts,
-                                        *s,
-                                        input,
-                                        state.assignment_screens,
-                                    );
-                                    (kind != route::AssignmentInput::Gesture
-                                        || matches!(
-                                            r.source,
-                                            route::AssignmentSource::Image
-                                                | route::AssignmentSource::EditCommon
-                                        ))
-                                        && matches(
-                                            target,
-                                            &route::canonical(r.action, *s, kind),
-                                            *s,
-                                        )
-                                })
-                                .collect();
-                            if assigned.is_empty() {
-                                continue;
-                            }
-                            any = true;
-                            let same_source = assigned.iter().all(|s| {
-                                model::resolved(
-                                    &state.settings.ring_shortcuts,
-                                    *s,
-                                    input,
-                                    state.assignment_screens,
-                                )
-                                .source
-                                    == model::resolved(
-                                        &state.settings.ring_shortcuts,
-                                        assigned[0],
-                                        input,
-                                        state.assignment_screens,
-                                    )
-                                    .source
-                            });
-                            let groups = if assigned.len() == targets.len() && same_source {
-                                vec![assigned]
-                            } else {
-                                assigned.into_iter().map(|s| vec![s]).collect()
-                            };
-                            for screens in groups {
-                                let inherited = screens.iter().any(|s| {
-                                    matches!(
-                                        model::resolved(
-                                            &state.settings.ring_shortcuts,
-                                            *s,
-                                            input,
-                                            state.assignment_screens
-                                        )
-                                        .source,
-                                        route::AssignmentSource::Image
-                                            | route::AssignmentSource::EditCommon
-                                    )
-                                });
-                                let suffix = if screens.len() == targets.len() {
-                                    String::new()
-                                } else {
-                                    format!(" ({})", screens[0].label())
-                                };
-                                let value = format!(
-                                    "{}{}{}",
-                                    input_label(input),
-                                    suffix,
-                                    if inherited {
-                                        if model::resolved(
-                                            &state.settings.ring_shortcuts,
-                                            screens[0],
-                                            input,
-                                            state.assignment_screens,
-                                        )
-                                        .source
-                                            == route::AssignmentSource::Image
-                                        {
-                                            " (画像と同じ)"
-                                        } else {
-                                            " (編集画面で共通)"
-                                        }
-                                    } else {
-                                        ""
-                                    }
-                                );
-                                let value_width = ui
+                    if rows.is_empty() {
+                        ui.weak("なし");
+                    }
+                    for (input, entries) in &rows {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.monospace(input_label(input));
+                            for (screens, label, explicit, name) in entries {
+                                let label_width = ui
                                     .painter()
                                     .layout_no_wrap(
-                                        value.clone(),
+                                        label.clone(),
                                         egui::TextStyle::Body.resolve(ui.style()),
                                         ui.visuals().text_color(),
                                     )
                                     .size()
                                     .x;
-                                let group_width = (value_width + 32.0).min(ui.max_rect().width());
+                                let width = point_width(label_width + 32.0, true)
+                                    .min(point_width(ui.max_rect().width(), false));
                                 ui.allocate_ui_with_layout(
-                                    egui::vec2(group_width, ui.spacing().interact_size.y),
+                                    egui::vec2(width, ui.spacing().interact_size.y),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                        let label_width = (group_width - 32.0).max(0.0);
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(label_width, ui.spacing().interact_size.y),
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.set_width(label_width);
-                                                ui.add(egui::Label::new(&value).truncate())
-                                                    .on_hover_text(&value);
-                                            },
-                                        );
-                                        let r = ui.small_button("×").on_hover_text(if inherited {
-                                            "この画面では使わない"
-                                        } else {
-                                            "割り当てを外す"
-                                        });
-                                        access(
-                                            &r,
-                                            format!(
-                                                "{}{}の割り当てを外す: {}",
-                                                if inherited {
-                                                    "この画面では使わない: "
-                                                } else {
-                                                    ""
-                                                },
-                                                input.label(),
-                                                screens
-                                                    .iter()
-                                                    .map(|s| s.label())
-                                                    .collect::<Vec<_>>()
-                                                    .join("、")
-                                            ),
-                                        );
-                                        if r.clicked() {
-                                            for s in screens {
-                                                removal.push((s, input.clone()));
+                                        ui.add_sized(
+                                            [
+                                                point_width(width - 32.0, false),
+                                                ui.spacing().interact_size.y,
+                                            ],
+                                            egui::Label::new(label).truncate(),
+                                        )
+                                        .on_hover_text(label);
+                                        let response = ui.small_button("×");
+                                        access(&response, name);
+                                        if response.clicked() {
+                                            if let Some(entry) = explicit {
+                                                gesture_removals.push(entry.clone());
+                                            } else {
+                                                for &screen in screens {
+                                                    removal.push((screen, input.clone()));
+                                                }
                                             }
                                         }
                                     },
                                 );
                             }
-                        }
-                        if !any {
-                            ui.weak("なし");
-                        }
-                    });
+                        });
+                    }
                 },
                 |ui| {
                     if !usable {
                         return;
                     }
-                    ui.menu_button(menu, |ui| {
-                        egui::ScrollArea::vertical()
-                            .scroll_source(egui::scroll_area::ScrollSource {
-                                drag: egui::scroll_area::DragScroll::Always,
-                                ..Default::default()
-                            })
-                            .id_salt(("assignment_add_menu", menu))
-                            .max_height((ui.ctx().content_rect().height() * 0.55).max(80.0))
-                            .show(ui, |ui| {
-                                align_wrapping_content(ui);
-                                if kind == route::AssignmentInput::Gesture
-                                    && ui.button("描いて追加…").clicked()
-                                {
-                                    draw_new = true;
-                                    ui.close();
-                                }
-
-                                for input in &inputs {
-                                    let current = targets
-                                        .iter()
-                                        .map(|s| {
-                                            model::description(
-                                                &state.settings.ring_shortcuts,
-                                                *s,
-                                                input,
-                                                state.assignment_screens,
+                    egui::containers::menu::MenuButton::new(menu)
+                        .config(
+                            egui::containers::menu::MenuConfig::new()
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                        )
+                        .ui(ui, |ui| {
+                            ui.spacing_mut().scroll = operation_scroll_style();
+                            let bar = ui.spacing().scroll.allocated_width();
+                            let width = point_width(
+                                420.0_f32
+                                    .min(
+                                        ui.ctx().content_rect().width().min(DIALOG_SIZE.x)
+                                            - bar
+                                            - 32.0,
+                                    )
+                                    .max(0.0),
+                                false,
+                            );
+                            ui.set_width(width + bar);
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .scroll_source(egui::scroll_area::ScrollSource {
+                                    drag: egui::scroll_area::DragScroll::Always,
+                                    ..Default::default()
+                                })
+                                .id_salt(("assignment_add_menu", menu))
+                                .max_height((ui.ctx().content_rect().height() * 0.55).max(80.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(width);
+                                    align_wrapping_content(ui);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let heading = if targets.is_empty() {
+                                            "使う画面を選んでください"
+                                        } else {
+                                            "使う画面:"
+                                        };
+                                        let font = egui::TextStyle::Body.resolve(ui.style());
+                                        let label_width = point_width(
+                                            ui.painter()
+                                                .layout_no_wrap(
+                                                    "使う画面を選んでください".into(),
+                                                    font,
+                                                    ui.visuals().text_color(),
+                                                )
+                                                .size()
+                                                .x,
+                                            true,
+                                        )
+                                        .min(width);
+                                        let color = if targets.is_empty() {
+                                            ui.visuals().warn_fg_color
+                                        } else {
+                                            ui.visuals().text_color()
+                                        };
+                                        ui.add_sized(
+                                            [label_width, ui.spacing().interact_size.y],
+                                            egui::Label::new(
+                                                egui::RichText::new(heading).color(color),
                                             )
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join(" / ");
-                                    let proposal = model::Proposal::new(
-                                        &state.settings.ring_shortcuts,
-                                        input.clone(),
-                                        a.clone(),
-                                        &targets,
-                                        state.assignment_screens,
-                                        false,
-                                    );
-                                    let enabled = !proposal.changes.is_empty();
-                                    let mut reasons = Vec::new();
-                                    if !enabled {
-                                        for (_, reason) in proposal.unchanged {
-                                            let reason = match reason {
-                                                model::UnchangedReason::Same => {
-                                                    "割り当て済み".to_owned()
+                                            .truncate(),
+                                        );
+                                        if available.len() == 1 {
+                                            ui.label(format!("{}で使います", available[0].label()));
+                                        } else {
+                                            for &screen in &available {
+                                                let mut checked =
+                                                    state.operation_view.targets.contains(&screen);
+                                                let response =
+                                                    ui.checkbox(&mut checked, screen.label());
+                                                access(
+                                                    &response,
+                                                    format!("追加先: {}", screen.label()),
+                                                );
+                                                if response.changed() {
+                                                    if checked {
+                                                        state.operation_view.targets.push(screen);
+                                                    } else {
+                                                        state
+                                                            .operation_view
+                                                            .targets
+                                                            .retain(|s| *s != screen);
+                                                    }
                                                 }
-                                                other => other.full(),
-                                            };
-                                            if !reasons.contains(&reason) {
-                                                reasons.push(reason);
                                             }
                                         }
-                                    }
-                                    let detail = if reasons.is_empty() {
-                                        current.clone()
-                                    } else {
-                                        format!("{} / {}", reasons.join(" / "), current)
-                                    };
-                                    let font = egui::TextStyle::Button.resolve(ui.style());
-                                    let mut text = egui::text::LayoutJob::default();
-                                    text.append(
-                                        &input.label(),
-                                        0.0,
-                                        egui::TextFormat {
-                                            font_id: font.clone(),
-                                            color: ui.visuals().text_color(),
-                                            ..Default::default()
-                                        },
-                                    );
-                                    text.append(
-                                        &format!(" {}", detail),
-                                        0.0,
-                                        egui::TextFormat {
-                                            font_id: font,
-                                            color: ui.visuals().weak_text_color(),
-                                            ..Default::default()
-                                        },
-                                    );
-                                    let r = ui.add_enabled(
-                                        enabled,
-                                        egui::Button::new(text).truncate().min_size(egui::vec2(
-                                            0.0,
-                                            ui.spacing().interact_size.y,
-                                        )),
-                                    );
-                                    access(
-                                        &r,
-                                        format!(
-                                            "{}に{}を追加",
-                                            input.label(),
-                                            row_owner::label(
-                                                &a,
-                                                targets.first().copied().unwrap_or(Screen::Image)
-                                            )
-                                        ),
-                                    );
-                                    r.ctx.accesskit_node_builder(r.id, |node| {
-                                        node.set_description(detail.clone())
                                     });
-                                    let clicked = r.clicked();
-                                    r.on_hover_text(&detail).on_disabled_hover_text(&detail);
-                                    if clicked {
-                                        addition = Some(input.clone());
+                                    targets = if available.len() == 1 {
+                                        available.clone()
+                                    } else {
+                                        state
+                                            .operation_view
+                                            .targets
+                                            .iter()
+                                            .copied()
+                                            .filter(|s| available.contains(s))
+                                            .collect()
+                                    };
+                                    if kind != route::AssignmentInput::MouseButton {
+                                        right_drag::right_drag_status_for_selection(
+                                            ui,
+                                            state,
+                                            &available,
+                                            &targets,
+                                            if kind == route::AssignmentInput::Gesture {
+                                                crate::ring_shortcut::RightDragMode::MouseGesture
+                                            } else {
+                                                crate::ring_shortcut::RightDragMode::RingShortcut
+                                            },
+                                            false,
+                                        );
+                                    }
+                                    if kind == route::AssignmentInput::Gesture
+                                        && ui
+                                            .add_enabled(
+                                                !targets.is_empty(),
+                                                egui::Button::new("描いて追加…").min_size(
+                                                    egui::vec2(width, ui.spacing().interact_size.y),
+                                                ),
+                                            )
+                                            .clicked()
+                                    {
+                                        draw_new = true;
                                         ui.close();
                                     }
-                                }
-                            });
-                    });
+
+                                    for input in &inputs {
+                                        let values: Vec<_> = targets
+                                            .iter()
+                                            .map(|&screen| {
+                                                let current = model::resolved(
+                                                    &state.settings.ring_shortcuts,
+                                                    screen,
+                                                    input,
+                                                    state.assignment_screens,
+                                                );
+                                                (screen, row_owner::label(&current.action, screen))
+                                            })
+                                            .collect();
+                                        let current = if values.windows(2).all(|v| v[0].1 == v[1].1)
+                                        {
+                                            values
+                                                .first()
+                                                .map(|(_, v)| format!("今: {v}"))
+                                                .unwrap_or_else(|| {
+                                                    "今: 使う画面を選んでください".into()
+                                                })
+                                        } else {
+                                            format!(
+                                                "今: {}",
+                                                values
+                                                    .iter()
+                                                    .map(|(s, v)| format!("{} {}", s.label(), v))
+                                                    .collect::<Vec<_>>()
+                                                    .join(" / ")
+                                            )
+                                        };
+                                        let proposal = model::Proposal::new(
+                                            &state.settings.ring_shortcuts,
+                                            input.clone(),
+                                            a.clone(),
+                                            &targets,
+                                            state.assignment_screens,
+                                            false,
+                                        );
+                                        let enabled =
+                                            !targets.is_empty() && !proposal.changes.is_empty();
+                                        let mut reasons = Vec::new();
+                                        if !enabled {
+                                            for (_, reason) in proposal.unchanged {
+                                                let reason = match reason {
+                                                    model::UnchangedReason::Same => {
+                                                        "割り当て済み".to_owned()
+                                                    }
+                                                    other => other.full(),
+                                                };
+                                                if !reasons.contains(&reason) {
+                                                    reasons.push(reason);
+                                                }
+                                            }
+                                        }
+                                        let detail = if reasons.is_empty() {
+                                            current.clone()
+                                        } else {
+                                            format!("{} / {}", reasons.join(" / "), current)
+                                        };
+                                        let font = egui::TextStyle::Button.resolve(ui.style());
+                                        let mut text = egui::text::LayoutJob::default();
+                                        text.append(
+                                            &input.label(),
+                                            0.0,
+                                            egui::TextFormat {
+                                                font_id: font.clone(),
+                                                color: ui.visuals().text_color(),
+                                                ..Default::default()
+                                            },
+                                        );
+                                        text.append(
+                                            &format!(" {}", detail),
+                                            0.0,
+                                            egui::TextFormat {
+                                                font_id: font,
+                                                color: ui.visuals().weak_text_color(),
+                                                ..Default::default()
+                                            },
+                                        );
+                                        let r = ui.add_enabled(
+                                            enabled,
+                                            egui::Button::new(text).truncate().min_size(
+                                                egui::vec2(width, ui.spacing().interact_size.y),
+                                            ),
+                                        );
+                                        access(
+                                            &r,
+                                            format!(
+                                                "{}に{}を追加",
+                                                input.label(),
+                                                row_owner::label(
+                                                    &a,
+                                                    targets
+                                                        .first()
+                                                        .copied()
+                                                        .unwrap_or(Screen::Image)
+                                                )
+                                            ),
+                                        );
+                                        r.ctx.accesskit_node_builder(r.id, |node| {
+                                            node.set_description(detail.clone())
+                                        });
+                                        let clicked = r.clicked();
+                                        r.on_hover_text(&detail).on_disabled_hover_text(&detail);
+                                        if clicked {
+                                            addition = Some(input.clone());
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        });
                 },
             );
             if matches!(
                 kind,
                 route::AssignmentInput::Gesture | route::AssignmentInput::Ring
             ) {
-                let screens: Vec<_> = targets
-                    .iter()
-                    .copied()
-                    .filter(|&s| row_owner::accepts(target, s, kind, state.assignment_screens))
-                    .collect();
+                let screens = assigned_screens;
                 right_drag_status(
                     ui,
                     state,
@@ -1501,6 +1505,123 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         }
         ui.weak("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
     });
+}
+
+type AssignmentEntry = (
+    Vec<Screen>,
+    String,
+    Option<(Screen, usize, crate::ring_shortcut::MouseGestureBinding)>,
+    String,
+);
+fn assignment_rows(
+    state: &PreferencesState,
+    target: &Target,
+    kind: route::AssignmentInput,
+    inputs: &[Input],
+    screens: &[Screen],
+) -> Vec<(Input, Vec<AssignmentEntry>)> {
+    let mut result = Vec::new();
+    for input in inputs {
+        let mut entries = Vec::new();
+        let mut common = Vec::new();
+        for &screen in screens {
+            if let Input::Gesture(pattern) = input {
+                for (index, binding) in model::gesture_rows(&state.settings.ring_shortcuts, screen)
+                    .iter()
+                    .enumerate()
+                {
+                    if binding.pattern == *pattern && matches(target, &binding.action, screen) {
+                        entries.push((
+                            vec![screen],
+                            screen.label().to_owned(),
+                            Some((screen, index, binding.clone())),
+                            format!(
+                                "{}のジェスチャ{}を外す: {}",
+                                screen.label(),
+                                index + 1,
+                                format_mouse_gesture_pattern(&binding.pattern)
+                            ),
+                        ));
+                    }
+                }
+            }
+            let resolved = model::resolved(
+                &state.settings.ring_shortcuts,
+                screen,
+                input,
+                state.assignment_screens,
+            );
+            if !matches(
+                target,
+                &route::canonical(resolved.action, screen, kind),
+                screen,
+            ) {
+                continue;
+            }
+            if kind == route::AssignmentInput::Gesture
+                && !matches!(
+                    resolved.source,
+                    route::AssignmentSource::Image | route::AssignmentSource::EditCommon
+                )
+            {
+                continue;
+            }
+            if kind == route::AssignmentInput::Gesture
+                && resolved.source == route::AssignmentSource::EditCommon
+            {
+                common.push(screen);
+                continue;
+            }
+            let inherited = matches!(
+                resolved.source,
+                route::AssignmentSource::Image | route::AssignmentSource::EditCommon
+            );
+            let label = if inherited {
+                format!("{} (画像と同じ)", screen.label())
+            } else {
+                screen.label().to_owned()
+            };
+            let name = format!(
+                "{}{}の割り当てを外す: {}",
+                if inherited {
+                    "この画面では使わない: "
+                } else {
+                    ""
+                },
+                input.label(),
+                screen.label()
+            );
+            entries.push((vec![screen], label, None, name));
+        }
+        if !common.is_empty() {
+            let label = if common.len() == 6 {
+                "編集画面で共通".into()
+            } else {
+                format!(
+                    "{} (編集画面で共通)",
+                    common
+                        .iter()
+                        .map(|s| s.label())
+                        .collect::<Vec<_>>()
+                        .join("・")
+                )
+            };
+            let name = format!(
+                "この画面では使わない: {}の割り当てを外す: {}",
+                input.label(),
+                common
+                    .iter()
+                    .map(|s| s.label())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+            entries.push((common, label, None, name));
+        }
+        if !entries.is_empty() {
+            result.push((input.clone(), entries));
+        }
+    }
+    result
 }
 
 fn edit_row(
@@ -1605,7 +1726,8 @@ mod screen_choice_edit_state_tests {
     fn screen_checkbox_keeps_key_draft_capture_messages_bindings_and_position() {
         for capturing in [false, true] {
             let mut s = state();
-            open_key_edit(&mut s, KeyAction::GridCopyFiles);
+            select_targets(&mut s, &Target::Key(KeyAction::FsOpenFolderInExplorer));
+            open_key_edit(&mut s, KeyAction::FsOpenFolderInExplorer);
             s.key_edit_mut().inputs = ["Ctrl+F13".into(), "F14".into(), String::new()];
             s.key_edit_mut().source = Some(crate::keymap::Chord::key(crate::keymap::KeyName::F24));
             s.key_edit_mut().capture = capturing.then_some(1);
@@ -1622,122 +1744,33 @@ mod screen_choice_edit_state_tests {
                 .with_size(egui::vec2(1600.0, 1400.0))
                 .build_ui_state(
                     |ui, s| {
-                        editor(ui, s, &Target::Key(KeyAction::GridCopyFiles));
+                        editor(ui, s, &Target::Key(KeyAction::FsOpenFolderInExplorer));
                         edit::capture(ui.ctx(), s, false);
                     },
                     s,
                 );
             h.run();
-            let row = h
-                .ctx
-                .data(|d| {
-                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
-                        "operation_editor_order",
-                    ))
-                })
-                .unwrap()
-                .3
-                .unwrap();
-            let checkbox = h
-                .get_all_by_label(Screen::Grid.label())
-                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
-                .unwrap();
-            checkbox.click();
-            h.run_steps(1);
-            let s = h.state();
-            assert!(s.operation_edit.key_open());
-            let now = s.key_edit();
-            assert_eq!(now.action, draft.action);
-            assert_eq!(now.inputs, draft.inputs);
-            assert_eq!(now.original_inputs, draft.original_inputs);
-            assert_eq!(now.original, draft.original);
-            assert_eq!(now.source, draft.source);
-            assert_eq!(now.capture, draft.capture);
-            assert_eq!(s.operation_assignment_keyboard_context, context);
-            assert_eq!(s.command_edit_error, error);
-            assert_eq!(s.command_edit_notice, notice);
-            assert_eq!(s.settings.keymap, settings);
-            assert_eq!(s.settings.ring_shortcuts, ring);
-            assert!(!s.operation_view.targets.contains(&Screen::Grid));
+            h.get_by_label("ボタンを追加").click();
+            h.run_steps(8);
+            let owner_before = std::mem::discriminant(&h.state().operation_edit);
+            h.get_by_label("ボタンを追加").click();
+            h.run_steps(8);
+            h.get_by_label("追加先: 画像").click();
+            h.run_steps(8);
             assert_eq!(
-                h.ctx
-                    .data(|d| d.get_temp::<Vec<Screen>>(egui::Id::unique(
-                        "operation_editor_mouse_targets"
-                    )))
-                    .unwrap(),
-                s.operation_view.targets
+                std::mem::discriminant(&h.state().operation_edit),
+                owner_before
             );
             assert_eq!(
-                h.ctx
-                    .data(|d| d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(
-                        egui::Id::unique("operation_editor_order")
-                    ))
-                    .unwrap()
-                    .3,
-                Some(row)
+                h.state().command_edit_error.as_deref(),
+                Some("編集中の誤り")
             );
-            h.run();
-            assert_eq!(h.state().key_edit().capture, draft.capture);
-        }
-    }
-
-    #[test]
-    fn screen_checkbox_still_closes_other_edit_owners_and_clears_their_messages() {
-        for owner in 0..3 {
-            let mut s = state();
-            s.operation_edit = match owner {
-                0 => OperationEdit::InputCapture,
-                1 => OperationEdit::Recording(OperationMouseGestureRecorder {
-                    destination: GestureDestination::Assign {
-                        targets: s.operation_view.targets.clone(),
-                        action: RingActionId::Key(KeyAction::GridCopyFiles),
-                    },
-                    replace_index: None,
-                    pattern: vec![],
-                    points: vec![],
-                    recording: false,
-                    error: None,
-                }),
-                _ => OperationEdit::Confirmation(model::Proposal::new(
-                    &s.settings.ring_shortcuts,
-                    Input::Button(MouseButtonSlot::Back),
-                    RingActionId::Key(KeyAction::GridCopyFiles),
-                    &[Screen::Grid],
-                    s.assignment_screens,
-                    false,
-                )),
-            };
-            s.command_edit_error = Some("編集中の誤り".into());
-            s.command_edit_notice = Some("編集中の通知".into());
-            let keys = s.settings.keymap.clone();
-            let mut h = crate::test_ui::builder()
-                .with_context_setup(crate::ui_fonts::configure_fonts)
-                .with_size(egui::vec2(1600.0, 900.0))
-                .build_ui_state(
-                    |ui, s| editor(ui, s, &Target::Key(KeyAction::GridCopyFiles)),
-                    s,
-                );
-            h.run();
-            let row = h
-                .ctx
-                .data(|d| {
-                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
-                        "operation_editor_order",
-                    ))
-                })
-                .unwrap()
-                .3
-                .unwrap();
-            h.get_all_by_label(Screen::Grid.label())
-                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
-                .unwrap()
-                .click();
-            h.run();
-            assert!(matches!(h.state().operation_edit, OperationEdit::Idle));
-            assert!(h.state().command_edit_error.is_none());
-            assert!(h.state().command_edit_notice.is_none());
+            assert_eq!(
+                h.state().command_edit_notice.as_deref(),
+                Some("編集中の通知")
+            );
             assert_eq!(h.state().settings.keymap, keys);
-            assert!(!h.state().operation_view.targets.contains(&Screen::Grid));
+            assert!(!h.state().operation_view.targets.contains(&Screen::Image));
         }
     }
 }

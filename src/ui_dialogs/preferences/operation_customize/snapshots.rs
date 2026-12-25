@@ -99,6 +99,30 @@ impl OperationCustomizeSnapshot {
                 p.changes = vec![change; 24];
                 state.operation_edit.set_proposal(Some(p));
             }
+            "target_assignments" | "target_menu" | "target_empty" => {
+                state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                    KeyAction::FsOpenFolderInExplorer,
+                ));
+                state.operation_view.targets = if scene == "target_empty" {
+                    vec![]
+                } else {
+                    vec![Screen::Image, Screen::Video]
+                };
+                for screen in [Screen::Image, Screen::Video, Screen::Erase] {
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        screen,
+                        &Input::Button(MouseButtonSlot::Back),
+                        Some(RingActionId::Key(KeyAction::FsOpenFolderInExplorer)),
+                    );
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        screen,
+                        &Input::Gesture(vec![D::Right]),
+                        Some(RingActionId::Key(KeyAction::FsOpenFolderInExplorer)),
+                    );
+                }
+            }
             "many" => {
                 for s in model::screens(state.assignment_screens) {
                     for b in [

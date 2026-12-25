@@ -8394,34 +8394,18 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
             s.operation_view.reveal_selected = true;
             h.run();
             let (key, nt, nb, screen, mouse) = editor_order_geometry(&h.ctx);
-            let screen = screen.unwrap();
-            assert!(key < nt && nt <= nb && nb <= screen.top() && screen.bottom() <= mouse);
+            assert!(screen.is_none());
+            assert!(key < nt && nt <= nb && nb <= mouse);
             if peer.is_some() {
                 assert!(nb > nt);
             } else {
                 assert_eq!(nt, nb);
             }
-            let choices: Vec<_> = Screen::all()
-                .filter_map(|s| {
-                    h.query_all_by_label(s.label())
-                        .find(|n| {
-                            screen.contains(n.rect().center())
-                                && n.accesskit_node().toggled().is_some()
-                        })
-                        .map(|n| (s, n.rect()))
-                })
-                .collect();
-            assert_eq!(choices.len(), expected_count);
-            if expected_count == 2 {
-                let text = h
-                    .get_by_label("マウス・ジェスチャ・リングを割り当てる画面:")
-                    .rect();
-                for (_, r) in &choices {
-                    assert!(r.top() <= text.bottom() && text.top() <= r.bottom());
-                    assert!(screen.contains_rect(*r));
-                }
-                assert!(screen.contains_rect(text));
-            }
+            let menu = if peer.is_none() {
+                "形を追加"
+            } else {
+                "ボタンを追加"
+            };
             let keys = h
                 .state()
                 .operation_customize_state
@@ -8430,25 +8414,24 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
                 .settings
                 .keymap
                 .clone();
-            let (changed, rect) = choices[0];
-            h.get_all_by_label(changed.label())
-                .find(|n| n.rect() == rect)
-                .unwrap()
-                .click();
-            h.run_steps(1);
-            assert_eq!(
-                h.ctx
-                    .data(|d| d.get_temp::<Vec<Screen>>(egui::Id::unique(
-                        "operation_editor_mouse_targets"
-                    )))
-                    .unwrap(),
-                h.state()
-                    .operation_customize_state
-                    .as_ref()
-                    .unwrap()
-                    .operation_view
-                    .targets
-            );
+            h.get_by_label(menu).scroll_to_me();
+            h.run_steps(8);
+            h.get_by_label(menu).click();
+            h.run_steps(8);
+            let choices: Vec<_> = h
+                .query_all_by_label_contains("追加先: ")
+                .map(|n| (n.accesskit_node().label().unwrap().to_owned(), n.rect()))
+                .collect();
+            if expected_count == 1 {
+                assert!(choices.is_empty());
+                h.get_by_label("一覧で使います");
+            } else {
+                assert_eq!(choices.len(), expected_count);
+                let (name, rect) = &choices[0];
+                h.get_by_label(name).click();
+                h.run_steps(8);
+                assert_eq!(h.get_by_label(name).rect(), *rect);
+            }
             assert_eq!(
                 h.state()
                     .operation_customize_state
@@ -8458,9 +8441,7 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
                     .keymap,
                 keys
             );
-            assert_eq!(editor_order_geometry(&h.ctx).3, Some(screen));
-            let s = h.state().operation_customize_state.as_ref().unwrap();
-            assert!(!s.operation_view.targets.contains(&changed));
+            assert_eq!(editor_order_geometry(&h.ctx).3, None);
         }
     }
 }
@@ -8535,7 +8516,8 @@ fn command_editor_warning_moves_only_following_screen_and_mouse_rows() {
             let delta = (now.2 - now.1) - (base.2 - base.1);
             assert_eq!(now.0, base.0);
             assert_eq!(now.1, base.1);
-            assert_eq!(now.3.unwrap().top() - base.3.unwrap().top(), delta);
+            assert_eq!(now.3, None);
+            assert_eq!(base.3, None);
             assert_eq!(now.4 - base.4, delta);
             if enabled {
                 assert!(delta > 0.0);
@@ -8693,7 +8675,6 @@ fn default_selected_editor_fits_one_conflict_without_inner_scrolling() {
     assert_eq!(frame.height(), by_operation::EDITOR_HEIGHT);
     for label in [
         "キー",
-        "マウス・ジェスチャ・リングを割り当てる画面:",
         "マウスのボタン",
         "ジェスチャ",
         "リング (右ドラッグとパッド X+方向で共通)",
@@ -8992,18 +8973,14 @@ fn adding_video_play_pause_uses_video_by_default_and_shows_animation_when_image_
                 .targets,
             vec![Screen::Video]
         );
-        if manual_image {
-            let row = editor_order_geometry(&h.ctx).3.unwrap();
-            h.get_all_by_label(Screen::Image.label())
-                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
-                .unwrap()
-                .click();
-            h.run_steps(8);
-        }
         h.get_by_label("ボタンを追加").scroll_to_me();
         h.run_steps(8);
         h.get_by_label("ボタンを追加").click();
         h.run_steps(8);
+        if manual_image {
+            h.get_by_label("追加先: 画像").click();
+            h.run_steps(8);
+        }
         let target_label = row_owner::label(&action, Screen::Video);
         h.get_by_label(&format!("戻るボタンに{}を追加", target_label))
             .click();
@@ -9748,7 +9725,7 @@ fn default_input_selector_rows_are_not_elided_in_the_real_dialog() {
 }
 
 #[test]
-fn add_menus_use_natural_width_align_with_the_anchor_and_stay_stable_for_twelve_frames() {
+fn add_menus_use_fixed_content_width_and_stay_stable_for_twelve_frames() {
     use egui_kittest::kittest::Queryable;
     let key = KeyAction::GridCopyFiles;
     for long_list in [false, true] {
@@ -9858,17 +9835,13 @@ fn add_menus_use_natural_width_align_with_the_anchor_and_stay_stable_for_twelve_
                         longest = text;
                     }
                 }
-                let natural = text_width
-                    + 2.0 * style.spacing.button_padding.x
-                    + egui::Frame::popup(&style).total_margin().sum().x;
-                // The popup should have no broad spare column.
+                let _ = (text_width, longest);
+                let expected = 420.0
+                    + egui::Frame::popup(&style).total_margin().sum().x
+                    + operation_scroll_style().allocated_width();
                 assert!(
-                    popup.width() >= natural - 1.0,
-                    "{menu}: clipped {longest}: {popup:?}, natural={natural}"
-                );
-                assert!(
-                    popup.width() - natural <= 40.0,
-                    "{menu}: excess width: {popup:?}, natural={natural}"
+                    (popup.width() - expected).abs() <= 1.0,
+                    "{menu}: {popup:?}, expected={expected}"
                 );
                 for (_, _, rect) in &rows {
                     assert_eq!(rect.width(), rows[0].2.width(), "{menu}: row widths differ");
@@ -9987,6 +9960,14 @@ fn replacement_confirmation_uses_inline_conditions_without_nested_parentheses() 
     }
 }
 
+macro_rules! ux_target_open {
+    ($h:ident,$menu:expr) => {{
+        $h.get_by_label($menu).scroll_to_me();
+        $h.run_steps(8);
+        $h.get_by_label($menu).click();
+        $h.run_steps(8);
+    }};
+}
 macro_rules! ux_dialog {
     ($s:expr, $size:expr) => {{
         let mut app = crate::app::setup_app_for_test();
@@ -10135,6 +10116,9 @@ fn ux_right_drag_status_exists_in_management_common_and_operation_entries_withou
             s.operation_view.input_screen = Some(Screen::Grid);
         }
         let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        if entry == 3 {
+            ux_target_open!(h, "形を追加");
+        }
         let label = format!("{name}: リングをやめてジェスチャに使う");
         h.get_by_label(&label).scroll_to_me();
         h.run_steps(8);
@@ -10552,6 +10536,12 @@ fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_defaul
         let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
         s.operation_view.selected = Some(target);
         s.operation_view.targets = vec![Screen::Grid];
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            Screen::Grid,
+            &Input::Gesture(vec![D::Right]),
+            Some(RingActionId::Key(KeyAction::GridCopyFiles)),
+        );
         s.settings
             .ring_shortcuts
             .set_right_drag_mode(RightDragContext::Grid, mode.clone());
@@ -10575,6 +10565,275 @@ fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_defaul
                 .iter()
                 .any(|r| (r.top() - rect.top()).abs() <= 6.0 && r.right() <= rect.left()),
             "{mode:?}: {labels:?} vs {rect:?}"
+        );
+    }
+}
+
+macro_rules! ux_target_dialog {
+    ($key:expr, $size:expr) => {{
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        let target = controls::OperationOverviewTarget::Key($key);
+        s.operation_view.selected = Some(target.clone());
+        by_operation::select_targets(&mut s, &target);
+        ux_dialog!(s, $size)
+    }};
+}
+
+#[test]
+fn ux_target_checks_leave_existing_assignments_and_editor_fixed() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, egui::vec2(1600.0, 900.0));
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    for screen in [Screen::Image, Screen::Video] {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            screen,
+            &Input::Button(MouseButtonSlot::Back),
+            Some(RingActionId::Key(KeyAction::FsOpenFolderInExplorer)),
+        );
+    }
+    h.run_steps(8);
+    let row = h.get_by_label("戻るボタンの割り当てを外す: 画像").rect();
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    ux_target_open!(h, "ボタンを追加");
+    h.get_by_label("追加先: 画像").click();
+    h.run_steps(8);
+    assert_eq!(
+        h.get_by_label("戻るボタンの割り当てを外す: 画像").rect(),
+        row
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        before
+    );
+}
+#[test]
+fn ux_target_edit_only_saved_assignments_are_visible_without_selected_targets() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::EraseUndo, egui::vec2(1600.0, 900.0));
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    model::write(
+        &mut s.settings.ring_shortcuts,
+        Screen::Erase,
+        &Input::Button(MouseButtonSlot::Back),
+        Some(RingActionId::Key(KeyAction::EraseUndo)),
+    );
+    s.operation_view.targets.clear();
+    h.run_steps(8);
+    h.get_by_label("戻るボタンの割り当てを外す: 消しゴム");
+}
+#[test]
+fn ux_target_empty_selection_disables_candidates_and_recording() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, egui::vec2(1600.0, 900.0));
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .targets
+        .clear();
+    ux_target_open!(h, "形を追加");
+    h.get_by_label("使う画面を選んでください");
+    assert!(h.get_by_label("描いて追加…").accesskit_node().is_disabled());
+    for node in h.query_all_by_label_contains("を追加") {
+        if node.accesskit_node().description().is_some() {
+            assert!(node.accesskit_node().is_disabled());
+        }
+    }
+}
+#[test]
+fn ux_target_single_eligible_screen_is_always_the_destination() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::EraseUndo, egui::vec2(1600.0, 900.0));
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_view
+        .targets
+        .clear();
+    ux_target_open!(h, "ボタンを追加");
+    h.get_by_label("消しゴムで使います");
+    assert!(h.query_all_by_label_contains("追加先: ").next().is_none());
+}
+#[test]
+fn ux_target_unavailable_kind_reason_is_not_a_wrong_screen_message() {
+    use egui_kittest::kittest::Queryable;
+    let h = ux_target_dialog!(KeyAction::EraseUndo, egui::vec2(1600.0, 900.0));
+    h.get_by_label("リングでは使えない操作です");
+    assert!(h.query_by_label("方向を追加").is_none());
+}
+#[test]
+fn ux_target_assignment_writes_only_the_checked_screens() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, egui::vec2(1600.0, 900.0));
+    let input = Input::Button(MouseButtonSlot::Back);
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    for screen in [Screen::Image, Screen::Video] {
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            screen,
+            &input,
+            Some(RingActionId::None),
+        );
+    }
+    let mut expected = s.settings.ring_shortcuts.clone();
+    s.operation_view.targets = vec![Screen::Video];
+    model::write(
+        &mut expected,
+        Screen::Video,
+        &input,
+        Some(RingActionId::Key(KeyAction::FsOpenFolderInExplorer)),
+    );
+    ux_target_open!(h, "ボタンを追加");
+    let label = format!(
+        "戻るボタンに{}を追加",
+        row_owner::key_label(KeyAction::FsOpenFolderInExplorer)
+    );
+    h.get_by_label(&label).click();
+    h.run_steps(8);
+    if let Some(confirm) = h.query_by_label("入れ替える") {
+        confirm.click();
+        h.run_steps(8);
+    }
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        expected
+    );
+}
+#[test]
+fn ux_target_check_keeps_menu_open_and_candidate_and_window_rects_fixed() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, egui::vec2(1600.0, 900.0));
+    open_key_edit(
+        h.state_mut().operation_customize_state.as_mut().unwrap(),
+        KeyAction::FsOpenFolderInExplorer,
+    );
+    ux_target_open!(h, "ボタンを追加");
+    let label = format!(
+        "戻るボタンに{}を追加",
+        row_owner::key_label(KeyAction::FsOpenFolderInExplorer)
+    );
+    let row = h.get_by_label(&label).rect();
+    let popup = assignment_menu_rect(&h.ctx, row);
+    for _ in 0..2 {
+        h.get_by_label("追加先: 画像").click();
+        h.run_steps(8);
+        assert_eq!(h.get_by_label(&label).rect(), row);
+        assert_eq!(assignment_menu_rect(&h.ctx, row), popup);
+        assert!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_edit
+                .key_open()
+        );
+    }
+}
+#[test]
+fn ux_target_selecting_a_different_operation_resets_menu_choices() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = ux_target_dialog!(KeyAction::FsOpenFolderInExplorer, egui::vec2(1600.0, 900.0));
+    ux_target_open!(h, "ボタンを追加");
+    h.get_by_label("追加先: 画像").click();
+    h.run_steps(8);
+    h.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    h.run_steps(8);
+    let next = format!(
+        "操作を選ぶ: {} / {}",
+        KeyAction::FsMinimizeWindow.context().description(),
+        row_owner::key_label(KeyAction::FsMinimizeWindow)
+    );
+    h.get_by_label("操作を検索").click();
+    h.run_steps(8);
+    h.get_by_label("操作を検索")
+        .type_text(&row_owner::key_label(KeyAction::FsMinimizeWindow));
+    h.run_steps(8);
+    h.get_by_label(&next).scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label(&next).click();
+    h.run_steps(8);
+    assert!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .targets
+            .contains(&Screen::Image)
+    );
+}
+#[test]
+fn ux_target_small_menus_reach_both_screen_choices_and_last_candidate() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        let key = KeyAction::FsOpenFolderInExplorer;
+        s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(key));
+        s.operation_view.targets = vec![Screen::Image, Screen::Video];
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        app.operation_customize_state = Some(Box::new(s));
+        let mut h = crate::test_ui::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        ux_target_open!(h, "方向を追加");
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("追加先: 画像").rect())
+        );
+        let label = format!(
+            "{}に{}を追加",
+            Input::Ring(*RingDirection::all().last().unwrap()).label(),
+            row_owner::key_label(key)
+        );
+        h.get_by_label(&label).scroll_to_me();
+        h.run_steps(8);
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label(&label).rect())
+        );
+        h.get_by_label("追加先: 画像").scroll_to_me();
+        h.run_steps(8);
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("追加先: 画像").rect())
         );
     }
 }

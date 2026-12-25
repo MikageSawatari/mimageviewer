@@ -69,14 +69,11 @@ fn controls(case: &mut Case) {
         "割り当てのあるものだけ",
         "Keep transition rows in the same filter",
     ));
-    // by_operation.rs:837-855 checks only the target's eligible screen subset.
-    for screen in Screen::all() {
-        case.choices.push(Choice::skip(
-            Role::CheckBox,
-            screen.label(),
-            "Target screen activation is exercised by operation_customize_selected",
-        ));
-    }
+    case.row_families.push(RowFamily {
+        role: Role::CheckBox,
+        prefix: "追加先: ",
+        reason: "Screen choices are measured in the add menu by target_menu_selection",
+    });
 }
 fn phase(
     name: &'static str,
@@ -390,20 +387,12 @@ pub(super) fn cases() -> Vec<Case> {
         s.operation_view.targets = vec![Screen::Image];
         s.operation_view.reveal_selected = true;
     };
-    for choice in &mut chosen.choices {
-        if choice.role == Role::CheckBox
-            && choice.text != "割り当てのあるものだけ"
-            && Screen::all().any(|screen| {
-                screen.label() == choice.text
-                    && crate::assigned_route::AssignmentInput::all()
-                        .iter()
-                        .any(|&input| accepts(screen, input))
-            })
-        {
-            // by_operation.rs:849 toggles draft target screens only.
-            choice.action = ChoiceAction::Click;
-        }
-    }
+    chosen.open = |app, _| {
+        open_snapshot(app, "opened");
+        command(app, Key::FsOpenFolderInExplorer);
+        state(app).operation_view.targets = vec![Screen::Image, Screen::Video];
+    };
+    chosen.exercise = Some(super::checks::target_menu_selection);
     let mut keys = base(
         "operation_customize_key_edit",
         OperationCustomizeTab::Commands,

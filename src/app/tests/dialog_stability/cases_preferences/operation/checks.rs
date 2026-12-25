@@ -734,3 +734,89 @@ pub(super) fn selection_lifecycle(h: &mut Harness, case: &Case, report: &mut pro
         );
     }
 }
+
+pub(super) fn target_menu_selection(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    let Some(button) = part(h, Role::Button, "ボタンを追加") else {
+        h.issue(case, report, "scenario", "missing add menu");
+        return;
+    };
+    h.click(case, report, &button, &button);
+    for screen in [
+        crate::keymap::OperationScreenId::Image,
+        crate::keymap::OperationScreenId::Video,
+    ] {
+        let name = format!("追加先: {}", screen.label());
+        let Some(widget) = h
+            .popup_widgets
+            .iter()
+            .find(|w| w.role == Role::CheckBox && w.text == name)
+            .cloned()
+        else {
+            h.issue(
+                case,
+                report,
+                "scenario",
+                &format!("missing menu checkbox {name}"),
+            );
+            continue;
+        };
+        let before = h
+            .env
+            .app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .targets
+            .clone();
+        let popup = h
+            .popup_snapshots
+            .iter()
+            .find(|(layer, _)| *layer == widget.layer)
+            .map(|(_, s)| s.clone());
+        let pos = widget.interact.center();
+        h.tick(
+            case,
+            vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
+            report,
+        );
+        h.tick(case, vec![pointer(pos, false)], report);
+        for _ in 0..12 {
+            h.tick(case, Vec::new(), report);
+        }
+        if before
+            == h.env
+                .app
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .targets
+        {
+            h.issue(
+                case,
+                report,
+                "scenario",
+                "menu checkbox did not change selection",
+            );
+        }
+        if let (Some(old), Some((_, now))) = (
+            popup,
+            h.popup_snapshots
+                .iter()
+                .find(|(layer, _)| *layer == widget.layer),
+        ) {
+            report.stable(
+                case.name,
+                &h.screen.label(),
+                "menu checkbox",
+                &old,
+                now,
+                h.frame,
+                "menu checkbox",
+            );
+        } else {
+            h.issue(case, report, "scenario", "checkbox closed the menu");
+        }
+    }
+}
