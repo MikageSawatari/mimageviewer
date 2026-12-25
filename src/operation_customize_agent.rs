@@ -70,6 +70,8 @@ enum OptionSlot {
     VideoWheel,
     VideoWheelSeek,
     VideoWheelAltSeek,
+    SeekbarWheelReverse,
+    SeekbarWheelPixels,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -208,6 +210,8 @@ impl Slot {
                 OptionSlot::VideoWheel,
                 OptionSlot::VideoWheelSeek,
                 OptionSlot::VideoWheelAltSeek,
+                OptionSlot::SeekbarWheelReverse,
+                OptionSlot::SeekbarWheelPixels,
             ]
             .map(Self::Option),
         );
@@ -283,6 +287,8 @@ impl Slot {
                     OptionSlot::VideoWheel => "video_normal_wheel_action",
                     OptionSlot::VideoWheelSeek => "video_normal_wheel_seek_secs",
                     OptionSlot::VideoWheelAltSeek => "video_normal_wheel_alt_seek_secs",
+                    OptionSlot::SeekbarWheelReverse => "seekbar_wheel_reverse",
+                    OptionSlot::SeekbarWheelPixels => "seekbar_wheel_pixels",
                 }
             ),
         }
@@ -313,6 +319,8 @@ impl Slot {
                 OptionSlot::VideoWheel => "動画・音声のホイール",
                 OptionSlot::VideoWheelSeek => "動画・音声のホイールのシーク秒数",
                 OptionSlot::VideoWheelAltSeek => "動画・音声の Alt+ホイールのシーク秒数",
+                OptionSlot::SeekbarWheelReverse => "シークバーの上のホイールの向きを逆にする",
+                OptionSlot::SeekbarWheelPixels => "シークバーの上のホイールで動く幅",
             }
             .into(),
         }
@@ -383,6 +391,8 @@ impl Slot {
                 OptionSlot::VideoWheel => json!(ring.video_normal_wheel_action),
                 OptionSlot::VideoWheelSeek => json!(ring.video_normal_wheel_seek_secs),
                 OptionSlot::VideoWheelAltSeek => json!(ring.video_normal_wheel_alt_seek_secs),
+                OptionSlot::SeekbarWheelReverse => json!(ring.seekbar_wheel_reverse),
+                OptionSlot::SeekbarWheelPixels => json!(ring.seekbar_wheel_pixels),
             },
         }
     }
@@ -457,6 +467,25 @@ impl Slot {
                     })
                     .collect()
             }
+            Self::Option(OptionSlot::SeekbarWheelPixels) => (SEEKBAR_WHEEL_MIN_PIXELS
+                ..=SEEKBAR_WHEEL_MAX_PIXELS)
+                .map(|value| OperationChoice {
+                    value: json!(value),
+                    label: format!("{value} ピクセル"),
+                })
+                .collect(),
+            Self::Option(OptionSlot::SeekbarWheelReverse) => [false, true]
+                .into_iter()
+                .map(|value| OperationChoice {
+                    value: json!(value),
+                    label: if value {
+                        "上へ回すと左"
+                    } else {
+                        "上へ回すと右"
+                    }
+                    .into(),
+                })
+                .collect(),
             Self::Option(_) => [false, true]
                 .into_iter()
                 .map(|value| OperationChoice {
@@ -668,6 +697,15 @@ impl Slot {
                     _ => unreachable!(),
                 } = seconds;
             }
+            Self::Option(OptionSlot::SeekbarWheelPixels) => {
+                ring.seekbar_wheel_pixels = value
+                    .as_u64()
+                    .filter(|pixels| {
+                        (u64::from(SEEKBAR_WHEEL_MIN_PIXELS)..=u64::from(SEEKBAR_WHEEL_MAX_PIXELS))
+                            .contains(pixels)
+                    })
+                    .ok_or_else(invalid)? as u32;
+            }
             Self::Option(option) => {
                 let value = value.as_bool().ok_or_else(invalid)?;
                 *match option {
@@ -676,9 +714,11 @@ impl Slot {
                     OptionSlot::GestureHelp => &mut ring.mouse_gesture_help_visible,
                     OptionSlot::GestureToast => &mut ring.mouse_gesture_result_toast_visible,
                     OptionSlot::Gamepad => &mut bundle.gamepad_enabled,
+                    OptionSlot::SeekbarWheelReverse => &mut ring.seekbar_wheel_reverse,
                     OptionSlot::VideoWheel
                     | OptionSlot::VideoWheelSeek
-                    | OptionSlot::VideoWheelAltSeek => unreachable!(),
+                    | OptionSlot::VideoWheelAltSeek
+                    | OptionSlot::SeekbarWheelPixels => unreachable!(),
                 } = value;
             }
         }
@@ -1510,6 +1550,16 @@ mod input_assignment_1212_agent {
     }
     #[test]
     fn input_assignment_1212_closed_slots_and_choices() {
+        // Preserve the released v6.5.0 fixture; later options have their own tests.
+        let legacy_slots: Vec<_> = Slot::all_with_screens(&[])
+            .into_iter()
+            .filter(|slot| {
+                !matches!(
+                    slot,
+                    Slot::Option(OptionSlot::SeekbarWheelReverse | OptionSlot::SeekbarWheelPixels)
+                )
+            })
+            .collect();
         let slots: Vec<String> = serde_json::from_str(include_str!(
             "../tests/fixtures/input_assignment_1212/slots_v650.json"
         ))
@@ -1519,13 +1569,10 @@ mod input_assignment_1212_agent {
         ))
         .unwrap();
         assert_eq!(
-            Slot::all_with_screens(&[])
-                .iter()
-                .map(|s| s.name())
-                .collect::<Vec<_>>(),
+            legacy_slots.iter().map(|s| s.name()).collect::<Vec<_>>(),
             slots
         );
-        for slot in Slot::all_with_screens(&[]) {
+        for slot in legacy_slots {
             let key = fixture["slots"][slot.name()].as_str().unwrap();
             for choice in slot
                 .choices_with_screens(&[])

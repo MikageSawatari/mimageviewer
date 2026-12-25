@@ -10288,6 +10288,8 @@ impl App {
             });
         crate::video::NativeChromeSnapshot {
             policy: crate::video::NativeChromePolicy {
+                seekbar_wheel_reverse: self.settings.ring_shortcuts.seekbar_wheel_reverse,
+                seekbar_wheel_pixels: self.settings.ring_shortcuts.seekbar_wheel_pixels,
                 bars: self.native_bar_lock_state(),
                 side_panel_mode: self.settings.fullscreen_side_panel_mode,
                 info_open: self.fs_info_panel.open,
