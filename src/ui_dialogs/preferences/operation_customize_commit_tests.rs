@@ -8,6 +8,69 @@ use super::*;
 use crate::operation_customize_share::OperationCustomizeBundle;
 use crate::settings::FullscreenPrimaryClickMode;
 
+#[cfg(windows)]
+#[test]
+fn seekbar_wheel_both_dialog_commits_publish_policy_to_open_video() {
+    use crate::fs_animation::FsCacheEntry;
+    use crate::grid_item::{GridItem, ThumbnailState};
+    use crate::video::VideoPlayer;
+    for preferences in [false, true] {
+        for edited in [(true, 5), (false, 37), (true, 37)] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::setup_app_for_test();
+            let path = app.tmp.path().join("seekbar-policy.mp4");
+            app.items = vec![GridItem::Video(path.clone())];
+            app.thumbnails = vec![ThumbnailState::Pending];
+            app.fullscreen_idx = Some(0);
+            let mut player = VideoPlayer::stream_ready_disconnected_for_test(path);
+            let probe = player.install_native_ui_probe_for_test();
+            app.fs_cache.insert(
+                0,
+                FsCacheEntry::Video {
+                    player: Box::new(player),
+                    load_seq: 0,
+                },
+            );
+            app.sync_all_native_chrome_policy();
+            let initial = probe.drain_chrome_snapshots();
+            let initial = initial
+                .last()
+                .expect("initial policy reaches open player")
+                .policy;
+            assert_eq!(
+                (initial.seekbar_wheel_reverse, initial.seekbar_wheel_pixels),
+                (false, 5)
+            );
+
+            let mut state = preferences_state_for_test(&app.settings);
+            state
+                .settings
+                .ring_shortcuts
+                .set_seekbar_wheel_settings(edited);
+            if preferences {
+                app.pref_state = Some(Box::new(state));
+                app.apply_preferences_dialog(&ctx);
+            } else {
+                app.apply_operation_customize_state(Box::new(state));
+            }
+
+            // Inspect the actual command sent to the already-open output;
+            // recomputing App's snapshot here would hide missing publication.
+            let published = probe.drain_chrome_snapshots();
+            let policy = published
+                .last()
+                .expect("OK must publish the new policy without reopening video")
+                .policy;
+            assert_eq!(
+                (policy.seekbar_wheel_reverse, policy.seekbar_wheel_pixels),
+                edited,
+                "preferences={preferences}"
+            );
+            assert_ne!(policy, initial);
+        }
+    }
+}
+
 #[test]
 fn seekbar_wheel_edit_commit_and_cursor_effect_in_both_dialogs() {
     use egui_kittest::kittest::Queryable;

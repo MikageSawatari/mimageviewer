@@ -2700,7 +2700,6 @@ fn music_speed_wheel(
             // Rebuild this pass's scroll projection from unowned events only;
             // modified events remain available to the panel and sibling raw routes.
             input.smooth_scroll_delta = crate::wheel_input::remaining_wheel_delta(input, options);
-            input.discard_pending_scroll();
             crate::wheel_input::finish_raw_wheel_consumption(input);
         }
     });
@@ -3235,7 +3234,6 @@ impl App {
             if input.events.len() != before {
                 input.smooth_scroll_delta =
                     crate::wheel_input::remaining_wheel_delta(input, options);
-                input.discard_pending_scroll();
                 crate::wheel_input::finish_raw_wheel_consumption(input);
             }
         });
@@ -4449,7 +4447,7 @@ fn draw_music_playback_snapshot_with_popup(
         &mut None,
         &mut initial_popup,
         &mut runtime,
-        &mut 0.0,
+        &mut WheelRemainder::None,
         None,
     );
 }
@@ -7235,6 +7233,63 @@ mod seekbar_wheel_music_tests {
         );
         assert!(commands.is_empty());
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn seekbar_wheel_music_preserves_later_waveform_wheel_and_scroll_tail() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let hud = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(640.0, 100.0));
+        let later = wheel(-20.0, egui::Modifiers::NONE);
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.0),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(100.0, 111.0)),
+                wheel(1.0, egui::Modifiers::NONE),
+                egui::Event::PointerMoved(egui::pos2(100.0, 50.0)),
+                later.clone(),
+            ],
+            ..Default::default()
+        };
+        let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.inner_rect = Some(screen);
+        viewport.native_pixels_per_point = Some(1.0);
+        let (_, moves) = crate::seekbar_wheel::with_test_cursor((100, 111), || {
+            let output = ctx.run_ui(input, |ui| {
+                app.prepare_music_hud_for_wheel(ui, screen, hud, 0);
+                app.music_hud_runtime.frame.as_mut().unwrap().seek_enabled = true;
+                app.consume_music_seek_wheel(ui, false);
+                let options = ctx.options(|o| o.input_options);
+                ctx.input(|i| {
+                    let events = i
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                        .collect::<Vec<_>>();
+                    assert_eq!(events, vec![&later]);
+                    let remaining = crate::wheel_input::remaining_wheel_inputs(i, options);
+                    assert_eq!(remaining.len(), 1);
+                    assert_eq!(remaining[0].delta.y, -20.0 * options.line_scroll_speed);
+                });
+            });
+            crate::egui_output::discard_headless_output(output);
+        });
+        assert_eq!(moves, vec![(105, 111)]);
+        // Unconditionally discarding pending scroll loses the waveform's next-pass tail.
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0 / 60.0),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(ui.input(|i| i.smooth_scroll_delta.y) < 0.0);
+            },
+        );
+        crate::egui_output::discard_headless_output(output);
     }
 
     #[test]

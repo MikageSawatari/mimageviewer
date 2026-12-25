@@ -2823,6 +2823,17 @@ pub(crate) enum NativeRingOverlayCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
+    pub(crate) fn drain_chrome_snapshots(&self) -> Vec<NativeChromeSnapshot> {
+        self.command_rx
+            .drain()
+            .into_iter()
+            .filter_map(|command| match command {
+                NativeVideoOutputCommand::SetChromeSnapshot { snapshot, .. } => Some(snapshot),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn drain_assigned_feedback_requests(&self) -> (usize, usize) {
         self.command_rx
             .drain()

@@ -13889,6 +13889,25 @@ impl NativeEguiOverlayState {
             || self.shortcut_help_open;
         let pixels_per_point = self.pixels_per_point.max(f32::MIN_POSITIVE);
         let front_ui_owns_wheel = modal_dialog_visible
+            || [
+                native_panorama_projection_popup_hud_rect(
+                    self.more_popup_open,
+                    self.last_drawn_more_popup_rect,
+                ),
+                native_panorama_projection_popup_hud_rect(
+                    self.panorama_projection_popup_open,
+                    self.last_drawn_panorama_projection_popup_rect,
+                ),
+                self.ring_picker_overlay
+                    .as_ref()
+                    .and(self.last_drawn_ring_picker_rect),
+                self.ring_guide_overlay
+                    .as_ref()
+                    .and(self.last_drawn_ring_guide_rect),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|rect| rect.contains(pos))
             || self.native_touch.first_run_help_visible()
             || (self.vst3_panel.is_some()
                 && self
@@ -25473,6 +25492,96 @@ mod chrome_suppression_interaction_tests {
                 .iter()
                 .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
         );
+        // Reuse the settled HUD fixture and its recorded front rectangles. The
+        // overlap deliberately reaches the seek row to verify wheel ownership.
+        for front in [
+            "speed",
+            "overflow",
+            "audio",
+            "strip",
+            "more",
+            "projection",
+            "ring_picker",
+            "ring_guide",
+        ] {
+            for bits in 0..8 {
+                let (mut state, _) = fixture(false);
+                let pos = seek_wheel_center(&state);
+                let rect = egui::Rect::from_center_size(pos, egui::vec2(100.0, 40.0));
+                match front {
+                    "speed" => {
+                        state.playback_popup = PlaybackPopup::BarSpeed;
+                        state.last_drawn_speed_popup_rect = Some(rect);
+                    }
+                    "overflow" => {
+                        state.playback_popup = PlaybackPopup::Overflow;
+                        state.last_drawn_overflow_panel_rect = Some(rect);
+                    }
+                    "audio" => {
+                        state.audio_track_menu_open = true;
+                        state.last_drawn_audio_track_menu_rect = Some(rect);
+                    }
+                    "strip" => {
+                        state.seek_strip_menu_open = true;
+                        state.last_drawn_seek_strip_menu_rect = Some(rect);
+                    }
+                    "more" => {
+                        state.more_popup_open = true;
+                        state.last_drawn_more_popup_rect = Some(rect);
+                    }
+                    "projection" => {
+                        state.panorama_projection_popup_open = true;
+                        state.last_drawn_panorama_projection_popup_rect = Some(rect);
+                    }
+                    "ring_picker" => {
+                        state.ring_picker_overlay = Some(NativeOverlayRingPicker {
+                            style: NativeOverlayRingPickerStyle::Picker,
+                            title: String::new(),
+                            rows: Vec::new(),
+                            selected_row: None,
+                            footer: String::new(),
+                            drill: None,
+                        });
+                        state.last_drawn_ring_picker_rect = Some(rect);
+                    }
+                    "ring_guide" => {
+                        state.ring_guide_overlay = Some(NativeOverlayRingGuide {
+                            heading: String::new(),
+                            detail: String::new(),
+                            selected_slot: None,
+                            center_client_px: None,
+                            slots: Vec::new(),
+                        });
+                        state.last_drawn_ring_guide_rect = Some(rect);
+                    }
+                    _ => unreachable!(),
+                }
+                state.pending_overlay_commands.clear();
+                state.pending_events.clear();
+                state.push_native_wheel_event(seek_wheel_event(
+                    pos,
+                    120,
+                    bits & 1 != 0,
+                    bits & 2 != 0,
+                    bits & 4 != 0,
+                ));
+                assert!(
+                    state.pending_cursor_intents.is_empty(),
+                    "{front}, modifiers={bits}"
+                );
+                assert!(
+                    state.pending_overlay_commands.is_empty(),
+                    "{front}, modifiers={bits}"
+                );
+                assert!(
+                    state
+                        .pending_events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::MouseWheel { .. })),
+                    "front receives wheel: {front}"
+                );
+            }
+        }
     }
 
     fn fixture(strip: bool) -> (NativeEguiOverlayState, crate::video::NativeChromeState) {

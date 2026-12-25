@@ -5208,6 +5208,7 @@ impl App {
             {
                 self.set_native_video_ring_guide_overlay(None);
                 self.set_native_video_ring_picker_overlay(None);
+                self.sync_all_native_chrome_policy();
             }
         }
         self.settings.save();

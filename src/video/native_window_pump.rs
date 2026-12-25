@@ -1070,11 +1070,12 @@ impl PumpRuntime {
                 }
             }
             PumpCommand::ApplyOneShotIntents { epoch, mut intents } => {
-                if cursor_input_epoch(self.state) != Some(WindowEpoch(epoch)) {
-                    intents.retain(|intent| {
-                        !matches!(intent, NativeWindowIntent::MoveSeekCursor { .. })
-                    });
-                }
+                retain_owned_cursor_intents(
+                    self.state,
+                    self.cursor_routing,
+                    WindowEpoch(epoch),
+                    &mut intents,
+                );
                 apply_host_intent_to_epoch(&self.hosts, WindowEpoch(epoch), |host| {
                     host.apply_render_intents(&intents);
                 });
@@ -2494,6 +2495,21 @@ fn apply_host_intent_to_epoch<T>(
     }
 }
 
+// Cursor movement needs the same visible host and routing ownership as cursor
+// icon writes. IME pulses keep their original epoch-scoped delivery even after leave.
+fn retain_owned_cursor_intents(
+    state: WindowHostState,
+    routing: CursorRoutingState,
+    epoch: WindowEpoch,
+    intents: &mut Vec<NativeWindowIntent>,
+) {
+    if cursor_input_epoch(state) != Some(epoch)
+        || routing.input_ownership() != super::native_cursor::CursorInputOwnership::Owned
+    {
+        intents.retain(|intent| !matches!(intent, NativeWindowIntent::MoveSeekCursor { .. }));
+    }
+}
+
 fn cursor_input_epoch(state: WindowHostState) -> Option<WindowEpoch> {
     match state {
         WindowHostState::Visible { host, .. } => Some(host.epoch),
@@ -2518,6 +2534,89 @@ mod tests {
         WS_POPUP,
     };
     use windows::core::w;
+
+    #[test]
+    fn seekbar_wheel_native_cursor_intents_require_visible_owned_epoch_but_preserve_ime() {
+        use super::super::window_host_contract::{
+            ClosingHosts, HostWindows, OpaqueWindowHandle, OpaqueWindowId, WindowGeneration,
+        };
+        let request = WindowRequestId(1);
+        let host = HostedWindow {
+            request,
+            epoch: WindowEpoch(7),
+            spec: WindowHostSpec {
+                placement: NativeVideoPlacement::DetachedViewerChild,
+                topology: HostWindowTopology::PresenterOnly,
+            },
+            windows: HostWindows::PresenterOnly {
+                presenter: OpaqueWindowHandle {
+                    id: OpaqueWindowId(1),
+                    generation: WindowGeneration(7),
+                },
+            },
+        };
+        let visible = WindowHostState::Visible { request, host };
+        let hidden = WindowHostState::Hidden { request, host };
+        let closing = WindowHostState::Closing {
+            request,
+            hosts: ClosingHosts::NoHosts,
+            reason: ClosingReason::UserClose,
+        };
+        for state in [
+            visible,
+            hidden,
+            closing,
+            WindowHostState::Empty,
+            WindowHostState::Closed,
+        ] {
+            for routing in [
+                CursorRoutingState::Presenter,
+                CursorRoutingState::Hud,
+                CursorRoutingState::ReleasedPresenter,
+                CursorRoutingState::ReleasedHud,
+                CursorRoutingState::Unknown,
+            ] {
+                for epoch in [WindowEpoch(7), WindowEpoch(8)] {
+                    let bounds = crate::seekbar_wheel::CursorBounds {
+                        left: 1,
+                        right: 20,
+                        top: 1,
+                        bottom: 10,
+                    };
+                    let mut intents = vec![
+                        NativeWindowIntent::MoveSeekCursor { delta: 5, bounds },
+                        NativeWindowIntent::InterruptImeComposition,
+                        NativeWindowIntent::MoveSeekCursor { delta: -1, bounds },
+                    ];
+                    retain_owned_cursor_intents(state, routing, epoch, &mut intents);
+                    let allowed = matches!(state, WindowHostState::Visible { .. })
+                        && epoch == WindowEpoch(7)
+                        && matches!(
+                            routing,
+                            CursorRoutingState::Presenter | CursorRoutingState::Hud
+                        );
+                    if allowed {
+                        assert!(matches!(
+                            intents.as_slice(),
+                            [
+                                NativeWindowIntent::MoveSeekCursor { delta: 5, .. },
+                                NativeWindowIntent::InterruptImeComposition,
+                                NativeWindowIntent::MoveSeekCursor { delta: -1, .. }
+                            ]
+                        ));
+                    } else {
+                        assert!(
+                            matches!(
+                                intents.as_slice(),
+                                [NativeWindowIntent::InterruptImeComposition]
+                            ),
+                            "state={state:?} routing={routing:?} epoch={epoch:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn seekbar_wheel_cursor_commands_survive_visual_overwrite_and_route_only_to_original_epoch() {
