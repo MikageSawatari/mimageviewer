@@ -184,3 +184,9 @@ seekbar_wheel_operation_behavior_snapshot_dark
 seekbar_wheel_pair_merges_independently_from_ring_and_normal_wheel
 seekbar_wheel_preferences_video_snapshot_dark
 ```
+
+## 11. レビューとテストの記録 (2026-12-26)
+
+- 実装レビュー (GPT-6.1 Sol / xhigh、実装とは別の会話): 1 回目 REQUEST_CHANGES (P2 1 件: カーソルを動かす時点で入力の持ち主を確かめていない)。直した後の再確認で、上の指摘は対応済み、新しい P2 1 件 (音楽で、シーク行と別の欄のホイールが同じコマに混ざると、別の欄のスクロールが二重になる)。元の `discard_pending_scroll()` に戻し、合計の量を見るテストを足した。戻した後の 3 回目のレビューは頼んでいない。
+- agy: ACCEPT_WITH_FIXES。操作カスタマイズの確定から開いている動画への設定の同期、前面の小窓・リングの判定、テストの不足を直した。「スクロールの残りを消さない」という指摘は、上の二重計上のもとになるため採らない。
+- 関連テスト 2,230 件成功 (358fd547c)。見本画像 5 枚を更新。実機は未確認 (§8)。
