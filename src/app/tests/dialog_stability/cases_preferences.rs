@@ -19,6 +19,7 @@ fn make(
     Case {
         exercise: None,
         watch_parent: false,
+        expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
@@ -2412,6 +2413,9 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_key_notice_small",
             "operation_customize_replace_confirm",
             "operation_customize_replace_confirm_small",
+            "operation_customize_width_tabs",
+            "operation_customize_width_commands",
+            "operation_customize_width_candidates",
             "operation_customize_select_rows",
             "operation_customize_select_rows_small",
             "operation_customize_selected",

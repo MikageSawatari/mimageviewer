@@ -213,7 +213,7 @@ fn added(app: &App, _: &probe::Snapshot) -> bool {
 }
 fn conflict_add(app: &mut App, _: &egui::Context) {
     // OperationCustomizeSnapshot::into_state uses these same draft F13 overrides.
-    for key in [Key::GridCopyFiles, Key::GridCopyPath] {
+    for key in [Key::GlobalOpenFolder, Key::GridCopyPath] {
         state(app)
             .settings
             .keymap
@@ -221,7 +221,7 @@ fn conflict_add(app: &mut App, _: &egui::Context) {
     }
 }
 fn conflict_remove(app: &mut App, _: &egui::Context) {
-    for key in [Key::GridCopyFiles, Key::GridCopyPath] {
+    for key in [Key::GlobalOpenFolder, Key::GridCopyPath] {
         state(app).settings.keymap.remove_override(key);
     }
 }
@@ -232,7 +232,9 @@ fn draft_conflicts(app: &App) -> Vec<crate::keymap::BindingConflict> {
         .presented_binding_conflicts()
 }
 fn conflict_present(app: &App, snapshot: &probe::Snapshot) -> bool {
-    !draft_conflicts(app).is_empty() && snapshot.marker("重なり: ")
+    !draft_conflicts(app).is_empty()
+        && snapshot.marker("重なり: ")
+        && snapshot.marker("相手を開く: ")
 }
 fn conflict_absent(app: &App, snapshot: &probe::Snapshot) -> bool {
     draft_conflicts(app).is_empty() && !snapshot.marker("重なり: ")
@@ -360,6 +362,8 @@ pub(super) fn cases() -> Vec<Case> {
     };
     // by_operation.rs:88-165 appends native Ring rows after all Key rows.
     // These initial-viewport picks do not guarantee a mixed Key/Ring sample.
+    select_rows.exercise = Some(super::checks::selection_lifecycle);
+    select_rows.expect_visible = Some("操作を選ぶと、ここで割り当てを変えられます");
     select_rows.visible_rows = Some((Role::Button, "操作を選ぶ: "));
     let mut chosen = base(
         "operation_customize_selected",
@@ -462,7 +466,10 @@ pub(super) fn cases() -> Vec<Case> {
         // by_operation::draw / table_header paint the header without AccessKit nodes.
         p.anchors = anchors(&[
             (Role::ComboBox, "画面で絞り込む"),
-            (Role::Button, row(Key::GlobalOpenFolder)),
+            (Role::ComboBox, "分類で絞り込む"),
+            (Role::ComboBox, "入力の種類で絞り込む"),
+            (Role::TextInput, "操作を検索"),
+            (Role::TextInput, "キーで絞り込む"),
         ]);
     }
     let mut only = base(

@@ -163,106 +163,8 @@ fn unselected(app: &App, snapshot: &probe::Snapshot) -> bool {
         && !snapshot.marker("をまとめて設定しますか")
 }
 
-fn candidate_name(key: crate::keymap::KeyAction) -> &'static str {
-    text(format!(
-        "{}に割り当てる: {}",
-        Screen::Image.label(),
-        crate::keymap::compact_key_action_label(key)
-    ))
-}
 fn candidate_order_exercise(h: &mut Harness, case: &Case, report: &mut probe::Report) {
-    let prefix = format!("{}に割り当てる: ", Screen::Image.label());
-    let order = |snapshot: &probe::Snapshot| {
-        let mut rows: Vec<_> = snapshot
-            .widgets
-            .iter()
-            .filter(|w| w.role == Role::Button && w.text.starts_with(&prefix))
-            .collect();
-        rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
-        rows.into_iter().map(|w| w.text.clone()).collect::<Vec<_>>()
-    };
-    let initial = order(&h.snapshot);
-    if initial.len() < 2 {
-        h.issue(case, report, "order", "fewer than two visible candidates");
-    }
-    let mut last = String::new();
-    for key in [
-        crate::keymap::KeyAction::FsCopyFiles,
-        crate::keymap::KeyAction::FsCopyPath,
-    ] {
-        let name = candidate_name(key);
-        let Some(row) = anchor_widget(&h.snapshot, Role::Button, name).cloned() else {
-            h.issue(
-                case,
-                report,
-                "order",
-                &format!("candidate not visible: {name}"),
-            );
-            continue;
-        };
-        let choice = case.choices.iter().find(|c| row.matches(c)).unwrap();
-        h.click_choice(case, report, &row, choice, &mut Vec::new());
-        if order(&h.snapshot) != initial {
-            h.issue(
-                case,
-                report,
-                "order",
-                "candidate order changed after assignment",
-            );
-        }
-        if !h
-            .snapshot
-            .widgets
-            .iter()
-            .any(|w| w.text == name && w.selected)
-            || h.snapshot
-                .widgets
-                .iter()
-                .filter(|w| w.role == Role::Button && w.text.starts_with(&prefix) && w.selected)
-                .count()
-                != 1
-        {
-            h.issue(
-                case,
-                report,
-                "order",
-                "current assignment marker did not move exclusively",
-            );
-        }
-        last = name.into();
-    }
-    // by_input::screen_rows switches the real destination; candidate order is recomputed once.
-    for screen in [Screen::Grid, Screen::Image] {
-        let name = format!("{}の戻るボタンの設定", screen.label());
-        let Some(row) = anchor_widget(&h.snapshot, Role::Button, &name).cloned() else {
-            h.issue(
-                case,
-                report,
-                "order",
-                &format!("screen row not visible: {name}"),
-            );
-            return;
-        };
-        h.click(case, report, &row, &row);
-        if h.env
-            .operation_customize_state
-            .as_ref()
-            .unwrap()
-            .operation_view
-            .input_screen
-            != Some(screen)
-        {
-            h.issue(case, report, "order", "destination did not change");
-        }
-    }
-    if order(&h.snapshot).first() != Some(&last) {
-        h.issue(
-            case,
-            report,
-            "order",
-            "current candidate not first after destination round trip",
-        );
-    }
+    super::checks::candidate_order(h, case, report);
 }
 pub(super) fn cases() -> Vec<Case> {
     let mut out = Vec::new();
@@ -352,21 +254,25 @@ pub(super) fn cases() -> Vec<Case> {
         let s = state(app);
         s.operation_view.expanded_screens = false;
         s.operation_view.filters.candidate_search = "コピー".into();
+        // by_input::right defaults the primary disclosure closed for a common assignment.
+        for screen in model::PRIMARY {
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                *screen,
+                &s.operation_view.input,
+                Some(RingActionId::None),
+            );
+        }
     };
     candidates(
         &mut choose,
         text(format!("{}に割り当てる: ", Screen::Image.label())),
     );
-    // row_owner::label -> key_label uses this same public label function for these key owners.
-    for key in [
-        crate::keymap::KeyAction::FsCopyFiles,
-        crate::keymap::KeyAction::FsCopyPath,
-    ] {
-        choose
-            .choices
-            .push(Choice::click(Role::Button, candidate_name(key)));
-    }
     choose.exercise = Some(candidate_order_exercise);
+    family(
+        &mut choose,
+        text(format!("{}に割り当てる: ", Screen::Grid.label())),
+    );
     // Keep representatives visible rather than filtering their category first.
     choose
         .choices

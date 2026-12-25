@@ -1,5 +1,33 @@
 //! Shared checks used by every actual App pass.
 use super::*;
+pub(super) fn compare_sequence_frame(
+    report: &mut probe::Report,
+    case: &str,
+    screen: &str,
+    before: &probe::Snapshot,
+    after: &probe::Snapshot,
+    rule: &str,
+    frame: u64,
+    operation: &str,
+) {
+    if let (Some(a), Some(b)) = (before.rect, after.rect) {
+        report.compare(case, screen, rule, "window", a, b, false, frame, operation);
+    } else {
+        report.issue(case, screen, rule, "window missing", frame, operation);
+    }
+    for text in ["  OK  ", "キャンセル"] {
+        if let (Some(a), Some(b)) = (
+            anchor_widget(before, accesskit::Role::Button, text),
+            anchor_widget(after, accesskit::Role::Button, text),
+        ) {
+            report.compare(
+                case, screen, rule, text, a.rect, b.rect, false, frame, operation,
+            );
+        } else {
+            report.issue(case, screen, rule, text, frame, "missing sequence footer");
+        }
+    }
+}
 pub(super) fn click_state_changed(before: &str, after: Option<&str>) -> bool {
     after.is_some_and(|state| state != before)
 }

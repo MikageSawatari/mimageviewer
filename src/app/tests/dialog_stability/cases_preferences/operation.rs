@@ -3,6 +3,7 @@ use super::*;
 use crate::ui_dialogs::preferences::{OperationCustomizeTab, operation_customize};
 mod by_input;
 mod by_operation;
+mod checks;
 mod settings_and_recorder;
 fn state(app: &mut App) -> &mut PreferencesState {
     app.operation_customize_state.as_mut().unwrap()
@@ -77,7 +78,74 @@ pub(super) fn cases() -> Vec<Case> {
     result.extend(by_operation::cases());
     result.extend(by_input::cases());
     result.extend(settings_and_recorder::cases());
+    let declarations = result.clone();
+    for name in [
+        "operation_customize_width_tabs",
+        "operation_customize_width_commands",
+        "operation_customize_width_candidates",
+    ] {
+        let mut case = base(name, OperationCustomizeTab::Commands);
+        case.open = if name.ends_with("candidates") {
+            |app, _| {
+                init(app, OperationCustomizeTab::Input);
+                checks::compact_candidates(app);
+            }
+        } else {
+            |app, _| {
+                init(app, OperationCustomizeTab::Commands);
+                checks::compact_candidates(app);
+            }
+        };
+        case.position_budget = Some((1, 3));
+        case.exercise = Some(checks::width);
+        for source in &declarations {
+            for choice in &source.choices {
+                if !case.choices.iter().any(|c| c.name() == choice.name()) {
+                    let mut choice = choice.clone();
+                    choice.action = ChoiceAction::Skip(
+                        "Sequence exercises tabs and searches; no unrelated setting is applied",
+                    );
+                    case.choices.push(choice);
+                }
+            }
+        }
+        for prefix in if name.ends_with("tabs") {
+            vec![
+                "操作を選ぶ: ",
+                "入力を選ぶ: ",
+                "リングの方向を選ぶ: ",
+                "まとめて割り当てる: ",
+            ]
+        } else if name.ends_with("candidates") {
+            vec![
+                "入力を選ぶ: ",
+                "リングの方向を選ぶ: ",
+                "まとめて割り当てる: ",
+            ]
+        } else {
+            vec!["操作を選ぶ: "]
+        } {
+            case.row_families.push(RowFamily {
+                role: Role::Button,
+                prefix,
+                reason: "Repeated rows are observed during the tab/search sequence",
+            });
+        }
+        result.push(case);
+    }
     result
+}
+#[test]
+fn dialog_stability_operation_customize_width_tabs() {
+    super::super::run("operation_customize_width_tabs");
+}
+#[test]
+fn dialog_stability_operation_customize_width_commands() {
+    super::super::run("operation_customize_width_commands");
+}
+#[test]
+fn dialog_stability_operation_customize_width_candidates() {
+    super::super::run("operation_customize_width_candidates");
 }
 #[test]
 fn dialog_stability_operation_customize_discard() {

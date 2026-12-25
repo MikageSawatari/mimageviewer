@@ -11,6 +11,7 @@ fn case(
     Case {
         exercise: None,
         watch_parent: false,
+        expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),

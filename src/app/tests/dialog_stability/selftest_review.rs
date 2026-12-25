@@ -151,3 +151,84 @@ fn dialog_stability_selftest_restored_footer_requires_enabled_ok_and_no_error() 
     let wrong_role = snapshot(vec![widget(Role::Label, "  OK  ", 0.0)]);
     assert!(!cases_b::restored_preferences_footer(&wrong_role));
 }
+
+#[test]
+fn dialog_stability_cumulative_bounds_regression() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+    let id = egui::Id::unique("cumulative fixture");
+    let tick = |frame: u64, shift: f32| {
+        let mut response = None;
+        let mut input = Screen {
+            size: [640.0, 480.0],
+            scale: 4.0,
+        }
+        .input(Vec::new());
+        set_frame_time(&mut input, frame);
+        let output = ctx.run_pass(input, |ctx| {
+            response = egui::Window::new("Cumulative fixture")
+                .id(id)
+                .fixed_pos(egui::pos2(40.0 + shift, 30.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("  OK  ");
+                        let _ = ui.button("キャンセル");
+                    });
+                })
+                .map(|shown| shown.response.rect);
+        });
+        let snapshot = probe::Snapshot::capture(&ctx, &output, id);
+        output.drop_without_applying_deltas();
+        (snapshot, response.unwrap())
+    };
+    for frame in 0..4 {
+        tick(frame, 0.0);
+    }
+    let (first, first_response) = tick(4, 0.0);
+    let mut previous = first.clone();
+    let mut previous_response = first_response;
+    let mut report = probe::Report::default();
+    for index in 1..=3 {
+        let (current, response) = tick(4 + index, index as f32 * 0.3);
+        let dx = response.left() - previous_response.left();
+        assert!(
+            dx > 0.0 && dx <= probe::EPSILON,
+            "actual per-step movement: {dx}"
+        );
+        let measured = current.rect.unwrap().left() - previous.rect.unwrap().left();
+        assert!((measured - dx).abs() <= probe::EPSILON);
+        compare_sequence_frame(
+            &mut report,
+            "fixture",
+            "fixture",
+            &previous,
+            &current,
+            "previous",
+            index,
+            "search",
+        );
+        compare_sequence_frame(
+            &mut report,
+            "fixture",
+            "fixture",
+            &first,
+            &current,
+            "initial",
+            index,
+            "search",
+        );
+        previous = current;
+        previous_response = response;
+    }
+    assert!(previous_response.left() - first_response.left() > probe::EPSILON);
+    assert!(!report.findings.iter().any(|f| f.rule == "previous"));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "initial" && f.component == "window")
+    );
+}

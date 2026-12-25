@@ -52,6 +52,7 @@ struct Representative {
 
 #[derive(Clone)]
 struct Case {
+    expect_visible: Option<&'static str>,
     exercise: Option<fn(&mut Harness, &Case, &mut probe::Report)>,
     watch_parent: bool,
     execution: Option<execution::Execution>,
@@ -394,6 +395,8 @@ struct Harness {
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
     diagnostics: Vec<String>,
+    sequence_baselines: Option<(probe::Snapshot, probe::Snapshot)>,
+    settled_baseline: Option<probe::Snapshot>,
     parent_baseline: Option<probe::Snapshot>,
     click_baseline: Option<probe::Snapshot>,
     hidden_in_click: bool,
@@ -490,6 +493,8 @@ impl Harness {
             last_click_state: None,
             checked_positions: Vec::new(),
             diagnostics: Vec::new(),
+            sequence_baselines: None,
+            settled_baseline: None,
             parent_baseline: None,
             click_baseline: None,
             hidden_in_click: false,
@@ -529,12 +534,35 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        if let Some((first, previous)) = &self.sequence_baselines {
+            compare_sequence_frame(
+                report,
+                case.name,
+                &self.screen.label(),
+                first,
+                &self.snapshot,
+                "sequence initial",
+                self.frame,
+                &self.operation,
+            );
+            compare_sequence_frame(
+                report,
+                case.name,
+                &self.screen.label(),
+                previous,
+                &self.snapshot,
+                "sequence previous",
+                self.frame,
+                &self.operation,
+            );
+        }
         if case.watch_parent {
-            let parent = probe::Snapshot::capture(
+            let mut parent = probe::Snapshot::capture(
                 &self.ctx,
                 &output,
                 egui::Id::unique("operation_customize_dialog_v2"),
             );
+            parent.restore_widget_info(&self.ctx);
             if let Some(before) = &self.parent_baseline {
                 if let (Some(a), Some(b)) = (before.rect, parent.rect) {
                     report.compare(
@@ -585,7 +613,10 @@ impl Harness {
                         );
                     }
                 }
-            } else if parent.rect.is_some() {
+            } else if parent.rect.is_some()
+                && anchor_widget(&parent, accesskit::Role::Button, "  OK  ").is_some()
+                && anchor_widget(&parent, accesskit::Role::Button, "キャンセル").is_some()
+            {
                 self.parent_baseline = Some(parent);
             }
         }
@@ -2152,9 +2183,20 @@ impl Harness {
                 );
             }
         }
+        self.settled_baseline = Some(self.snapshot.clone());
         self.check_position(case, report);
         if case.representative.is_some() {
             self.scroll_remaining(case, report);
+        }
+        if let Some(text) = case.expect_visible {
+            if !self
+                .snapshot
+                .widgets
+                .iter()
+                .any(|w| w.text.contains(text) && !w.clipped)
+            {
+                self.issue(case, report, "expect_visible", text);
+            }
         }
         if let Some((role, prefix)) = case.visible_rows {
             let mut rows: Vec<_> = self
@@ -2232,6 +2274,9 @@ impl Harness {
 
         if let Some(exercise) = case.exercise {
             exercise(self, case, report);
+        }
+        if case.name.starts_with("operation_customize_width_") {
+            return;
         }
         self.choices(case, report);
         if case.row_families.is_empty() {
@@ -2340,7 +2385,7 @@ fn run(name: &str) {
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
-    for screen in [
+    let mut screens = vec![
         Screen {
             size: [1600.0, 900.0],
             scale: 1.0,
@@ -2349,7 +2394,14 @@ fn run(name: &str) {
             size: [1093.0, 614.0],
             scale: 1.5,
         },
-    ] {
+    ];
+    if case.name.starts_with("operation_customize_width_") {
+        screens.push(Screen {
+            size: [1280.0, 720.0],
+            scale: 1.25,
+        });
+    }
+    for screen in screens {
         if case
             .execution
             .is_some_and(|part| (screen.scale > 1.0) != part.small)
@@ -2430,6 +2482,16 @@ fn run(name: &str) {
             .iter()
             .filter(|c| !harness.seen.contains(&c.name()))
             .count();
+        if case.watch_parent && harness.parent_baseline.is_none() {
+            report.issue(
+                case.name,
+                &screen.label(),
+                "parent",
+                "parent never found",
+                harness.frame,
+                "watch_parent",
+            );
+        }
         report_row_families(
             &case,
             &harness.family_seen,
