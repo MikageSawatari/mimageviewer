@@ -2081,8 +2081,7 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
                 let tracker = tracker.clone();
                 item.edits.ai = Some(crate::books::BookAiSnapshot {
                     run: Box::new(move |image, cancel| {
-                        // No model/item lease exists in this fake runner: the job
-                        // itself must protect decode and the non-AI middle page.
+                        // Simulate this page's inference independently of the job hold.
                         let _inference = tracker.begin();
                         assert_eq!(tracker.hold_count_for_test(), 1);
                         assert!(!tracker.consume_release_for_test());
@@ -2104,15 +2103,55 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
             }
             items.push(item);
         }
-        let pending = spawn_batch_export_worker(BatchExportRequest {
-            ai_runtime_init: owner,
-            options: options(&temp.path().join("out")),
-            items,
-            raw: None,
-            local_ai_activity: crate::app::LocalAiActivityLease::new(Arc::new(
-                std::sync::atomic::AtomicUsize::new(0),
-            )),
-        })
+        let middle_checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let middle_observed = middle_checks.clone();
+        let gap_tracker = tracker.clone();
+        let pending = spawn_batch_export_worker_with_runner(
+            BatchExportRequest {
+                ai_runtime_init: owner,
+                options: options(&temp.path().join("out")),
+                items,
+                raw: None,
+                local_ai_activity: crate::app::LocalAiActivityLease::new(Arc::new(
+                    std::sync::atomic::AtomicUsize::new(0),
+                )),
+            },
+            move |plan, cancel, tx| {
+                run_batch_export_with_decoder(
+                    plan,
+                    cancel,
+                    tx,
+                    &mut |item, cancel, raw, keep_bytes| {
+                        if item.filename == "page1" {
+                            assert!(item.edits.ai.is_none());
+                            assert_eq!(gap_tracker.active_count_for_test(), 0);
+                            assert_eq!(gap_tracker.hold_count_for_test(), 1);
+                            // This evaluates at last_end + five minutes, without waiting.
+                            assert!(!gap_tracker.consume_release_for_test());
+                            gap_tracker.request_early_release();
+                            assert!(!gap_tracker.consume_release_for_test());
+                            middle_observed.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if keep_bytes {
+                            crate::books::decode_composite_source_for_materialization_with_bytes(
+                                &item.source,
+                                4096,
+                                cancel,
+                                raw,
+                            )
+                        } else {
+                            crate::books::decode_composite_source_for_materialization(
+                                &item.source,
+                                4096,
+                                cancel,
+                                raw,
+                            )
+                            .map(|image| (image, None))
+                        }
+                    },
+                );
+            },
+        )
         .unwrap();
         let mut events = Vec::new();
         loop {
@@ -2128,6 +2167,8 @@ fn ai_idle_release_batch_job_survives_item_gaps_and_returns_on_all_terminals() {
             std::thread::yield_now();
         }
         assert_eq!(tracker.hold_count_for_test(), 0);
+        assert_eq!(tracker.active_count_for_test(), 0);
+        assert_eq!(middle_checks.load(Ordering::Relaxed), 1);
         assert!(tracker.consume_release_for_test());
         assert!(events.iter().any(
             |event| matches!(event, ExportEvent::Completed(success) if success.label == "page1")

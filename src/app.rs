@@ -62075,7 +62075,7 @@ impl App {
             .map(|handle| handle.enqueue_fence());
         let ai_runtime_init = self.ai_runtime_init.clone();
         self.start_book_op_with_scope(ctx, "book-append", intent, scope, move || {
-            let _ai_use = ai_runtime_init
+            let _ai_hold = ai_runtime_init
                 .trt_worker_lifecycle()
                 .ai_use_tracker()
                 .hold();

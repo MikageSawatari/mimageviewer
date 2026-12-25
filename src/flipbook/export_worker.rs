@@ -166,7 +166,7 @@ fn run_request(
     ),
     ExportFailure,
 > {
-    let _ai_use = request.ai.as_ref().map(FlipbookAi::hold_export_job);
+    let _ai_hold = request.ai.as_ref().map(FlipbookAi::hold_export_job);
     check_cancel(cancel)?;
     if book.is_none() {
         create_output_directory(&request.directory)?;

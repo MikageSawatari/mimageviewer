@@ -300,13 +300,13 @@ pub fn preflight(source_path: &Path) -> Result<VideoUpscalePreflight, String> {
 }
 
 /// One scope spans the worker, except at the existing quiescent pause boundary.
-fn video_job_ai_use(tracker: Arc<crate::ai::idle_release::AiUseTracker>) -> impl Fn(bool) {
-    let ai_use = std::cell::RefCell::new(Some(tracker.hold()));
+fn video_job_ai_hold(tracker: Arc<crate::ai::idle_release::AiUseTracker>) -> impl Fn(bool) {
+    let ai_hold = std::cell::RefCell::new(Some(tracker.hold()));
     move |paused| {
         if paused {
-            ai_use.borrow_mut().take();
+            ai_hold.borrow_mut().take();
         } else {
-            *ai_use.borrow_mut() = Some(tracker.hold());
+            *ai_hold.borrow_mut() = Some(tracker.hold());
         }
     }
 }
@@ -319,7 +319,7 @@ pub fn run_job(
     progress: Arc<VideoUpscaleProgressShared>,
     notify: impl Fn(String),
 ) -> Result<PathBuf, String> {
-    let pause_ai_use = video_job_ai_use(runtime.trt_worker_lifecycle().ai_use_tracker());
+    let pause_ai_hold = video_job_ai_hold(runtime.trt_worker_lifecycle().ai_use_tracker());
     crate::video::ffmpeg_loader::init()?;
     ffmpeg::init().map_err(|e| format!("FFmpeg init failed: {e}"))?;
 
@@ -428,7 +428,7 @@ pub fn run_job(
         &cancel,
         progress.as_ref(),
         &notify,
-        &pause_ai_use,
+        &pause_ai_hold,
     );
     if result.is_err() || cancel.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&part_path);

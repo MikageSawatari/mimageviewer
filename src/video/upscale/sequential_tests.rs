@@ -2524,7 +2524,7 @@ fn ai_idle_release_video_pause_returns_use_and_resume_reacquires_without_gpu() {
         let worker_cancel = cancel.clone();
         let (paused, waiting) = std::sync::mpsc::channel();
         let worker = thread::spawn(move || {
-            let scope = video_job_ai_use(worker_tracker.clone());
+            let scope = video_job_ai_hold(worker_tracker.clone());
             assert_eq!(worker_tracker.hold_count_for_test(), 1);
             assert!(!worker_tracker.consume_release_for_test());
             let result = pause_at_boundary(&worker_job, &worker_cancel, &|is_paused| {

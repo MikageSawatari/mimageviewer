@@ -150,7 +150,7 @@ fn run(
     events: &Sender<AutoTagEvent>,
     repaint: &egui::Context,
 ) -> Result<(), String> {
-    let _ai_use = owner.trt_worker_lifecycle().ai_use_tracker().hold();
+    let _ai_hold = owner.trt_worker_lifecycle().ai_use_tracker().hold();
     let timing = JobItemTiming::new("auto_tag", "auto_tag_job", Instant::now());
     let runtime = match owner.wait_terminal_while(|| !cancel.load(Ordering::Acquire)) {
         AiRuntimeInitWait::Ready(runtime) => runtime,

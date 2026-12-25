@@ -36,7 +36,11 @@ fn empty_tray_target_does_not_affect_next_request(boundary: EmptyTrayTarget) {
         );
         let mut cached_source = (*input(41)).clone();
         cached_source.kind = kind;
-        let cached_key = h.service.key_for(&cached_source, Default::default());
+        let cached_key = if kind == AiColorizeInputKind::Sana {
+            key(&cached_source)
+        } else {
+            h.service.key_for(&cached_source, Default::default())
+        };
         h.service.shared.disk.as_ref().unwrap().store(
             cached_key,
             &AiColorizeResult {
@@ -47,11 +51,34 @@ fn empty_tray_target_does_not_affect_next_request(boundary: EmptyTrayTarget) {
         );
         let (published_tx, published) = mpsc::channel();
         let (continue_publication, continue_rx) = mpsc::channel();
-        let continue_rx = Mutex::new(continue_rx);
+        let continue_rx = Mutex::new(Some(continue_rx));
+        let shared = Arc::downgrade(&h.service.shared);
         let context = egui::Context::default();
         context.set_repaint_observer(move |_| {
-            published_tx.send(()).unwrap();
-            continue_rx.lock().unwrap().recv_timeout(GUARD).unwrap();
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let ready = {
+                let state = shared.state.lock().unwrap();
+                state.active.as_ref().is_some_and(|active| {
+                    active.key == cached_key
+                        && active
+                            .subscribers
+                            .iter()
+                            .filter_map(|slot| slot.upgrade())
+                            .any(|slot| {
+                                slot.terminal.get().is_some_and(|terminal| {
+                                    matches!(&terminal.state, TicketState::Ready(_))
+                                })
+                            })
+                })
+            };
+            // Loading-edge repaints are not terminal publication. Claim the
+            // gate once by state, never by the number of repaint callbacks.
+            if ready && let Some(resume) = continue_rx.lock().unwrap().take() {
+                published_tx.send(()).unwrap();
+                resume.recv_timeout(GUARD).unwrap();
+            }
         });
         let (cleared_tx, cleared) = mpsc::channel();
         let (resume_worker, resume_rx) = mpsc::channel();
@@ -64,6 +91,7 @@ fn empty_tray_target_does_not_affect_next_request(boundary: EmptyTrayTarget) {
             }),
         );
         published.recv_timeout(GUARD).unwrap();
+        assert!(matches!(cached.state(), TicketState::Ready(_)));
         // Disk reuse has produced a result without creating any sessions. The
         // terminal waker holds the worker just before its active=None boundary.
         h.service.request_early_release();

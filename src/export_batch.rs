@@ -450,6 +450,14 @@ pub(crate) fn template_stem(
 }
 
 pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPending, String> {
+    spawn_batch_export_worker_with_runner(request, run_batch_export)
+}
+
+// The same worker owns the hold for production and decoder-injected tests.
+fn spawn_batch_export_worker_with_runner(
+    request: BatchExportRequest,
+    run: impl FnOnce(BatchExportPlan, Arc<AtomicBool>, mpsc::Sender<ExportEvent>) + Send + 'static,
+) -> Result<ExportPending, String> {
     let total = request.items.len();
     if total == 0 {
         return Err("エクスポートする画像がありません".into());
@@ -473,11 +481,11 @@ pub fn spawn_batch_export_worker(request: BatchExportRequest) -> Result<ExportPe
         .name("ctrl-e-batch-export".into())
         .spawn(move || {
             let _local_ai_activity = local_ai_activity;
-            let _ai_use = ai_runtime_init
+            let _ai_hold = ai_runtime_init
                 .trt_worker_lifecycle()
                 .ai_use_tracker()
                 .hold();
-            run_batch_export(plan, worker_cancel, tx)
+            run(plan, worker_cancel, tx)
         })
         .map_err(|e| format!("一括エクスポート worker を開始できません: {e}"))?;
     Ok(ExportPending {
