@@ -731,6 +731,189 @@ mod tests {
     use eframe::egui;
 
     #[cfg(windows)]
+    fn seed_idle_1308_prefetch(
+        app: &mut App,
+        idx: usize,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        use crate::app::{FinalAiFeedbackRequest, FinalAiKey, FinalAiPending, RetainedSourceStamp};
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = FinalAiKey {
+            edit_key: app.current_edit_result_key(idx),
+            color_ai_hash: 1308,
+            bg: 0,
+        };
+        app.final_ai_pending.insert(
+            key,
+            FinalAiPending {
+                feedback_request: FinalAiFeedbackRequest::default(),
+                job_id: 1308,
+                cancel: cancel.clone(),
+                retained_key: None,
+                retained_source_stamp: RetainedSourceStamp(None),
+                retained_epoch: 0,
+                allow_retained_orphan: false,
+                cancel_on_drop: true,
+            },
+        );
+        cancel
+    }
+
+    #[cfg(windows)]
+    fn idle_1308_hidden_input(frame: usize) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(frame as f64 / 10.0),
+            focused: false,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .focused = Some(false);
+        input
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn idle_1308_hide_to_tray_cancels_prefetch_and_hidden_frames_do_not_enqueue_ai() {
+        use crate::grid_item::GridItem;
+        use std::sync::atomic::Ordering;
+        for restore_parent in [false, true] {
+            let mut app = crate::app::setup_app_for_test();
+            assert!(matches!(
+                app.ai_runtime_init.snapshot(),
+                crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
+            ));
+            app.initialized = true;
+            app.window_visible = true;
+            app.main_hwnd = None;
+            app.settings.update_check_enabled = false;
+            app.settings.detached_viewer_enabled = false;
+            app.settings.auto_fullscreen_zip_pdf = false;
+            app.settings.auto_fullscreen_image_folders = false;
+            app.settings.minimize_to_tray_on_close = true;
+            app.tray_controller = Some(crate::tray::TrayController::controller_for_test());
+            let parent = app.tmp.path().join("tray-parent");
+            let pages = parent.join("pages");
+            std::fs::create_dir_all(&pages).unwrap();
+            for name in ["0.png", "1.png"] {
+                image::RgbImage::new(4, 6).save(pages.join(name)).unwrap();
+            }
+            app.load_folder_and_finish_for_test(pages.clone());
+            app.open_fullscreen(0, crate::app::HistoryTrigger::UserChosen);
+            assert_eq!(app.fullscreen_idx, Some(0));
+            app.settings.ai_feature_mode = crate::settings::AiFeatureMode::HighQuality;
+            app.settings.global_preset.upscale_model = Some(
+                crate::ai::ModelKind::UpscaleRealEsrGeneralV3
+                    .as_str()
+                    .into(),
+            );
+            app.settings.ai_upscale_prefetch_forward = 1;
+            app.settings.ai_upscale_prefetch_back = 1;
+            app.settings.auto_fullscreen_zip_pdf = restore_parent;
+            app.settings.auto_fullscreen_image_folders = restore_parent;
+            app.settings.startup_list_restore =
+                restore_parent.then(|| crate::settings::StartupListRestore::V1 {
+                    target: crate::settings::StartupListTarget::PhysicalList {
+                        logical_path: parent.clone(),
+                        zip_prefix: None,
+                    },
+                    cursor: None,
+                });
+            assert!(matches!(app.items.get(1), Some(GridItem::Image(_))));
+            let cancel = seed_idle_1308_prefetch(&mut app, 1);
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::ui_fullscreen::install_fs_navigator_input_tracking(&ctx);
+            let mut backend = eframe::HeadlessEpiIntegration::new(ctx);
+            let mut close = idle_1308_hidden_input(0);
+            close
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .events
+                .push(egui::ViewportEvent::Close);
+            backend
+                .update(&mut app.app, close)
+                .drop_without_applying_deltas();
+            assert!(!app.window_visible, "ROOT close must call hide_to_tray");
+            assert!(
+                cancel.load(Ordering::Acquire),
+                "prefetch must be cancelled on both close routes"
+            );
+            assert!(app.final_ai_pending.is_empty());
+            assert_eq!(app.fullscreen_idx, None);
+            assert_eq!(
+                app.current_folder.as_deref(),
+                Some(if restore_parent {
+                    parent.as_path()
+                } else {
+                    pages.as_path()
+                })
+            );
+            let sequence = app.final_ai_job_seq;
+            assert!(app.ai_job_queue.is_none());
+            let before_frame = app.frame_counter;
+            for frame in 1..=4 {
+                backend
+                    .update(&mut app.app, idle_1308_hidden_input(frame))
+                    .drop_without_applying_deltas();
+                assert!(!app.window_visible);
+                assert_eq!(app.fullscreen_idx, None);
+                assert!(app.final_ai_pending.is_empty());
+                assert_eq!(
+                    app.final_ai_job_seq, sequence,
+                    "hidden frame must not enqueue a new AI job"
+                );
+                assert!(app.ai_job_queue.is_none());
+                assert!(matches!(
+                    app.ai_runtime_init.snapshot(),
+                    crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
+                ));
+            }
+            assert!(
+                app.frame_counter > before_frame,
+                "advance real App update passes while hidden"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn idle_1308_hide_to_tray_keeps_detached_image_prefetch_uncancelled() {
+        use std::sync::atomic::Ordering;
+        let mut app = crate::app::setup_app_for_test();
+        assert!(matches!(
+            app.ai_runtime_init.snapshot(),
+            crate::ai::runtime::AiRuntimeInitSnapshot::Failed(_)
+        ));
+        app.main_hwnd = None;
+        app.window_visible = true;
+        let source = app.tmp.path().join("detached.png");
+        image::RgbImage::new(4, 6).save(&source).unwrap();
+        let mut cancel = None;
+        app.build_idle_1308_tray_detached_image_for_test(|detached| {
+            detached.items = vec![crate::grid_item::GridItem::Image(source)];
+            detached.fullscreen_idx = Some(0);
+            cancel = Some(seed_idle_1308_prefetch(detached, 0));
+        });
+        let cancel = cancel.unwrap();
+        app.hide_to_tray(&egui::Context::default());
+        assert!(!app.window_visible);
+        assert!(!cancel.load(Ordering::Acquire));
+        app.with_active_viewer_context(|detached| {
+            assert_eq!(detached.fullscreen_idx, Some(0));
+            assert_eq!(detached.final_ai_pending.len(), 1);
+            assert!(!cancel.load(Ordering::Acquire));
+        })
+        .expect("detached owner survives main tray hide");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn idle_1308_tray_requests_release_with_detached_viewer_and_busy_sessions() {
         use std::sync::Arc;

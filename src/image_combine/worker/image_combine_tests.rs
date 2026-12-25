@@ -128,6 +128,9 @@ fn spec(count: usize) -> RenderSpec {
 
 fn worker(load: Materializer) -> Worker {
     Worker {
+        ai_use_tracker: Arc::new(crate::ai::idle_release::AiUseTracker::default()),
+        before_recv: None,
+        before_command: None,
         items: HashMap::new(),
         load,
         analyze_pdf: Box::new(|_, _, _, _| panic!("unexpected PDF analysis")),
@@ -938,4 +941,143 @@ fn ai_colorize_v6_image_combine_accepted_preview_decision_survives_save_reload()
     assert!(info[0].ai_colorize_skipped);
     assert_eq!(image::open(path).unwrap().into_rgba8(), preview);
     assert_eq!(service.export_lease_count_for_test(), 0);
+}
+
+#[test]
+fn image_combine_ai_use_is_zero_while_waiting_and_one_through_command_batch() {
+    use std::time::Duration;
+    let mut worker = worker(Box::new(|_, _| Ok(pixels())));
+    let tracker = worker.ai_use_tracker.clone();
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let waiting_tracker = tracker.clone();
+    worker.before_recv = Some(Box::new(move || {
+        assert_eq!(waiting_tracker.active_count_for_test(), 0);
+        waiting_tx.send(()).unwrap();
+    }));
+    let (seen_tx, seen_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    let command_tracker = tracker.clone();
+    worker.before_command = Some(Box::new(move |command| {
+        assert_eq!(command_tracker.active_count_for_test(), 1);
+        let name = match command {
+            Command::Prepare { id: 0, .. } => "prepare0",
+            Command::Prepare { .. } => "prepare1",
+            Command::Render { .. } => "render",
+            Command::Write(_) => "write",
+            Command::Remove { .. } => panic!("unexpected command"),
+        };
+        seen_tx.send(name).unwrap();
+        if name == "prepare0" {
+            resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }));
+    let encode_tracker = tracker.clone();
+    worker.before_encode = Some(Box::new(move |_| {
+        assert_eq!(encode_tracker.active_count_for_test(), 1)
+    }));
+    let (tx, commands) = mpsc::channel();
+    let (events, results) = mpsc::channel();
+    let thread = std::thread::spawn(move || worker.run(commands, events, egui::Context::default()));
+    waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(tracker.active_count_for_test(), 0);
+    tx.send(Command::Prepare {
+        id: 0,
+        item: item(0),
+    })
+    .unwrap();
+    assert_eq!(
+        seen_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "prepare0"
+    );
+    tx.send(Command::Prepare {
+        id: 1,
+        item: item(1),
+    })
+    .unwrap();
+    tx.send(Command::Render {
+        generation: 1,
+        spec: spec(2),
+    })
+    .unwrap();
+    resume_tx.send(()).unwrap();
+    assert_eq!(
+        seen_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "prepare1"
+    );
+    assert_eq!(
+        seen_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "render"
+    );
+    waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(tracker.active_count_for_test(), 0);
+    assert_eq!(
+        results
+            .try_iter()
+            .filter(|event| matches!(event, Event::Rendered { .. }))
+            .count(),
+        1
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let (progress, terminal) = mpsc::channel();
+    tx.send(Command::Write(WriteSpec {
+        render: spec(2),
+        directory: directory.path().into(),
+        name: "joined".into(),
+        replace: None,
+        data_dir: directory.path().join("data"),
+        progress,
+    }))
+    .unwrap();
+    assert_eq!(
+        seen_rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "write"
+    );
+    thread.join().unwrap();
+    assert_eq!(tracker.active_count_for_test(), 0);
+    assert!(
+        terminal
+            .try_iter()
+            .any(|event| matches!(event, ExportEvent::Completed(_)))
+    );
+}
+
+#[test]
+fn image_combine_ai_use_returns_on_disconnected_events_and_write_error_or_cancel() {
+    for terminal in ["events_closed", "write_error", "write_cancel"] {
+        let mut worker = worker(Box::new(|_, _| Ok(pixels())));
+        let tracker = worker.ai_use_tracker.clone();
+        let command_tracker = tracker.clone();
+        worker.before_command = Some(Box::new(move |_| {
+            assert_eq!(command_tracker.active_count_for_test(), 1)
+        }));
+        let (tx, commands) = mpsc::channel();
+        let (events, results) = mpsc::channel();
+        let directory = tempfile::tempdir().unwrap();
+        let (progress, _terminal) = mpsc::channel();
+        if terminal == "events_closed" {
+            tx.send(Command::Prepare {
+                id: 0,
+                item: item(0),
+            })
+            .unwrap();
+        } else {
+            worker
+                .cancel
+                .store(terminal == "write_cancel", Ordering::Relaxed);
+            tx.send(Command::Write(WriteSpec {
+                render: spec(1),
+                directory: directory.path().into(),
+                name: "joined".into(),
+                replace: None,
+                data_dir: directory.path().join("data"),
+                progress,
+            }))
+            .unwrap();
+        }
+        drop(results);
+        // Keep the sender alive: these paths must return without waiting for another command.
+        worker.run(commands, events, egui::Context::default());
+        assert_eq!(tracker.active_count_for_test(), 0);
+        drop(tx);
+    }
 }

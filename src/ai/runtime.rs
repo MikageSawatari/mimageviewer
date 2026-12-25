@@ -1231,7 +1231,6 @@ impl AiRuntime {
         sessions.contains_key(&kind)
     }
 
-    /// モデルファイルからセッションをロードしてキャッシュする。
     /// Explicit in-process TensorRT diagnostic/build session. Normal acquisition
     /// retains MangaJaNai's DirectML route. Unload an existing kind before use:
     /// a kind-only cache hit must never silently reuse a different provider/path.

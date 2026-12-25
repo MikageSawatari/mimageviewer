@@ -12,6 +12,20 @@ use super::presentation_transition::{DetachedHostLease, DetachedTargetLease, Pre
 use super::*;
 use crate::ui_dialogs::context_menu::DeleteTarget;
 
+#[cfg(windows)]
+impl App {
+    pub(crate) fn build_idle_1308_tray_detached_image_for_test(
+        &mut self,
+        configure: impl FnOnce(&mut Self),
+    ) {
+        self.build_active_context_for_test(Some(1308), DetachedSource::Image, |app| {
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+            app.set_detached_window_binding_for_test(Some(1308));
+            configure(app);
+        });
+    }
+}
+
 #[test]
 fn section1165_output_identity_preserves_its_standalone_recreate_request() {
     let mut app = phase_c_support::setup_app();
