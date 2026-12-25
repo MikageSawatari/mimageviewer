@@ -1174,10 +1174,7 @@ pub(super) fn key_assignments(
                 .collect::<Vec<_>>()
                 .join(" / ");
             let suffix_width = width * 0.31;
-            let name = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                &RingActionId::Key(action),
-                crate::keymap::OperationScreenId::Grid,
-            );
+            let name = row_owner::key_label(action);
             let name_width = width * 0.43;
             key_assignment_cell(
                 ui,

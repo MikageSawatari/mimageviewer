@@ -94,10 +94,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             .map(|a| Row {
                 target: Target::Key(a),
                 place: String::new(),
-                label: crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                    &RingActionId::Key(a),
-                    crate::keymap::OperationScreenId::Grid,
-                ),
+                label: row_owner::key_label(a),
                 category: a.assignment_category(),
                 keys: cache.keymap.chord_labels(a),
                 mouse: vec![],
@@ -377,7 +374,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         },
     );
     let selected_at_start = state.operation_view.selected.clone();
-    // Content never changes these budgets. Five rows take precedence over the editor.
+    // Content never changes these budgets. Small windows reserve 65% for the editor.
     let available = ui.available_height().max(0.0);
     let minimum_list = (5.0 * row_step(ui) - ui.spacing().item_spacing.y).min(available);
     let editing = selected_at_start.is_some() || state.operation_edit.proposal().is_some();
@@ -390,7 +387,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         0.0
     };
     let reserve = if editing {
-        EDITOR_HEIGHT.min((available - minimum_list - gap).max(0.0))
+        EDITOR_HEIGHT.min((available - minimum_list).max(available * 0.65))
     } else {
         0.0
     };
@@ -831,8 +828,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         ui.horizontal(|ui| {
             let width = ui.available_width();
             let title = match target {
-                Target::Key(k) => crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(*k),crate::keymap::OperationScreenId::Grid),
-                Target::Ring { context, action } => row_owner::label(action,route::screen_for_context(*context)),
+                Target::Key(k) => row_owner::key_label(*k),
+                Target::Ring { context, action } => {
+                    row_owner::label(action, route::screen_for_context(*context))
+                }
             };
             let title_width = ui
                 .painter()
@@ -853,7 +852,11 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         .on_hover_text(&title);
                 },
             );
-            let place=build(state).iter().find(|r|&r.target==target).map(|r|r.place.clone()).unwrap_or_default();
+            let place = build(state)
+                .iter()
+                .find(|r| &r.target == target)
+                .map(|r| r.place.clone())
+                .unwrap_or_default();
             ui.weak(place);
             if let Target::Key(k) = target {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -925,7 +928,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             &r,
                                             format!(
                                                 "{}のキーを外す: {}",
-                                                crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(*k),crate::keymap::OperationScreenId::Grid),
+                                                row_owner::key_label(*k),
                                                 chord.display_name()
                                             ),
                                         );
@@ -1048,12 +1051,12 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         ui.label(format!(
                             "{}: 全体共通の『{}』の行で割り当てます",
                             title,
-                            crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(owner),crate::keymap::OperationScreenId::Grid)
+                            row_owner::key_label(owner)
                         ));
                         if ui
                             .button(format!(
                                 "全体共通の『{}』を開く",
-                                crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(owner),crate::keymap::OperationScreenId::Grid)
+                                row_owner::key_label(owner)
                             ))
                             .clicked()
                         {
@@ -1321,7 +1324,13 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             format!(
                                                 "{}に{}を追加",
                                                 input.label(),
-                                                row_owner::label(&a,targets.first().copied().unwrap_or(Screen::Image))
+                                                row_owner::label(
+                                                    &a,
+                                                    targets
+                                                        .first()
+                                                        .copied()
+                                                        .unwrap_or(Screen::Image)
+                                                )
                                             ),
                                         );
                                         if r.clicked() {

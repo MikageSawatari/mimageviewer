@@ -195,10 +195,7 @@ pub(crate) fn append_diagram_chord(state: &mut PreferencesState, action: KeyActi
         if chords.len() == 3 {
             state.command_edit_error = Some(format!(
                 "{}のキーは3個までです。置換する欄を選んでください",
-                crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                    &RingActionId::Key(action),
-                    crate::keymap::OperationScreenId::Grid
-                )
+                row_owner::key_label(action)
             ));
             return;
         }

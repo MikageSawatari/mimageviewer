@@ -5758,7 +5758,7 @@ mod tests {
                     .operation_edit
                     .key_open()
             );
-            h.get_by_label("割り当て編集");
+            h.get_by_label("キー 1");
             h.get_by_label("キーを追加").scroll_to_me();
             h.run();
             h.get_by_label("キーを追加").click();
@@ -5766,6 +5766,7 @@ mod tests {
             let state = h.state().operation_customize_state.as_ref().unwrap();
             assert!(!state.operation_edit.key_open());
             assert!(!state.operation_edit.capturing());
+            assert!(h.query_by_label("キー 1").is_none());
             assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
             assert!(h.state().show_operation_customize);
         }

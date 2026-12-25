@@ -1,5 +1,5 @@
 use super::super::*;
-use super::access;
+use super::{access, row_owner};
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
     Keymap, ModKind, parse_chord_for_action,
@@ -59,7 +59,7 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
                         ui.label(if settings.edit_secondary_click_allowed() {
                             "編集の操作に使う (多角形の確定など)"
                         } else {
-                            "使わない (多角形は始点のクリックか Enter で確定)"
+                            "消しゴム・隠蔽加工では使わない (多角形は始点のクリックか Enter で確定)"
                         });
                     }
                 }
@@ -188,10 +188,7 @@ pub(crate) fn key_action_context_label(action: KeyAction) -> &'static str {
 pub(crate) fn contextual_key_action_label(action: KeyAction) -> String {
     format!(
         "{} ({})",
-        crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-            &RingActionId::Key(action),
-            crate::keymap::OperationScreenId::Grid
-        ),
+        row_owner::key_label(action),
         key_action_context_label(action)
     )
 }
@@ -419,18 +416,19 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 .map(|s| format!("同じジェスチャが既にあります: {s}"));
             let error = [recorder.error.as_deref(), duplicate.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" / ");
             let shadowed = recording_will_be_shadowed(&state.settings.ring_shortcuts, &recorder);
+            let line_height=ui.text_style_height(&egui::TextStyle::Body).ceil();
             for (message, color) in [
                 ((!error.is_empty()).then_some(error.as_str()), ui.visuals().error_fg_color),
                 (shadowed.then_some("更新後は先の行が使われるため働きません"), ui.visuals().warn_fg_color),
             ] {
-                let text = message.unwrap_or("");
-                if text.is_empty() {
-                    ui.allocate_space(egui::vec2(ui.available_width(),ui.text_style_height(&egui::TextStyle::Body)));
-                    continue;
+                let (rect,_) = ui.allocate_exact_size(egui::vec2(ui.available_width(),line_height),egui::Sense::hover());
+                if let Some(text)=message.filter(|text|!text.is_empty()) {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect),|ui| {
+                        ui.set_min_size(rect.size());
+                        let r=ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+                        access(&r,text);r.on_hover_text(text);
+                    });
                 }
-                let r = ui.add_sized([ui.available_width(), ui.text_style_height(&egui::TextStyle::Body)],
-                    egui::Label::new(egui::RichText::new(text).color(color)).truncate());
-                if !text.is_empty() { access(&r, text); r.on_hover_text(text); }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -990,10 +988,7 @@ pub(crate) fn command_editor_for_action(
 ) {
     ui.label(egui::RichText::new("割り当て編集").strong());
     ensure_command_editor_loaded(state, keymap, action);
-    let title = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-        &RingActionId::Key(action),
-        crate::keymap::OperationScreenId::Grid,
-    );
+    let title = row_owner::key_label(action);
     ui.label(egui::RichText::new(&title).strong());
     if title != action.description() {
         ui.label(action.description());
@@ -1079,7 +1074,7 @@ pub(crate) fn command_editor_fields(
                 let remove=ui
                     .add(egui::Button::new("解除").small())
                     .on_hover_text("この行のキー割り当てだけを解除します");
-                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",crate::ui_dialogs::preferences::operation_customize::row_owner::label(&RingActionId::Key(action),crate::keymap::OperationScreenId::Grid),idx+1));
+                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",row_owner::key_label(action),idx+1));
                 if remove.clicked() {
                     state.key_edit_mut().inputs[idx].clear();
                     if state.key_edit().capture == Some(idx) {
@@ -2036,10 +2031,7 @@ pub(crate) fn finish_recording(
 pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     [
-        crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-            &RingActionId::Key(action),
-            crate::keymap::OperationScreenId::Grid,
-        ),
+        row_owner::key_label(action),
         action.description().into(),
         action.menu_search_alias().into(),
         key_action_detail_label(action).into(),

@@ -140,14 +140,15 @@ pub(super) fn shared_script(target: &Target) -> Option<KeyAction> {
 }
 
 /// Names used only inside operation customization; runtime/agent labels stay separate.
+pub(super) fn key_label(key: KeyAction) -> String {
+    crate::keymap::compact_key_action_label(key)
+}
 pub(super) fn label(action: &RingActionId, screen: Screen) -> String {
-    key(action, screen)
-        .map(crate::keymap::compact_key_action_label)
-        .unwrap_or_else(|| {
-            action
-                .label_for_context(route::legacy_context(screen))
-                .into()
-        })
+    key(action, screen).map(key_label).unwrap_or_else(|| {
+        action
+            .label_for_context(route::legacy_context(screen))
+            .into()
+    })
 }
 pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> String {
     if let Target::Key(k) = target {
@@ -162,6 +163,11 @@ pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> S
                 .any(|&i| accepts(target, s, i, opened))
         })
         .collect();
+    if accepted.is_empty() {
+        if let Target::Ring { context, .. } = target {
+            return context.label().into();
+        }
+    }
     if accepted.contains(&Screen::Image) {
         return Screen::Image.label().into();
     }

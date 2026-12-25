@@ -390,6 +390,8 @@ fn operation_customize_always_reopens_on_the_first_tab() {
         };
         assert_eq!(current(&h), tab);
         if close == "破棄して閉じる" {
+            let state = h.state_mut().operation_customize_state.as_mut().unwrap();
+            state.settings.gamepad_enabled = !state.settings.gamepad_enabled;
             press(&mut h, true, egui::Key::Escape);
             h.run_steps(12);
         }

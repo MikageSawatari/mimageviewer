@@ -7,8 +7,16 @@ pub(crate) struct Cache {
     opened: &'static [Screen],
     grouped: bool,
     edit_common: bool,
-    rows: Arc<Vec<(RingActionId, Result<String, Unavailable>)>>,
-    places: std::collections::HashMap<String, String>,
+    rows: Arc<Vec<CachedRow>>,
+}
+struct CachedRow {
+    action: RingActionId,
+    result: Result<String, Unavailable>,
+    label: String,
+    search: String,
+    place: String,
+    accessible: String,
+    category: &'static str,
 }
 /// Ordering belongs to the selected input and destination, not the settings revision.
 /// A changed current value moves only the marker until the destination changes.
@@ -258,8 +266,7 @@ fn draw_target(
                 }
             }
         }
-        let places = duplicate_places(&values, screen);
-        let rows = Arc::new(values);
+        let rows = Arc::new(cache_rows(values, screen));
         state.operation_view.candidates = Some(Cache {
             screen,
             input: input.kind(),
@@ -267,7 +274,6 @@ fn draw_target(
             grouped,
             edit_common,
             rows: Arc::clone(&rows),
-            places,
         });
         rows
     };
@@ -295,23 +301,12 @@ fn draw_target(
                 .trim()
                 .to_lowercase();
             let category_query = &state.operation_view.filters.candidate_category;
-            for (action, result) in candidates
+            for row in candidates
                 .iter()
-                .filter(|(a, r)| r.is_err() && candidate_matches(a, screen, &query, category_query))
+                .filter(|row| row.result.is_err() && candidate_matches(row, &query, category_query))
             {
-                if let Err(reason) = result {
-                    ui.weak(format!(
-                        "{}{}: {}",
-                        row_owner::label(action, screen),
-                        state
-                            .operation_view
-                            .candidates
-                            .as_ref()
-                            .and_then(|c| c.places.get(action.as_str()))
-                            .map(|p| format!(" / {p}"))
-                            .unwrap_or_default(),
-                        reason.message()
-                    ));
+                if let Err(reason) = &row.result {
+                    ui.weak(format!("{}: {}", row.accessible, reason.message()));
                 }
             }
         });
@@ -365,14 +360,14 @@ fn draw_target(
         .trim()
         .to_lowercase();
     let category_query = &state.operation_view.filters.candidate_category;
-    let matches = |a: &RingActionId| candidate_matches(a, screen, &query, category_query);
     let mut available: Vec<_> = candidates
         .iter()
-        .filter(|(a, r)| {
-            *a != RingActionId::None
-                && ((r.is_ok() && target.allows(a, input, state.assignment_screens))
+        .filter(|row| {
+            row.action != RingActionId::None
+                && ((row.result.is_ok()
+                    && target.allows(&row.action, input, state.assignment_screens))
                     || !query.is_empty())
-                && matches(a)
+                && candidate_matches(row, &query, category_query)
         })
         .collect();
     let first = state
@@ -380,20 +375,22 @@ fn draw_target(
         .candidate_order
         .as_ref()
         .and_then(|order| order.first.as_ref());
-    available.sort_by_key(|(action, _)| first != Some(action));
+    available.sort_by_key(|row| first != Some(&row.action));
     virtual_rows(ui, available.len(), row_step(ui), |ui, range| {
         for index in range {
-            let (action, result) = available[index];
+            let row = available[index];
+            let action = &row.action;
+            let result = &row.result;
             let reason = result.as_ref().err().map(|r| r.message());
             let condition = result
                 .as_ref()
                 .map(|s| s.as_str())
                 .unwrap_or_else(|_| reason.as_deref().unwrap_or_default());
-            let label = row_owner::label(action, screen);
+            let label = &row.label;
             let label = if current == Some(action) {
                 format!("今の設定: {label}")
             } else {
-                label.to_owned()
+                row.label.clone()
             };
             let keys = if grouped {
                 // The row stands for three screens, whose keys can differ.
@@ -414,24 +411,13 @@ fn draw_target(
                     .map(|k| keymap.keymap.chord_labels(k).join(" / "))
                     .unwrap_or_default()
             };
-            let place = state
-                .operation_view
-                .candidates
-                .as_ref()
-                .and_then(|c| c.places.get(action.as_str()))
-                .map(String::as_str)
-                .unwrap_or("");
+            let place = row.place.as_str();
             let condition = if (grouped && result.is_ok()) || condition.is_empty() {
                 place.to_owned()
             } else if place.is_empty() {
                 condition.to_owned()
             } else {
                 format!("{place} / {condition}")
-            };
-            let accessible = if place.is_empty() {
-                row_owner::label(action, screen)
-            } else {
-                format!("{} / {place}", row_owner::label(action, screen))
             };
             let selectable =
                 result.is_ok() && target.allows(action, input, state.assignment_screens);
@@ -441,10 +427,10 @@ fn draw_target(
                         ui,
                         action.as_str(),
                         current == Some(action),
-                        &assignment_name(screen, grouped, &accessible),
+                        &assignment_name(screen, grouped, &row.accessible),
                         (!condition.is_empty()).then_some(condition.as_str()),
                         &label,
-                        category(action, screen),
+                        row.category,
                         &keys,
                     )
                 })
@@ -590,10 +576,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
     virtual_rows(ui, actions.len(), row_step(ui), |ui, range| {
         for index in range {
             let a = actions[index];
-            let label = crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                &RingActionId::Key(a),
-                crate::keymap::OperationScreenId::Grid,
-            );
+            let label = row_owner::key_label(a);
             let keys = cache.keymap.chord_labels(a).join(" / ");
             let chord = crate::keymap::parse_chord_for_action(
                 KeyAction::GlobalOpenFolder,
@@ -615,10 +598,7 @@ pub fn draw_keys(ui: &mut egui::Ui, state: &mut PreferencesState) -> Option<KeyA
                 &format!(
                     "キーに追加: {} / {}{}",
                     a.context().description(),
-                    crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                        &RingActionId::Key(a),
-                        crate::keymap::OperationScreenId::Grid
-                    ),
+                    row_owner::key_label(a),
                     status
                         .map(|s| format!(" / {}", s.label()))
                         .unwrap_or_default()
@@ -709,44 +689,54 @@ pub(super) fn assignment_name(screen: Screen, grouped: bool, action: impl AsRef<
     }
 }
 
-pub(super) fn duplicate_places(
-    rows: &[(RingActionId, Result<String, Unavailable>)],
+fn cache_rows(
+    values: Vec<(RingActionId, Result<String, Unavailable>)>,
     screen: Screen,
-) -> std::collections::HashMap<String, String> {
-    let mut counts = std::collections::HashMap::new();
-    for (a, _) in rows {
-        *counts.entry(row_owner::label(a, screen)).or_insert(0usize) += 1;
-    }
-    rows.iter()
-        .filter(|(a, _)| counts[&row_owner::label(a, screen)] > 1)
-        .map(|(a, _)| {
-            let place = row_owner::key(a, screen)
-                .map(controls::key_action_context_label)
-                .unwrap_or_else(|| route::legacy_context(screen).label());
-            (
-                a.as_str().to_owned(),
-                place.trim_end_matches("モード").to_owned(),
+) -> Vec<CachedRow> {
+    let mut rows: Vec<_> = values
+        .into_iter()
+        .map(|(action, result)| {
+            let label = row_owner::label(&action, screen);
+            let alias = row_owner::key(&action, screen)
+                .map(|k| k.menu_search_alias())
+                .unwrap_or("");
+            let search = format!(
+                "{} {} {}",
+                label,
+                action.label_for_context(route::legacy_context(screen)),
+                alias
             )
+            .to_lowercase();
+            let category = category(&action, screen);
+            CachedRow {
+                action,
+                result,
+                accessible: label.clone(),
+                label,
+                search,
+                place: String::new(),
+                category,
+            }
         })
-        .collect()
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for row in &rows {
+        *counts.entry(row.label.clone()).or_insert(0usize) += 1;
+    }
+    for row in &mut rows {
+        if counts[&row.label] > 1 {
+            row.place = row_owner::key(&row.action, screen)
+                .map(controls::key_action_context_label)
+                .unwrap_or_else(|| route::legacy_context(screen).label())
+                .trim_end_matches("モード")
+                .to_owned();
+            row.accessible = format!("{} / {}", row.label, row.place);
+        }
+    }
+    rows
 }
-
-fn candidate_matches(
-    action: &RingActionId,
-    screen: Screen,
-    query: &str,
-    category_query: &str,
-) -> bool {
-    (row_owner::label(action, screen)
-        .to_lowercase()
-        .contains(query)
-        || action
-            .label_for_context(route::legacy_context(screen))
-            .to_lowercase()
-            .contains(query)
-        || row_owner::key(action, screen)
-            .is_some_and(|k| k.menu_search_alias().to_lowercase().contains(query)))
-        && (category_query.is_empty() || category(action, screen) == category_query)
+fn candidate_matches(row: &CachedRow, query: &str, category_query: &str) -> bool {
+    row.search.contains(query) && (category_query.is_empty() || row.category == category_query)
 }
 
 #[cfg(test)]
@@ -831,5 +821,39 @@ mod order_tests {
                 Some(RingActionId::ImageCopyPath)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cached_row_tests {
+    use super::*;
+    #[test]
+    fn cached_rows_keep_labels_search_aliases_and_duplicate_places_together() {
+        let rows = cache_rows(
+            vec![
+                (
+                    RingActionId::Key(KeyAction::GridCopyEditBundle),
+                    Ok(String::new()),
+                ),
+                (
+                    RingActionId::Key(KeyAction::FsCopyEditBundle),
+                    Ok(String::new()),
+                ),
+                (RingActionId::ImageSlideshow, Ok(String::new())),
+            ],
+            Screen::Image,
+        );
+        assert_eq!(rows[0].label, "編集内容をコピー");
+        assert_eq!(rows[0].place, "一覧");
+        assert_eq!(rows[1].place, "フルスクリーン共通");
+        assert_eq!(rows[0].accessible, "編集内容をコピー / 一覧");
+        assert_eq!(rows[2].label, row_owner::key_label(KeyAction::FsSlideshow));
+        assert!(candidate_matches(&rows[2], "スライドショー", ""));
+        assert!(candidate_matches(
+            &rows[2],
+            &rows[2].label.to_lowercase(),
+            ""
+        ));
+        assert!(!candidate_matches(&rows[2], "見つからない", ""));
     }
 }

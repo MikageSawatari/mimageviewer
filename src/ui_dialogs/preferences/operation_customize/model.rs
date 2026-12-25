@@ -1,4 +1,5 @@
 //! Draft-only assignment operations. UI and tests share these transitions.
+use super::row_owner;
 use crate::assigned_route::{self as route, AssignmentInput, AssignmentSlot, AssignmentSource};
 use crate::keymap::OperationScreenId as Screen;
 use crate::ring_shortcut::*;
@@ -177,10 +178,7 @@ pub fn write_keys(
     if chords.len() > 3 {
         return Err(format!(
             "{}はキーが 3 個あるので戻せません。1 つ外してください",
-            crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                &RingActionId::Key(action),
-                crate::keymap::OperationScreenId::Grid
-            )
+            row_owner::key_label(action)
         ));
     }
     let mut unique = Vec::new();
@@ -731,10 +729,7 @@ pub fn reset_key(
         if after.is_empty() && !before.is_empty() {
             errors.push(format!(
                 "〈{}〉はキーが無くなります",
-                crate::ui_dialogs::preferences::operation_customize::row_owner::label(
-                    &RingActionId::Key(action),
-                    crate::keymap::OperationScreenId::Grid
-                )
+                row_owner::key_label(action)
             ));
         }
         if after != before {

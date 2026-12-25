@@ -3635,30 +3635,6 @@ fn gesture_cross_deletes_legacy_row_but_keeps_inherited_none() {
 }
 
 #[test]
-fn bulk_reset_requires_confirmation_and_cancel_does_not_edit() {
-    use egui_kittest::kittest::Queryable;
-    let mut s = state();
-    s.settings.gamepad_enabled = false;
-    let before = serde_json::to_value(&s.settings).unwrap();
-    let mut h = crate::test_ui::builder()
-        .with_context_setup(crate::ui_fonts::configure_fonts)
-        .with_size(egui::vec2(1400.0, 1600.0))
-        .build_ui_state(|ui, s| behavior::draw(ui, s), s);
-    h.run();
-    h.get_by_label("操作の設定をすべて既定に戻す").click();
-    h.run();
-    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
-    h.get_by_label("やめる").click();
-    h.run();
-    assert_eq!(serde_json::to_value(&h.state().settings).unwrap(), before);
-    h.get_by_label("操作の設定をすべて既定に戻す").click();
-    h.run();
-    h.get_by_label("既定に戻す").click();
-    h.run();
-    assert!(h.state().settings.gamepad_enabled);
-}
-
-#[test]
 fn comboboxes_have_role_specific_spoken_names_without_visible_labels() {
     use egui_kittest::kittest::Queryable;
     let mut h = crate::test_ui::builder()
@@ -6792,12 +6768,16 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
         assert_eq!(h.get_by_label("  OK  ").rect(), ok);
         assert!(before.1.2 >= 0.0);
         assert!(before.1.1 <= by_operation::EDITOR_HEIGHT);
-        assert!(
-            before.1.2
-                >= (5.0 * (ROW_HEIGHT + h.ctx.global_style().spacing.item_spacing.y)
-                    - h.ctx.global_style().spacing.item_spacing.y)
-                    .min(before.1.0)
-        );
+        let available = before.1.0;
+        let spacing = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
+            .unwrap();
+        let five_rows = 5.0 * (ROW_HEIGHT + spacing) - spacing;
+        let expected = by_operation::EDITOR_HEIGHT
+            .min((available - five_rows.min(available)).max(available * 0.65));
+        assert_eq!(before.1.1, expected);
+        assert!(before.1.2 >= 0.0);
         // Additional bindings and notices grow only the editor's scroll content.
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
         s.settings.keymap.set_override_chords(
@@ -6843,9 +6823,16 @@ fn stable_gamepad_preview_wraps_without_widening_its_window() {
                         .fixed_pos(egui::pos2(10.0, 10.0))
                         .default_width(width)
                         .show(ui.ctx(), |ui| {
-                            ui.collapsing("パッドの案内", |ui| {
-                                controls::gamepad_layout_preview(ui, RingShortcutContext::Grid);
-                            });
+                            egui::ScrollArea::vertical()
+                                .max_height((size.y - 80.0).max(0.0))
+                                .show(ui, |ui| {
+                                    ui.collapsing("パッドの案内", |ui| {
+                                        controls::gamepad_layout_preview(
+                                            ui,
+                                            RingShortcutContext::Grid,
+                                        );
+                                    });
+                                });
                         });
                 });
             h.run();
@@ -6918,8 +6905,11 @@ fn candidate_order_freezes_the_initial_current_until_the_destination_changes() {
                 );
             h.run();
             let min_name = candidates::assignment_name(Screen::Grid, false, "ウィンドウ最小化");
-            let max_name =
-                candidates::assignment_name(Screen::Grid, false, "ウィンドウ最大化/復元");
+            let max_name = candidates::assignment_name(
+                Screen::Grid,
+                false,
+                row_owner::key_label(KeyAction::GridToggleMaximize),
+            );
             let min_rect = h.get_by_label(&min_name).rect();
             let max_rect = h.get_by_label(&max_name).rect();
             assert_eq!(
@@ -7247,7 +7237,11 @@ fn candidate_order_survives_confirmation_accept_and_cancel_for_screen_and_group(
             assert_eq!(h.get_by_label(&min).rect(), min_rect);
             assert_eq!(
                 h.get_by_label(&max).accesskit_node().toggled(),
-                Some(egui::accesskit::Toggled::True)
+                Some(if grouped {
+                    egui::accesskit::Toggled::False
+                } else {
+                    egui::accesskit::Toggled::True
+                })
             );
         }
     }
@@ -7267,13 +7261,15 @@ fn operation_reset_confirmation_is_modal_visible_and_cancels_without_writing() {
             h.run();
             let s = h.state_mut().operation_customize_state.as_mut().unwrap();
             s.operation_tab = OperationCustomizeTab::Settings;
+            s.settings.gamepad_enabled = false;
             s.settings
                 .keymap
                 .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
             let before = crate::operation_customize_share::OperationCustomizeBundle::from_settings(
                 &s.settings,
             );
-            let before = serde_json::to_value(before).unwrap();
+            let mut before = serde_json::to_value(before).unwrap();
+            before.as_object_mut().unwrap().remove("exported_at");
             h.run();
             h.get_by_label("操作の設定をすべて既定に戻す")
                 .scroll_to_me();
@@ -7308,16 +7304,16 @@ fn operation_reset_confirmation_is_modal_visible_and_cancels_without_writing() {
             let s = h.state().operation_customize_state.as_ref().unwrap();
             if finish == "既定に戻す" {
                 assert!(s.settings.keymap.overrides.is_empty());
+                assert!(s.settings.gamepad_enabled);
             } else {
-                assert_eq!(
-                    serde_json::to_value(
-                        crate::operation_customize_share::OperationCustomizeBundle::from_settings(
-                            &s.settings
-                        )
-                    )
-                    .unwrap(),
-                    before
-                );
+                let mut after = serde_json::to_value(
+                    crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+                        &s.settings,
+                    ),
+                )
+                .unwrap();
+                after.as_object_mut().unwrap().remove("exported_at");
+                assert_eq!(after, before);
             }
         }
     }
@@ -7579,7 +7575,7 @@ fn crop_screen_and_edit_right_click_explanations_match_the_selected_mode() {
         h.get_by_label(if allowed {
             "編集の操作に使う (多角形の確定など)"
         } else {
-            "使わない (多角形は始点のクリックか Enter で確定)"
+            "消しゴム・隠蔽加工では使わない (多角形は始点のクリックか Enter で確定)"
         });
         let texts = stage10_painted_texts(egui::vec2(1600.0, 900.0), 1.0, |ui| {
             let mut s = state();
@@ -7662,4 +7658,27 @@ fn selecting_another_keyboard_input_clears_only_candidate_search_filters() {
             && f.candidate_category.is_empty()
     );
     assert_eq!(f.candidate_context, Some(crate::keymap::KeyContext::Grid));
+}
+
+#[test]
+fn unsupported_saved_native_row_keeps_its_legacy_place_label() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.settings.ring_shortcuts.mouse_buttons_grid.back = RingActionId::ImageSlideshow;
+    s.operation_view.filters.command_filter = "スライドショー".into();
+    let target = controls::OperationOverviewTarget::Ring {
+        context: RingShortcutContext::Grid,
+        action: RingActionId::ImageSlideshow,
+    };
+    assert_eq!(
+        row_owner::place(&target, &[], ALL_SCREENS),
+        RingShortcutContext::Grid.label()
+    );
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(by_operation::draw, s);
+    h.run();
+    h.get_by_label("操作を選ぶ: 一覧 / スライドショー");
 }
