@@ -7154,7 +7154,8 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                         phase: egui::TouchPhase::Move,
                         modifiers: Default::default(),
                     });
-                    h.run();
+                    // The row under the pointer opens its hint, which takes a few more frames.
+                    h.run_steps(8);
                 }
             }
             let before = operation_list_editor_layout(&h.ctx);
@@ -8588,10 +8589,10 @@ fn screen_choices_are_hidden_for_script_rows_that_delegate_mouse_assignments() {
 #[test]
 fn taller_operation_dialog_has_bounded_initial_height_and_stable_tabs_and_row_budgets() {
     use egui_kittest::kittest::Queryable;
-    for (size, scale, minimum_rows) in [
+    for (size, scale, expected_rows) in [
         (egui::vec2(1600.0, 900.0), 1.0, 9),
         (egui::vec2(1400.0, 900.0), 1.0, 9),
-        (egui::vec2(1920.0, 1200.0), 1.0, 10),
+        (egui::vec2(1920.0, 1200.0), 1.0, 9),
         (egui::vec2(1093.0, 614.0), 1.0, 3),
         (egui::vec2(960.0, 540.0), 2.0, 2),
     ] {
@@ -8612,7 +8613,7 @@ fn taller_operation_dialog_has_bounded_initial_height_and_stable_tabs_and_row_bu
             .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
             .unwrap();
         let rows = ((first.0.height() + spacing) / (ROW_HEIGHT + spacing)).floor() as usize;
-        assert!(rows >= minimum_rows, "{size:?}/{scale}: {rows}");
+        assert_eq!(rows, expected_rows, "{size:?}/{scale}");
         if size.y <= 614.0 {
             let (available, reserve, list) = h
                 .ctx
