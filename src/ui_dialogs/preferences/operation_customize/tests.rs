@@ -7150,6 +7150,7 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                     h.event(egui::Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0.0, -12.0),
+                        source: egui::MouseWheelSource::Wheel,
                         phase: egui::TouchPhase::Move,
                         modifiers: Default::default(),
                     });
