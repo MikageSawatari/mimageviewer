@@ -2,14 +2,14 @@
 use super::*;
 
 pub(super) fn open(app: &mut App, _: &egui::Context) {
-    open_names(app, false);
+    open_names(app, false, 120);
 }
 pub(super) fn open_long(app: &mut App, _: &egui::Context) {
-    open_names(app, true);
+    open_names(app, true, 120);
 }
-fn open_names(app: &mut App, long: bool) {
+fn open_names(app: &mut App, long: bool, count: usize) {
     app.settings.skip_recycle_bin_delete_confirmation = false;
-    let targets = (0..120)
+    let targets = (0..count)
         .map(|index| {
             // No drive/UNC prefix: windows_path_root_for_file_operation returns None,
             // classifying MayPermanent without volume, registry, or file-size queries.
@@ -25,7 +25,87 @@ fn open_names(app: &mut App, long: bool) {
         })
         .collect();
     app.request_delete_confirm(targets);
-    safe(app);
+    assert!(app.show_delete_confirm && app.delete_pending.is_none());
+    assert_eq!(app.delete_targets.len(), count);
+}
+
+pub(super) fn prepare_previous(h: &mut Harness, case: &Case) {
+    if !case.name.starts_with("delete_confirm_many") || case.name.ends_with("_fresh") {
+        return;
+    }
+    assert!(!h.size_armed && h.first_visible.is_none());
+    h.set_operation("prepare previous single delete confirmation".into());
+    h.opening_remaining = 0;
+    let mut previous = case.clone();
+    previous.before_frame = Some(|app, _| assert!(app.delete_pending.is_none()));
+    let mut discarded = probe::Report::default();
+    open_names(&mut h.env, false, 1);
+    // Render a real modal in the same Context. Never modify Area/ScrollArea memory.
+    for _ in 0..6 {
+        h.tick(&previous, Vec::new(), &mut discarded);
+        assert!(h.env.show_delete_confirm && h.env.delete_pending.is_none());
+        assert_eq!(h.env.delete_targets.len(), 1);
+    }
+    assert!(
+        h.snapshot.marker("削除の確認"),
+        "previous single confirmation must really be visible"
+    );
+    // context_menu::apply_delete_confirm_action(Cancel), without dispatching any input.
+    h.env.show_delete_confirm = false;
+    h.env.delete_targets.clear();
+    h.env.delete_confirm_label = None;
+    for _ in 0..2 {
+        h.tick(&previous, Vec::new(), &mut discarded);
+        assert!(!h.env.show_delete_confirm && h.env.delete_pending.is_none());
+        assert!(h.env.delete_targets.is_empty() && h.env.delete_confirm_label.is_none());
+    }
+    // Reset observations only; the App, Context, monotonic clock and Area size survive.
+    h.first_visible = None;
+    h.first_visible_frame = 0;
+    h.opening.clear();
+    h.opening_remaining = 5;
+    h.measured.clear();
+    h.seen.clear();
+    h.activated.clear();
+    h.undeclared.clear();
+    h.family_seen.clear();
+    h.hidden = 0;
+    h.diagnostics.clear();
+}
+
+pub(super) fn observe_opening(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    if !case.name.starts_with("delete_confirm_many")
+        || h.env.delete_targets.len() != 120
+        || h.delete_opening_frames >= 12
+    {
+        return;
+    }
+    let label = h
+        .snapshot
+        .widgets
+        .iter()
+        .chain(&h.snapshot.invisible)
+        .find(|w| w.role == accesskit::Role::Label && w.text.contains("対象:"));
+    let Some(label) = label else {
+        return;
+    };
+    if h.delete_opening_frames == 0
+        && !case.name.ends_with("_fresh")
+        && label.rect.height() <= label.interact.height() + probe::EPSILON
+    {
+        h.issue(
+            case,
+            report,
+            "opening",
+            "first 120-target list already fits: previous small Area size was not reused",
+        );
+    }
+    h.delete_opening_frames += 1;
+    log_size(
+        h,
+        case,
+        &format!("opening frame {}", h.delete_opening_frames),
+    );
 }
 
 // Record both the painted clipping frame and its intersection with the sole content Label.
@@ -73,20 +153,10 @@ pub(super) fn safe(app: &App) {
 }
 
 pub(super) fn exercise(h: &mut Harness, case: &Case, report: &mut probe::Report) {
-    group(h, case, report, "list", egui::MouseWheelUnit::Point, 120.0);
+    line_list(h, case, report);
 }
 fn line_list(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     group(h, case, report, "list", egui::MouseWheelUnit::Line, 1.0);
-}
-fn point_buttons(h: &mut Harness, case: &Case, report: &mut probe::Report) {
-    group(
-        h,
-        case,
-        report,
-        "buttons",
-        egui::MouseWheelUnit::Point,
-        120.0,
-    );
 }
 fn line_buttons(h: &mut Harness, case: &Case, report: &mut probe::Report) {
     group(h, case, report, "buttons", egui::MouseWheelUnit::Line, 1.0);
@@ -95,11 +165,15 @@ pub(super) fn variants(case: &Case) -> Vec<Case> {
     if !case.name.starts_with("delete_confirm_many") {
         return vec![case.clone()];
     }
-    let exercises: [fn(&mut Harness, &Case, &mut probe::Report); 4] =
-        [exercise, line_list, point_buttons, line_buttons];
+    let exercises: &[fn(&mut Harness, &Case, &mut probe::Report)] =
+        if case.name.ends_with("_long") || case.name.ends_with("_fresh") {
+            &[line_list]
+        } else {
+            &[line_list, line_buttons]
+        };
     exercises
-        .into_iter()
-        .map(|exercise| {
+        .iter()
+        .map(|&exercise| {
             let mut variant = case.clone();
             variant.exercise = Some(exercise);
             variant

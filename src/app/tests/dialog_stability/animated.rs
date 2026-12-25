@@ -192,14 +192,9 @@ pub(super) fn print_comparisons(report: &probe::Report) {
     }
 }
 
-fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
-    let mut seen = HashSet::new();
-    let mut plan = Vec::new();
-    for (index, case) in registered.iter().enumerate() {
-        if execution::width_screens(case.origin).is_some() {
-            continue;
-        }
-        let screens = execution::run_screens(case.origin).unwrap_or_else(|| {
+fn opening_screens(case: &Case) -> Vec<Screen> {
+    execution::run_screens(case.origin)
+        .unwrap_or_else(|| {
             vec![
                 (
                     0,
@@ -216,16 +211,29 @@ fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
                     },
                 ),
             ]
-        });
-        for (screen_slot, screen) in screens {
-            if case.execution.is_some_and(|p| {
+        })
+        .into_iter()
+        .filter(|(slot, screen)| {
+            case.execution.is_none_or(|p| {
                 p.screen
-                    .map_or((screen.scale > 1.0) != p.small, |slot| slot != screen_slot)
-            }) {
-                continue;
-            }
+                    .map_or((screen.scale > 1.0) == p.small, |expected| {
+                        *slot == expected
+                    })
+            })
+        })
+        .map(|(_, screen)| screen)
+        .collect()
+}
+fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
+    let mut seen = HashSet::new();
+    let mut plan = Vec::new();
+    for (case_index, case) in registered.iter().enumerate() {
+        if execution::width_screens(case.origin).is_some() {
+            continue;
+        }
+        for screen in opening_screens(case) {
             if seen.insert((case.opening_group, screen.label())) {
-                plan.push((index, screen));
+                plan.push((case_index, screen));
             }
         }
     }
@@ -244,6 +252,25 @@ fn dialog_stability_selftest_opening_plan_coverage() {
         );
         assert!(execution::width_screens(registered[index].origin).is_none());
     }
+    let expected: HashSet<_> = registered
+        .iter()
+        .filter(|case| execution::width_screens(case.origin).is_none())
+        .flat_map(|case| {
+            opening_screens(case)
+                .into_iter()
+                .map(move |screen| (case.opening_group, screen.label()))
+        })
+        .collect();
+    assert_eq!(
+        keys, expected,
+        "all original-case/screen groups must be present"
+    );
+    assert_eq!(
+        plan.len(),
+        expected.len(),
+        "opening owner count must equal case-group/screen-group count"
+    );
+    let mut owners = 0;
     for case in &registered {
         if execution::width_screens(case.origin).is_some() {
             assert!(
@@ -254,30 +281,17 @@ fn dialog_stability_selftest_opening_plan_coverage() {
             continue;
         }
         assert!(!case.opening_group.is_empty(), "{}", case.name);
-        if case.name.starts_with("delete_confirm_many") {
-            assert!(keys.contains(&(case.opening_group, "1920x1129@1".to_owned())));
-        }
-        for (small, label) in [(false, "1600x900@1"), (true, "1093x614@1.5")] {
-            if case.execution.is_none_or(|p| p.small == small) {
-                assert!(
-                    keys.contains(&(case.opening_group, label.to_owned())),
-                    "uncovered original opening: {} / {label}",
-                    case.name
-                );
-                let owners = plan
-                    .iter()
-                    .filter(|(i, s)| {
-                        registered[*i].opening_group == case.opening_group && s.label() == label
-                    })
-                    .count();
-                assert_eq!(
-                    owners, 1,
-                    "exactly one compare/no-scrollbar decision: {} / {label}",
-                    case.name
-                );
+        for screen in opening_screens(case) {
+            if owns_opening(&registered, case, screen) {
+                owners += 1;
             }
         }
     }
+    assert_eq!(
+        owners,
+        expected.len(),
+        "the actual dispatch must have one owner per group"
+    );
 
     let large = Screen {
         size: [1920.0, 1129.0],
@@ -395,6 +409,8 @@ fn open_width(
     if let Some(start) = start {
         h.enable_animated_clock(start);
     }
+    delete_many::prepare_previous(&mut h, case);
+    h.set_operation("open".into());
     (case.open)(&mut h.env, &h.ctx);
     // This pass audits opening width only; interaction/phase rules run in the normal suite.
     let mut opening = probe::Report::default();

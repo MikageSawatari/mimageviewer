@@ -391,6 +391,7 @@ impl Screen {
     }
 }
 struct Harness {
+    delete_opening_frames: usize,
     delete_list_clip: Option<egui::Rect>,
     animated_clock: Option<animated::Clock>,
     fixed_clock: animated::Clock,
@@ -499,6 +500,7 @@ impl Harness {
         ctx.enable_accesskit();
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
+            delete_opening_frames: 0,
             delete_list_clip: None,
             _display_output_dir_guard: None,
             _output_dir_guard: output_dir_guard,
@@ -632,6 +634,7 @@ impl Harness {
         } else {
             None
         };
+        delete_many::observe_opening(self, case, report);
         if let Some(clock) = &mut self.animated_clock {
             if let Some(first) = &self.first_visible {
                 if self.operation == "open" {
@@ -2341,6 +2344,7 @@ impl Harness {
         }
     }
     fn run(&mut self, case: &Case, report: &mut probe::Report) {
+        delete_many::prepare_previous(self, case);
         self.set_operation("open".into());
         (case.open)(&mut self.env, &self.ctx);
         let deadline = self.frame + 120;
