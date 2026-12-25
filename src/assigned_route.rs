@@ -1631,13 +1631,7 @@ impl ResolvedAssignment {
             AssignmentSource::Screen => assigned_route(&self.action, screen, input, opened),
             _ => inherited_route(&self.action, screen, input, opened),
         };
-        route.execution.err().map(|r| {
-            if self.source == AssignmentSource::Image {
-                format!("画像と同じ ({})", r.message())
-            } else {
-                r.message()
-            }
-        })
+        route.execution.err().map(Unavailable::message)
     }
 }
 pub fn resolve(

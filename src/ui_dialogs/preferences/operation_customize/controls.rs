@@ -1,7 +1,8 @@
 use super::super::*;
+use super::{access, row_owner};
 use crate::keymap::{
     BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
-    Keymap, ModKind, compact_key_action_label, parse_chord_for_action,
+    Keymap, ModKind, parse_chord_for_action,
 };
 #[cfg(test)]
 use crate::ring_shortcut::MouseGestureDirection;
@@ -55,7 +56,11 @@ pub(crate) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesSt
                         ui.label("右クリックメニュー (固定)");
                     }
                     RightDragContext::EditMode => {
-                        ui.label("編集操作を優先 (固定)");
+                        ui.label(if settings.edit_secondary_click_allowed() {
+                            "編集の操作に使う (多角形の確定など)"
+                        } else {
+                            "消しゴム・隠蔽加工では使わない (多角形は始点のクリックか Enter で確定)"
+                        });
                     }
                 }
                 ui.end_row();
@@ -183,7 +188,7 @@ pub(crate) fn key_action_context_label(action: KeyAction) -> &'static str {
 pub(crate) fn contextual_key_action_label(action: KeyAction) -> String {
     format!(
         "{} ({})",
-        compact_key_action_label(action),
+        row_owner::key_label(action),
         key_action_context_label(action)
     )
 }
@@ -407,19 +412,23 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
                 ui.label("記録:");
                 ui.monospace(pattern_label);
             });
-            if let Some(error) = &recorder.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            if let Some(conflict) = recording_duplicate_label(&state.settings.ring_shortcuts,&recorder)
-            {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("同じジェスチャが既にあります: {conflict}"),
-                );
-            }
-
-            if recording_will_be_shadowed(&state.settings.ring_shortcuts,&recorder) {
-                ui.colored_label(ui.visuals().warn_fg_color,"更新後は先の行が使われるため働きません");
+            let duplicate = recording_duplicate_label(&state.settings.ring_shortcuts, &recorder)
+                .map(|s| format!("同じジェスチャが既にあります: {s}"));
+            let error = [recorder.error.as_deref(), duplicate.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+            let shadowed = recording_will_be_shadowed(&state.settings.ring_shortcuts, &recorder);
+            let line_height=ui.text_style_height(&egui::TextStyle::Body).ceil();
+            for (message, color) in [
+                ((!error.is_empty()).then_some(error.as_str()), ui.visuals().error_fg_color),
+                (shadowed.then_some("更新後は先の行が使われるため働きません"), ui.visuals().warn_fg_color),
+            ] {
+                let (rect,_) = ui.allocate_exact_size(egui::vec2(ui.available_width(),line_height),egui::Sense::hover());
+                if let Some(text)=message.filter(|text|!text.is_empty()) {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect),|ui| {
+                        ui.set_min_size(rect.size());
+                        let r=ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
+                        access(&r,text);r.on_hover_text(text);
+                    });
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -498,10 +507,10 @@ pub(crate) fn mouse_gesture_duplicate_label(
         .iter()
         .find(|binding| binding.pattern == pattern)
         .map(|binding| {
-            binding
-                .action
-                .label_for_context(context.gesture_action_context())
-                .to_owned()
+            super::row_owner::label(
+                &binding.action,
+                crate::assigned_route::screen_for_context(context.gesture_action_context()),
+            )
         })
 }
 
@@ -928,7 +937,7 @@ pub(crate) fn assign_keyboard_picker_chord(
         state.key_edit_mut().capture = None;
     } else {
         operation_customize::close_edit(state);
-        state.operation_view.key_input = chord.display_name();
+        operation_customize::edit::set_candidate_key(state, chord.display_name());
     }
 }
 
@@ -979,7 +988,7 @@ pub(crate) fn command_editor_for_action(
 ) {
     ui.label(egui::RichText::new("割り当て編集").strong());
     ensure_command_editor_loaded(state, keymap, action);
-    let title = compact_key_action_label(action);
+    let title = row_owner::key_label(action);
     ui.label(egui::RichText::new(&title).strong());
     if title != action.description() {
         ui.label(action.description());
@@ -1008,11 +1017,27 @@ pub(crate) fn command_editor_for_action(
     }
 
     ui.add_space(8.0);
+    command_editor_fields(ui, state, keymap, conflicts, action);
+    command_editor_buttons(ui, state, action);
+    if state.operation_edit.key_action() == Some(action) {
+        command_editor_conflicts(ui, state, conflicts, action);
+    }
+}
+
+pub(crate) fn command_editor_fields(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Keymap,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) {
+    ensure_command_editor_loaded(state, keymap, action);
     let modifier_hold = action.trigger() == KeyTrigger::ModifierHold;
     if modifier_hold {
         modifier_hold_command_editor(ui, state);
     } else {
         let preview_conflicts = preview_command_editor_conflicts(state, action, conflicts);
+        let mut messages = Vec::new();
         for idx in 0..state.key_edit().inputs.len() {
             ui.horizontal(|ui| {
                 let key_label = ui.add_sized(
@@ -1036,8 +1061,19 @@ pub(crate) fn command_editor_for_action(
                 } else {
                     "押して入力"
                 };
+                // Both states use the same font and horizontal padding as a small button.
+                let padding: egui::Margin = ui.spacing().button_padding.into();
+                let capture_width = ["押して入力", "入力待ち..."]
+                    .into_iter()
+                    .map(|text| {
+                        egui::WidgetText::from(text)
+                            .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                            .size().x
+                    })
+                    .fold(0.0_f32, f32::max)
+                    + if ui.visuals().button_frame { padding.sum().x } else { 0.0 };
                 if ui
-                    .add(egui::Button::new(capture_label).small())
+                    .add(egui::Button::new(capture_label).small().min_size(egui::vec2(capture_width, 0.0)))
                     .on_hover_text("次に押したキーをこの欄へ入れます。Esc でキャンセルします")
                     .clicked()
                 {
@@ -1049,7 +1085,7 @@ pub(crate) fn command_editor_for_action(
                 let remove=ui
                     .add(egui::Button::new("解除").small())
                     .on_hover_text("この行のキー割り当てだけを解除します");
-                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",compact_key_action_label(action),idx+1));
+                crate::ui_helpers::set_accessibility_label_with(&remove,||format!("{}のキー{}を外す",row_owner::key_label(action),idx+1));
                 if remove.clicked() {
                     state.key_edit_mut().inputs[idx].clear();
                     if state.key_edit().capture == Some(idx) {
@@ -1097,25 +1133,27 @@ pub(crate) fn command_editor_for_action(
                 action,
                 state.key_edit().inputs[idx].as_str(),
             ) {
-                ui.horizontal(|ui| {
+                messages.push((label, conflict));
+            }
+        }
+        for (label, conflict) in messages {
+            ui.horizontal(|ui| {
                     ui.add_space(56.0);
                     if conflict {
                     ui.colored_label(ui.visuals().warn_fg_color, label)
                         .on_hover_text("このキーを同時に使う可能性がある操作があります。必要に応じて片方を変更するか解除してください。");
                     } else { ui.label(label); }
                 });
-            }
         }
         ui.small("空欄または none の行は保存時に割り当てから外れます。すべて空欄にすると、この操作のキー割り当ては解除されます。");
     }
+}
 
-    if let Some(error) = &state.command_edit_error {
-        ui.colored_label(egui::Color32::from_rgb(220, 90, 80), error);
-    }
-    if let Some(notice) = &state.command_edit_notice {
-        ui.colored_label(egui::Color32::from_rgb(80, 130, 180), notice);
-    }
-
+pub(crate) fn command_editor_buttons(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    action: KeyAction,
+) {
     ui.horizontal(|ui| {
         if ui.button("キーの変更を適用").clicked() {
             apply_command_editor(state, action);
@@ -1139,8 +1177,30 @@ pub(crate) fn command_editor_for_action(
         if ui.button("閉じる").clicked() {
             close_assignment_editors(state);
         }
+        if let Some((message, color)) = state
+            .command_edit_error
+            .as_deref()
+            .map(|s| (s, ui.visuals().error_fg_color))
+            .or_else(|| {
+                state
+                    .command_edit_notice
+                    .as_deref()
+                    .map(|s| (s, ui.visuals().text_color()))
+            })
+        {
+            let r = ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate());
+            access(&r, message);
+            r.on_hover_text(message);
+        }
     });
+}
 
+pub(crate) fn command_editor_conflicts(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) {
     let related: Vec<BindingConflict> = conflicts
         .iter()
         .copied()
@@ -1352,7 +1412,6 @@ pub(crate) fn apply_command_editor(state: &mut PreferencesState, action: KeyActi
     }
     operation_customize::close_edit(state);
     state.command_edit_error = None;
-    state.command_edit_notice = Some("キー割り当てを保存しました。".to_string());
 }
 
 pub(crate) fn parse_command_chord_inputs_for_editor(
@@ -1380,11 +1439,18 @@ pub(crate) fn parse_command_chord_inputs_for_editor(
     Ok(deduped.into_iter().take(3).collect())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CommandChordCapture {
+    Captured(String),
+    Cancelled,
+    Rejected(String),
+}
+
 pub(crate) fn poll_command_chord_capture(
     ctx: &egui::Context,
     action: KeyAction,
     keyboard_capture_blocked: bool,
-) -> Option<Result<String, String>> {
+) -> Option<CommandChordCapture> {
     if keyboard_capture_blocked {
         return None;
     }
@@ -1397,19 +1463,22 @@ pub(crate) fn poll_command_chord_capture(
             }
             let Some(name) = KeyName::from_win32(edge.virtual_key, edge.scan_code, edge.extended)
             else {
-                result = Some(Err(format!(
+                result = Some(CommandChordCapture::Rejected(format!(
                     "このキーは割り当て対象外です: VK=0x{:02X}, scan=0x{:02X}",
                     edge.virtual_key, edge.scan_code
                 )));
                 return true;
             };
             if name == KeyName::Esc {
-                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                result = Some(CommandChordCapture::Cancelled);
                 return true;
             }
             let chord = Chord::new(edge.ctrl, edge.shift, edge.alt, name);
             let label = chord.display_name();
-            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            result = Some(match parse_chord_for_action(action, &label) {
+                Ok(_) => CommandChordCapture::Captured(label),
+                Err(error) => CommandChordCapture::Rejected(error),
+            });
             true
         });
         return result;
@@ -1434,16 +1503,21 @@ pub(crate) fn poll_command_chord_capture(
                 return true;
             }
             if *key == egui::Key::Escape {
-                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                result = Some(CommandChordCapture::Cancelled);
                 return false;
             }
             let Some(name) = KeyName::from_egui(*key) else {
-                result = Some(Err(format!("このキーは割り当て対象外です: {key:?}")));
+                result = Some(CommandChordCapture::Rejected(format!(
+                    "このキーは割り当て対象外です: {key:?}"
+                )));
                 return false;
             };
             let chord = Chord::new(modifiers.ctrl, modifiers.shift, modifiers.alt, name);
             let label = chord.display_name();
-            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            result = Some(match parse_chord_for_action(action, &label) {
+                Ok(_) => CommandChordCapture::Captured(label),
+                Err(error) => CommandChordCapture::Rejected(error),
+            });
             false
         });
         result
@@ -1571,44 +1645,71 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
         ui.label(egui::RichText::new("ゲームパッド固定ボタン").strong());
         ui.small("固定ボタンは既定動作で使い、下の X+方向リングだけ編集できます。");
         ui.add_space(4.0);
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                gamepad_fixed_button_label(
-                    ui,
-                    "LT",
-                    gamepad_left_trigger_label(context),
-                    gamepad_trigger_tooltip(context, false),
-                );
-                gamepad_fixed_button_label(
-                    ui,
-                    "LB",
-                    "前フォルダ",
-                    "前のフォルダへ移動します。",
-                );
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("方向 / 左スティック").strong().size(11.0));
-                gamepad_dpad_preview(ui, context);
+        let width = ui.available_width();
+        let gap = ui.spacing().item_spacing.x;
+        let columns = (((width + gap) / (268.0 + gap)).floor() as usize).clamp(1, 3);
+        let cell_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.0);
+        for first in (0..3).step_by(columns) {
+            ui.horizontal_top(|ui| {
+                for index in first..(first + columns).min(3) {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(cell_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(cell_width);
+                            match index {
+                                0 => gamepad_preview_navigation(ui, context),
+                                1 => gamepad_preview_picker(ui, context),
+                                2 => gamepad_preview_actions(ui, context),
+                                _ => unreachable!(),
+                            }
+                        },
+                    );
+                }
             });
+        }
+    });
+}
 
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    gamepad_fixed_button_label(
-                        ui,
-                        "Select",
-                        gamepad_select_label(context),
-                        gamepad_select_tooltip(context),
-                    );
-                    gamepad_fixed_button_label(
-                        ui,
-                        "Start",
-                        "お気に入り",
-                        "お気に入りの移動パネルを開きます。",
-                    );
-                });
-                ui.add_space(8.0);
-                ui.add_sized(
-                    [204.0, 88.0],
+fn gamepad_preview_navigation(ui: &mut egui::Ui, context: RingShortcutContext) {
+    gamepad_fixed_button_label(
+        ui,
+        "LT",
+        gamepad_left_trigger_label(context),
+        gamepad_trigger_tooltip(context, false),
+    );
+    gamepad_fixed_button_label(ui, "LB", "前フォルダ", "前のフォルダへ移動します。");
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("方向 / 左スティック")
+            .strong()
+            .size(11.0),
+    );
+    gamepad_dpad_preview(ui, context);
+}
+
+fn gamepad_preview_picker(ui: &mut egui::Ui, context: RingShortcutContext) {
+    ui.horizontal(|ui| {
+        gamepad_fixed_button_label(
+            ui,
+            "Select",
+            gamepad_select_label(context),
+            gamepad_select_tooltip(context),
+        );
+        gamepad_fixed_button_label(
+            ui,
+            "Start",
+            super::row_owner::label(
+                &RingActionId::CycleFavorite,
+                crate::assigned_route::screen_for_context(context),
+            )
+            .as_str(),
+            "お気に入りの移動パネルを開きます。",
+        );
+    });
+    ui.add_space(8.0);
+    ui.add_sized(
+                    [204.0_f32.min(ui.available_width()), 88.0],
                     egui::Label::new(
                         egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は「入力から決める」のリングで設定")
                             .size(11.0),
@@ -1617,24 +1718,18 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                     .selectable(false),
                 )
                 .on_hover_text("X を方向入力なしで離すとピッカーパネルを開きます。X+方向リングは下の 8 方向スロットで編集します。");
-            });
+}
 
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                gamepad_fixed_button_label(
-                    ui,
-                    "RT",
-                    gamepad_right_trigger_label(context),
-                    gamepad_trigger_tooltip(context, true),
-                );
-                gamepad_fixed_button_label(
-                    ui,
-                    "RB",
-                    "次フォルダ",
-                    "次のフォルダへ移動します。",
-                );
-                ui.add_space(4.0);
-                egui::Grid::new(("gamepad_face_buttons", context))
+fn gamepad_preview_actions(ui: &mut egui::Ui, context: RingShortcutContext) {
+    gamepad_fixed_button_label(
+        ui,
+        "RT",
+        gamepad_right_trigger_label(context),
+        gamepad_trigger_tooltip(context, true),
+    );
+    gamepad_fixed_button_label(ui, "RB", "次フォルダ", "次のフォルダへ移動します。");
+    ui.add_space(4.0);
+    egui::Grid::new(("gamepad_face_buttons", context))
                     .num_columns(3)
                     .spacing([4.0, 4.0])
                     .show(ui, |ui| {
@@ -1666,16 +1761,13 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                         );
                         ui.end_row();
                     });
-                ui.add_space(4.0);
-                gamepad_button_label(
-                    ui,
-                    "右スティック",
-                    "ズーム",
-                    gamepad_right_stick_tooltip(context),
-                );
-            });
-        });
-    });
+    ui.add_space(4.0);
+    gamepad_button_label(
+        ui,
+        "右スティック",
+        "ズーム",
+        gamepad_right_stick_tooltip(context),
+    );
 }
 
 pub(crate) fn gamepad_fixed_button_label(
@@ -1691,7 +1783,7 @@ pub(crate) fn gamepad_fixed_button_label(
 pub(crate) fn gamepad_button_label(ui: &mut egui::Ui, button: &str, label: &str, tooltip: &str) {
     let text = format!("{button}\n{label}");
     ui.add_sized(
-        [84.0, 40.0],
+        [((ui.max_rect().width() - 8.0) / 3.0).clamp(1.0, 84.0), 40.0],
         egui::Label::new(egui::RichText::new(text).size(11.0))
             .wrap()
             .selectable(false),
@@ -1857,11 +1949,7 @@ fn recording_duplicate_label(
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| {
-                    b.action
-                        .label_for_context(crate::assigned_route::legacy_context(*s))
-                        .to_owned()
-                });
+                .map(|(_, b)| super::row_owner::label(&b.action, *s));
         }
         _ => {
             return settings
@@ -1871,9 +1959,12 @@ fn recording_duplicate_label(
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
                 .map(|(_, b)| {
-                    b.action
-                        .label_for_context(recorder.context().gesture_action_context())
-                        .to_owned()
+                    super::row_owner::label(
+                        &b.action,
+                        crate::assigned_route::screen_for_context(
+                            recorder.context().gesture_action_context(),
+                        ),
+                    )
                 });
         }
     };
@@ -1884,14 +1975,7 @@ fn recording_duplicate_label(
                 .iter()
                 .enumerate()
                 .find(|(i, b)| Some(*i) != recorder.replace_index && b.pattern == recorder.pattern)
-                .map(|(_, b)| {
-                    format!(
-                        "{}: {}",
-                        label,
-                        b.action
-                            .label_for_context(crate::assigned_route::legacy_context(screen))
-                    )
-                })
+                .map(|(_, b)| format!("{}: {}", label, super::row_owner::label(&b.action, screen)))
         })
         .collect();
     (!duplicates.is_empty()).then(|| duplicates.join(" / "))
@@ -1973,7 +2057,7 @@ pub(crate) fn finish_recording(
 pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     [
-        compact_key_action_label(action),
+        row_owner::key_label(action),
         action.description().into(),
         action.menu_search_alias().into(),
         key_action_detail_label(action).into(),
@@ -1982,6 +2066,13 @@ pub(crate) fn command_matches_query(action: KeyAction, query: &str) -> bool {
     ]
     .iter()
     .any(|s| s.to_lowercase().contains(&query))
+        || crate::ring_shortcut::ring_bindings_for_key_action(action)
+            .iter()
+            .any(|(context, ring)| {
+                ring.label_for_context(*context)
+                    .to_lowercase()
+                    .contains(&query)
+            })
 }
 
 fn recording_will_be_shadowed(

@@ -1,4 +1,5 @@
 //! Draft-only assignment operations. UI and tests share these transitions.
+use super::row_owner;
 use crate::assigned_route::{self as route, AssignmentInput, AssignmentSlot, AssignmentSource};
 use crate::keymap::OperationScreenId as Screen;
 use crate::ring_shortcut::*;
@@ -177,7 +178,7 @@ pub fn write_keys(
     if chords.len() > 3 {
         return Err(format!(
             "{}はキーが 3 個あるので戻せません。1 つ外してください",
-            crate::keymap::compact_key_action_label(action)
+            row_owner::key_label(action)
         ));
     }
     let mut unique = Vec::new();
@@ -286,8 +287,16 @@ pub fn description(
     if screen.is_edit() && matches!(input, Input::Ring(_)) {
         return route::Unavailable::EditRing.message();
     }
-    let name = r.action.label_for_context(route::legacy_context(screen));
-    let text = match r.source {
+    let name = super::row_owner::label(&r.action, screen);
+    if let Some(reason) = r.unavailable_message(screen, input.kind(), opened) {
+        let source = match r.source {
+            AssignmentSource::Image => "画像と同じ設定",
+            AssignmentSource::EditCommon => "編集画面で共通の設定",
+            _ => "設定",
+        };
+        return format!("{reason} ({source}: {name})");
+    }
+    match r.source {
         AssignmentSource::Image => format!("画像と同じ ({name})"),
         AssignmentSource::EditCommon => format!("編集画面で共通 ({name})"),
         AssignmentSource::NoAction => "何も起きない".into(),
@@ -296,10 +305,6 @@ pub fn description(
         }
         AssignmentSource::Screen => format!("この画面の設定: {name}"),
         AssignmentSource::Legacy => name.into(),
-    };
-    match r.unavailable_message(screen, input.kind(), opened) {
-        Some(reason) => format!("{text} / {reason}"),
-        None => text,
     }
 }
 pub fn equivalent(
@@ -728,7 +733,7 @@ pub fn reset_key(
         if after.is_empty() && !before.is_empty() {
             errors.push(format!(
                 "〈{}〉はキーが無くなります",
-                crate::keymap::compact_key_action_label(action)
+                row_owner::key_label(action)
             ));
         }
         if after != before {

@@ -37,20 +37,4 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         state.operation_view.reset_confirm = true;
     }
     ui.small("キー・ボタン・ジェスチャ・リング・動きの設定と追加した画面の設定を戻します。OKで確定します。");
-    if state.operation_view.reset_confirm {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label("操作の設定をすべて既定に戻しますか。");
-            ui.horizontal(|ui| {
-                if ui.button("既定に戻す").clicked() {
-                    crate::operation_customize_share::OperationCustomizeBundle::defaults()
-                        .apply_to(&mut state.settings);
-                    operation_customize::close_edit(state);
-                    state.operation_view.reset_confirm = false;
-                }
-                if ui.button("やめる").clicked() {
-                    state.operation_view.reset_confirm = false;
-                }
-            });
-        });
-    }
 }

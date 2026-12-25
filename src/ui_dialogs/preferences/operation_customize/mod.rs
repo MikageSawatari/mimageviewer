@@ -46,10 +46,10 @@ pub(crate) struct View {
     pub reveal_selected: bool,
     pub reset_confirm: bool,
     pub selected: Option<controls::OperationOverviewTarget>,
-    pub editor_height: Option<f32>,
     pub targets: Vec<Screen>,
     pub rows: Option<by_operation::Rows>,
     pub candidates: Option<candidates::Cache>,
+    pub candidate_order: Option<candidates::CandidateOrder>,
     pub share_requested: bool,
     pub expanded_screens: bool,
     pub expanded_gestures: bool,
@@ -127,6 +127,16 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
 }
 
 pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let height = (ui.available_height() - 38.0).max(0.0);
+    egui::ScrollArea::vertical()
+        .id_salt("assignment_confirmation")
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| confirmation_body(ui, state));
+    confirmation_buttons(ui, state);
+}
+
+pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let Some(p) = state.operation_edit.proposal().cloned() else {
         return;
     };
@@ -143,79 +153,84 @@ pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
         if !p.removals.is_empty() {
             ui.label(format!(
                 "この形では次から〈{}〉が働きます",
-                change
-                    .after
-                    .label_for_context(route::legacy_context(change.screen))
+                row_owner::label(
+                    &change.after,
+                    row_owner::label_screen(
+                        &change.after,
+                        if p.grouped {
+                            model::CandidateTarget::Grouped
+                        } else {
+                            change.screen.into()
+                        },
+                        p.input.kind(),
+                        &p.opened
+                    )
+                )
             ));
         }
     }
-    let height = (ui.available_height() - 38.0).max(28.0);
-    egui::ScrollArea::vertical()
-        .scroll_source(egui::scroll_area::ScrollSource {
-            drag: egui::scroll_area::DragScroll::Always,
-            ..Default::default()
-        })
-        .id_salt("assignment_confirmation")
-        .max_height(height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
-            for (i, c) in p.changes.iter().enumerate() {
-                let before = c.before.label_for_context(route::legacy_context(c.screen));
-                let after = c.after.label_for_context(route::legacy_context(c.screen));
-                table_row(
-                    ui,
-                    ("change", i),
-                    &format!("{}: {} → {}", c.screen.label(), before, after),
-                    false,
-                    i % 2 == 1,
-                    &[
-                        Cell::new(c.screen.label(), 0.18),
-                        Cell::new(before, 0.34),
-                        Cell::new(after, 0.48),
-                    ],
-                );
-            }
-            for (i, (screen, reason)) in p.unchanged.iter().enumerate() {
-                let before = model::resolved(
-                    &state.settings.ring_shortcuts,
-                    *screen,
-                    &p.input,
-                    state.assignment_screens,
-                )
-                .action;
-                let before = before.label_for_context(route::legacy_context(*screen));
-                let unchanged = format!("変わりません ({})", reason.short());
-                table_row(
-                    ui,
-                    ("unchanged", i),
-                    &format!("{}: {} / {}", screen.label(), before, unchanged),
-                    false,
-                    i % 2 == 1,
-                    &[
-                        Cell::new(screen.label(), 0.18),
-                        Cell::new(before, 0.34),
-                        Cell::new(&unchanged, 0.48).kind(CellKind::Weak),
-                    ],
-                )
-                .on_hover_text(format!(
-                    "{}: {} / {}",
-                    screen.label(),
-                    before,
-                    reason.full()
-                ));
-            }
-            if !p.inherited.is_empty() {
-                ui.label(format!(
-                    "画像を引き継いでいる画面 (そこも変わります): {}",
-                    p.inherited
-                        .iter()
-                        .map(|s| s.label())
-                        .collect::<Vec<_>>()
-                        .join("、")
-                ));
-            }
-        });
+    table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
+    for (i, c) in p.changes.iter().enumerate() {
+        let before = row_owner::label(&c.before, c.screen);
+        let after = row_owner::label(&c.after, c.screen);
+        table_row(
+            ui,
+            ("change", i),
+            &format!("{}: {} → {}", c.screen.label(), before, after),
+            false,
+            i % 2 == 1,
+            &[
+                Cell::new(c.screen.label(), 0.18),
+                Cell::new(&before, 0.34),
+                Cell::new(&after, 0.48),
+            ],
+        );
+    }
+    for (i, (screen, reason)) in p.unchanged.iter().enumerate() {
+        let before = model::resolved(
+            &state.settings.ring_shortcuts,
+            *screen,
+            &p.input,
+            state.assignment_screens,
+        )
+        .action;
+        let before = row_owner::label(&before, *screen);
+        let unchanged = format!("変わりません ({})", reason.short());
+        table_row(
+            ui,
+            ("unchanged", i),
+            &format!("{}: {} / {}", screen.label(), before, unchanged),
+            false,
+            i % 2 == 1,
+            &[
+                Cell::new(screen.label(), 0.18),
+                Cell::new(&before, 0.34),
+                Cell::new(&unchanged, 0.48).kind(CellKind::Weak),
+            ],
+        )
+        .on_hover_text(format!(
+            "{}: {} / {}",
+            screen.label(),
+            before,
+            reason.full()
+        ));
+    }
+    if !p.inherited.is_empty() {
+        ui.label(format!(
+            "画像を引き継いでいる画面 (そこも変わります): {}",
+            p.inherited
+                .iter()
+                .map(|s| s.label())
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+}
+
+pub(crate) fn confirmation_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let Some(p) = state.operation_edit.proposal().cloned() else {
+        return;
+    };
     ui.horizontal(|ui| {
         if ui
             .button(if p.grouped {

@@ -243,7 +243,7 @@ impl OperationCustomizeSnapshot {
             state.operation_view.filters.filter_screen = Some(Screen::Grid);
             state.operation_view.filters.category = "ファイル".into();
             state.operation_view.filters.command_filter =
-                crate::keymap::compact_key_action_label(KeyAction::GridCopyFiles);
+                row_owner::key_label(KeyAction::GridCopyFiles);
         }
         if scene == "many" {
             state.settings.keymap.set_override_chords(

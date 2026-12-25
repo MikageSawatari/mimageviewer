@@ -1,5 +1,4 @@
 use super::*;
-use crate::keymap::compact_key_action_label;
 use crate::ring_shortcut::format_mouse_gesture_pattern;
 use controls::OperationOverviewTarget as Target;
 use std::sync::Arc;
@@ -46,6 +45,7 @@ fn group_values(groups: &[InputGroup], screen: Option<Screen>) -> String {
 pub struct Row {
     pub target: Target,
     pub label: String,
+    pub place: String,
     pub category: &'static str,
     pub keys: Vec<String>,
     pub mouse: Vec<InputGroup>,
@@ -93,7 +93,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             .filter(|a| a.is_user_facing())
             .map(|a| Row {
                 target: Target::Key(a),
-                label: compact_key_action_label(a),
+                place: String::new(),
+                label: row_owner::key_label(a),
                 category: a.assignment_category(),
                 keys: cache.keymap.chord_labels(a),
                 mouse: vec![],
@@ -124,7 +125,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                     .filter(|a| *a != RingActionId::None && row_owner::key(a, s).is_none())
                 {
                     native.push(Row {
-                        label: a.label_for_context(context).into(),
+                        label: row_owner::label(&a, s),
+                        place: String::new(),
                         category: candidates::category(&a, s),
                         target: Target::Ring { context, action: a },
                         keys: vec![],
@@ -148,7 +150,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
                     {
                         native.push(Row {
                             target,
-                            label: a.label_for_context(route::legacy_context(s)).into(),
+                            label: row_owner::label(&a, s),
+                            place: String::new(),
                             category: candidates::category(&a, s),
                             keys: vec![],
                             mouse: vec![],
@@ -201,7 +204,8 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             if !values.iter().any(|r| r.target == owner) {
                 values.push(Row {
                     target: owner.clone(),
-                    label: action.label_for_context(route::legacy_context(s)).into(),
+                    label: row_owner::label(&action, s),
+                    place: String::new(),
                     category: candidates::category(&action, s),
                     keys: vec![],
                     mouse: vec![],
@@ -228,6 +232,10 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
             }
         }
     }
+    let screens = model::display_screens(state);
+    for row in &mut values {
+        row.place = row_owner::place(&row.target, &screens, state.assignment_screens);
+    }
     let values = Arc::new(values);
     state.operation_view.rows = Some(Rows {
         revision,
@@ -237,30 +245,19 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
+pub(super) const EDITOR_HEIGHT: f32 = 420.0;
+
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
         state.refresh_operation_revision();
     }
-    // The parent's width is the budget. Child min_rect expansion must not feed
-    // back into the editor's measurement key (or the next frame's list height).
+    // Reserve the parent width independently of child contents.
     let pixels_per_point = ui.ctx().pixels_per_point();
     let editor_width = (ui.available_width() * pixels_per_point).floor() / pixels_per_point;
     let filters_before = state.operation_view.filters.clone();
     filters(ui, state);
     let cache = state.command_keymap();
     let overridden = controls::raw_overridden_actions(&state.settings.keymap);
-    if !cache.conflicts.is_empty() {
-        ui.horizontal(|ui| {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("キーの重なりが {} 件あります", cache.conflicts.len()),
-            );
-            if ui.button("重なりだけ表示").clicked() {
-                key_status::clear_filters(state);
-                state.operation_view.filters.input_filter = 5;
-            }
-        });
-    }
     let rows = build(state);
     let query = state
         .operation_view
@@ -285,7 +282,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 || match &r.target {
                     Target::Key(k) => controls::command_matches_query(*k, &query),
                     Target::Ring { context, action } => {
-                        context.label().to_lowercase().contains(&query)
+                        r.place.to_lowercase().contains(&query)
+                            || action
+                                .label_for_context(*context)
+                                .to_lowercase()
+                                .contains(&query)
                             || controls::ring_action_detail_label(action, *context)
                                 .to_lowercase()
                                 .contains(&query)
@@ -373,24 +374,24 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         },
     );
     let selected_at_start = state.operation_view.selected.clone();
-    let minimum_list = (2.0 * row_step(ui) - ui.spacing().item_spacing.y).max(64.0);
-    let reserve = if selected_at_start.is_some() {
-        state
-            .operation_view
-            .editor_height
-            .unwrap_or(240.0)
-            .min((ui.available_height() - minimum_list - ui.spacing().item_spacing.y).max(0.0))
+    // Content never changes these budgets. Small windows reserve 65% for the editor.
+    let available = ui.available_height().max(0.0);
+    let minimum_list = (5.0 * row_step(ui) - ui.spacing().item_spacing.y).min(available);
+    let editing = selected_at_start.is_some() || state.operation_edit.proposal().is_some();
+    let gap = if editing {
+        ui.spacing()
+            .item_spacing
+            .y
+            .min((available - minimum_list).max(0.0))
     } else {
         0.0
     };
-    let list_height = (ui.available_height()
-        - reserve
-        - if selected_at_start.is_some() {
-            ui.spacing().item_spacing.y
-        } else {
-            0.0
-        })
-    .max(minimum_list);
+    let reserve = if editing {
+        EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65))
+    } else {
+        0.0
+    };
+    let list_height = (available - reserve - gap).max(0.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -414,7 +415,14 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             .iter()
             .position(|r| state.operation_view.selected.as_ref() == Some(&r.target))
     {
-        egui::scroll_area::ExternalScrollPosition::Set(index as f32 * row_step(ui))
+        let top = index as f32 * row_step(ui);
+        let offset = previous.unclamped_offset().y;
+        let position = if top < offset {
+            top
+        } else {
+            offset.max(top + ROW_HEIGHT - list_height)
+        };
+        egui::scroll_area::ExternalScrollPosition::Set(position)
     } else {
         egui::scroll_area::ExternalScrollPosition::Sync(previous.unclamped_offset().y)
     };
@@ -430,8 +438,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         } else {
             egui::scroll_area::ScrollBarVisibility::AlwaysHidden
         })
-        .min_scrolled_height(0.0)
-        .max_height(list_height.min(content_height))
+        .min_scrolled_height(list_height)
+        .max_height(list_height)
         .content_margin(egui::Margin::ZERO)
         .auto_shrink([true, false])
         .external_vertical_scroll(egui::scroll_area::ExternalVerticalScroll {
@@ -445,7 +453,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             let r = visible[i];
             let context = match &r.target {
                 Target::Key(k) => k.context().description(),
-                Target::Ring { context, .. } => context.label(),
+                Target::Ring { .. } => r.place.as_str(),
             };
             let notices = match r.target {
                 Target::Key(k) => key_status::notices(&cache.conflicts, k),
@@ -529,6 +537,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
             if clicked && state.operation_edit.proposal().is_none() {
+                if selected_at_start.is_none() {
+                    state.operation_view.reveal_selected = true;
+                }
                 cancel_capture(state);
                 state.operation_view.selected = Some(r.target.clone());
                 select_targets(state, &r.target);
@@ -552,64 +563,77 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    if state.operation_edit.proposal().is_some() {
-        egui::Frame::group(ui.style()).show(ui, |ui| confirmation(ui, state));
-    } else if let Some(target) = state.operation_view.selected.clone() {
-        // A first click used the unselected layout this frame. Reserve the
-        // editor on the next frame instead of overflowing the fixed body.
-        if selected_at_start.is_none() {
-            ui.ctx().request_repaint();
-            return;
-        }
-        // Reserve the same text width with or without a solid scrollbar. Height
-        // changes therefore cannot change wrapping and feed back into themselves.
-        let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
-        let output = egui::ScrollArea::vertical()
-            .scroll_source(egui::scroll_area::ScrollSource {
-                drag: egui::scroll_area::DragScroll::Always,
-                ..Default::default()
-            })
-            .id_salt(("operation_inline_editor", format!("{target:?}")))
-            .max_width(editor_width)
-            .min_scrolled_height(0.0)
-            .max_height(ui.available_height().max(0.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(content_width);
-                editor(ui, state, &target)
-            });
-        // `inner_rect` is the space offered before auto-shrink, so it must not enter
-        // this sum: it would feed the previous reservation back into the next one.
-        let outer_height =
-            ((output.content_size.y + ui.spacing().item_spacing.y) * pixels_per_point).ceil()
-                / pixels_per_point;
-        let measure = state
-            .operation_view
-            .editor_height
-            .is_none_or(|old| (old - outer_height).abs() > 0.5);
-        if measure {
-            state.operation_view.editor_height = Some(outer_height);
+    if !editing {
+        if state.operation_view.selected.is_some() {
             ui.ctx().request_repaint();
         }
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("operation_editor_outer_height"),
-                outer_height,
-            );
-            d.insert_temp(
-                egui::Id::unique("operation_editor_viewport"),
-                output.inner_rect,
-            );
-        });
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(
-                egui::Id::unique("operation_editor_sample"),
-                (output.content_size.y, output.inner_rect.height(), measure),
-            )
+        return;
+    }
+    let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
+    let confirmation_open = state.operation_edit.proposal().is_some();
+    let key_action = state.operation_edit.key_action();
+    let footer_height = if confirmation_open || key_action.is_some() {
+        32.0_f32.min(reserve)
+    } else {
+        0.0
+    };
+    let (frame, _) =
+        ui.allocate_exact_size(egui::vec2(editor_width, reserve), egui::Sense::hover());
+    let body = egui::Rect::from_min_max(
+        frame.min,
+        egui::pos2(frame.right(), frame.bottom() - footer_height),
+    );
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical()
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: egui::scroll_area::DragScroll::Always,
+                    ..Default::default()
+                })
+                .id_salt((
+                    "operation_inline_editor",
+                    format!("{:?}", state.operation_view.selected),
+                    confirmation_open,
+                ))
+                .max_width(editor_width)
+                .min_scrolled_height(body.height())
+                .max_height(body.height())
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(content_width);
+                    if confirmation_open {
+                        confirmation_body(ui, state);
+                    } else if let Some(target) = state.operation_view.selected.clone() {
+                        editor(ui, state, &target);
+                    }
+                })
+        })
+        .inner;
+    if footer_height > 0.0 {
+        let footer = egui::Rect::from_min_max(egui::pos2(frame.left(), body.bottom()), frame.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+            ui.set_clip_rect(footer.intersect(ui.clip_rect()));
+            if confirmation_open {
+                confirmation_buttons(ui, state);
+            } else if let Some(action) = state.operation_edit.key_action() {
+                controls::command_editor_buttons(ui, state, action);
+            }
         });
     }
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::unique("operation_editor_frame"), frame);
+        d.insert_temp(
+            egui::Id::unique("operation_editor_viewport"),
+            output.inner_rect,
+        );
+        d.insert_temp(
+            egui::Id::unique("operation_editor_sample"),
+            (output.content_size.y, output.inner_rect.height()),
+        );
+    });
+    #[cfg(not(test))]
+    let _ = output;
 }
 
 fn action(target: &Target) -> RingActionId {
@@ -618,7 +642,10 @@ fn action(target: &Target) -> RingActionId {
         Target::Ring { action, .. } => action.clone(),
     }
 }
-pub(super) fn select_targets(state: &mut PreferencesState, target: &Target) {
+pub(in crate::ui_dialogs::preferences) fn select_targets(
+    state: &mut PreferencesState,
+    target: &Target,
+) {
     let available: Vec<_> = model::display_screens(state)
         .into_iter()
         .filter(|&s| {
@@ -681,7 +708,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
             state.operation_view.filters.command_key_filter.clear();
         }
     });
-    ui.horizontal_top(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let names = [
             "すべて",
@@ -776,6 +803,26 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
                 CommandAssignmentFilter::All
             };
         }
+        let count = state.command_keymap().conflicts.len();
+        let width = candidates::combo_width(ui, "重なりだけ表示 (999999)");
+        let text = egui::RichText::new(format!("重なりだけ表示 ({count})"));
+        let text = if count > 0 {
+            text.color(ui.visuals().warn_fg_color)
+        } else {
+            text
+        };
+        let r = filter_slot(ui, width, |ui| {
+            ui.add_enabled(
+                count > 0,
+                egui::Button::new(text).min_size(egui::vec2(width, 28.0)),
+            )
+        })
+        .inner;
+        access(&r, "重なりだけ表示");
+        if r.clicked() {
+            key_status::clear_filters(state);
+            state.operation_view.filters.input_filter = 5;
+        }
     });
 }
 fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
@@ -784,8 +831,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
         ui.horizontal(|ui| {
             let width = ui.available_width();
             let title = match target {
-                Target::Key(k) => compact_key_action_label(*k),
-                Target::Ring { context, action } => action.label_for_context(*context).into(),
+                Target::Key(k) => row_owner::key_label(*k),
+                Target::Ring { context, action } => {
+                    row_owner::label(action, route::screen_for_context(*context))
+                }
             };
             let title_width = ui
                 .painter()
@@ -806,10 +855,11 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         .on_hover_text(&title);
                 },
             );
-            let place = match target {
-                Target::Key(k) => k.context().description(),
-                Target::Ring { context, .. } => context.label(),
-            };
+            let place = build(state)
+                .iter()
+                .find(|r| &r.target == target)
+                .map(|r| r.place.clone())
+                .unwrap_or_default();
             ui.weak(place);
             if let Target::Key(k) = target {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -836,27 +886,8 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 });
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("割り当てる画面:");
-            for screen in model::display_screens(state) {
-                if !route::AssignmentInput::all().iter().any(|&i| {
-                    row_owner::accepts(target, screen, i, state.assignment_screens)
-                        || row_owner::stored(state, target, screen, i)
-                }) {
-                    continue;
-                }
-                let mut checked = state.operation_view.targets.contains(&screen);
-                if ui.checkbox(&mut checked, screen.label()).changed() {
-                    close_edit(state);
-                    if checked {
-                        state.operation_view.targets.push(screen);
-                    } else {
-                        state.operation_view.targets.retain(|s| *s != screen);
-                    }
-                }
-            }
-        });
-        let targets = state.operation_view.targets.clone();
+        #[cfg(test)]
+        let key_top = ui.cursor().min.y;
         let mut key_toggle = false;
         edit_row(
             ui,
@@ -881,7 +912,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             &r,
                                             format!(
                                                 "{}のキーを外す: {}",
-                                                compact_key_action_label(*k),
+                                                row_owner::key_label(*k),
                                                 chord.display_name()
                                             ),
                                         );
@@ -920,12 +951,113 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 open_key_edit(state, *k);
             }
         }
+        if state.operation_edit.key_open() {
+            if let Target::Key(k) = target {
+                let cache = state.command_keymap();
+                controls::command_editor_fields(ui, state, &cache.keymap, &cache.conflicts, *k);
+                if state.operation_edit.key_action() != Some(*k) {
+                    ui.ctx().request_discard("operation key editor changed");
+                    return;
+                }
+                if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
+                    let diagram = egui::ScrollArea::horizontal()
+                        .scroll_source(egui::scroll_area::ScrollSource {
+                            drag: egui::scroll_area::DragScroll::Always,
+                            ..Default::default()
+                        })
+                        .id_salt("operation_keyboard_diagram")
+                        .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique("operation_keyboard_diagram_viewport"),
+                            diagram.inner_rect,
+                        );
+                    });
+                    #[cfg(not(test))]
+                    let _ = diagram;
+                    let source = state.key_edit().source;
+                    if ui
+                        .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))
+                        .clicked()
+                    {
+                        if let Some(chord) = source {
+                            edit::append_diagram_chord(state, *k, chord);
+                        }
+                    }
+                }
+                controls::command_editor_conflicts(ui, state, &cache.conflicts, *k);
+                if state.operation_edit.key_action() != Some(*k) {
+                    ui.ctx().request_discard("operation key editor changed");
+                    return;
+                }
+            }
+        }
+        #[cfg(test)]
+        let notices_top = ui.cursor().min.y;
         if let Target::Key(k) = target {
             let cache = state.command_keymap();
             if key_status::draw_notices(ui, state, &cache.conflicts, *k) {
+                ui.ctx()
+                    .request_discard("operation editor opened conflict peer");
                 return;
             }
         }
+        #[cfg(test)]
+        let notices_bottom = ui.cursor().min.y;
+        let screen_row = if row_owner::shared_script(target).is_none() {
+            Some(
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("マウス・ジェスチャ・リングを割り当てる画面:");
+                    for screen in model::display_screens(state) {
+                        if !route::AssignmentInput::all().iter().any(|&i| {
+                            row_owner::accepts(target, screen, i, state.assignment_screens)
+                                || row_owner::stored(state, target, screen, i)
+                        }) {
+                            continue;
+                        }
+                        let mut checked = state.operation_view.targets.contains(&screen);
+                        if ui.checkbox(&mut checked, screen.label()).changed() {
+                            if !state.operation_edit.key_open() {
+                                close_edit(state);
+                            }
+                            if checked {
+                                state.operation_view.targets.push(screen);
+                            } else {
+                                state.operation_view.targets.retain(|s| *s != screen);
+                            }
+                        }
+                    }
+                })
+                .response
+                .rect,
+            )
+        } else {
+            None
+        };
+        let targets = state.operation_view.targets.clone();
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("operation_editor_mouse_targets"),
+                targets.clone(),
+            )
+        });
+        #[cfg(test)]
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("operation_editor_order"),
+                (
+                    key_top,
+                    notices_top,
+                    notices_bottom,
+                    screen_row,
+                    ui.cursor().min.y,
+                ),
+            )
+        });
+        #[cfg(not(test))]
+        let _ = screen_row;
         for (title, kind, inputs, menu) in [
             (
                 "マウスのボタン",
@@ -964,12 +1096,12 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                         ui.label(format!(
                             "{}: 全体共通の『{}』の行で割り当てます",
                             title,
-                            compact_key_action_label(owner)
+                            row_owner::key_label(owner)
                         ));
                         if ui
                             .button(format!(
                                 "全体共通の『{}』を開く",
-                                compact_key_action_label(owner)
+                                row_owner::key_label(owner)
                             ))
                             .clicked()
                         {
@@ -1237,8 +1369,12 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                             format!(
                                                 "{}に{}を追加",
                                                 input.label(),
-                                                a.label_for_context(
-                                                    RingShortcutContext::ImageFullscreen
+                                                row_owner::label(
+                                                    &a,
+                                                    targets
+                                                        .first()
+                                                        .copied()
+                                                        .unwrap_or(Screen::Image)
                                                 )
                                             ),
                                         );
@@ -1280,42 +1416,6 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
             }
         }
         ui.weak("ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。");
-        if state.operation_edit.key_open() {
-            if let Target::Key(k) = target {
-                let cache = state.command_keymap();
-                controls::command_editor_for_action(ui, state, &cache.keymap, &cache.conflicts, *k);
-                if state.operation_edit.key_action() != Some(*k) {
-                    return;
-                }
-                if k.trigger() != crate::keymap::KeyTrigger::ModifierHold {
-                    let diagram = egui::ScrollArea::horizontal()
-                        .scroll_source(egui::scroll_area::ScrollSource {
-                            drag: egui::scroll_area::DragScroll::Always,
-                            ..Default::default()
-                        })
-                        .id_salt("operation_keyboard_diagram")
-                        .show(ui, |ui| controls::keyboard_chord_picker(ui, state, &cache));
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::unique("operation_keyboard_diagram_viewport"),
-                            diagram.inner_rect,
-                        );
-                    });
-                    #[cfg(not(test))]
-                    let _ = diagram;
-                    let source = state.key_edit().source;
-                    if ui
-                        .add_enabled(source.is_some(), egui::Button::new("選んだキーを追加"))
-                        .clicked()
-                    {
-                        if let Some(chord) = source {
-                            edit::append_diagram_chord(state, *k, chord);
-                        }
-                    }
-                }
-            }
-        }
     });
 }
 
@@ -1397,5 +1497,161 @@ mod tests {
         assert_eq!(group_values(&groups, Some(Screen::Image)), "戻るボタン");
         assert_eq!(group_values(&groups, Some(Screen::Video)), "進むボタン");
         assert_eq!(input_label(&Input::Ring(RingDirection::Up)), "↑ 上");
+    }
+}
+
+#[cfg(test)]
+mod screen_choice_edit_state_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn state() -> PreferencesState {
+        let mut s = PreferencesState::for_commit(
+            &crate::settings::Settings::default(),
+            #[cfg(windows)]
+            &[],
+        );
+        select_targets(&mut s, &Target::Key(KeyAction::GridCopyFiles));
+        s
+    }
+
+    #[test]
+    fn screen_checkbox_keeps_key_draft_capture_messages_bindings_and_position() {
+        for capturing in [false, true] {
+            let mut s = state();
+            open_key_edit(&mut s, KeyAction::GridCopyFiles);
+            s.key_edit_mut().inputs = ["Ctrl+F13".into(), "F14".into(), String::new()];
+            s.key_edit_mut().source = Some(crate::keymap::Chord::key(crate::keymap::KeyName::F24));
+            s.key_edit_mut().capture = capturing.then_some(1);
+            s.command_edit_error = Some("キーの指定を確認してください。".into());
+            s.command_edit_notice = Some("編集中のキーがあります。".into());
+            let draft = s.key_edit().clone();
+            let context = s.operation_assignment_keyboard_context;
+            let settings = s.settings.keymap.clone();
+            let ring = s.settings.ring_shortcuts.clone();
+            let error = s.command_edit_error.clone();
+            let notice = s.command_edit_notice.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 1400.0))
+                .build_ui_state(
+                    |ui, s| {
+                        editor(ui, s, &Target::Key(KeyAction::GridCopyFiles));
+                        edit::capture(ui.ctx(), s, false);
+                    },
+                    s,
+                );
+            h.run();
+            let row = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
+                        "operation_editor_order",
+                    ))
+                })
+                .unwrap()
+                .3
+                .unwrap();
+            let checkbox = h
+                .get_all_by_label(Screen::Grid.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap();
+            checkbox.click();
+            h.run_steps(1);
+            let s = h.state();
+            assert!(s.operation_edit.key_open());
+            let now = s.key_edit();
+            assert_eq!(now.action, draft.action);
+            assert_eq!(now.inputs, draft.inputs);
+            assert_eq!(now.original_inputs, draft.original_inputs);
+            assert_eq!(now.original, draft.original);
+            assert_eq!(now.source, draft.source);
+            assert_eq!(now.capture, draft.capture);
+            assert_eq!(s.operation_assignment_keyboard_context, context);
+            assert_eq!(s.command_edit_error, error);
+            assert_eq!(s.command_edit_notice, notice);
+            assert_eq!(s.settings.keymap, settings);
+            assert_eq!(s.settings.ring_shortcuts, ring);
+            assert!(!s.operation_view.targets.contains(&Screen::Grid));
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<Vec<Screen>>(egui::Id::unique(
+                        "operation_editor_mouse_targets"
+                    )))
+                    .unwrap(),
+                s.operation_view.targets
+            );
+            assert_eq!(
+                h.ctx
+                    .data(|d| d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(
+                        egui::Id::unique("operation_editor_order")
+                    ))
+                    .unwrap()
+                    .3,
+                Some(row)
+            );
+            h.run();
+            assert_eq!(h.state().key_edit().capture, draft.capture);
+        }
+    }
+
+    #[test]
+    fn screen_checkbox_still_closes_other_edit_owners_and_clears_their_messages() {
+        for owner in 0..3 {
+            let mut s = state();
+            s.operation_edit = match owner {
+                0 => OperationEdit::InputCapture,
+                1 => OperationEdit::Recording(OperationMouseGestureRecorder {
+                    destination: GestureDestination::Assign {
+                        targets: s.operation_view.targets.clone(),
+                        action: RingActionId::Key(KeyAction::GridCopyFiles),
+                    },
+                    replace_index: None,
+                    pattern: vec![],
+                    points: vec![],
+                    recording: false,
+                    error: None,
+                }),
+                _ => OperationEdit::Confirmation(model::Proposal::new(
+                    &s.settings.ring_shortcuts,
+                    Input::Button(MouseButtonSlot::Back),
+                    RingActionId::Key(KeyAction::GridCopyFiles),
+                    &[Screen::Grid],
+                    s.assignment_screens,
+                    false,
+                )),
+            };
+            s.command_edit_error = Some("編集中の誤り".into());
+            s.command_edit_notice = Some("編集中の通知".into());
+            let keys = s.settings.keymap.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    |ui, s| editor(ui, s, &Target::Key(KeyAction::GridCopyFiles)),
+                    s,
+                );
+            h.run();
+            let row = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32, Option<egui::Rect>, f32)>(egui::Id::unique(
+                        "operation_editor_order",
+                    ))
+                })
+                .unwrap()
+                .3
+                .unwrap();
+            h.get_all_by_label(Screen::Grid.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap()
+                .click();
+            h.run();
+            assert!(matches!(h.state().operation_edit, OperationEdit::Idle));
+            assert!(h.state().command_edit_error.is_none());
+            assert!(h.state().command_edit_notice.is_none());
+            assert_eq!(h.state().settings.keymap, keys);
+            assert!(!h.state().operation_view.targets.contains(&Screen::Grid));
+        }
     }
 }
