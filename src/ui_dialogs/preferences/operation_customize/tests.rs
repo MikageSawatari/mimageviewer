@@ -8566,3 +8566,174 @@ fn screen_choices_are_hidden_for_script_rows_that_delegate_mouse_assignments() {
             .is_some()
     );
 }
+
+#[test]
+fn taller_operation_dialog_has_bounded_initial_height_and_stable_tabs_and_row_budgets() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale, minimum_rows) in [
+        (egui::vec2(1600.0, 900.0), 1.0, 9),
+        (egui::vec2(1400.0, 900.0), 1.0, 9),
+        (egui::vec2(1920.0, 1200.0), 1.0, 10),
+        (egui::vec2(1093.0, 614.0), 1.0, 3),
+        (egui::vec2(960.0, 540.0), 2.0, 2),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(1);
+        let first = operation_list_editor_layout(&h.ctx);
+        assert_eq!(first.3.height(), 860.0_f32.min(size.y - 64.0));
+        h.run();
+        assert_eq!(operation_list_editor_layout(&h.ctx), first);
+        let spacing = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
+            .unwrap();
+        let rows = ((first.0.height() + spacing) / (ROW_HEIGHT + spacing)).floor() as usize;
+        assert!(rows >= minimum_rows, "{size:?}/{scale}: {rows}");
+        if size.y <= 614.0 {
+            let (available, reserve, list) = h
+                .ctx
+                .data(|d| {
+                    d.get_temp::<(f32, f32, f32)>(egui::Id::unique("operation_height_budget"))
+                })
+                .unwrap();
+            let minimum = (5.0 * (ROW_HEIGHT + spacing) - spacing).min(available);
+            let gap = spacing.min((available - minimum).max(0.0));
+            let previous = 420.0_f32.min((available - minimum - gap).max(available * 0.65));
+            assert_eq!(reserve, previous);
+            assert_eq!(list, (available - previous - gap).max(0.0));
+        }
+        let ok = h.get_by_label("  OK  ").rect();
+        let cancel = h.get_by_label("キャンセル").rect();
+        for label in ["入力から決める", "動きの設定", "操作から探す"] {
+            h.get_by_label(label).click();
+            h.run_steps(1);
+            assert_eq!(
+                h.ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap(),
+                first.3
+            );
+            assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+            assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+            h.run();
+            assert_eq!(
+                h.ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap(),
+                first.3
+            );
+            assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+            assert!(h.ctx.content_rect().contains_rect(ok));
+        }
+    }
+}
+
+#[test]
+fn default_selected_editor_fits_one_conflict_without_inner_scrolling() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    for key in [KeyAction::GridCopyFiles, KeyAction::GridCopyPath] {
+        s.settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::F24)]);
+    }
+    let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
+    s.operation_view.selected = Some(target.clone());
+    by_operation::select_targets(s, &target);
+    h.run();
+    let (content, viewport) = h
+        .ctx
+        .data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("operation_editor_sample")))
+        .unwrap();
+    assert!(
+        content <= viewport,
+        "content {content}, viewport {viewport}"
+    );
+    let frame = operation_list_editor_layout(&h.ctx).1;
+    assert_eq!(frame.height(), by_operation::EDITOR_HEIGHT);
+    for label in [
+        "キー",
+        "マウス・ジェスチャ・リングを割り当てる画面:",
+        "マウスのボタン",
+        "ジェスチャ",
+        "リング (右ドラッグとパッド X+方向で共通)",
+        "ほかの操作が入っている入力を選ぶと、何と入れ替わるかを先に示します。",
+    ] {
+        assert!(
+            h.query_all_by_label(label)
+                .any(|n| frame.contains_rect(n.rect())),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn resizing_operation_dialog_gives_all_extra_height_to_list_and_keeps_footer_visible() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1920.0, 1200.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run();
+    let before = operation_list_editor_layout(&h.ctx);
+    for delta in [100.0, -400.0] {
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+            .unwrap();
+        let start = egui::pos2(window.center().x, window.bottom() - 1.0);
+        let end = start + egui::vec2(0.0, delta);
+        h.event(egui::Event::PointerMoved(start));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(end));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        h.run();
+        let after = operation_list_editor_layout(&h.ctx);
+        if delta > 0.0 {
+            assert!(after.3.height() > before.3.height() + 50.0);
+            assert_eq!(after.1.height(), before.1.height());
+            assert_eq!(
+                after.0.height() - before.0.height(),
+                after.3.height() - before.3.height()
+            );
+        } else {
+            assert!(after.3.height() < window.height());
+        }
+        for label in ["  OK  ", "キャンセル"] {
+            assert!(after.3.contains_rect(h.get_by_label(label).rect()));
+            assert!(
+                h.ctx
+                    .content_rect()
+                    .contains_rect(h.get_by_label(label).rect())
+            );
+        }
+    }
+}

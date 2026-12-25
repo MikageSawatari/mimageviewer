@@ -592,7 +592,7 @@ fn table_row(
 pub(crate) fn cancel_capture(state: &mut PreferencesState) {
     close_edit(state);
 }
-pub(crate) const DIALOG_SIZE: egui::Vec2 = egui::vec2(900.0, 640.0);
+pub(crate) const DIALOG_SIZE: egui::Vec2 = egui::vec2(900.0, 860.0);
 // Drawing returns an intent: MeasuredFooter also draws this during sizing.
 pub(crate) fn footer(ui: &mut egui::Ui, state: &PreferencesState) -> bool {
     if state.operation_edit.proposal().is_some()

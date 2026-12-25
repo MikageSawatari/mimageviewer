@@ -245,7 +245,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 420.0;
+pub(super) const EDITOR_HEIGHT: f32 = 288.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
