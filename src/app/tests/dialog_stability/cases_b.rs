@@ -288,7 +288,7 @@ fn smart_open(app: &mut App, _: &egui::Context) {
     // smart_folder_editor.rs:300: copies settings into an editor draft, no folder scan.
     let mut definition = crate::settings::SmartFolderDefinition::new("安定性テスト");
     definition.rules.push(crate::settings::SmartFolderRule::new(
-        crate::data_dir::get().join("dialog-source"),
+        display_path("dialog-source"),
         false,
         Default::default(),
     ));
@@ -300,9 +300,9 @@ fn organize_open(app: &mut App, _: &egui::Context) {
     use crate::ui_dialogs::file_organize::{FileOrganizeRequest, FileOrganizeSelection};
     // file_organize.rs:554: fixed selection avoids the product request/transfer admission paths.
     app.file_organize_request = FileOrganizeRequest::Selecting(Box::new(FileOrganizeSelection {
-        sources: vec![crate::data_dir::get().join("dialog-source.png")],
+        sources: vec![display_path("dialog-source.png")],
         destinations: vec![crate::settings::FileOrganizeDestination::from_path(
-            crate::data_dir::get().join("dialog-destination"),
+            display_path("dialog-destination"),
         )],
         focus: None,
     }));
@@ -312,7 +312,7 @@ fn metadata_open(app: &mut App, _: &egui::Context) {
     // metadata_transfer.rs:dialog_stability_export: no workers, file dialogs, or metadata reads.
     app.metadata_transfer = Some(Box::new(
         crate::ui_dialogs::metadata_transfer::MetadataTransferState::dialog_stability_export(
-            crate::data_dir::get().join("dialog-source"),
+            display_path("dialog-source"),
             &app.settings,
         ),
     ));
@@ -320,7 +320,7 @@ fn metadata_open(app: &mut App, _: &egui::Context) {
 
 fn fav_add_open(app: &mut App, _: &egui::Context) {
     // fav_add.rs:129: direct form state; commit_favorite_add is never called.
-    app.fav_add_target = Some(crate::data_dir::get().join("dialog-favorite"));
+    app.fav_add_target = Some(display_path("dialog-favorite"));
     app.fav_add_name_input = "安定性テスト".into();
     app.fav_add_dialog.open();
 }

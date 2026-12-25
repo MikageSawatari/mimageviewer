@@ -308,7 +308,11 @@ fn visible_rows(snapshot: &probe::Snapshot, candidate: bool) -> Vec<String> {
     let mut rows: Vec<_> = snapshot
         .widgets
         .iter()
-        .filter(|w| w.role == Role::Button && w.text.starts_with(prefix))
+        .filter(|w| {
+            w.role == Role::Button
+                && w.text.starts_with(prefix)
+                && (!candidate || !w.text.ends_with(": なし"))
+        })
         .collect();
     rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
     rows.into_iter().map(|w| w.text.clone()).collect()
@@ -323,6 +327,10 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
         || case.origin.ends_with("fresh")
         || case.origin.ends_with("narrow");
     let initial_rows = visible_rows(&h.snapshot, case.origin.ends_with("candidates"));
+    if !tabs && initial_rows.is_empty() {
+        h.issue(case, report, "scenario", "no initial visible search rows");
+    }
+    let minimum_rows = initial_rows.len().min(2);
     let tab_order = if case.origin.ends_with("fresh") {
         // Open Settings before Input in the untouched draft.
         [
@@ -395,21 +403,9 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                 h.tick(case, Vec::new(), report);
             }
 
-            let count = h
-                .snapshot
-                .widgets
-                .iter()
-                .filter(|w| {
-                    w.role == Role::Button
-                        && if candidate {
-                            w.text.starts_with("まとめて割り当てる: ")
-                                && !w.text.ends_with(": なし")
-                        } else {
-                            w.text.starts_with("操作を選ぶ: ")
-                        }
-                })
-                .count();
-            if index == 3 && (count < 2 || visible_rows(&h.snapshot, candidate) != initial_rows) {
+            let rows = visible_rows(&h.snapshot, candidate);
+            let count = rows.len();
+            if index == 3 && (count < minimum_rows || rows != initial_rows) {
                 h.issue(
                     case,
                     report,
@@ -417,13 +413,24 @@ pub(super) fn width(h: &mut Harness, case: &Case, report: &mut probe::Report) {
                     "cleared search did not restore the initial visible rows",
                 );
             }
-            if (index == 1 && count != 1) || (index == 2 && count != 0) || (index == 0 && count < 2)
+            if (index == 1 && count != 1)
+                || (index == 2 && count != 0)
+                || (index == 0 && count < minimum_rows)
             {
                 h.issue(
                     case,
                     report,
                     "scenario",
                     &format!("unexpected search result count at {index}: {count}"),
+                );
+            }
+            // Both searches identify operations by visible row text, not count alone.
+            if (index == 0 || index == 1) && rows.iter().any(|row| !row.contains(query)) {
+                h.issue(
+                    case,
+                    report,
+                    "scenario",
+                    &format!("search {query:?} returned a different operation: {rows:?}"),
                 );
             }
         }

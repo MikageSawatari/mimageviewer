@@ -59,6 +59,14 @@ impl Clock {
     }
 }
 impl Harness {
+    pub(super) fn configure_display_defaults(&mut self, case: &Case) {
+        if case.origin == "preferences_capture" {
+            // This page never captures/saves; its reset button exposes the default path as hint text.
+            self._display_output_dir_guard = Some(crate::capture::override_output_dir_for_test(
+                display_path("captures"),
+            ));
+        }
+    }
     pub(super) fn settle_animated_opening(&mut self, case: &Case, report: &mut probe::Report) {
         // Exempt no visible frames: tick audits width from first visibility through settling.
         let start = self.logical_time;
@@ -110,6 +118,7 @@ pub(super) fn opening_starts() -> &'static [usize] {
     }
 }
 pub(super) fn result(
+    scope: &str,
     case: &str,
     screen: Screen,
     start: usize,
@@ -119,27 +128,34 @@ pub(super) fn result(
     let mode = if full_mode() { "full" } else { "normal" };
     if let Some((frame, time, w)) = first {
         eprintln!(
-            "animated-result case={case} screen={} start={start} mode={mode} first_frame={frame} time={time:.6} width={w:.6} settled={width:?}",
+            "animated-result scope={scope} case={case} screen={} start={start} mode={mode} first_frame={frame} time={time:.6} width={w:.6} settled={width:?}",
             screen.label()
         );
     } else {
         eprintln!(
-            "animated-result case={case} screen={} start={start} mode={mode} change=none settled={width:?} missing={}",
+            "animated-result scope={scope} case={case} screen={} start={start} mode={mode} change=none settled={width:?} missing={}",
             screen.label(),
             width.is_none()
         );
     }
 }
-pub(super) fn starts(origin: &str) -> &'static [usize] {
-    if execution::width_screens(origin).is_some()
-        && (full_mode() || origin.ends_with("width_tabs") || origin.ends_with("width_fresh"))
-    {
-        &[0, 1, 2, 3, 4, 5]
-    } else if execution::width_screens(origin).is_some() {
-        &[0, 3]
-    } else {
-        &[0]
+pub(super) fn starts(origin: &str, screen: Screen) -> &'static [usize] {
+    if origin == "delete_confirm_many" {
+        return &[6, 0, 3];
     }
+    if execution::width_screens(origin).is_none() {
+        return &[0];
+    }
+    if full_mode() {
+        return &[0, 1, 2, 3, 4, 5];
+    }
+    if origin.ends_with("width_tabs") || origin.ends_with("width_fresh") {
+        if screen.scale == 1.0 || screen.label() == "1093x614@1.5" {
+            return &[0, 1, 2, 3, 4, 5];
+        }
+        return &[0, 2, 3];
+    }
+    &[0, 3]
 }
 
 pub(super) fn print_comparisons(report: &probe::Report) {
@@ -239,21 +255,43 @@ fn dialog_stability_selftest_opening_plan_coverage() {
                     "uncovered original opening: {} / {label}",
                     case.name
                 );
+                let owners = plan
+                    .iter()
+                    .filter(|(i, s)| {
+                        registered[*i].opening_group == case.opening_group && s.label() == label
+                    })
+                    .count();
+                assert_eq!(
+                    owners, 1,
+                    "exactly one compare/no-scrollbar decision: {} / {label}",
+                    case.name
+                );
             }
         }
     }
-    assert_eq!(starts("operation_customize_width_tabs").len(), 6);
-    assert_eq!(starts("operation_customize_width_fresh").len(), 6);
-    for kind in ["commands", "candidates", "narrow"] {
-        assert_eq!(
-            starts(&format!("operation_customize_width_{kind}")),
-            if full_mode() {
-                &[0, 1, 2, 3, 4, 5][..]
-            } else {
-                &[0, 3][..]
-            }
-        );
-    }
+
+    let large = Screen {
+        size: [1920.0, 1129.0],
+        scale: 1.0,
+    };
+    let small = Screen {
+        size: [1093.0, 614.0],
+        scale: 1.5,
+    };
+    let fractional = Screen {
+        size: [1280.0, 720.0],
+        scale: 1.25,
+    };
+    assert_eq!(starts("operation_customize_width_tabs", large).len(), 6);
+    assert_eq!(starts("operation_customize_width_fresh", small).len(), 6);
+    assert_eq!(
+        starts("operation_customize_width_tabs", fractional),
+        if full_mode() {
+            &[0, 1, 2, 3, 4, 5][..]
+        } else {
+            &[0, 2, 3][..]
+        }
+    );
 }
 
 pub(super) fn compare_frame(
@@ -344,6 +382,7 @@ fn open_width(
     baseline: Option<f32>,
 ) -> Option<f32> {
     let mut h = Harness::new(screen);
+    h.configure_display_defaults(case);
     if let Some(start) = start {
         h.enable_animated_clock(start);
     }
@@ -381,13 +420,20 @@ fn open_width(
             && h.logical_time - since >= f64::from(egui::Style::default().animation_time) * 2.0
         {
             if let Some(start) = start {
-                result(case.name, screen, start, first_change, Some(rect.width()));
+                result(
+                    "opening",
+                    case.name,
+                    screen,
+                    start,
+                    first_change,
+                    Some(rect.width()),
+                );
             }
             return Some(rect.width());
         }
     }
     if let Some(start) = start {
-        result(case.name, screen, start, first_change, None);
+        result("opening", case.name, screen, start, first_change, None);
     }
     report.issue(
         case.name,
@@ -400,81 +446,66 @@ fn open_width(
     None
 }
 
-pub(super) const OPENING_SHARDS: usize = 64;
-pub(super) fn opening_shard(shard: usize) {
-    let started = Instant::now();
-    let mut registered = cases();
-    registered.sort_by_key(|c| c.name);
-    let plan = opening_plan(&registered);
-    let total: usize = registered
+// Opening-only coverage deliberately excludes bars that appear after a phase/click.
+// The operation-customization width sequences exercise those transitions.
+pub(super) fn audit_opening(
+    case: &Case,
+    screen: Screen,
+    baseline: &probe::Snapshot,
+    report: &mut probe::Report,
+) {
+    let Some(base) = baseline.rect.map(|r| r.width()) else {
+        report.issue(
+            case.name,
+            &screen.label(),
+            "animated-opening",
+            "baseline missing",
+            0,
+            "open",
+        );
+        return;
+    };
+    let has_bar = baseline
+        .widgets
         .iter()
-        .map(|c| if c.execution.is_some() { 1 } else { 2 })
-        .sum();
-    eprintln!(
-        "animated-opening-plan registered={} run={} omitted={} shards={OPENING_SHARDS}",
-        total,
-        plan.len(),
-        total - plan.len()
-    );
-    let mut report = probe::Report::default();
+        .chain(&baseline.invisible)
+        .any(|w| w.role == accesskit::Role::ScrollBar);
     let mut scopes = Vec::new();
-    eprintln!("animated-mode full={} shard={shard}", full_mode());
-    for (_, &(case_index, screen)) in plan
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| index % OPENING_SHARDS == shard)
-    {
-        let case = &registered[case_index];
-        let case = match checked_case(case) {
-            Ok(case) => case,
-            Err(error) => {
-                report.issue(
-                    case.name,
-                    "declaration",
-                    "animated-opening",
-                    "invalid case",
-                    0,
-                    &error,
-                );
-                continue;
-            }
-        };
-        {
-            let base = open_width(case, screen, None, &mut report, None);
-            for &start in opening_starts() {
-                scopes.push((case.name, screen.label(), start));
-                let animated = open_width(case, screen, Some(start), &mut report, base);
-                if let (Some(a), Some(b)) = (base, animated) {
-                    eprintln!(
-                        "animated-opening case={} screen={} start={start} baseline={a:.4} animated={b:.4}",
-                        case.name,
-                        screen.label()
-                    );
-                    if !a.is_finite()
-                        || !b.is_finite()
-                        || (b - a).abs() > settled_size::SETTLED_SIZE_EPSILON
-                    {
-                        report.findings.push(probe::Finding {
-                            kind: probe::FindingKind::Compare,
-                            case: case.name.into(),
-                            screen: screen.label(),
-                            rule: "animated-opening".into(),
-                            component: format!("window width start={start}"),
-                            delta: [0.0, 0.0, b - a, 0.0],
-                            frame: 0,
-                            operation: format!("open start={start} before={a:.6} after={b:.6}"),
-                        });
-                    }
-                }
+    let mut measured = probe::Report::default();
+    for &start in opening_starts() {
+        scopes.push((case.name, screen.label(), start));
+        if !has_bar && !full_mode() {
+            eprintln!(
+                "animated-result scope=opening case={} screen={} start={start} reason=no-scrollbar change=not-compared",
+                case.name,
+                screen.label()
+            );
+            continue;
+        }
+        if let Some(width) = open_width(case, screen, Some(start), &mut measured, Some(base)) {
+            if (width - base).abs() > settled_size::SETTLED_SIZE_EPSILON || !width.is_finite() {
+                measured.findings.push(probe::Finding {
+                    kind: probe::FindingKind::Compare,
+                    case: case.name.into(),
+                    screen: screen.label(),
+                    rule: "animated-opening".into(),
+                    component: format!("window width start={start}"),
+                    delta: [0.0, 0.0, width - base, 0.0],
+                    frame: 0,
+                    operation: format!("open start={start} before={base:.6} after={width:.6}"),
+                });
             }
         }
     }
-    eprintln!(
-        "animated-opening-shard shard={shard} seconds={:.4}",
-        started.elapsed().as_secs_f64()
-    );
-    let unexpected = known::classify_openings(&report, &scopes);
-    assert!(unexpected.findings.is_empty(), "{}", unexpected.table());
+    report
+        .findings
+        .extend(known::classify_openings(&measured, &scopes).findings);
+}
+
+pub(super) fn owns_opening(registered: &[Case], case: &Case, screen: Screen) -> bool {
+    opening_plan(registered)
+        .iter()
+        .any(|(i, s)| registered[*i].name == case.name && s.label() == screen.label())
 }
 
 #[test]

@@ -45,11 +45,23 @@ fn make(
     }
 }
 fn preferences(app: &mut App, page: PreferencesPage) {
+    // Draft-only pages never apply/save; keep their visible destination text deterministic.
+    if page == PreferencesPage::Capture {
+        app.settings.capture_output_dir = Some(display_path("captures"));
+    }
+    if page == PreferencesPage::ClipboardCapture {
+        app.settings.clipboard_capture_output_dir = Some(display_path("clipboard"));
+    }
     app.pref_state = Some(Box::new(PreferencesState::for_dialog_stability(
         &app.settings,
         page,
     )));
     app.open_preferences_page(page);
+    if page == PreferencesPage::ClipboardCapture {
+        if let Some(state) = app.pref_state.as_mut() {
+            state.clipboard_capture_default_output_dir = Some(display_path("clipboard"));
+        }
+    }
 }
 fn leak(value: String) -> &'static str {
     Box::leak(value.into_boxed_str())
@@ -2433,7 +2445,6 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_width_fresh",
             "operation_customize_width_fresh_small",
             "operation_customize_width_fresh_125",
-            "operation_customize_width_fresh_100",
             "operation_customize_width_fresh_110",
             "operation_customize_width_fresh_130",
             "operation_customize_width_fresh_150",
@@ -2687,5 +2698,3 @@ fn dialog_stability_preferences_operation_script() {
 fn dialog_stability_preferences_developer() {
     super::run("preferences_developer");
 }
-
-mod animated_openings;

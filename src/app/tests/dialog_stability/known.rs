@@ -66,30 +66,6 @@ const fn animated_opening(
 // A screen=None limit is the larger absolute delta across the two screens.
 pub(super) const KNOWN: &[Exception] = &[
     animated_opening(
-        "smart_folder_editor",
-        "1600x900@1",
-        "window width start=0",
-        2.5313,
-    ),
-    animated_opening(
-        "smart_folder_editor",
-        "1600x900@1",
-        "window width start=3",
-        8.8437,
-    ),
-    animated_opening(
-        "smart_folder_editor",
-        "1093x614@1.5",
-        "window width start=0",
-        11.875,
-    ),
-    animated_opening(
-        "smart_folder_editor",
-        "1093x614@1.5",
-        "window width start=3",
-        4.6562,
-    ),
-    animated_opening(
         "agent_integration",
         "1600x900@1",
         "window width start=0",

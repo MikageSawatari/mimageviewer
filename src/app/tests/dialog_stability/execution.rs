@@ -54,7 +54,6 @@ const GROUPS: &[(&[&str], &[Stage])] = &[
             "operation_customize_width_fresh",
             "operation_customize_width_fresh_small",
             "operation_customize_width_fresh_125",
-            "operation_customize_width_fresh_100",
             "operation_customize_width_fresh_110",
             "operation_customize_width_fresh_130",
             "operation_customize_width_fresh_150",
@@ -507,6 +506,24 @@ pub(super) fn width_screens(origin: &str) -> Option<Vec<Screen>> {
             real(2.0),
         ]);
     }
+    if origin.ends_with("fresh") {
+        return Some(vec![
+            real(1.0),
+            Screen {
+                size: [1093.0, 614.0],
+                scale: 1.5,
+            },
+            Screen {
+                size: [1280.0, 720.0],
+                scale: 1.25,
+            },
+            real(1.1),
+            real(1.3),
+            real(1.5),
+            real(1.7),
+            real(2.0),
+        ]);
+    }
     let mut screens = vec![
         Screen {
             size: [1600.0, 900.0],
@@ -560,6 +577,15 @@ pub(super) fn run_screens(origin: &str) -> Option<Vec<(usize, Screen)>> {
 }
 fn run_screens_mode(origin: &str, full: bool) -> Option<Vec<(usize, Screen)>> {
     let mut screens: Vec<_> = width_screens(origin)?.into_iter().enumerate().collect();
+    if full && origin.ends_with("fresh") {
+        screens.push((
+            0,
+            Screen {
+                size: [1600.0, 900.0],
+                scale: 1.0,
+            },
+        ));
+    }
     if full && (origin.ends_with("commands") || origin.ends_with("candidates")) {
         for (slot, scale) in [(3, 1.1), (4, 1.3), (5, 1.5)] {
             screens.push((

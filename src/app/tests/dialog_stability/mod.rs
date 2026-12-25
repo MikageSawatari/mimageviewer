@@ -18,7 +18,9 @@ mod cases_stage2_late_more;
 mod cases_stage2_late_remaining;
 mod cases_stage2_late_viewer;
 mod construction;
+mod delete_many;
 mod execution;
+mod fixture_text_audit;
 mod runtime_rules;
 mod settled_size;
 use runtime_rules::*;
@@ -43,6 +45,11 @@ mod selftest_stage2;
 // vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
 fn window(title: &str) -> egui::Id {
     egui::Id::unique(egui::Atoms::new(title).text())
+}
+
+// Display-only nonexistent sources: never pass these to a worker or commit action.
+fn display_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(r"C:\miv-dialog-fixture").join(name)
 }
 
 struct Representative {
@@ -392,6 +399,8 @@ struct Harness {
     size_armed: bool,
     size_trackers: std::collections::HashMap<egui::Id, settled_size::SettledSize>,
     last_parent_rect: Option<egui::Rect>,
+    // Drop the display-only nested override before restoring the original destination.
+    _display_output_dir_guard: Option<crate::capture::TestOutputDirGuard>,
     _output_dir_guard: crate::capture::TestOutputDirGuard,
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
@@ -488,6 +497,7 @@ impl Harness {
         ctx.enable_accesskit();
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
+            _display_output_dir_guard: None,
             _output_dir_guard: output_dir_guard,
             env,
             backend,
@@ -2582,9 +2592,12 @@ fn phase_hits(before: &probe::Snapshot, after: &probe::Snapshot) -> String {
 
 // All scenes currently opt in; keep any future bounded run selection here.
 fn run(name: &str) {
-    let case = cases()
-        .into_iter()
+    let mut registered = cases();
+    registered.sort_by_key(|case| case.name);
+    let case = registered
+        .iter()
         .find(|c| c.name == name)
+        .cloned()
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
@@ -2624,9 +2637,12 @@ fn run(name: &str) {
                 part.stage
             );
         }
-        for &start in animated::starts(case.origin) {
+        for &start in animated::starts(case.origin, screen) {
             let mut harness = Harness::new(screen);
-            if execution::width_screens(case.origin).is_some() {
+            harness.configure_display_defaults(&case);
+            if execution::width_screens(case.origin).is_some()
+                || (case.name == "delete_confirm_many" && start < 6)
+            {
                 harness.enable_animated_clock(start);
                 eprintln!(
                     "animation-run case={} screen={} start={start}",
@@ -2660,6 +2676,7 @@ fn run(name: &str) {
             }
             if let Some(clock) = &harness.animated_clock {
                 animated::result(
+                    "sequence",
                     case.name,
                     screen,
                     start,
@@ -2748,6 +2765,24 @@ fn run(name: &str) {
                 harness.hidden,
                 harness.opening
             );
+            let opening_baseline = harness.settled_baseline.clone();
+            drop(harness);
+            if start == animated::starts(case.origin, screen)[0]
+                && animated::owns_opening(&registered, &case, screen)
+            {
+                if let Some(baseline) = opening_baseline {
+                    animated::audit_opening(&case, screen, &baseline, &mut report);
+                } else {
+                    report.issue(
+                        case.name,
+                        &screen.label(),
+                        "animated-opening",
+                        "opening baseline missing",
+                        0,
+                        "open",
+                    );
+                }
+            }
         }
     }
     animated::print_comparisons(&report);

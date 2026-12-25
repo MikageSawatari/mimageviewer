@@ -103,9 +103,9 @@ fn auto_tag_deleting(app: &mut App, _: &egui::Context) {
     }));
 }
 fn seed_item(app: &mut App) {
-    app.items = vec![crate::grid_item::GridItem::Image(
-        crate::data_dir::get().join("fixture.png"),
-    )];
+    app.items = vec![crate::grid_item::GridItem::Image(display_path(
+        "fixture.png",
+    ))];
     // ui_main.rs:25710 indexes thumbnails alongside items. Failed is a fixed
     // display state, so this synthetic item never queues a nonexistent file.
     app.thumbnails = vec![crate::grid_item::ThumbnailState::Failed];
@@ -164,7 +164,7 @@ fn rule(app: &mut App, _: &egui::Context) {
     app.smart_folder_rule_draft = Some(
         crate::ui_dialogs::smart_folder_editor::SmartFolderRuleDraft {
             target_id: definition.id,
-            sources: vec![crate::data_dir::get()],
+            sources: vec![display_path("dialog-source")],
             include_descendants: false,
             filter: Default::default(),
             ignored_conditions: vec![],
@@ -842,7 +842,7 @@ fn extra_cases() -> Vec<Case> {
             app.favorites_index_count_cache = Some((std::time::Instant::now(), Default::default()));
             app.favorites_index_size_cache = Some(Default::default());
             let favorite =
-                crate::settings::FavoriteEntry::new("fixture".into(), crate::data_dir::get());
+                crate::settings::FavoriteEntry::new("fixture".into(), display_path("favorite"));
             app.favorite_delete_confirm = Some(favorite.id);
             app.settings.favorites = vec![favorite];
             app.show_favorites_editor = true;

@@ -173,7 +173,6 @@ tests! {
     dialog_stability_operation_customize_width_fresh => "operation_customize_width_fresh",
     dialog_stability_operation_customize_width_fresh_small => "operation_customize_width_fresh_small",
     dialog_stability_operation_customize_width_fresh_125 => "operation_customize_width_fresh_125",
-    dialog_stability_operation_customize_width_fresh_100 => "operation_customize_width_fresh_100",
     dialog_stability_operation_customize_width_fresh_110 => "operation_customize_width_fresh_110",
     dialog_stability_operation_customize_width_fresh_130 => "operation_customize_width_fresh_130",
     dialog_stability_operation_customize_width_fresh_150 => "operation_customize_width_fresh_150",
