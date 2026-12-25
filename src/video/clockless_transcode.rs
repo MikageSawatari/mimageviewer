@@ -4167,6 +4167,250 @@ mod tests {
         assert_eq!(snapshot.active_slots, 1);
     }
 
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct LatencyLimitRemoteProcessor {
+        latency: AtomicU32,
+        events: Mutex<Vec<&'static str>>,
+    }
+
+    #[cfg(windows)]
+    impl crate::video::dsp::TestAudioProcessor for LatencyLimitRemoteProcessor {
+        fn reset(&self) -> Result<(), String> {
+            self.events.lock().unwrap().push("reset");
+            Ok(())
+        }
+        fn process(&self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
+            self.events.lock().unwrap().push("process");
+            for (src, dst) in input.iter().zip(output) {
+                *dst = *src * 2.0;
+            }
+            Ok(())
+        }
+        fn latency(&self) -> u32 {
+            self.latency.load(Ordering::Acquire)
+        }
+    }
+
+    // TestAudioProcessor does not load a plugin and leaves DspBridge's rate at
+    // zero. Supply the known fixture rate while retaining the real slot routing
+    // and failure-reporting boundary for every other operation.
+    #[cfg(windows)]
+    struct LatencyLimitRemoteStage(SharedEffeTuneProcessor);
+
+    #[cfg(windows)]
+    impl ClocklessVstProcessor for LatencyLimitRemoteStage {
+        fn sample_rate(&self) -> u32 {
+            AUDIO_OUTPUT_RATE
+        }
+        fn prepare(&self) -> ClocklessVstPrepareResult {
+            self.0.prepare()
+        }
+        fn reset(&self) {
+            self.0.reset();
+        }
+        fn try_reset(&self) -> Result<(), String> {
+            self.0.try_reset()
+        }
+        fn total_latency_samples(&self) -> u32 {
+            self.0.total_latency_samples()
+        }
+        fn process_block(&self, src: &[f32], dst: &mut [f32]) -> Result<(), String> {
+            self.0.process_block(src, dst)
+        }
+        fn process_if_available(&self, src: &[f32], dst: &mut [f32]) -> Result<bool, String> {
+            self.0.process_if_available(src, dst)
+        }
+        fn available(&self) -> bool {
+            self.0.available()
+        }
+        fn report_process_failure(&self, error: String) {
+            self.0.report_process_failure(error);
+        }
+        fn report_latency_failure(&self, total: f64) {
+            self.0.report_latency_failure(total);
+        }
+    }
+
+    #[cfg(windows)]
+    fn latency_limit_remote_config(
+        effect: Arc<LatencyLimitRemoteProcessor>,
+        shared: bool,
+    ) -> ClocklessAudioProcessing {
+        let bridge = super::super::dsp::DspBridge::new();
+        bridge.install_audio_processor_for_test(effect);
+        let slot = Arc::new(crate::effetune::EffetuneAudioSlot::default());
+        slot.set_pre_limiter_enabled(false);
+        slot.publish_audio_for_test(7, bridge);
+        let mut config = with_unlimited_fake_effetune(
+            ClocklessAudioProcessing::without_vst3(1.0).with_effetune_slot(slot.clone()),
+            Arc::new(LatencyLimitRemoteStage(SharedEffeTuneProcessor {
+                slot,
+                generation: 7,
+                admitted_rate: AUDIO_OUTPUT_RATE,
+            })),
+        );
+        if shared {
+            config.shared = Some(SharedRemoteDsp {
+                coordinator: Arc::new(
+                    super::super::dsp::coordinator::DspProcessingCoordinator::default(),
+                ),
+                owner: Some(super::super::dsp::coordinator::DspOwner::Remote {
+                    session: 1,
+                    generation: 1,
+                }),
+            });
+        }
+        config
+    }
+
+    #[cfg(windows)]
+    fn latency_limit_remote_start(config: ClocklessAudioProcessing) -> ClocklessAudioProcessor {
+        ClocklessAudioProcessor::new_for_stream(
+            config,
+            AUDIO_OUTPUT_RATE,
+            &ClocklessTranscodeControl::manual(2).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_midstream_keeps_global_slot_and_bridge_without_failure() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            let config = latency_limit_remote_config(effect.clone(), shared);
+            let slot = config.effetune_slot.clone();
+            let (_, bridge) = slot.snapshot().unwrap();
+            let mut processor = latency_limit_remote_start(config);
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 0, 960, 0))
+                .unwrap();
+            effect.latency.store(96_001, Ordering::Release);
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 960, 960, 0))
+                .unwrap();
+            let retained = slot.snapshot();
+            assert!(
+                retained.is_some(),
+                "stream admission must not report global failure"
+            );
+            assert!(Arc::ptr_eq(&bridge, &retained.unwrap().1));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_midstream_stays_dry_with_warning_for_rest_of_stream() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            let config = latency_limit_remote_config(effect.clone(), shared);
+            let status = config.vst3_status();
+            let mut processor = latency_limit_remote_start(config);
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 0, 960, 0))
+                .unwrap();
+            effect.events.lock().unwrap().clear();
+            effect.latency.store(96_001, Ordering::Release);
+            let dry = processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 960, 960, 0))
+                .unwrap();
+            effect.latency.store(0, Ordering::Release);
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 1920, 960, 0))
+                .unwrap();
+            assert!(effect.events.lock().unwrap().is_empty());
+            assert_eq!(
+                dry.pdc_latency_secs_at_process,
+                processor.limiter.latency_secs()
+            );
+            // The first limiter lookahead still contains wet audio; the rest
+            // must be the upstream samples, rather than the fake's doubled ones.
+            assert_eq!(&dry.samples[480..], &[0.25, -0.25].repeat(720));
+            assert!(status.snapshot().warning.unwrap().contains("2 秒"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_next_generation_can_process_after_latency_falls() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            let config = latency_limit_remote_config(effect.clone(), shared);
+            let mut processor = latency_limit_remote_start(config.clone());
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 0, 960, 0))
+                .unwrap();
+            effect.latency.store(96_001, Ordering::Release);
+            processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 960, 960, 0))
+                .unwrap();
+            drop(processor);
+            effect.latency.store(0, Ordering::Release);
+            effect.events.lock().unwrap().clear();
+            let mut next = latency_limit_remote_start(config.for_remote_generation(1, 2));
+            next.process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 0, 960, 0))
+                .unwrap();
+            assert_eq!(*effect.events.lock().unwrap(), ["reset", "process"]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_over_limit_start_never_sends_reset() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            effect.latency.store(96_001, Ordering::Release);
+            let config = latency_limit_remote_config(effect.clone(), shared);
+            let slot = config.effetune_slot.clone();
+            let _processor = latency_limit_remote_start(config);
+            assert!(
+                effect.events.lock().unwrap().is_empty(),
+                "over-limit start must not reset Sound"
+            );
+            assert!(slot.snapshot().is_some());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_over_limit_start_warns_before_first_block() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            effect.latency.store(96_001, Ordering::Release);
+            let config = latency_limit_remote_config(effect, shared);
+            let status = config.vst3_status();
+            let _processor = latency_limit_remote_start(config);
+            assert!(
+                status
+                    .snapshot()
+                    .warning
+                    .is_some_and(|text| text.contains("2 秒"))
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_remote_over_limit_start_stays_dry_even_if_first_block_is_under_limit() {
+        for shared in [false, true] {
+            let effect = Arc::new(LatencyLimitRemoteProcessor::default());
+            effect.latency.store(96_001, Ordering::Release);
+            let config = latency_limit_remote_config(effect.clone(), shared);
+            let mut processor = latency_limit_remote_start(config);
+            effect.events.lock().unwrap().clear();
+            effect.latency.store(0, Ordering::Release);
+            let chunk = processor
+                .process(timed_audio_chunk(AUDIO_OUTPUT_RATE, 0, 960, 0))
+                .unwrap();
+            assert!(effect.events.lock().unwrap().is_empty());
+            assert_eq!(
+                chunk.pdc_latency_secs_at_process,
+                processor.limiter.latency_secs()
+            );
+        }
+    }
+
     #[test]
     fn remote_effect_latency_is_checked_before_processing_and_user_stage_survives() {
         let mut user = FakeVstProcessor::new(AUDIO_OUTPUT_RATE, false);
