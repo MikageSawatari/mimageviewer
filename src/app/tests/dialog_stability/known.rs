@@ -978,9 +978,9 @@ pub(super) const ALLOWED: &[Exception] = &[Exception {
         position: 224.0,
         size: 0.0,
     },
-    amount: "§1.1315 利用者報告: キー追加中は224ポイント上へ移動",
+    amount: "§1.1315: キー追加中は枠が広がる分だけ上へ動く",
     operation: "phase open keys",
-    backlog: "§21.9 利用者決定",
+    backlog: "§1.1315 (設計 §21.9)",
     opening_growth: None,
     reason: "キー追加中だけ一覧5行を残して編集枠を広げる。閉じるphaseの逆移動はこの例外の対象外。",
 }];
