@@ -1669,7 +1669,7 @@ mod pixel_column_width_tests {
                     if width > 900.0 {
                         continue;
                     }
-                    let _ = ctx.run_ui(
+                    let mut output = ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(
                                 egui::Pos2::ZERO,
@@ -1699,6 +1699,7 @@ mod pixel_column_width_tests {
                             );
                         },
                     );
+                    output.textures_delta.clear();
                 }
             }
         }
