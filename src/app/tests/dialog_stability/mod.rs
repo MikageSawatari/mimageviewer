@@ -21,6 +21,7 @@ mod construction;
 mod delete_many;
 mod execution;
 mod fixture_text_audit;
+mod opening_check;
 mod runtime_rules;
 mod settled_size;
 use runtime_rules::*;
@@ -390,6 +391,7 @@ impl Screen {
     }
 }
 struct Harness {
+    delete_list_clip: Option<egui::Rect>,
     animated_clock: Option<animated::Clock>,
     fixed_clock: animated::Clock,
     logical_time: f64,
@@ -497,6 +499,7 @@ impl Harness {
         ctx.enable_accesskit();
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
+            delete_list_clip: None,
             _display_output_dir_guard: None,
             _output_dir_guard: output_dir_guard,
             env,
@@ -619,6 +622,16 @@ impl Harness {
             }
         }
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        self.delete_list_clip = if case.name.starts_with("delete_confirm_many") {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.contains("\n\n対象:") => {
+                    Some(shape.clip_rect)
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
         if let Some(clock) = &mut self.animated_clock {
             if let Some(first) = &self.first_visible {
                 if self.operation == "open" {
@@ -2396,6 +2409,9 @@ impl Harness {
             }
         }
         self.settled_baseline = Some(self.snapshot.clone());
+        if case.name.starts_with("delete_confirm_many") {
+            delete_many::log_size(self, case, "open");
+        }
         self.check_position(case, report);
         if case.representative.is_some() {
             self.scroll_remaining(case, report);
@@ -2638,149 +2654,155 @@ fn run(name: &str) {
             );
         }
         for &start in animated::starts(case.origin, screen) {
-            let mut harness = Harness::new(screen);
-            harness.configure_display_defaults(&case);
-            if execution::width_screens(case.origin).is_some()
-                || (case.name == "delete_confirm_many" && start < 6)
-            {
-                harness.enable_animated_clock(start);
+            // Each wheel unit/location starts with a fresh fixture, so prior growth cannot mask it.
+            for (wheel_index, case) in delete_many::variants(case).into_iter().enumerate() {
+                let mut harness = Harness::new(screen);
+                harness.configure_display_defaults(&case);
+                if execution::width_screens(case.origin).is_some()
+                    || (case.name.starts_with("delete_confirm_many") && start < 6)
+                {
+                    harness.enable_animated_clock(start);
+                    eprintln!(
+                        "animation-run case={} screen={} start={start}",
+                        case.name,
+                        screen.label()
+                    );
+                }
+                if let Some(owner) = case.position_owner {
+                    eprintln!(
+                        "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                        case.name,
+                        screen.label(),
+                        owner,
+                        case.position_checks,
+                        case.position_budget
+                    );
+                }
+                harness.run(&case, &mut report);
+                for _ in 0..2 {
+                    if harness
+                        .size_trackers
+                        .values()
+                        .all(|tracker| tracker.is_settled())
+                    {
+                        break;
+                    }
+                    harness.tick(&case, Vec::new(), &mut report);
+                }
+                for tracker in harness.size_trackers.values_mut() {
+                    tracker.finish(case.name, &screen.label(), &mut report);
+                }
+                if let Some(clock) = &harness.animated_clock {
+                    animated::result(
+                        "sequence",
+                        case.name,
+                        screen,
+                        start,
+                        clock.first_change,
+                        harness.snapshot.rect.map(|r| r.width()),
+                    );
+                }
+                harness.set_operation(harness.operation.clone());
+                let t = &harness.timing;
                 eprintln!(
-                    "animation-run case={} screen={} start={start}",
-                    case.name,
-                    screen.label()
-                );
-            }
-            if let Some(owner) = case.position_owner {
-                eprintln!(
-                    "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                    "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} clock_start={}",
                     case.name,
                     screen.label(),
-                    owner,
-                    case.position_checks,
-                    case.position_budget
+                    harness.setup_s,
+                    t[0].0,
+                    t[0].1,
+                    t[1].0,
+                    t[1].1,
+                    t[2].0,
+                    t[2].1,
+                    t[3].0,
+                    t[3].1,
+                    t[4].0,
+                    t[4].1,
+                    t[5].0,
+                    t[5].1,
+                    harness.pressed,
+                    harness.positions_checked,
+                    start
                 );
-            }
-            harness.run(&case, &mut report);
-            for _ in 0..2 {
-                if harness
-                    .size_trackers
-                    .values()
-                    .all(|tracker| tracker.is_settled())
-                {
-                    break;
+                let mut coverage = ChoiceCoverage::default();
+                coverage.seen.extend(harness.seen.iter().cloned());
+                coverage.pressed.extend(harness.activated.iter().cloned());
+                coverage
+                    .samples
+                    .extend(harness.combo_selected.iter().cloned());
+                for (screen_name, name, _) in &case.screen_exceptions {
+                    if *screen_name == screen.label() && coverage.pressed.contains(name) {
+                        report.issue(
+                            case.name,
+                            &screen.label(),
+                            "choices",
+                            name,
+                            harness.frame,
+                            "stale screen exception: control was activated",
+                        );
+                    }
                 }
-                harness.tick(&case, Vec::new(), &mut report);
-            }
-            for tracker in harness.size_trackers.values_mut() {
-                tracker.finish(case.name, &screen.label(), &mut report);
-            }
-            if let Some(clock) = &harness.animated_clock {
-                animated::result(
-                    "sequence",
-                    case.name,
-                    screen,
-                    start,
-                    clock.first_change,
-                    harness.snapshot.rect.map(|r| r.width()),
-                );
-            }
-            harness.set_operation(harness.operation.clone());
-            let t = &harness.timing;
-            eprintln!(
-                "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} clock_start={}",
-                case.name,
-                screen.label(),
-                harness.setup_s,
-                t[0].0,
-                t[0].1,
-                t[1].0,
-                t[1].1,
-                t[2].0,
-                t[2].1,
-                t[3].0,
-                t[3].1,
-                t[4].0,
-                t[4].1,
-                t[5].0,
-                t[5].1,
-                harness.pressed,
-                harness.positions_checked,
-                start
-            );
-            let mut coverage = ChoiceCoverage::default();
-            coverage.seen.extend(harness.seen.iter().cloned());
-            coverage.pressed.extend(harness.activated.iter().cloned());
-            coverage
-                .samples
-                .extend(harness.combo_selected.iter().cloned());
-            for (screen_name, name, _) in &case.screen_exceptions {
-                if *screen_name == screen.label() && coverage.pressed.contains(name) {
-                    report.issue(
-                        case.name,
-                        &screen.label(),
-                        "choices",
-                        name,
-                        harness.frame,
-                        "stale screen exception: control was activated",
-                    );
-                }
-            }
-            let mut choices = case.choices.clone();
-            choices.retain(|choice| {
-                !case.screen_exceptions.iter().any(|(label, name, reason)| {
-                    *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
-                })
-            });
-            coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
+                let mut choices = case.choices.clone();
+                choices.retain(|choice| {
+                    !case.screen_exceptions.iter().any(|(label, name, reason)| {
+                        *label == screen.label()
+                            && *name == choice.name()
+                            && !reason.trim().is_empty()
+                    })
+                });
+                coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
 
-            let unseen_choices = case
-                .choices
-                .iter()
-                .filter(|c| !harness.seen.contains(&c.name()))
-                .count();
-            if case.watch_parent && harness.parent_baseline.is_none() {
-                report.issue(
-                    case.name,
-                    &screen.label(),
-                    "parent",
-                    "parent never found",
-                    harness.frame,
-                    "watch_parent",
-                );
-            }
-            report_row_families(
-                &case,
-                &harness.family_seen,
-                &harness.activated,
-                &screen.label(),
-                &mut report,
-            );
-            eprintln!(
-                "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
-                case.name,
-                screen.label(),
-                harness.measured.len(),
-                harness.pressed,
-                unseen_choices,
-                harness.hidden,
-                harness.opening
-            );
-            let opening_baseline = harness.settled_baseline.clone();
-            drop(harness);
-            if start == animated::starts(case.origin, screen)[0]
-                && animated::owns_opening(&registered, &case, screen)
-            {
-                if let Some(baseline) = opening_baseline {
-                    animated::audit_opening(&case, screen, &baseline, &mut report);
-                } else {
+                let unseen_choices = case
+                    .choices
+                    .iter()
+                    .filter(|c| !harness.seen.contains(&c.name()))
+                    .count();
+                if case.watch_parent && harness.parent_baseline.is_none() {
                     report.issue(
                         case.name,
                         &screen.label(),
-                        "animated-opening",
-                        "opening baseline missing",
-                        0,
-                        "open",
+                        "parent",
+                        "parent never found",
+                        harness.frame,
+                        "watch_parent",
                     );
+                }
+                report_row_families(
+                    &case,
+                    &harness.family_seen,
+                    &harness.activated,
+                    &screen.label(),
+                    &mut report,
+                );
+                eprintln!(
+                    "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
+                    case.name,
+                    screen.label(),
+                    harness.measured.len(),
+                    harness.pressed,
+                    unseen_choices,
+                    harness.hidden,
+                    harness.opening
+                );
+                let opening_baseline = harness.settled_baseline.clone();
+                drop(harness);
+                if wheel_index == 0
+                    && start == animated::starts(case.origin, screen)[0]
+                    && animated::owns_opening(&registered, &case, screen)
+                {
+                    if let Some(baseline) = opening_baseline {
+                        animated::audit_opening(&case, screen, &baseline, &mut report);
+                    } else {
+                        report.issue(
+                            case.name,
+                            &screen.label(),
+                            "animated-opening",
+                            "opening baseline missing",
+                            0,
+                            "open",
+                        );
+                    }
                 }
             }
         }

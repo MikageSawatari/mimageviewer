@@ -223,14 +223,27 @@ pub(super) fn cases() -> Vec<Case> {
     many.reason = Some("delete_confirm");
     many.before_frame = Some(|app, _| delete_many::safe(app));
     many.exercise = Some(delete_many::exercise);
+    let mut long = many.clone();
+    long.name = "delete_confirm_many_long";
+    long.origin = long.name;
+    long.opening_group = long.name;
+    long.open = delete_many::open_long;
     out.push(many);
+    out.push(long);
     out.extend(additional);
     out.extend(super::cases_stage2_late_export::cases());
     out
 }
 pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     ("epub_convert", &["epub_convert"]),
-    ("delete_confirm", &["delete_confirm", "delete_confirm_many"]),
+    (
+        "delete_confirm",
+        &[
+            "delete_confirm",
+            "delete_confirm_many",
+            "delete_confirm_many_long",
+        ],
+    ),
     (
         "edit_bundle_bulk_pending",
         &[
@@ -256,7 +269,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
 ];
 pub(super) const UNAVAILABLE: &[(&str, &str)] = &[];
 macro_rules! tests { ($($name:ident),* $(,)?) => { $(#[test] fn $name() { super::run(stringify!($name).strip_prefix("dialog_stability_").unwrap()); })* }; }
-tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_delete_confirm_many, dialog_stability_edit_bundle_bulk_pending,
+tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_delete_confirm_many, dialog_stability_delete_confirm_many_long, dialog_stability_edit_bundle_bulk_pending,
 dialog_stability_edit_bundle_bulk_paste_confirm, dialog_stability_edit_bundle_bulk_waiting, dialog_stability_edit_bundle_bulk_running,
 dialog_stability_smart_folder_pending, dialog_stability_smart_folder_prepare_pending,
 dialog_stability_smart_folder_confirm_pending, dialog_stability_smart_folder_transition, dialog_stability_smart_folder_transition_confirm }

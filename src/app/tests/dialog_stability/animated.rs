@@ -140,7 +140,7 @@ pub(super) fn result(
     }
 }
 pub(super) fn starts(origin: &str, screen: Screen) -> &'static [usize] {
-    if origin == "delete_confirm_many" {
+    if origin.starts_with("delete_confirm_many") {
         return &[6, 0, 3];
     }
     if execution::width_screens(origin).is_none() {
@@ -199,23 +199,29 @@ fn opening_plan(registered: &[Case]) -> Vec<(usize, Screen)> {
         if execution::width_screens(case.origin).is_some() {
             continue;
         }
-        for (small, screen) in [
-            (
-                false,
-                Screen {
-                    size: [1600.0, 900.0],
-                    scale: 1.0,
-                },
-            ),
-            (
-                true,
-                Screen {
-                    size: [1093.0, 614.0],
-                    scale: 1.5,
-                },
-            ),
-        ] {
-            if case.execution.is_some_and(|part| part.small != small) {
+        let screens = execution::run_screens(case.origin).unwrap_or_else(|| {
+            vec![
+                (
+                    0,
+                    Screen {
+                        size: [1600.0, 900.0],
+                        scale: 1.0,
+                    },
+                ),
+                (
+                    1,
+                    Screen {
+                        size: [1093.0, 614.0],
+                        scale: 1.5,
+                    },
+                ),
+            ]
+        });
+        for (index, screen) in screens {
+            if case.execution.is_some_and(|p| {
+                p.screen
+                    .map_or((screen.scale > 1.0) != p.small, |slot| slot != index)
+            }) {
                 continue;
             }
             if seen.insert((case.opening_group, screen.label())) {
@@ -248,6 +254,9 @@ fn dialog_stability_selftest_opening_plan_coverage() {
             continue;
         }
         assert!(!case.opening_group.is_empty(), "{}", case.name);
+        if case.name.starts_with("delete_confirm_many") {
+            assert!(keys.contains(&(case.opening_group, "1920x1129@1".to_owned())));
+        }
         for (small, label) in [(false, "1600x900@1"), (true, "1093x614@1.5")] {
             if case.execution.is_none_or(|p| p.small == small) {
                 assert!(
@@ -380,7 +389,7 @@ fn open_width(
     start: Option<usize>,
     report: &mut probe::Report,
     baseline: Option<f32>,
-) -> Option<f32> {
+) -> Option<opening_check::Trace> {
     let mut h = Harness::new(screen);
     h.configure_display_defaults(case);
     if let Some(start) = start {
@@ -392,15 +401,12 @@ fn open_width(
     let mut ready_at = None;
     let mut last = None;
     let mut quiet = 0;
-    let mut first_change = None;
+    let mut trace = opening_check::Trace::new(baseline.expect("opening audit baseline"));
     for _ in 0..120 {
         h.tick(case, Vec::new(), &mut opening);
-        if let Some(rect) = h.snapshot.rect {
-            if first_change.is_none()
-                && baseline
-                    .is_some_and(|a| (rect.width() - a).abs() > settled_size::SETTLED_SIZE_EPSILON)
-            {
-                first_change = Some((h.frame, h.logical_time, rect.width()));
+        if !h.snapshot.widgets.is_empty() {
+            if let Some(rect) = h.snapshot.rect {
+                trace.observe(h.frame, h.logical_time, rect.width());
             }
         }
         if !(case.ready)(&h.env) || !h.snapshot.marker(case.marker) {
@@ -419,21 +425,11 @@ fn open_width(
         if quiet >= 5
             && h.logical_time - since >= f64::from(egui::Style::default().animation_time) * 2.0
         {
-            if let Some(start) = start {
-                result(
-                    "opening",
-                    case.name,
-                    screen,
-                    start,
-                    first_change,
-                    Some(rect.width()),
-                );
-            }
-            return Some(rect.width());
+            return Some(trace);
         }
     }
     if let Some(start) = start {
-        result("opening", case.name, screen, start, first_change, None);
+        trace.finish(case, screen, start, report);
     }
     report.issue(
         case.name,
@@ -482,19 +478,8 @@ pub(super) fn audit_opening(
             );
             continue;
         }
-        if let Some(width) = open_width(case, screen, Some(start), &mut measured, Some(base)) {
-            if (width - base).abs() > settled_size::SETTLED_SIZE_EPSILON || !width.is_finite() {
-                measured.findings.push(probe::Finding {
-                    kind: probe::FindingKind::Compare,
-                    case: case.name.into(),
-                    screen: screen.label(),
-                    rule: "animated-opening".into(),
-                    component: format!("window width start={start}"),
-                    delta: [0.0, 0.0, width - base, 0.0],
-                    frame: 0,
-                    operation: format!("open start={start} before={base:.6} after={width:.6}"),
-                });
-            }
+        if let Some(trace) = open_width(case, screen, Some(start), &mut measured, Some(base)) {
+            trace.finish(case, screen, start, &mut measured);
         }
     }
     report

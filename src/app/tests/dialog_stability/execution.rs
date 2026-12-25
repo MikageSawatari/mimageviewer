@@ -573,6 +573,31 @@ fn dialog_stability_selftest_width_screen_partitions() {
 
 // Full-mode extras share existing screen partitions; registration remains unchanged.
 pub(super) fn run_screens(origin: &str) -> Option<Vec<(usize, Screen)>> {
+    if origin.starts_with("delete_confirm_many") {
+        return Some(vec![
+            (
+                0,
+                Screen {
+                    size: [1600.0, 900.0],
+                    scale: 1.0,
+                },
+            ),
+            (
+                1,
+                Screen {
+                    size: [1093.0, 614.0],
+                    scale: 1.5,
+                },
+            ),
+            (
+                2,
+                Screen {
+                    size: [1920.0, 1129.0],
+                    scale: 1.0,
+                },
+            ),
+        ]);
+    }
     run_screens_mode(origin, super::animated::full_mode())
 }
 fn run_screens_mode(origin: &str, full: bool) -> Option<Vec<(usize, Screen)>> {
