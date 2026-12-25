@@ -318,6 +318,17 @@ pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTa
     state.operation_tab = tab;
 }
 
+/// Align wrapping layout budgets before child text rounds its measured size.
+fn pixel_width(ui: &egui::Ui, width: f32, round_up: bool) -> f32 {
+    let ppp = ui.ctx().pixels_per_point();
+    let pixels = width.max(0.0) * ppp;
+    (if round_up {
+        pixels.ceil()
+    } else {
+        pixels.floor()
+    }) / ppp
+}
+
 pub(crate) const ROW_HEIGHT: f32 = 28.0;
 pub(crate) fn row_step(ui: &egui::Ui) -> f32 {
     ROW_HEIGHT + ui.spacing().item_spacing.y

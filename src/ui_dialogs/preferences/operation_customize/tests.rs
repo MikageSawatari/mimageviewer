@@ -8756,3 +8756,61 @@ fn resizing_operation_dialog_gives_all_extra_height_to_list_and_keeps_footer_vis
         }
     }
 }
+
+#[test]
+fn selecting_each_editor_kind_keeps_the_exact_initial_window_rect_at_fractional_scales() {
+    for (size, scale) in [
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(1093.0, 614.0), 1.25),
+        (egui::vec2(1600.0, 900.0), 1.0),
+        (egui::vec2(1600.0, 900.0), 1.25),
+        (egui::vec2(960.0, 540.0), 2.0),
+    ] {
+        for kind in 0..4 {
+            let mut app = crate::app::setup_app_for_test();
+            if kind == 3 {
+                let r = &mut app.settings.ring_shortcuts;
+                r.mouse_buttons_grid.back = RingActionId::CopyFiles;
+                r.mouse_buttons_grid.forward = RingActionId::CopyFiles;
+                r.mouse_buttons_grid.middle = RingActionId::CopyFiles;
+                r.grid.slots = vec![RingActionId::CopyFiles; RingDirection::all().len()];
+                r.mouse_gestures_grid.bindings = [D::Up, D::Right, D::Down, D::Left]
+                    .into_iter()
+                    .map(|d| MouseGestureBinding::new(vec![d], RingActionId::CopyFiles))
+                    .collect();
+            }
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            h.run_steps(8);
+            let before = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                .unwrap();
+            let target = match kind {
+                1 => controls::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::ImageFullscreen,
+                    action: RingActionId::CycleFavorite,
+                },
+                2 => controls::OperationOverviewTarget::Key(KeyAction::GridScriptSlot1),
+                _ => controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles),
+            };
+            let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+            s.operation_view.selected = Some(target.clone());
+            by_operation::select_targets(s, &target);
+            for frame in 0..8 {
+                h.run_steps(1);
+                assert_eq!(
+                    h.ctx
+                        .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                        .unwrap(),
+                    before,
+                    "{size:?}/{scale}/{kind}/{frame}"
+                );
+            }
+        }
+    }
+}

@@ -1414,15 +1414,21 @@ fn edit_row(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let width = ui.available_width();
-    let name_width = width * 0.30;
-    let add_width = 114.0;
+    let gap = pixel_width(ui, 6.0_f32.min(width / 2.0), false);
+    let add_width = pixel_width(ui, 114.0_f32.min(width - 2.0 * gap), false);
+    let name_width = pixel_width(ui, width * 0.30, true).min(pixel_width(
+        ui,
+        width - add_width - 2.0 * gap,
+        false,
+    ));
+    let value_width = pixel_width(ui, width - name_width - add_width - 2.0 * gap, false);
     let top = ui.cursor().min;
     let background = ui.painter().add(egui::Shape::Noop);
     ui.allocate_ui_with_layout(
         egui::vec2(width, 28.0),
         egui::Layout::left_to_right(egui::Align::TOP),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(
                 egui::vec2(name_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1431,7 +1437,6 @@ fn edit_row(
                     ui.label(title);
                 },
             );
-            let value_width = (width - name_width - add_width - 12.0).max(40.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(value_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1639,6 +1644,63 @@ mod screen_choice_edit_state_tests {
             assert!(h.state().command_edit_notice.is_none());
             assert_eq!(h.state().settings.keymap, keys);
             assert!(!h.state().operation_view.targets.contains(&Screen::Grid));
+        }
+    }
+}
+
+#[cfg(test)]
+mod pixel_column_width_tests {
+    use super::*;
+    #[test]
+    fn editor_content_never_exceeds_fractional_widths_at_any_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut state = PreferencesState::for_commit(
+                &crate::settings::Settings::default(),
+                #[cfg(windows)]
+                &[],
+            );
+            select_targets(&mut state, &Target::Key(KeyAction::GridCopyFiles));
+            for base in (500..=900).step_by(2) {
+                for fraction in [0.0, 0.125, 0.5, 0.875] {
+                    let width = base as f32 + fraction;
+                    if width > 900.0 {
+                        continue;
+                    }
+                    let _ = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(2000.0, 12000.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let mut content = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(width, 10000.0),
+                                    ))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            content.set_width(width);
+                            editor(
+                                &mut content,
+                                &mut state,
+                                &Target::Key(KeyAction::GridCopyFiles),
+                            );
+                            assert!(
+                                content.min_rect().width() <= width + 1.0 / 32.0,
+                                "{scale}/{width}: {:?}",
+                                content.min_rect()
+                            );
+                        },
+                    );
+                }
+            }
         }
     }
 }
