@@ -12575,7 +12575,13 @@ fn draw_music_top_chrome_surface(
     if chrome.show_row_stepper {
         let btn = if compact { 20.0 } else { 26.0 };
         let gap = if compact { 4.0 } else { 6.0 };
-        let label_w = if compact { 50.0 } else { 84.0 };
+        let label = painter.layout_no_wrap(
+            crate::ui_music_timeline::format_row_secs(chrome.row_secs),
+            egui::FontId::proportional(if compact { 10.0 } else { 13.0 }),
+            fg,
+        );
+        // Measure and paint the same galley, including Japanese fallback fonts.
+        let label_w = label.size().x.max(if compact { 50.0 } else { 84.0 });
         let group_w = btn * 2.0 + gap * 2.0 + label_w;
         let cx = vst_left - (if compact { 4.0 } else { 20.0 }) - group_w * 0.5;
         let cy = top_rect.center().y;
@@ -12608,16 +12614,7 @@ fn draw_music_top_chrome_surface(
             egui::Stroke::new(2.0, fg),
         );
         App::paint_music_chrome_button_dim(&painter, minus_rect, interactive);
-        painter.text(
-            egui::pos2(cx, cy),
-            egui::Align2::CENTER_CENTER,
-            format!(
-                "Row {}",
-                crate::ui_music_timeline::format_row_secs(chrome.row_secs)
-            ),
-            egui::FontId::proportional(if compact { 10.0 } else { 13.0 }),
-            fg,
-        );
+        painter.galley(egui::pos2(cx, cy) - label.size() * 0.5, label, fg);
         painter.rect_filled(plus_rect, 4.0, top_btn_bg(plus_resp.hovered()));
         let p = plus_rect.center();
         painter.line_segment(
@@ -69214,10 +69211,7 @@ impl App {
         let delta = if wheel_y > 0.0 { -1 } else { 1 };
         let new_secs = crate::ui_music_timeline::step_row_secs(self.music_timeline_row_secs, delta);
         if self.set_music_timeline_row_secs_from_input(new_secs) {
-            self.show_feedback_toast(format!(
-                "Row {}",
-                crate::ui_music_timeline::format_row_secs(new_secs)
-            ));
+            self.show_feedback_toast(crate::ui_music_timeline::format_row_secs(new_secs));
         }
     }
 
@@ -116399,7 +116393,7 @@ mod music_overflow_tests {
                     .iter()
                     .find(|shape| {
                         matches!(&shape.shape,
-                    egui::epaint::Shape::Text(text) if text.galley.text().starts_with("Row "))
+                    egui::epaint::Shape::Text(text) if text.galley.text().starts_with("1 行 "))
                     })
                     .unwrap();
                 assert!(title.clip_rect.width() >= 12.0, "visible title at {width}");
@@ -116407,11 +116401,118 @@ mod music_overflow_tests {
                     let row_rect = egui::Rect::from_min_size(text.pos, text.galley.size());
                     assert!(
                         !title.clip_rect.intersects(row_rect),
-                        "title/Row at {width}"
+                        "title/1 行 at {width}"
                     );
                 }
 
                 output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn music_row_secs_painted_label_fits_between_buttons_normal_and_compact() {
+        // Include the compact boundary and the narrow all-controls layout.
+        for (width, show_overflow) in [
+            (300.0, true),
+            (320.0, true),
+            (519.0, true),
+            (520.0, true),
+            (820.0, false),
+        ] {
+            for secs in [30.0, 90.0] {
+                let ctx = egui::Context::default();
+                crate::ui_fonts::configure_fonts(&ctx);
+                let mut state = chrome();
+                state.row_secs = secs;
+                for _ in 0..3 {
+                    let mut controls = Vec::new();
+                    let output = crate::test_ui::headless_paint_output(ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 300.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let top = music_hud_rects(ui.max_rect())[0];
+                            draw_music_top_chrome_surface(
+                                ui,
+                                top,
+                                0,
+                                &state,
+                                egui::Color32::from_gray(220),
+                                egui::Color32::from_rgb(90, 150, 220),
+                                true,
+                                show_overflow,
+                                false,
+                                crate::settings::FsSidePanelMode::ClickToShow,
+                                &crate::keymap::Keymap::from_settings(&Default::default()),
+                            );
+                            for name in [
+                                "music_row_minus",
+                                "music_row_plus",
+                                "music_top_close",
+                                "music_top_window",
+                                "music_top_side_panel_mode",
+                                "music_top_back_to_video",
+                                "music_top_vst",
+                            ] {
+                                controls.push(
+                                    ctx.read_response(ui.scope_id().with((name, 0usize)))
+                                        .unwrap()
+                                        .rect,
+                                );
+                            }
+                            if show_overflow {
+                                controls.push(
+                                    ctx.read_response(
+                                        ui.scope_id().with(("music_top_overflow", 0usize)),
+                                    )
+                                    .unwrap()
+                                    .rect,
+                                );
+                            }
+                        },
+                    ));
+                    let label = crate::ui_music_timeline::format_row_secs(secs);
+                    let painted = output
+                        .shapes
+                        .iter()
+                        .find(|shape| {
+                            matches!(&shape.shape,
+                            egui::epaint::Shape::Text(text) if text.galley.text() == label)
+                        })
+                        .unwrap();
+                    let egui::epaint::Shape::Text(text) = &painted.shape else {
+                        unreachable!();
+                    };
+                    // Inspect the galley actually submitted to the painter, not an estimated width.
+                    let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    let expected_button_width = if show_overflow && width < 520.0 {
+                        20.0
+                    } else {
+                        26.0
+                    };
+                    assert_eq!(controls[0].width(), expected_button_width);
+                    assert!(rect.left() > controls[0].right(), "{width}: {label}");
+                    assert!(rect.right() < controls[1].left(), "{width}: {label}");
+                    assert!(painted.clip_rect.contains_rect(rect), "{width}: {label}");
+                    let title = output
+                        .shapes
+                        .iter()
+                        .find(|shape| {
+                            matches!(&shape.shape,
+                            egui::epaint::Shape::Text(text) if text.galley.text() == state.title)
+                        })
+                        .unwrap();
+                    assert!(!title.clip_rect.intersects(rect), "{width}: {label}");
+                    for control in &controls {
+                        assert!(!rect.intersects(*control), "{width}: {label}");
+                    }
+                    output.drop_without_applying_deltas();
+                }
             }
         }
     }
