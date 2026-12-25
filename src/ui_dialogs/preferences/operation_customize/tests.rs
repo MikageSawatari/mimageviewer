@@ -941,11 +941,12 @@ fn fixed_editor_keeps_a_nonnegative_viewport_with_no_assignment_screens() {
         .with_size(egui::vec2(1400.0, 900.0))
         .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
     h.run_steps(6);
-    let (_content, viewport) = h
+    let (content, viewport) = h
         .ctx
         .data(|d| d.get_temp::<(f32, f32)>(egui::Id::unique("operation_editor_sample")))
         .unwrap();
     assert!(viewport >= 0.0);
+    assert!(content <= viewport + 0.5, "{content} > {viewport}");
 }
 
 #[test]
@@ -4397,7 +4398,7 @@ fn painted_row_stride_last_row_and_header_alignment() {
     assert_eq!(h.state().2, Some(99));
     let ctx = egui::Context::default();
     let output = ctx.run_ui(Default::default(), |ui| {
-        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        ui.spacing_mut().scroll = operation_scroll_style();
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         ui.allocate_ui_with_layout(
             egui::vec2(width, ROW_HEIGHT),
@@ -8848,5 +8849,751 @@ fn switching_tabs_keeps_the_exact_window_rect_at_fractional_scales() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn default_targets_remove_exactly_the_two_non_usual_primary_screen_pairs() {
+    use controls::OperationOverviewTarget as Target;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    let rows = by_operation::build(&mut s);
+    let mut removed = Vec::new();
+    for row in rows.iter() {
+        let target = &row.target;
+        let available: Vec<_> = model::display_screens(&s)
+            .into_iter()
+            .filter(|&screen| {
+                route::AssignmentInput::all().into_iter().any(|input| {
+                    row_owner::accepts(target, screen, input, ALL_SCREENS)
+                        || row_owner::stored(&s, target, screen, input)
+                })
+            })
+            .collect();
+        let primary: Vec<_> = available
+            .iter()
+            .copied()
+            .filter(|s| model::PRIMARY.contains(s))
+            .collect();
+        let before = if primary.is_empty() {
+            available
+        } else {
+            primary
+        };
+        let a = match target {
+            Target::Key(k) => RingActionId::Key(*k),
+            Target::Ring { action, .. } => action.clone(),
+        };
+        let mut expected: Vec<_> = before
+            .iter()
+            .copied()
+            .filter(|&screen| {
+                if !model::PRIMARY.contains(&screen) {
+                    return true;
+                }
+                let conditions: Vec<_> = route::AssignmentInput::all()
+                    .into_iter()
+                    .filter(|&i| row_owner::accepts(target, screen, i, ALL_SCREENS))
+                    .map(|i| {
+                        route::assigned_route(
+                            &route::canonical(a.clone(), screen, i),
+                            screen,
+                            i,
+                            ALL_SCREENS,
+                        )
+                        .execution
+                    })
+                    .collect();
+                conditions.is_empty()
+                    || !conditions.iter().all(|r| {
+                        r.as_ref().is_ok_and(|r| {
+                            matches!(
+                                r.condition,
+                                route::Condition::Animation | route::Condition::MusicOnly
+                            )
+                        })
+                    })
+            })
+            .collect();
+        if expected.is_empty() {
+            expected = before.clone();
+        }
+        by_operation::select_targets(&mut s, target);
+        assert_eq!(s.operation_view.targets, expected, "{target:?}");
+        for screen in before {
+            if !expected.contains(&screen) {
+                removed.push((target.clone(), screen));
+            }
+        }
+    }
+    removed.sort_by_key(|p| format!("{p:?}"));
+    let mut expected = vec![
+        (Target::Key(KeyAction::VideoPlayPause), Screen::Image),
+        (Target::Key(KeyAction::UndoLastAction), Screen::Video),
+    ];
+    expected.sort_by_key(|p| format!("{p:?}"));
+    assert_eq!(removed, expected);
+    s.operation_view.filters.filter_screen = Some(Screen::Image);
+    by_operation::select_targets(&mut s, &Target::Key(KeyAction::VideoPlayPause));
+    assert_eq!(s.operation_view.targets, vec![Screen::Image]);
+}
+
+#[test]
+fn condition_usual_content_classification_lists_every_condition() {
+    use route::Condition::*;
+    for (condition, expected) in [
+        (Always, true),
+        (Animation, false),
+        (VideoOnly, true),
+        (VideoFile, true),
+        (MusicOnly, false),
+    ] {
+        assert_eq!(condition.works_for_usual_content(), expected);
+    }
+}
+
+#[test]
+fn adding_video_play_pause_uses_video_by_default_and_shows_animation_when_image_is_checked() {
+    use egui_kittest::kittest::Queryable;
+    for manual_image in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ring_shortcuts.mouse_buttons_image.back = RingActionId::ImageHome;
+        app.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::VideoMute;
+        let before = app.settings.ring_shortcuts.clone();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1600.0, 1100.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        let key = KeyAction::VideoPlayPause;
+        let action = RingActionId::Key(key);
+        let name = row_owner::key_label(key);
+        h.get_by_label("操作を検索").click();
+        h.run_steps(2);
+        h.get_by_label("操作を検索").type_text(&name);
+        h.run_steps(8);
+        let prefix = format!("操作を選ぶ: {} / {}", key.context().description(), name);
+        h.get_by_label_contains(&prefix).click();
+        h.run_steps(8);
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .targets,
+            vec![Screen::Video]
+        );
+        if manual_image {
+            let row = editor_order_geometry(&h.ctx).3.unwrap();
+            h.get_all_by_label(Screen::Image.label())
+                .find(|n| row.contains(n.rect().center()) && n.accesskit_node().toggled().is_some())
+                .unwrap()
+                .click();
+            h.run_steps(8);
+        }
+        h.get_by_label("ボタンを追加").scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label("ボタンを追加").click();
+        h.run_steps(8);
+        let target_label = row_owner::label(&action, Screen::Video);
+        h.get_by_label(&format!("戻るボタンに{}を追加", target_label))
+            .click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        let p = s
+            .operation_edit
+            .proposal()
+            .expect("existing assignments must require confirmation");
+        assert_eq!(
+            p.changes.iter().any(|c| c.screen == Screen::Image),
+            manual_image
+        );
+        assert!(p.changes.iter().any(|c| c.screen == Screen::Video));
+        assert_eq!(s.settings.ring_shortcuts, before);
+        if manual_image {
+            let expected = format!(
+                "画像: {} → {} ({})",
+                row_owner::label(&before.mouse_buttons_image.back, Screen::Image),
+                row_owner::label(&action, Screen::Image),
+                route::Condition::Animation.message()
+            );
+            let row = h.get_by_label(&expected);
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .as_deref()
+                    .unwrap()
+                    .contains("アニメーション画像のとき")
+            );
+        } else {
+            assert!(h.query_all_by_label_contains("画像: ").next().is_none());
+        }
+        h.get_by_label("入れ替える").click();
+        h.run_steps(8);
+        let result = &h
+            .state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts;
+        assert_eq!(
+            result.mouse_buttons_video.back,
+            route::canonical(
+                action.clone(),
+                Screen::Video,
+                route::AssignmentInput::MouseButton
+            )
+        );
+        assert_eq!(
+            result.mouse_buttons_image.back,
+            if manual_image {
+                route::canonical(
+                    action.clone(),
+                    Screen::Image,
+                    route::AssignmentInput::MouseButton,
+                )
+            } else {
+                before.mouse_buttons_image.back.clone()
+            }
+        );
+        assert_eq!(
+            h.state().settings.ring_shortcuts,
+            before,
+            "only the dialog draft changes"
+        );
+    }
+}
+
+/// The key field edits a copy and writes it back when the response reports a change.
+/// Every edit must reach the draft in the same frame, exactly like a directly bound field.
+#[test]
+fn typing_operation_key_field_copy_matches_a_directly_bound_field() {
+    use egui_kittest::kittest::Queryable;
+    const FIELD: &str = "操作を決めるキーの組み合わせ";
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .to_vec()
+    }
+    fn text(value: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Text(value.to_owned())]
+    }
+    fn preedit(value: &str) -> Vec<egui::Event> {
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: value.to_owned(),
+            active_range_chars: None,
+        })]
+    }
+    let mut app = crate::app::setup_app_for_test();
+    app.show_operation_customize = true;
+    let mut dialog = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    dialog.run_steps(4);
+    let s = dialog
+        .state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap();
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Keyboard;
+    dialog.run_steps(4);
+    let mut direct = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .build_ui_state(
+            |ui, value: &mut String| {
+                let response =
+                    crate::ime_focus::add_singleline(ui, value, None, |e| e.desired_width(180.0));
+                access(&response, FIELD);
+            },
+            String::new(),
+        );
+    direct.run_steps(4);
+    dialog.get_by_label(FIELD).click();
+    direct.get_by_label(FIELD).click();
+    dialog.run_steps(3);
+    direct.run_steps(3);
+    let mut seen = Vec::new();
+    for (step, events) in [
+        ("character 1", text("F")),
+        ("character 2", text("2")),
+        ("character 3", text("4")),
+        ("move left", key(egui::Key::ArrowLeft)),
+        ("insert", text("1")),
+        ("backspace", key(egui::Key::Backspace)),
+        ("move to the end", key(egui::Key::End)),
+        ("composition 1", preedit("k")),
+        ("composition 2", preedit("か")),
+        ("composition 3", preedit("かな")),
+        (
+            "commit",
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("かな".into()))],
+        ),
+        ("composition to cancel", preedit("ん")),
+        ("cancelled composition", preedit("")),
+        ("backspace after the commit", key(egui::Key::Backspace)),
+        ("Enter", key(egui::Key::Enter)),
+    ] {
+        for event in events {
+            dialog.event(event.clone());
+            direct.event(event);
+        }
+        for frame in 0..3 {
+            dialog.run_steps(1);
+            direct.run_steps(1);
+            let draft = &dialog
+                .state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_view
+                .key_input;
+            assert_eq!(draft, direct.state(), "{step}/{frame}");
+            assert_eq!(
+                dialog.get_by_label(FIELD).is_focused(),
+                direct.get_by_label(FIELD).is_focused(),
+                "{step}/{frame}"
+            );
+        }
+        assert!(dialog.state().show_operation_customize, "{step}");
+        seen.push(direct.state().clone());
+    }
+    for expected in [
+        "F",
+        "F2",
+        "F24",
+        "F214",
+        "F24k",
+        "F24か",
+        "F24かな",
+        "F24かなん",
+    ] {
+        assert!(seen.iter().any(|v| v == expected), "{expected}: {seen:?}");
+    }
+    let last = direct.state().clone();
+    dialog.get_by_label(FIELD).click();
+    dialog.run_steps(3);
+    dialog.event(egui::Event::Text("x".into()));
+    dialog.run_steps(2);
+    for event in key(egui::Key::Escape) {
+        dialog.event(event);
+    }
+    dialog.run_steps(3);
+    let app = dialog.state();
+    assert!(app.show_operation_customize);
+    let draft = &app
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .operation_view
+        .key_input;
+    assert_eq!(draft.chars().count(), last.chars().count() + 1);
+    assert!(
+        draft.contains('x'),
+        "Escape must keep the typed text: {draft}"
+    );
+}
+
+macro_rules! open_action_add_menu {
+    ($h:ident,$screen:expr,$key:expr,$menu:expr) => {{
+        $h.run_steps(8);
+        $h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_view
+            .filters
+            .filter_screen = Some($screen);
+        let name = row_owner::key_label($key);
+        $h.get_by_label("操作を検索").click();
+        $h.run_steps(2);
+        $h.get_by_label("操作を検索").type_text(&name);
+        $h.run_steps(8);
+        let prefix = format!("操作を選ぶ: {} / {}", $key.context().description(), name);
+        $h.get_by_label_contains(&prefix).click();
+        $h.run_steps(8);
+        $h.get_by_label($menu).scroll_to_me();
+        $h.run_steps(8);
+        $h.get_by_label($menu).click();
+        $h.run_steps(8);
+    }};
+}
+fn assignment_menu_rect(ctx: &egui::Context, row: egui::Rect) -> egui::Rect {
+    ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| l.order == egui::Order::Foreground)
+            .filter_map(|l| m.area_rect(l.id))
+            .filter(|r| r.contains(row.center()))
+            .min_by(|a, b| a.width().total_cmp(&b.width()))
+    })
+    .expect("the add menu must be open")
+}
+
+#[test]
+fn add_menu_clicking_current_text_and_input_name_assigns_all_seven_screen_input_combinations() {
+    use egui_kittest::kittest::Queryable;
+    for (screen, key, input, menu) in [
+        (
+            Screen::Erase,
+            KeyAction::EraseUndo,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::LocalAdjust,
+            KeyAction::UndoLastAction,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Erase,
+            KeyAction::EraseUndo,
+            Input::Button(MouseButtonSlot::Back),
+            "ボタンを追加",
+        ),
+        (
+            Screen::Grid,
+            KeyAction::GridCopyFiles,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Image,
+            KeyAction::FsCopyFiles,
+            Input::Button(MouseButtonSlot::Back),
+            "ボタンを追加",
+        ),
+        (
+            Screen::Video,
+            KeyAction::VideoPlayPause,
+            Input::Gesture(vec![D::Right]),
+            "形を追加",
+        ),
+        (
+            Screen::Grid,
+            KeyAction::GridCopyFiles,
+            Input::Ring(RingDirection::Up),
+            "方向を追加",
+        ),
+    ] {
+        for (right, size, scale) in [
+            (false, egui::vec2(1093.0, 614.0), 1.0),
+            (true, egui::vec2(960.0, 540.0), 2.0),
+        ] {
+            let mut app = crate::app::setup_app_for_test();
+            app.settings.ring_shortcuts.mouse_gestures_edit.bindings =
+                vec![MouseGestureBinding::new(vec![D::Right], RingActionId::None)];
+            model::write(
+                &mut app.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(RingActionId::None),
+            );
+            app.show_operation_customize = true;
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(size)
+                .with_pixels_per_point(scale)
+                .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+            open_action_add_menu!(h, screen, key, menu);
+            let action = RingActionId::Key(key);
+            let name = format!(
+                "{}に{}を追加",
+                input.label(),
+                row_owner::label(&action, screen)
+            );
+            let row = h.get_by_label(&name).rect();
+            let popup = assignment_menu_rect(&h.ctx, row);
+            assert!(
+                h.ctx.content_rect().contains_rect(popup),
+                "{screen:?}/{scale}: {popup:?}"
+            );
+            assert!(!h.get_by_label(&name).accesskit_node().is_disabled());
+            let pos = egui::pos2(
+                if right {
+                    popup.right() - 48.0
+                } else {
+                    row.left() + 8.0
+                },
+                row.center().y,
+            );
+            h.event(egui::Event::PointerMoved(pos));
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }));
+            h.run_steps(8);
+            let s = h.state().operation_customize_state.as_ref().unwrap();
+            assert!(
+                s.operation_edit.proposal().is_none(),
+                "empty input must apply in one click"
+            );
+            assert_eq!(
+                model::resolved(
+                    &s.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    s.assignment_screens
+                )
+                .action,
+                route::canonical(action, screen, input.kind()),
+                "{screen:?}/{menu}/{right}"
+            );
+        }
+    }
+}
+
+#[test]
+fn add_menu_current_text_requests_confirmation_or_reports_already_assigned_without_writing() {
+    use egui_kittest::kittest::Queryable;
+    for same in [false, true] {
+        let key = KeyAction::GridCopyFiles;
+        let input = Input::Gesture(vec![D::Right]);
+        let mut app = crate::app::setup_app_for_test();
+        let before_action = RingActionId::Key(if same { key } else { KeyAction::GridCopyPath });
+        model::write(
+            &mut app.settings.ring_shortcuts,
+            Screen::Grid,
+            &input,
+            Some(before_action),
+        );
+        let before = app.settings.ring_shortcuts.clone();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1093.0, 614.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        open_action_add_menu!(h, Screen::Grid, key, "形を追加");
+        let name = format!("{}に{}を追加", input.label(), row_owner::key_label(key));
+        let row = h.get_by_label(&name);
+        assert_eq!(row.accesskit_node().is_disabled(), same);
+        let rect = row.rect();
+        let popup = assignment_menu_rect(&h.ctx, rect);
+        if same {
+            assert!(
+                row.accesskit_node()
+                    .description()
+                    .unwrap()
+                    .contains("割り当て済み")
+            );
+            fn has_reason(shape: &egui::Shape) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.text().contains("割り当て済み"),
+                    egui::Shape::Vec(v) => v.iter().any(has_reason),
+                    _ => false,
+                }
+            }
+            let ctx = h.ctx.clone();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(ctx.content_rect()),
+                    ..Default::default()
+                },
+                |ui| h.state_mut().show_operation_customize_dialog(ui.ctx()),
+            );
+            assert!(
+                output.shapes.iter().any(|s| has_reason(&s.shape)),
+                "the disabled reason must be painted"
+            );
+            output.textures_delta.clear();
+        }
+        let pos = egui::pos2(popup.right() - 48.0, rect.center().y);
+        h.event(egui::Event::PointerMoved(pos));
+        h.input_mut()
+            .events
+            .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        assert_eq!(s.settings.ring_shortcuts, before);
+        if same {
+            assert!(s.operation_edit.proposal().is_none());
+        } else {
+            assert!(s.operation_edit.proposal().is_some());
+            h.get_by_label("入れ替える");
+        }
+    }
+}
+
+fn animated_tab(index: usize) -> OperationCustomizeTab {
+    match index % 3 {
+        0 => OperationCustomizeTab::Commands,
+        1 => OperationCustomizeTab::Input,
+        _ => OperationCustomizeTab::Settings,
+    }
+}
+
+#[test]
+fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() {
+    for scale in [1.0, 1.1, 1.3, 1.7, 2.0] {
+        // Every tab is also the first one drawn, so an opening bar is covered.
+        for (start, theme) in [
+            (0, crate::os_theme::ResolvedTheme::Light),
+            (1, crate::os_theme::ResolvedTheme::Dark),
+            (2, crate::os_theme::ResolvedTheme::Light),
+        ] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            crate::os_theme::apply_resolved(&ctx, theme);
+            assert_eq!(
+                ctx.global_style().animation_time,
+                egui::Style::default().animation_time
+            );
+            assert!(ctx.global_style().animation_time > 0.0);
+            let mut app = crate::app::setup_app_for_test();
+            app.show_operation_customize = true;
+            let mut opened = state();
+            change_tab(&mut opened, animated_tab(start));
+            app.operation_customize_state = Some(Box::new(opened));
+            let size = egui::vec2(1920.0 / scale, 1129.0 / scale);
+            let mut time = 0.0;
+            let mut first = None;
+            let mut first_visits = [None; 3];
+            const VISIT: usize = 12;
+            const TABS_END: usize = VISIT * 3 * 10;
+            for frame in 0..TABS_END + 144 {
+                // Then keep the operation list open while a search that matches
+                // nothing removes its bar and clearing the search restores it.
+                let searching = frame >= TABS_END;
+                let tab = if searching {
+                    OperationCustomizeTab::Commands
+                } else {
+                    animated_tab(start + frame / VISIT)
+                };
+                let s = app.operation_customize_state.as_mut().unwrap();
+                change_tab(s, tab);
+                s.operation_view.filters.command_filter = if searching && (frame / VISIT) % 2 == 0 {
+                    "該当しない検索語".into()
+                } else {
+                    String::new()
+                };
+                let dt = [3.0, 7.0, 11.0, 16.0, 23.0, 41.0][frame % 6] / 1000.0;
+                time += dt;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(time),
+                    predicted_dt: dt as f32,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut out = ctx.run_ui(input, |ui| app.show_operation_customize_dialog(ui.ctx()));
+                out.textures_delta.clear();
+                assert_eq!(ctx.pixels_per_point(), scale);
+                let rect = ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap();
+                let first: egui::Rect = *first.get_or_insert(rect);
+                let at = format!("{scale}/{theme:?}/{tab:?}/{frame}: {rect:?} from {first:?}");
+                assert_eq!(rect.min, first.min, "{at}");
+                assert_eq!(rect.max.x, first.max.x, "{at}");
+                // Heights still pass through egui's 1/32 point grid, so the bottom edge
+                // may differ by one step between tabs, but never by a drawn pixel.
+                assert!((rect.max.y - first.max.y).abs() <= 0.1, "{at}");
+                assert_eq!(
+                    (rect.max.y * scale).round(),
+                    (first.max.y * scale).round(),
+                    "{at}"
+                );
+                // Ten round trips must not add up either.
+                if !searching && frame % VISIT == VISIT - 1 {
+                    let visit = &mut first_visits[(start + frame / VISIT) % 3];
+                    assert_eq!(rect, *visit.get_or_insert(rect), "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn behavior_content_keeps_the_same_width_with_and_without_a_vertical_bar() {
+    let mut widths = Vec::new();
+    let mut scrolling = Vec::new();
+    for height in [400.0, 3000.0] {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        crate::os_theme::apply_resolved(&ctx, crate::os_theme::ResolvedTheme::Light);
+        let mut s = state();
+        let mut width = 0.0;
+        let mut scrolls = false;
+        for frame in 0..12 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 3400.0),
+                    )),
+                    time: Some(frame as f64 * 0.023),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Window::new("operation behavior width test")
+                        .default_size(egui::vec2(900.0, height))
+                        .resizable(false)
+                        .show(ui.ctx(), |ui| {
+                            ui.spacing_mut().scroll = operation_scroll_style();
+                            let content_width = scroll_content_width(ui);
+                            let output = egui::ScrollArea::vertical()
+                                .max_height(ui.available_height())
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_max_width(content_width);
+                                    align_wrapping_content(ui);
+                                    width = ui.available_width();
+                                    behavior::draw(ui, &mut s);
+                                });
+                            scrolls = output.content_size.y > output.inner_rect.height();
+                        });
+                },
+            );
+            out.textures_delta.clear();
+        }
+        widths.push(width);
+        scrolling.push(scrolls);
+    }
+    assert_eq!(scrolling, vec![true, false]);
+    assert_eq!(widths[0], widths[1]);
+}
+
+#[test]
+fn operation_scroll_style_has_fixed_solid_sized_floating_bars() {
+    let old = pref_panel_scroll_style();
+    let new = operation_scroll_style();
+    assert!(new.floating);
+    assert_eq!(new.allocated_width(), old.allocated_width());
+    assert_eq!(new.floating_width, old.bar_width);
+    assert_eq!(new.bar_width, old.bar_width);
+    assert_eq!(new.bar_inner_margin, old.bar_inner_margin);
+    assert_eq!(new.bar_outer_margin, old.bar_outer_margin);
+    for opacity in [
+        new.dormant_handle_opacity,
+        new.active_handle_opacity,
+        new.interact_handle_opacity,
+        new.dormant_background_opacity,
+        new.active_background_opacity,
+        new.interact_background_opacity,
+    ] {
+        assert_eq!(opacity, 1.0);
     }
 }

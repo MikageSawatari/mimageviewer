@@ -90,10 +90,12 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
     }
     if !state.operation_edit.key_open() {
         if let Some(error) = &state.command_edit_error {
+            let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .id_salt("operation_reset_details")
                 .max_height(96.0)
                 .show(ui, |ui| {
+                    ui.set_max_width(content_width);
                     align_wrapping_content(ui);
                     for line in error.lines() {
                         ui.label(line);
@@ -105,6 +107,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
         OperationCustomizeTab::Commands => by_operation::draw(ui, state),
         OperationCustomizeTab::Input => by_input::draw(ui, state),
         OperationCustomizeTab::Settings => {
+            let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
@@ -112,6 +115,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
                 })
                 .id_salt("operation_behavior")
                 .show(ui, |ui| {
+                    ui.set_max_width(content_width);
                     align_wrapping_content(ui);
                     behavior::draw(ui, state);
                 });
@@ -132,11 +136,13 @@ pub(crate) fn draw(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: boo
 
 pub(crate) fn confirmation(ui: &mut egui::Ui, state: &mut PreferencesState) {
     let height = (ui.available_height() - 38.0).max(0.0);
+    let content_width = scroll_content_width(ui);
     egui::ScrollArea::vertical()
         .id_salt("assignment_confirmation")
         .max_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_max_width(content_width);
             align_wrapping_content(ui);
             confirmation_body(ui, state);
         });
@@ -179,7 +185,14 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
     table_header(ui, &[("画面", 0.18), ("今の操作", 0.34), ("変更後", 0.48)]);
     for (i, c) in p.changes.iter().enumerate() {
         let before = row_owner::label(&c.before, c.screen);
-        let after = row_owner::label(&c.after, c.screen);
+        let mut after = row_owner::label(&c.after, c.screen);
+        if let Ok(r) =
+            route::assigned_route(&c.after, c.screen, p.input.kind(), &p.opened).execution
+        {
+            if r.condition != route::Condition::Always {
+                after = format!("{} ({})", after, r.condition.message());
+            }
+        }
         table_row(
             ui,
             ("change", i),
@@ -325,20 +338,40 @@ pub(crate) fn change_tab(state: &mut PreferencesState, tab: OperationCustomizeTa
     state.operation_tab = tab;
 }
 
-/// Align wrapping layout budgets before child text rounds its measured size.
-fn pixel_width(ui: &egui::Ui, width: f32, round_up: bool) -> f32 {
-    let ppp = ui.ctx().pixels_per_point();
-    let pixels = width.max(0.0) * ppp;
-    (if round_up {
-        pixels.ceil()
+/// Galley cache rounds wrapping widths to whole points, independently of DPI.
+fn point_width(width: f32, round_up: bool) -> f32 {
+    if round_up {
+        width.max(0.0).ceil()
     } else {
-        pixels.floor()
-    }) / ppp
+        width.max(0.0).floor()
+    }
+}
+
+/// Stable space for a vertical bar, even while the bar is absent.
+fn scroll_content_width(ui: &egui::Ui) -> f32 {
+    point_width(
+        ui.available_width() - ui.spacing().scroll.allocated_width(),
+        false,
+    )
+}
+
+fn operation_scroll_style() -> egui::style::ScrollStyle {
+    let mut scroll = pref_panel_scroll_style();
+    scroll.floating_allocated_width = scroll.allocated_width();
+    scroll.floating_width = scroll.bar_width;
+    scroll.floating = true;
+    scroll.dormant_handle_opacity = 1.0;
+    scroll.active_handle_opacity = 1.0;
+    scroll.interact_handle_opacity = 1.0;
+    scroll.dormant_background_opacity = 1.0;
+    scroll.active_background_opacity = 1.0;
+    scroll.interact_background_opacity = 1.0;
+    scroll
 }
 
 /// Call before widgets, inside a ScrollArea or Frame after its bar/margins are deducted.
 fn align_wrapping_content(ui: &mut egui::Ui) {
-    let width = pixel_width(ui, ui.available_width(), false);
+    let width = point_width(ui.available_width(), false);
     ui.set_max_width(width);
 }
 
@@ -725,7 +758,7 @@ pub(crate) fn contents(
     ui.allocate_ui_with_layout(panel_size, egui::Layout::top_down(egui::Align::Min), |ui| {
         ui.set_min_size(panel_size);
         ui.set_max_size(panel_size);
-        ui.spacing_mut().scroll = pref_panel_scroll_style();
+        ui.spacing_mut().scroll = operation_scroll_style();
         #[cfg(test)]
         super::footer_state_tests::body_input(ui, state, true);
         draw_operation_customize_page(ui, state, keyboard_capture_blocked);

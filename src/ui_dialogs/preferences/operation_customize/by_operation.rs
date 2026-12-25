@@ -551,7 +551,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
     let confirmation_open = state.operation_edit.proposal().is_some();
     let key_action = state.operation_edit.key_action();
     let footer_height = if confirmation_open || key_action.is_some() {
@@ -567,6 +566,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     );
     let output = ui
         .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Always,
@@ -655,7 +655,33 @@ pub(in crate::ui_dialogs::preferences) fn select_targets(
         if primary.is_empty() {
             available
         } else {
-            primary
+            let a = action(target);
+            let usual: Vec<_> = primary
+                .iter()
+                .copied()
+                .filter(|&screen| {
+                    let mut routes = route::AssignmentInput::all()
+                        .into_iter()
+                        .filter(|&input| {
+                            row_owner::accepts(target, screen, input, state.assignment_screens)
+                        })
+                        .map(|input| {
+                            route::assigned_route(
+                                &route::canonical(a.clone(), screen, input),
+                                screen,
+                                input,
+                                state.assignment_screens,
+                            )
+                        })
+                        .peekable();
+                    routes.peek().is_none()
+                        || !routes.all(|r| {
+                            r.execution
+                                .is_ok_and(|r| !r.condition.works_for_usual_content())
+                        })
+                })
+                .collect();
+            if usual.is_empty() { primary } else { usual }
         }
     };
 }
@@ -1353,34 +1379,82 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                         })
                                         .collect::<Vec<_>>()
                                         .join(" / ");
-                                    ui.horizontal(|ui| {
-                                        let r = ui.button(input.label());
-                                        access(
-                                            &r,
-                                            format!(
-                                                "{}に{}を追加",
-                                                input.label(),
-                                                row_owner::label(
-                                                    &a,
-                                                    targets
-                                                        .first()
-                                                        .copied()
-                                                        .unwrap_or(Screen::Image)
-                                                )
-                                            ),
-                                        );
-                                        if r.clicked() {
-                                            addition = Some(input.clone());
-                                            ui.close();
+                                    let proposal = model::Proposal::new(
+                                        &state.settings.ring_shortcuts,
+                                        input.clone(),
+                                        a.clone(),
+                                        &targets,
+                                        state.assignment_screens,
+                                        false,
+                                    );
+                                    let enabled = !proposal.changes.is_empty();
+                                    let mut reasons = Vec::new();
+                                    if !enabled {
+                                        for (_, reason) in proposal.unchanged {
+                                            let reason = match reason {
+                                                model::UnchangedReason::Same => {
+                                                    "割り当て済み".to_owned()
+                                                }
+                                                other => other.full(),
+                                            };
+                                            if !reasons.contains(&reason) {
+                                                reasons.push(reason);
+                                            }
                                         }
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(current.clone()).weak(),
+                                    }
+                                    let detail = if reasons.is_empty() {
+                                        current.clone()
+                                    } else {
+                                        format!("{} / {}", reasons.join(" / "), current)
+                                    };
+                                    let font = egui::TextStyle::Button.resolve(ui.style());
+                                    let mut text = egui::text::LayoutJob::default();
+                                    text.append(
+                                        &input.label(),
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: font.clone(),
+                                            color: ui.visuals().text_color(),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    text.append(
+                                        &format!(" {}", detail),
+                                        0.0,
+                                        egui::TextFormat {
+                                            font_id: font,
+                                            color: ui.visuals().weak_text_color(),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    let width = ui.available_width();
+                                    let r = ui.add_enabled(
+                                        enabled,
+                                        egui::Button::new(text).truncate().min_size(egui::vec2(
+                                            width,
+                                            ui.spacing().interact_size.y,
+                                        )),
+                                    );
+                                    access(
+                                        &r,
+                                        format!(
+                                            "{}に{}を追加",
+                                            input.label(),
+                                            row_owner::label(
+                                                &a,
+                                                targets.first().copied().unwrap_or(Screen::Image)
                                             )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&current);
+                                        ),
+                                    );
+                                    r.ctx.accesskit_node_builder(r.id, |node| {
+                                        node.set_description(detail.clone())
                                     });
+                                    let clicked = r.clicked();
+                                    r.on_hover_text(&detail).on_disabled_hover_text(&detail);
+                                    if clicked {
+                                        addition = Some(input.clone());
+                                        ui.close();
+                                    }
                                 }
                             });
                     });
@@ -1418,14 +1492,11 @@ fn edit_row(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let width = ui.available_width();
-    let gap = pixel_width(ui, 6.0_f32.min(width / 2.0), false);
-    let add_width = pixel_width(ui, 114.0_f32.min(width - 2.0 * gap), false);
-    let name_width = pixel_width(ui, width * 0.30, true).min(pixel_width(
-        ui,
-        width - add_width - 2.0 * gap,
-        false,
-    ));
-    let value_width = pixel_width(ui, width - name_width - add_width - 2.0 * gap, false);
+    let gap = point_width(6.0_f32.min(width / 2.0), false);
+    let add_width = point_width(114.0_f32.min(width - 2.0 * gap), false);
+    let name_width =
+        point_width(width * 0.30, true).min(point_width(width - add_width - 2.0 * gap, false));
+    let value_width = point_width(width - name_width - add_width - 2.0 * gap, false);
     let top = ui.cursor().min;
     let background = ui.painter().add(egui::Shape::Noop);
     ui.allocate_ui_with_layout(
