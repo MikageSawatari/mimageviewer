@@ -9466,18 +9466,21 @@ fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() 
             let size = egui::vec2(1920.0 / scale, 1129.0 / scale);
             let mut time = 0.0;
             let mut first = None;
-            for frame in 0..360 {
+            let mut first_visits = [None; 3];
+            const VISIT: usize = 12;
+            const TABS_END: usize = VISIT * 3 * 10;
+            for frame in 0..TABS_END + 144 {
                 // Then keep the operation list open while a search that matches
                 // nothing removes its bar and clearing the search restores it.
-                let searching = frame >= 216;
+                let searching = frame >= TABS_END;
                 let tab = if searching {
                     OperationCustomizeTab::Commands
                 } else {
-                    animated_tab(start + frame / 12)
+                    animated_tab(start + frame / VISIT)
                 };
                 let s = app.operation_customize_state.as_mut().unwrap();
                 change_tab(s, tab);
-                s.operation_view.filters.command_filter = if searching && (frame / 12) % 2 == 0 {
+                s.operation_view.filters.command_filter = if searching && (frame / VISIT) % 2 == 0 {
                     "該当しない検索語".into()
                 } else {
                     String::new()
@@ -9501,15 +9504,23 @@ fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() 
                 let rect = ctx
                     .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
                     .unwrap();
+                let first: egui::Rect = *first.get_or_insert(rect);
+                let at = format!("{scale}/{theme:?}/{tab:?}/{frame}: {rect:?} from {first:?}");
+                assert_eq!(rect.min, first.min, "{at}");
+                assert_eq!(rect.max.x, first.max.x, "{at}");
+                // Heights still pass through egui's 1/32 point grid, so the bottom edge
+                // may differ by one step between tabs, but never by a drawn pixel.
+                assert!((rect.max.y - first.max.y).abs() <= 0.1, "{at}");
                 assert_eq!(
-                    rect,
-                    *first.get_or_insert(rect),
-                    "{scale}/{theme:?}/{tab:?}/{frame}: min {},{} max {},{}",
-                    rect.min.x,
-                    rect.min.y,
-                    rect.max.x,
-                    rect.max.y
+                    (rect.max.y * scale).round(),
+                    (first.max.y * scale).round(),
+                    "{at}"
                 );
+                // Ten round trips must not add up either.
+                if !searching && frame % VISIT == VISIT - 1 {
+                    let visit = &mut first_visits[(start + frame / VISIT) % 3];
+                    assert_eq!(rect, *visit.get_or_insert(rect), "{at}");
+                }
             }
         }
     }

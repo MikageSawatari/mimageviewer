@@ -498,6 +498,6 @@ master 取り込み前の版 (4a8052766、メイン PC、2026-12-25、ほかの�
 
 - A: `vendor/egui/src/containers/scroll_area.rs` のsolidバーは `show_bars_factor * allocated_width` を予約するため、約0.08秒の途中は内幅が端数になる。`scroll_content_ui` が右端を `round_to_pixels` で外にも丸め、content + barが枠を超えるとResizeが拡大した幅を保持する。計測では、inner右端1400.5342に対して中身の幅884が0.4658はみ出し、窓900.47。次のコマは1383.6251から0.3749はみ出し、900.84。バーが出終わっても枠自体が端数になっており、1383.8438から0.1562はみ出して901になった。切り捨てになった回（1400.4546→1400、1383.3248→1383）では広がらなかった。最初の端数を作らないことが対処の本体である。
 - B: `vendor/epaint/src/text/galley_cache.rs:63` は `wrap.max_width` を整数ポイントに四捨五入する。画素にそろえるだけではポイントに端数が残り、1.25倍・幅562では164.8の枠に文字を165.0として数えた。130%・170%でも同じ種類の拡大を観測した。
-- egui_kittestはwith_context_setupの後にもanimation_timeを0へ戻すので、従来の試験ではAが出なかった。Contextを直接使い、apply_resolvedの見た目と既定のanimation_time、3/7/11/16/23/41msの不均一なコマ間隔で実窓の全コマの矩形一致を検査する試験を追加した（今回未実行）。
+- egui_kittestはwith_context_setupの後にもanimation_timeを0へ戻すので、従来の試験ではAが出なかった。Contextを直接使い、apply_resolvedの見た目と既定のanimation_time、3/7/11/16/23/41msの不均一なコマ間隔で実窓の全コマの矩形を比べる試験 `animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times` を追加した。直した後の計測では、100・110・130・170・200% で左右と上端の差は 0。170% の下端だけ、タブによって 1/32 ポイント (描画では同じ画素) 違い、行き来しても増えない。試験は左右と上端の完全一致、下端は 0.1 以内かつ同じ画素、10 往復で増えないことを見る。
 - v6.7では操作カスタマイズの窓だけで止める。専用のfloatingバーを予約20・表示10・全状態の不透明度1にし、縦ScrollAreaはバーがないときも場所を予約する。折り返し幅は整数ポイントへ切り下げる。外側の窓・枠・Resizeの幅を押さえ込まず、vendorは変更しない。横スクロールとメニューの幅決定は維持する。
 - egui側の修正（scroll_content_uiで、スクロールしない向きの右端を枠より外へ丸めない）は、v6.8のegui更新 (§1.1272) で上流を確かめてから §1.1277 で扱う。
