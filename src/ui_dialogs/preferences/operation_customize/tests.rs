@@ -7213,20 +7213,10 @@ fn candidate_order_survives_confirmation_accept_and_cancel_for_screen_and_group(
                     s,
                 );
             h.run();
+            let rows = candidates::build_rows(target, route::AssignmentInput::Ring, ALL_SCREENS);
             let name = |action: &RingActionId| {
-                candidates::assignment_name(
-                    target.screen(),
-                    grouped,
-                    row_owner::label(
-                        action,
-                        row_owner::label_screen(
-                            action,
-                            target,
-                            route::AssignmentInput::Ring,
-                            ALL_SCREENS,
-                        ),
-                    ),
-                )
+                let row = rows.iter().find(|r| r.matches(Some(action))).unwrap();
+                candidates::assignment_name(target.screen(), grouped, &row.accessible)
             };
             let min = name(&RingActionId::MinimizeWindow);
             let max = name(&RingActionId::ToggleMaximize);
@@ -7526,18 +7516,18 @@ fn selectable_candidate_accessible_names_are_unique_on_every_screen_and_input() 
                 route::AssignmentInput::Gesture => Input::Gesture(vec![D::Up]),
             };
             let rows = candidates::build_rows(target, input, ALL_SCREENS);
-            let mut names = std::collections::HashMap::new();
-            for row in rows
-                .iter()
-                .filter(|r| r.result.is_ok() && target.allows(&r.action, &physical, ALL_SCREENS))
-            {
-                if let Some(old) = names.insert(&row.accessible, &row.action) {
-                    collisions.push(format!(
-                        "{target:?}/{input:?}: {} / {} => {}",
-                        old.as_str(),
-                        row.action.as_str(),
-                        row.accessible
-                    ));
+            for (i, row) in rows.iter().enumerate() {
+                let selectable =
+                    row.result.is_ok() && target.allows(&row.action, &physical, ALL_SCREENS);
+                for other in rows.iter().skip(i + 1) {
+                    let other_selectable = other.result.is_ok()
+                        && target.allows(&other.action, &physical, ALL_SCREENS);
+                    if (selectable || other_selectable) && row.accessible == other.accessible {
+                        collisions.push(format!(
+                            "{target:?}/{input:?}: {} ({selectable}) / {} ({other_selectable}) => {}",
+                            row.action.as_str(), other.action.as_str(), row.accessible
+                        ));
+                    }
                 }
             }
         }
@@ -8056,5 +8046,88 @@ fn capture_and_remove_buttons_and_pinned_actions_stay_fixed_through_wait_cancel_
             );
             assert_eq!(h.get_by_label(&remove_name).rect(), remove);
         }
+    }
+}
+
+#[test]
+fn history_names_match_across_primary_grouped_and_left_summary_and_keep_legacy_search() {
+    use egui_kittest::kittest::Queryable;
+    for (action, expected, legacy) in [
+        (
+            RingActionId::GridHistoryBack,
+            "フォルダ履歴を戻る",
+            "フォルダ履歴 戻る",
+        ),
+        (
+            RingActionId::GridHistoryForward,
+            "フォルダ履歴を進む",
+            "フォルダ履歴 進む",
+        ),
+    ] {
+        for target in [
+            Screen::Grid.into(),
+            Screen::Image.into(),
+            Screen::Video.into(),
+            model::CandidateTarget::Grouped,
+        ] {
+            assert_eq!(row_owner::label(&action, target.screen()), expected);
+            let input = Input::Button(MouseButtonSlot::Back);
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_view.input = input.clone();
+            for &screen in model::PRIMARY {
+                model::write(
+                    &mut s.settings.ring_shortcuts,
+                    screen,
+                    &input,
+                    Some(action.clone()),
+                );
+            }
+            assert_eq!(by_input::summary(&mut s, &input), expected);
+            s.operation_view.filters.candidate_search = legacy.into();
+            let rows = candidates::build_rows(target, input.kind(), ALL_SCREENS);
+            let row = rows.iter().find(|r| r.matches(Some(&action))).unwrap();
+            let accessible = candidates::assignment_name(
+                target.screen(),
+                target == model::CandidateTarget::Grouped,
+                &row.accessible,
+            );
+            let current = action.clone();
+            let mut h = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1600.0, 900.0))
+                .build_ui_state(
+                    move |ui, s| {
+                        let _ = candidates::draw(ui, s, target, &input, Some(&current), None);
+                    },
+                    s,
+                );
+            h.run();
+            h.get_by_label(&accessible);
+            h.state_mut().operation_view.filters.candidate_search = expected.into();
+            h.run();
+            h.get_by_label(&accessible);
+        }
+        let input = Input::Button(MouseButtonSlot::Back);
+        let mut s = state();
+        s.assignment_screens = ALL_SCREENS;
+        s.operation_view.input = input.clone();
+        for &screen in model::PRIMARY {
+            model::write(
+                &mut s.settings.ring_shortcuts,
+                screen,
+                &input,
+                Some(action.clone()),
+            );
+        }
+        let texts = stage10_painted_texts(egui::vec2(1600.0, 900.0), 1.0, |ui| {
+            by_input::draw(ui, &mut s)
+        });
+        assert!(
+            texts
+                .iter()
+                .any(|(text, rect)| text == expected && rect.right() < 600.0),
+            "left summary: {expected}"
+        );
     }
 }

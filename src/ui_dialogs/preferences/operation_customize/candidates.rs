@@ -945,9 +945,8 @@ fn deduplicate_grouped(
     let coverage: Vec<_> = rows
         .iter()
         .map(|row| {
-            row.result
-                .is_ok()
-                .then(|| grouped_coverage(&row.action, input, opened))
+            let coverage = grouped_coverage(&row.action, input, opened);
+            coverage.iter().any(Option::is_some).then_some(coverage)
         })
         .collect();
     let mut keep = vec![true; rows.len()];
@@ -964,6 +963,10 @@ fn deduplicate_grouped(
             };
             match grouped_relation(a, b) {
                 Some(Ordering::Less) => {
+                    keep[i] = false;
+                    break;
+                }
+                Some(Ordering::Equal) if rows[i].result.is_err() && rows[j].result.is_ok() => {
                     keep[i] = false;
                     break;
                 }
@@ -1092,6 +1095,50 @@ mod grouped_coverage_tests {
                     if a.is_some() {
                         assert_eq!(a, kept);
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod grouped_selectable_preference_tests {
+    use super::*;
+    #[test]
+    fn grouped_equal_coverage_prefers_selectable_rows_in_either_inventory_order() {
+        for (old, key) in [
+            (RingActionId::ToggleMaximize, KeyAction::GridToggleMaximize),
+            (
+                RingActionId::CloseMainWindow,
+                KeyAction::GridCloseMainWindow,
+            ),
+            (
+                RingActionId::GridOpenSelectedAsPage,
+                KeyAction::GridOpenSelectedAsPage,
+            ),
+        ] {
+            for input in AssignmentInput::all() {
+                for reverse in [false, true] {
+                    let mut values = vec![
+                        (
+                            RingActionId::Key(key),
+                            Err(Unavailable::WrongScreen(Screen::Grid)),
+                        ),
+                        (old.clone(), Ok(String::new())),
+                    ];
+                    if reverse {
+                        values.reverse();
+                    }
+                    let rows = cache_rows(
+                        values,
+                        model::CandidateTarget::Grouped,
+                        input,
+                        route::NEW_ASSIGNMENT_SCREENS,
+                    );
+                    assert_eq!(rows.len(), 1, "{old:?}/{input:?}/{reverse}");
+                    assert!(rows[0].result.is_ok());
+                    assert_eq!(rows[0].action, old);
+                    assert!(rows[0].matches(Some(&RingActionId::Key(key))));
                 }
             }
         }

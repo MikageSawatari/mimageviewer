@@ -144,11 +144,14 @@ pub(super) fn key_label(key: KeyAction) -> String {
     crate::keymap::compact_key_action_label(key)
 }
 pub(super) fn label(action: &RingActionId, screen: Screen) -> String {
-    key(action, screen).map(key_label).unwrap_or_else(|| {
-        action
-            .label_for_context(route::legacy_context(screen))
-            .into()
-    })
+    key(action, screen)
+        .or_else(|| model::PRIMARY.iter().find_map(|&s| key(action, s)))
+        .map(key_label)
+        .unwrap_or_else(|| {
+            action
+                .label_for_context(route::legacy_context(screen))
+                .into()
+        })
 }
 pub(super) fn place(target: &Target, screens: &[Screen], opened: &[Screen]) -> String {
     if let Target::Key(k) = target {
