@@ -1439,11 +1439,18 @@ pub(crate) fn parse_command_chord_inputs_for_editor(
     Ok(deduped.into_iter().take(3).collect())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CommandChordCapture {
+    Captured(String),
+    Cancelled,
+    Rejected(String),
+}
+
 pub(crate) fn poll_command_chord_capture(
     ctx: &egui::Context,
     action: KeyAction,
     keyboard_capture_blocked: bool,
-) -> Option<Result<String, String>> {
+) -> Option<CommandChordCapture> {
     if keyboard_capture_blocked {
         return None;
     }
@@ -1456,19 +1463,22 @@ pub(crate) fn poll_command_chord_capture(
             }
             let Some(name) = KeyName::from_win32(edge.virtual_key, edge.scan_code, edge.extended)
             else {
-                result = Some(Err(format!(
+                result = Some(CommandChordCapture::Rejected(format!(
                     "このキーは割り当て対象外です: VK=0x{:02X}, scan=0x{:02X}",
                     edge.virtual_key, edge.scan_code
                 )));
                 return true;
             };
             if name == KeyName::Esc {
-                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                result = Some(CommandChordCapture::Cancelled);
                 return true;
             }
             let chord = Chord::new(edge.ctrl, edge.shift, edge.alt, name);
             let label = chord.display_name();
-            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            result = Some(match parse_chord_for_action(action, &label) {
+                Ok(_) => CommandChordCapture::Captured(label),
+                Err(error) => CommandChordCapture::Rejected(error),
+            });
             true
         });
         return result;
@@ -1493,16 +1503,21 @@ pub(crate) fn poll_command_chord_capture(
                 return true;
             }
             if *key == egui::Key::Escape {
-                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                result = Some(CommandChordCapture::Cancelled);
                 return false;
             }
             let Some(name) = KeyName::from_egui(*key) else {
-                result = Some(Err(format!("このキーは割り当て対象外です: {key:?}")));
+                result = Some(CommandChordCapture::Rejected(format!(
+                    "このキーは割り当て対象外です: {key:?}"
+                )));
                 return false;
             };
             let chord = Chord::new(modifiers.ctrl, modifiers.shift, modifiers.alt, name);
             let label = chord.display_name();
-            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            result = Some(match parse_chord_for_action(action, &label) {
+                Ok(_) => CommandChordCapture::Captured(label),
+                Err(error) => CommandChordCapture::Rejected(error),
+            });
             false
         });
         result

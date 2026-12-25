@@ -8050,6 +8050,52 @@ fn capture_and_remove_buttons_and_pinned_actions_stay_fixed_through_wait_cancel_
 }
 
 #[test]
+fn removing_a_key_without_a_prior_capture_moves_nothing() {
+    use egui_kittest::kittest::Queryable;
+    for size in [egui::vec2(1600.0, 900.0), egui::vec2(1093.0, 614.0)] {
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(size)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run();
+        let action = KeyAction::GridCopyFiles;
+        let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+        let target = controls::OperationOverviewTarget::Key(action);
+        s.operation_view.selected = Some(target.clone());
+        by_operation::select_targets(s, &target);
+        h.run();
+        h.get_by_label("キーを追加").click();
+        h.run();
+        let remove = format!("{}のキー1を外す", row_owner::key_label(action));
+        let names = [
+            remove.as_str(),
+            "キーの変更を適用",
+            "既定に戻す",
+            "閉じる",
+            "  OK  ",
+            "キャンセル",
+        ];
+        let before = names.map(|name| h.get_by_label(name).rect());
+        h.get_by_label(&remove).click();
+        h.run();
+        h.run();
+        assert!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .command_edit_notice
+                .is_some()
+        );
+        for (name, rect) in names.iter().zip(before) {
+            assert_eq!(h.get_by_label(name).rect(), rect, "{size:?}: {name}");
+        }
+    }
+}
+
+#[test]
 fn history_names_match_across_primary_grouped_and_left_summary_and_keep_legacy_search() {
     use egui_kittest::kittest::Queryable;
     for (action, expected, legacy) in [

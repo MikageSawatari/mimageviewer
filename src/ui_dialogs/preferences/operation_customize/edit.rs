@@ -144,25 +144,37 @@ pub(crate) fn capture(ctx: &egui::Context, state: &mut PreferencesState, blocked
         .key_action()
         .unwrap_or(KeyAction::GlobalOpenFolder);
     if let Some(result) = controls::poll_command_chord_capture(ctx, action, blocked) {
+        use controls::CommandChordCapture::*;
         match (&mut state.operation_edit, result) {
-            (OperationEdit::Keys(k), Ok(label)) => {
+            (OperationEdit::Keys(k), Captured(label)) => {
                 if let Some(i) = k.capture.take() {
                     if let Some(input) = k.inputs.get_mut(i) {
                         *input = label;
                     }
                 }
             }
-            (OperationEdit::InputCapture, Ok(label)) => {
+            (OperationEdit::InputCapture, Captured(label)) => {
                 set_candidate_key(state, label);
                 close_edit(state);
             }
-            (_, Err(error)) => {
+            (_, outcome @ (Cancelled | Rejected(_))) => {
                 if let OperationEdit::Keys(k) = &mut state.operation_edit {
                     k.capture = None;
                 } else {
                     close_edit(state);
                 }
-                state.command_edit_error = Some(error);
+                match outcome {
+                    Cancelled => {
+                        state.command_edit_error = None;
+                        state.command_edit_notice =
+                            Some("キー入力待ちをキャンセルしました。".into());
+                    }
+                    Rejected(error) => {
+                        state.command_edit_error = Some(error);
+                        state.command_edit_notice = None;
+                    }
+                    Captured(_) => unreachable!(),
+                }
             }
             _ => {}
         }
