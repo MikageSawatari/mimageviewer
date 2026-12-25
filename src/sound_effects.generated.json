@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "sound_version": "0.24.0-miv.1",
+  "sound_version": "0.24.0-miv.2",
   "native_dsp_types": [
     "AMRadioSimulatorPlugin",
     "AdaptivePredictionEffectPlugin",
@@ -2228,7 +2228,7 @@
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/vst-bootstrap.js",
-      "sha256": "9fca2370de6e508d02f3369924819b54923a1afa8c4e96d7c1fdc471a06444ee"
+      "sha256": "b2042e2158fce0e5b08a07994f5c61eb63603c6962e8e60c199e200af93d654a"
     },
     {
       "path": "vendor/miv-sound/mIV Sound.vst3/Contents/Resources/webview/vst-space-key.js",
@@ -2236,7 +2236,7 @@
     },
     {
       "path": "vendor/miv-sound/VERSION",
-      "sha256": "90c7c1845b101e32f483e10f12c8c328d56cd7513e8469db24cce68ac0b94fea"
+      "sha256": "bf3ee49b80ac92331571c76429dfc2f4442a77d4103534873b6dc9a75b5499d2"
     }
   ],
   "range_note": "Values, units, ranges, steps and defaults use stored form. display gives the display unit, range and formula from stored v. scale: log describes knob motion, not stored form. range_verified: false marks indicative ranges without a located JS or DSP pack clamp. Ranges may depend on other values or sample rate; mIV Sound normalizes values. Retrieve state after reload.",
