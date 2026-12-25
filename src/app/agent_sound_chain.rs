@@ -21,7 +21,7 @@ impl App {
                 .ok_or_else(|| AgentError::new(ErrorCode::NotReady, "mIV の起動処理中です"))?;
             // This existing getter reads in-memory latency metadata, without
             // sending host commands. The sound round trip stays on the FIFO.
-            let user_latency_secs = self.dsp_bridge.total_latency_samples() as f64
+            let user_latency_secs = self.dsp_bridge.projected_latency_samples() as f64
                 / self.dsp_bridge.sample_rate().max(1) as f64;
             self.effetune.set_repaint_context(ctx);
             Ok(self.effetune.submit_sound(

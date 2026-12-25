@@ -287,7 +287,6 @@ pub(crate) trait ClocklessVstProcessor: Send + Sync {
         true
     }
     fn report_process_failure(&self, _error: String) {}
-    fn report_latency_failure(&self, _total_secs: f64) {}
 }
 
 #[cfg(windows)]
@@ -395,13 +394,6 @@ impl ClocklessVstProcessor for SharedEffeTuneProcessor {
         self.slot.report_failure_once(
             self.generation,
             crate::effetune::EffetuneFailure::ProcessFailed(error),
-        );
-    }
-
-    fn report_latency_failure(&self, total_secs: f64) {
-        self.slot.report_failure_once(
-            self.generation,
-            crate::effetune::EffetuneFailure::LatencyExceeded { total_secs },
         );
     }
 }
@@ -543,6 +535,7 @@ impl ClocklessAudioProcessing {
             warning: effetune_warning,
         });
         if let Some((slot, generation)) = effetune {
+            config.effetune_slot = Arc::clone(&slot);
             let admitted_rate = slot
                 .snapshot()
                 .map_or(0, |(_, bridge)| bridge.sample_rate());
@@ -1490,6 +1483,21 @@ impl ClocklessLatencyReconciler {
     }
 }
 
+fn reset_remote_sound(
+    slot: &crate::effetune::EffetuneAudioSlot,
+    chain: &ClocklessVstChain,
+    user_secs: f64,
+    sample_rate: u32,
+) -> Result<bool, String> {
+    let sound_secs = chain.processor.total_latency_samples() as f64 / sample_rate.max(1) as f64;
+    let admitted = slot.reset_if_admitted(user_secs, sound_secs, || chain.processor.try_reset())?;
+    if !admitted {
+        chain.failed.store(true, Ordering::Release);
+        chain.status.mark_latency_exceeded(user_secs + sound_secs);
+    }
+    Ok(admitted)
+}
+
 impl ClocklessAudioProcessor {
     #[cfg(windows)]
     fn new_for_stream(
@@ -1573,10 +1581,16 @@ impl ClocklessAudioProcessor {
             {
                 return Err("clockless transcode cancelled".to_owned());
             }
-            let effetune_reset_failure = config
-                .effetune
+            let user_secs = config
+                .vst3
                 .as_ref()
-                .and_then(|chain| chain.processor.try_reset().err());
+                .filter(|_| user_reset_failure.is_none())
+                .map_or(0.0, |chain| {
+                    chain.processor.total_latency_samples() as f64 / sample_rate as f64
+                });
+            let effetune_reset_failure = config.effetune.as_ref().and_then(|chain| {
+                reset_remote_sound(&config.effetune_slot, chain, user_secs, sample_rate).err()
+            });
             if control.inner.cancel.load(Ordering::Acquire)
                 || !shared.coordinator.is_desired(request)
             {
@@ -1667,7 +1681,18 @@ impl ClocklessAudioProcessor {
                     sample_rate,
                 );
                 effetune = None;
-            } else if !skip_prepare_reset && let Err(error) = chain.processor.try_reset() {
+            } else if !skip_prepare_reset
+                && let Err(error) = reset_remote_sound(
+                    &config.effetune_slot,
+                    chain,
+                    vst3.as_ref()
+                        .filter(|c| !c.failed.load(Ordering::Acquire))
+                        .map_or(0.0, |c| {
+                            c.processor.total_latency_samples() as f64 / sample_rate as f64
+                        }),
+                    sample_rate,
+                )
+            {
                 crate::logger::log(format!("remote-stream EffeTune reset failed: {error}"));
                 chain.status.mark_effetune_processing_failed();
                 effetune = None;
@@ -1787,16 +1812,15 @@ impl ClocklessAudioProcessor {
             } else {
                 let proposed_latency = chain.processor.total_latency_samples() as f64
                     / f64::from(chain.processor.sample_rate().max(1));
-                match crate::effetune::composition::admit_effetune(
-                    user_latency_secs,
-                    proposed_latency,
-                ) {
+                match self
+                    .effetune_slot
+                    .admit(user_latency_secs, proposed_latency)
+                {
                     Err(total) => {
                         if !chain.failed.swap(true, Ordering::AcqRel) {
                             crate::logger::log(format!(
                                 "remote-stream EffeTune latency exceeded: {total:.3}s"
                             ));
-                            chain.processor.report_latency_failure(total);
                             chain.status.mark_latency_exceeded(total);
                         }
                     }
@@ -1896,10 +1920,28 @@ impl ClocklessAudioProcessor {
                     !chain.failed.load(Ordering::Acquire)
                         && chain.processor.available()
                         && chain.processor.sample_rate() == self.sample_rate
-                        && chain.processor.total_latency_samples() as usize == latency_frames
                 }) else {
                     return false;
                 };
+                let user_secs = self
+                    .vst3
+                    .as_ref()
+                    .filter(|c| !c.failed.load(Ordering::Acquire))
+                    .map_or(0.0, |c| {
+                        c.processor.total_latency_samples() as f64 / self.sample_rate as f64
+                    });
+                let sound_secs =
+                    chain.processor.total_latency_samples() as f64 / self.sample_rate as f64;
+                if let Err(total) = self.effetune_slot.admit(user_secs, sound_secs) {
+                    chain.failed.store(true, Ordering::Release);
+                    chain.status.mark_latency_exceeded(total);
+                    return false;
+                }
+                if self.effetune_slot.is_stale()
+                    || chain.processor.total_latency_samples() as usize != latency_frames
+                {
+                    return false;
+                }
                 match chain.processor.process_if_available(input, output) {
                     Ok(applied) => {
                         if applied {
@@ -4227,9 +4269,6 @@ mod tests {
         fn report_process_failure(&self, error: String) {
             self.0.report_process_failure(error);
         }
-        fn report_latency_failure(&self, total: f64) {
-            self.0.report_latency_failure(total);
-        }
     }
 
     #[cfg(windows)]
@@ -4326,7 +4365,10 @@ mod tests {
             );
             // The first limiter lookahead still contains wet audio; the rest
             // must be the upstream samples, rather than the fake's doubled ones.
-            assert_eq!(&dry.samples[480..], &[0.25, -0.25].repeat(720));
+            assert_eq!(dry.samples.len(), 2400);
+            assert!(dry.samples[..480].iter().all(|sample| *sample == 0.0));
+            assert_eq!(&dry.samples[480..960], &[0.5, -0.5].repeat(240));
+            assert_eq!(&dry.samples[960..], &[0.25, -0.25].repeat(720));
             assert!(status.snapshot().warning.unwrap().contains("2 秒"));
         }
     }

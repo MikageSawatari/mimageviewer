@@ -11299,10 +11299,6 @@ fn effetune_tooltip_uses_user_reasons_without_diagnostic_details() {
             "音声処理に失敗しました",
         ),
         (
-            EffetuneFailure::LatencyExceeded { total_secs: 2.1 },
-            "音声処理の遅延が上限を超えました",
-        ),
-        (
             EffetuneFailure::HostLost(diagnostic.into()),
             "音声処理との接続が切れました",
         ),

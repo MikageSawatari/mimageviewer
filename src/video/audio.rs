@@ -399,13 +399,27 @@ impl AudioOutput {
                             let effetune_failure =
                                 worker_control.chain.effetune.snapshot().and_then(
                                     |(generation, bridge)| {
-                                        trace_handoff_reset(
-                                            &bridge,
-                                            worker_control.pump_instance,
-                                            "effetune",
-                                        )
-                                        .err()
-                                        .map(|error| (generation, error))
+                                        let rate = local_dsp_sample_rate(bridge.sample_rate());
+                                        let user_secs = local_user_latency_secs(
+                                            worker_control.chain.user.as_ref(),
+                                            rate,
+                                        );
+                                        worker_control
+                                            .chain
+                                            .effetune
+                                            .reset_if_admitted(
+                                                user_secs,
+                                                bridge.total_latency_samples() as f64 / rate,
+                                                || {
+                                                    trace_handoff_reset(
+                                                        &bridge,
+                                                        worker_control.pump_instance,
+                                                        "effetune",
+                                                    )
+                                                },
+                                            )
+                                            .err()
+                                            .map(|error| (generation, error))
                                     },
                                 );
                             if !still_desired() {
@@ -2076,6 +2090,26 @@ fn effects_pump_test_point(point: EffectsPumpTestPoint) {
     });
 }
 
+#[cfg(windows)]
+fn local_dsp_sample_rate(sample_rate: u32) -> f64 {
+    if sample_rate == 0 {
+        48_000.0
+    } else {
+        sample_rate as f64
+    }
+}
+
+#[cfg(windows)]
+fn local_user_latency_secs(
+    user: Option<&Arc<crate::video::dsp::DspBridge>>,
+    sample_rate: f64,
+) -> f64 {
+    user.filter(|bridge| bridge.is_enabled() && bridge.active_slot_count() > 0)
+        .map_or(0.0, |bridge| {
+            bridge.total_latency_samples() as f64 / sample_rate
+        })
+}
+
 // A new seek serial already has the intake/handoff reset; only restore within one serial.
 fn effects_restore_needed(history: &mut Option<(u64, bool)>, serial: u64, bypassed: bool) -> bool {
     let restoring = *history == Some((serial, true)) && !bypassed;
@@ -2116,7 +2150,16 @@ fn reset_local_audio_effects(
     if !cancel.load(Ordering::Acquire)
         && let Some((generation, bridge)) = slot.and_then(|slot| slot.snapshot())
     {
-        let result = bridge.try_reset_plugins_sync();
+        let rate = local_dsp_sample_rate(bridge.sample_rate());
+        let user_secs = local_user_latency_secs(user, rate);
+        let result = slot.unwrap().reset_if_admitted(
+            user_secs,
+            bridge.total_latency_samples() as f64 / rate,
+            || bridge.try_reset_plugins_sync(),
+        );
+        if matches!(result, Ok(false)) {
+            return (user_error, None);
+        }
         audio_epoch_event(
             "plugin_reset",
             serial,
@@ -2906,19 +2949,30 @@ fn run_pump(
                         if effetune_reset_failed_serial != Some(raw.seek_serial) {
                             let effetune_latency_secs =
                                 bridge.total_latency_samples() as f64 / sample_rate as f64;
-                            match crate::effetune::composition::admit_effetune(
-                                current_pdc_latency_secs,
-                                effetune_latency_secs,
-                            ) {
-                                Err(total_secs) => {
-                                    slot.report_failure_once(
-                                        generation,
-                                        crate::effetune::EffetuneFailure::LatencyExceeded {
-                                            total_secs,
-                                        },
-                                    );
-                                }
-                                Ok(()) => {
+                            let admission =
+                                slot.admit(current_pdc_latency_secs, effetune_latency_secs);
+                            let recovery = if admission.is_ok() && slot.is_stale() {
+                                slot.reset_if_admitted(
+                                    current_pdc_latency_secs,
+                                    effetune_latency_secs,
+                                    || bridge.try_reset_plugins_sync(),
+                                )
+                                .map(|_| ())
+                            } else {
+                                Ok(())
+                            };
+                            if let Err(error) = &recovery {
+                                effetune_reset_failed_serial = Some(raw.seek_serial);
+                                slot.report_failure_once(
+                                    generation,
+                                    crate::effetune::EffetuneFailure::ProcessFailed(format!(
+                                        "latency recovery reset: {error}"
+                                    )),
+                                );
+                            }
+                            match (admission, recovery) {
+                                (Err(_), _) | (_, Err(_)) => {}
+                                (Ok(()), Ok(())) => {
                                     effetune_out.resize(output_samples.len(), 0.0);
                                     let (input, input_latency_secs) = effetune_input_limiter
                                         .prepare(
@@ -3112,6 +3166,14 @@ fn run_pump(
                             let Some((live_generation, bridge)) = slot.snapshot() else {
                                 return false;
                             };
+                            let user_secs =
+                                local_user_latency_secs(dsp_bridge.as_ref(), sample_rate as f64);
+                            if !slot.tail_allowed(
+                                user_secs,
+                                bridge.total_latency_samples() as f64 / sample_rate as f64,
+                            ) {
+                                return false;
+                            }
                             if live_generation != generation
                                 || !bridge.is_enabled()
                                 || bridge.active_slot_count() == 0
@@ -3890,8 +3952,17 @@ fn run_pump(
                 b.flush_silence(480, 10);
             }
         }
-        if let Some((_, bridge)) = effetune_slot.as_ref().and_then(|slot| slot.snapshot()) {
-            if bridge.is_enabled() && bridge.active_slot_count() > 0 {
+        if let Some(slot) = effetune_slot.as_ref()
+            && let Some((_, bridge)) = slot.snapshot()
+        {
+            let user_secs = local_user_latency_secs(dsp_bridge.as_ref(), sample_rate as f64);
+            if bridge.is_enabled()
+                && bridge.active_slot_count() > 0
+                && slot.tail_allowed(
+                    user_secs,
+                    bridge.total_latency_samples() as f64 / sample_rate as f64,
+                )
+            {
                 bridge.flush_silence(480, 10);
             }
         }
@@ -4665,6 +4736,7 @@ mod tests {
         flip_during_process: Option<Arc<AtomicBool>>,
         flushes: AtomicU64,
         latency: u32,
+        fail_reset: AtomicBool,
         gain: Mutex<f32>,
         reported_latency: AtomicU64,
         events: Mutex<Vec<&'static str>>,
@@ -4680,6 +4752,7 @@ mod tests {
                 flip_during_process: None,
                 flushes: AtomicU64::new(0),
                 latency: 4,
+                fail_reset: AtomicBool::new(false),
                 gain: Mutex::new(1.0),
                 reported_latency: AtomicU64::new(u64::MAX),
                 events: Mutex::new(Vec::new()),
@@ -4692,6 +4765,9 @@ mod tests {
         fn reset(&self) -> Result<(), String> {
             self.events.lock().unwrap().push("reset");
             self.resets.fetch_add(1, Ordering::AcqRel);
+            if self.fail_reset.load(Ordering::Acquire) {
+                return Err("fixture reset failure".into());
+            }
             *self.delay.lock().unwrap() =
                 std::collections::VecDeque::from(vec![0.0; self.latency as usize * 2]);
             Ok(())
@@ -5369,6 +5445,26 @@ mod tests {
         assert_eq!(fixture.user.resets.load(Ordering::Acquire), user_resets);
         assert_eq!(fixture.user.calls.load(Ordering::Acquire), 4);
         assert_eq!(fixture.clock.current_seek_serial(), serial);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_local_recovery_reset_failure_reports_failure_and_keeps_upstream_audio() {
+        let fixture = latency_fixture();
+        fixture.exceed_sound_latency();
+        fixture.latency_block(1.02);
+        fixture.restore_sound_latency();
+        fixture.sound.fail_reset.store(true, Ordering::Release);
+        let calls = fixture.sound.calls.load(Ordering::Acquire);
+        let chunk = fixture.latency_block(1.04);
+        assert!(fixture.chain.effetune.snapshot().is_none());
+        assert_eq!(fixture.sound.calls.load(Ordering::Acquire), calls);
+        assert_eq!(chunk.effetune_generation, None);
+        assert!(
+            chunk.samples[480..]
+                .iter()
+                .all(|s| (*s - 0.25).abs() < 1e-6)
+        );
     }
 
     #[cfg(windows)]
