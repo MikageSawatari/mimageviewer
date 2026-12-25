@@ -17,6 +17,8 @@ fn make(
     open: fn(&mut App, &egui::Context),
 ) -> Case {
     Case {
+        exercise: None,
+        watch_parent: false,
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
@@ -2271,6 +2273,13 @@ pub(super) const PAGE_COVERAGE: &[(&str, &str)] = &[
 ];
 pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     (
+        "operation_customize_reset_confirm",
+        &[
+            "operation_customize_settings_reset",
+            "operation_customize_settings_reset_small",
+        ],
+    ),
+    (
         "preferences",
         &[
             "preferences_context_expansion",
@@ -2441,8 +2450,6 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
             "operation_customize_recorder_rerecord_small",
             "operation_customize_settings",
             "operation_customize_settings_small",
-            "operation_customize_settings_reset",
-            "operation_customize_settings_reset_small",
             "operation_customize_settings_right_drag",
             "operation_customize_settings_right_drag_small",
             "operation_customize_settings_share_blocked",

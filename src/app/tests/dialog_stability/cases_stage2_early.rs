@@ -9,6 +9,8 @@ fn case(
     open: fn(&mut App, &egui::Context),
 ) -> Case {
     Case {
+        exercise: None,
+        watch_parent: false,
         declaration_errors: Vec::new(),
         origin: name,
         screen_exceptions: Vec::new(),
@@ -50,6 +52,7 @@ fn phase(
         exercise_choices: true,
         idle_frames: 60,
         expect_disabled: None,
+        input: None,
         expect_visible: None,
         scroll_before: None,
         reveal: Vec::new(),

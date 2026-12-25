@@ -198,6 +198,8 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 }
             };
             result.push(Case {
+                exercise: case.exercise,
+                watch_parent: case.watch_parent,
                 name,
                 reason: case.reason,
                 area: case.area,

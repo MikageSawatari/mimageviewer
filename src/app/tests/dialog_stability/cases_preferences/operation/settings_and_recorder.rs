@@ -165,6 +165,7 @@ fn phase(
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,
+        input: None,
         expect_visible: None,
         scroll_before: None,
         reveal: Vec::new(),
@@ -256,38 +257,79 @@ fn state_ref(app: &App) -> &PreferencesState {
     app.operation_customize_state.as_deref().unwrap()
 }
 
+fn reset_case() -> Case {
+    let mut case = make(
+        "operation_customize_settings_reset",
+        "operation_customize_reset_confirm",
+        || egui::Id::unique("operation_customize_reset_confirm"),
+        "操作の設定をすべて既定に戻しますか。",
+        |app, _| {
+            init(app, OperationCustomizeTab::Settings);
+            state(app).operation_view.reset_confirm = true;
+        },
+    );
+    // preferences::draw_operation_customize_reset_confirm applies the defaults only on acceptance.
+    case.choices = vec![
+        Choice::skip(
+            Role::Button,
+            "既定に戻す",
+            "Applies the complete defaults bundle; never accept",
+        ),
+        Choice::skip(
+            Role::Button,
+            "やめる",
+            "The transition exercise cancels with real pointer input",
+        ),
+    ];
+    case.watch_parent = true;
+    case.exercise = Some(reset_transitions);
+    case
+}
+fn reset_transitions(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    let Some(cancel) = anchor_widget(&h.snapshot, Role::Button, "やめる").cloned() else {
+        h.issue(case, report, "4", "missing reset cancellation");
+        return;
+    };
+    let pos = cancel.interact.center();
+    h.set_operation("cancel defaults confirmation".into());
+    h.tick(case, vec![egui::Event::PointerMoved(pos)], report);
+    h.tick(case, vec![pointer(pos, true)], report);
+    h.tick(case, vec![pointer(pos, false)], report);
+    if h.env.operation_customize_reset_confirm_visible() {
+        h.issue(case, report, "4", "reset confirmation did not close");
+    }
+    let mut parent = settings_case(case.name, usize::MAX);
+    parent.watch_parent = true;
+    h.tick(&parent, Vec::new(), report);
+    for _ in 0..12 {
+        h.tick(&parent, Vec::new(), report);
+    }
+    h.reveal_part(
+        &parent,
+        report,
+        Role::Button,
+        "操作の設定をすべて既定に戻す",
+    );
+    let Some(open) =
+        anchor_widget(&h.snapshot, Role::Button, "操作の設定をすべて既定に戻す").cloned()
+    else {
+        h.issue(case, report, "4", "missing reset opener");
+        return;
+    };
+    h.click(&parent, report, &open, &open);
+    h.tick(case, Vec::new(), report);
+    if !h.env.operation_customize_reset_confirm_visible() || !h.snapshot.marker(case.marker) {
+        h.issue(case, report, "4", "reset confirmation did not reopen");
+    }
+    let baseline = h.snapshot.clone();
+    for _ in 0..12 {
+        h.stable_tick(case, report, &baseline, "4", Vec::new());
+    }
+}
 pub(super) fn cases() -> Vec<Case> {
     let settings = settings_case("operation_customize_settings", 0);
     let right_drag = settings_case("operation_customize_settings_right_drag", 1);
-    let mut reset = settings_case("operation_customize_settings_reset", usize::MAX);
-    // behavior.rs:36-42 appends the confirmation at the content end; the initial bottom offset gives the most room.
-    let mut close_reset = phase(
-        "cancel defaults confirmation",
-        "初期値",
-        |app, _| state(app).operation_view.reset_confirm = false,
-        &[(Role::Button, "操作の設定をすべて既定に戻す")],
-    );
-    close_reset.condition = Some(|app, snap| {
-        !state_ref(app).operation_view.reset_confirm
-            && snap.marker("初期値")
-            && !snap.marker("操作の設定をすべて既定に戻しますか。")
-    });
-    let mut open_reset = phase(
-        "open defaults confirmation",
-        "操作の設定をすべて既定に戻しますか。",
-        |app, _| state(app).operation_view.reset_confirm = true,
-        &[(Role::Button, "操作の設定をすべて既定に戻す")],
-    );
-    open_reset.expect_visible = Some("操作の設定をすべて既定に戻しますか。");
-    open_reset.condition = Some(|app, snap| {
-        state_ref(app).operation_view.reset_confirm
-            && snap
-                .widgets
-                .iter()
-                .chain(&snap.invisible)
-                .any(|w| w.text == "操作の設定をすべて既定に戻しますか。")
-    });
-    reset.phases = vec![open_reset, close_reset];
+    let reset = reset_case();
     let mut blocked = settings_case("operation_customize_settings_share_blocked", usize::MAX);
     // cache.rs:102-107 compares draft values; no external share operation is invoked.
     let mut dirty = phase(

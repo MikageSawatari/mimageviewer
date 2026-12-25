@@ -4,6 +4,25 @@ use super::*;
 use egui::accesskit::Role;
 
 #[test]
+fn dialog_stability_selftest_conflict_suffix_keeps_the_same_anchor() {
+    let base = "操作を選ぶ: 全体共通 / フォルダを開く";
+    let after = snapshot(vec![widget(
+        Role::Button,
+        &format!("{base} / 重なり: パスをコピー"),
+        10.0,
+    )]);
+    assert_eq!(
+        anchor_widget(&after, Role::Button, base)
+            .unwrap()
+            .rect
+            .left(),
+        10.0
+    );
+    assert!(anchor_widget(&after, Role::Label, base).is_none());
+    assert!(anchor_widget(&after, Role::Button, "操作を選ぶ: 全体共通 / フォルダ").is_none());
+}
+
+#[test]
 fn dialog_stability_selftest_click_window_horizontal_edges() {
     let before = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(900.0, 640.0));
     let mut wider = before;

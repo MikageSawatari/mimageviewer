@@ -84,7 +84,7 @@ const SITES: &[Site] = &[
     Site { file: "src/ui_dialogs/omitted_entries.rs", function: "draw_window", count: 1, cases: &["omitted_entries"], reason: "" },
     Site { file: "src/ui_dialogs/open_folder.rs", function: "show_open_folder_dialog_window", count: 1, cases: &["open_folder"], reason: "" },
     Site { file: "src/ui_dialogs/pdf_password.rs", function: "show_pdf_password_dialog_window", count: 1, cases: &["pdf_password"], reason: "" },
-    Site { file: "src/ui_dialogs/preferences.rs", function: "draw_discard_changes_confirm", count: 1, cases: &["preferences_discard", "operation_customize_discard"], reason: "" },
+    Site { file: "src/ui_dialogs/preferences.rs", function: "draw_changes_confirm", count: 1, cases: &["preferences_discard", "operation_customize_discard", "operation_customize_settings_reset", "operation_customize_settings_reset_small"], reason: "" },
     Site { file: "src/ui_dialogs/preferences.rs", function: "draw_folder_background_confirm", count: 1, cases: &["preferences_folder_background"], reason: "" },
     Site { file: "src/ui_dialogs/preferences.rs", function: "draw_operation_customize_discard_confirm", count: 1, cases: &["operation_customize_discard"], reason: "" },
     Site { file: "src/ui_dialogs/preferences.rs", function: "draw_preferences_discard_confirm", count: 1, cases: &["preferences_discard"], reason: "" },

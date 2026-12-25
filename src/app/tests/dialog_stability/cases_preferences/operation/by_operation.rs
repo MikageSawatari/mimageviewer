@@ -94,6 +94,7 @@ fn phase(
         exercise_choices: false,
         idle_frames: 0,
         expect_disabled: None,
+        input: None,
         expect_visible: None,
         scroll_before: None,
         reveal: Vec::new(),
@@ -109,14 +110,34 @@ fn key_wait(app: &mut App, ctx: &egui::Context) {
     }
     state(app).key_edit_mut().capture = Some(0);
 }
-fn key_stop(app: &mut App, _: &egui::Context) {
-    state(app).key_edit_mut().capture = None;
+fn key_stop(_: &mut App, _: &egui::Context) {}
+fn cancelled(app: &App, snap: &probe::Snapshot) -> bool {
+    is_open(app, snap)
+        && snap.marker("キー入力待ちをキャンセルしました。")
+        && app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .command_edit_notice
+            .as_deref()
+            == Some("キー入力待ちをキャンセルしました。")
+}
+fn rejected(app: &App, snap: &probe::Snapshot) -> bool {
+    is_open(app, snap)
+        && snap.marker("このキーは割り当て対象外です: Copy")
+        && app
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .command_edit_error
+            .as_deref()
+            == Some("このキーは割り当て対象外です: Copy")
 }
 fn close(app: &mut App, _: &egui::Context) {
     oc::close_edit(state(app));
 }
 fn editor_part(snapshot: &probe::Snapshot, role: Role, text: &str) -> bool {
-    // by_operation.rs:565-580 clips the inline editor; its built nodes still prove the phase.
+    // by_operation::draw clips the inline editor; built nodes prove arrival, not visibility.
     snapshot
         .widgets
         .iter()
@@ -191,7 +212,7 @@ fn added(app: &App, _: &probe::Snapshot) -> bool {
         == RingActionId::CopyFiles
 }
 fn conflict_add(app: &mut App, _: &egui::Context) {
-    // snapshots.rs:99-105 uses these same draft F13 overrides.
+    // OperationCustomizeSnapshot::into_state uses these same draft F13 overrides.
     for key in [Key::GridCopyFiles, Key::GridCopyPath] {
         state(app)
             .settings
@@ -204,11 +225,17 @@ fn conflict_remove(app: &mut App, _: &egui::Context) {
         state(app).settings.keymap.remove_override(key);
     }
 }
-fn conflict_present(_: &App, snapshot: &probe::Snapshot) -> bool {
-    snapshot.marker("重なりだけ表示")
+fn draft_conflicts(app: &App) -> Vec<crate::keymap::BindingConflict> {
+    // PreferencesState::command_keymap presents the draft conflicts through these two calls.
+    let state = app.operation_customize_state.as_ref().unwrap();
+    crate::keymap::Keymap::for_assignment_preview(&state.settings.keymap)
+        .presented_binding_conflicts()
 }
-fn conflict_absent(_: &App, snapshot: &probe::Snapshot) -> bool {
-    !snapshot.marker("重なりだけ表示")
+fn conflict_present(app: &App, snapshot: &probe::Snapshot) -> bool {
+    !draft_conflicts(app).is_empty() && snapshot.marker("重なり: ")
+}
+fn conflict_absent(app: &App, snapshot: &probe::Snapshot) -> bool {
+    draft_conflicts(app).is_empty() && !snapshot.marker("重なり: ")
 }
 fn replace(app: &mut App, _: &egui::Context) {
     let s = state(app);
@@ -380,7 +407,7 @@ pub(super) fn cases() -> Vec<Case> {
     keys.open = selected;
     keys.position_budget = Some((1, 3));
     for modifier in ["Ctrl", "Shift", "Alt"] {
-        // controls.rs:534-536: diagram modifiers stay fixed in this key-capture phase case.
+        // controls::keyboard_chord_picker keeps modifiers fixed in this key-capture scene.
         keys.choices.push(Choice::skip(
             Role::CheckBox,
             modifier,
@@ -390,13 +417,17 @@ pub(super) fn cases() -> Vec<Case> {
     keys.phases = vec![
         phase("open keys", key_open, is_open),
         phase("capture first field", key_wait, is_wait),
-        phase("stop capture", key_stop, is_open),
+        phase("stop capture with Escape", key_stop, cancelled),
+        phase("capture for rejected key", key_wait, is_wait),
+        phase("reject unsupported key", key_stop, rejected),
         phase("close keys", close, is_idle),
     ];
-    for (index, p) in keys.phases.iter_mut().enumerate() {
+    keys.phases[2].input = Some(egui::Key::Escape);
+    keys.phases[4].input = Some(egui::Key::Copy);
+    for p in &mut keys.phases {
         p.reveal = vec![(
             Role::Button,
-            if index == 3 {
+            if p.name == "close keys" {
                 "キーを追加"
             } else {
                 "キーの変更を適用"
@@ -428,7 +459,7 @@ pub(super) fn cases() -> Vec<Case> {
         phase("remove conflict", conflict_remove, conflict_absent),
     ];
     for p in &mut conflict.phases {
-        // by_operation.rs:363-374 / mod.rs:517-527 paint the header without AccessKit nodes.
+        // by_operation::draw / table_header paint the header without AccessKit nodes.
         p.anchors = anchors(&[
             (Role::ComboBox, "画面で絞り込む"),
             (Role::Button, row(Key::GlobalOpenFolder)),

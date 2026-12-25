@@ -230,6 +230,18 @@ pub(super) fn anchor_widget<'a>(
         .widgets
         .iter()
         .find(|widget| widget.role == role && widget.text == text)
+        .or_else(|| {
+            // by_operation::draw appends key_status::description to the same logical row.
+            snapshot.widgets.iter().find(|widget| {
+                role == accesskit::Role::Button
+                    && widget.role == role
+                    && text.starts_with("操作を選ぶ: ")
+                    && widget
+                        .text
+                        .strip_prefix(text)
+                        .is_some_and(|suffix| suffix.starts_with(" / 重なり: "))
+            })
+        })
 }
 pub(super) fn audit_choices(
     case: &Case,

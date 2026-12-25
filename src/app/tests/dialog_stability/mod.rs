@@ -52,6 +52,8 @@ struct Representative {
 
 #[derive(Clone)]
 struct Case {
+    exercise: Option<fn(&mut Harness, &Case, &mut probe::Report)>,
+    watch_parent: bool,
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
@@ -189,6 +191,7 @@ struct Phase {
     exercise_choices: bool,
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
+    input: Option<egui::Key>,
     expect_visible: Option<&'static str>,
     scroll_before: Option<(accesskit::Role, &'static str)>,
     reveal: Vec<(accesskit::Role, &'static str)>,
@@ -391,6 +394,7 @@ struct Harness {
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
     diagnostics: Vec<String>,
+    parent_baseline: Option<probe::Snapshot>,
     click_baseline: Option<probe::Snapshot>,
     hidden_in_click: bool,
     timing: [(u64, f64); 6],
@@ -486,6 +490,7 @@ impl Harness {
             last_click_state: None,
             checked_positions: Vec::new(),
             diagnostics: Vec::new(),
+            parent_baseline: None,
             click_baseline: None,
             hidden_in_click: false,
             timing: [(0, 0.0); 6],
@@ -524,6 +529,66 @@ impl Harness {
             self.screen.input(events),
         );
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        if case.watch_parent {
+            let parent = probe::Snapshot::capture(
+                &self.ctx,
+                &output,
+                egui::Id::unique("operation_customize_dialog_v2"),
+            );
+            if let Some(before) = &self.parent_baseline {
+                if let (Some(a), Some(b)) = (before.rect, parent.rect) {
+                    report.compare(
+                        case.name,
+                        &self.screen.label(),
+                        "parent",
+                        "window",
+                        a,
+                        b,
+                        false,
+                        self.frame,
+                        &self.operation,
+                    );
+                } else {
+                    report.issue(
+                        case.name,
+                        &self.screen.label(),
+                        "parent",
+                        "window missing",
+                        self.frame,
+                        &self.operation,
+                    );
+                }
+                for text in ["  OK  ", "キャンセル"] {
+                    if let (Some(a), Some(b)) = (
+                        anchor_widget(before, accesskit::Role::Button, text),
+                        anchor_widget(&parent, accesskit::Role::Button, text),
+                    ) {
+                        report.compare(
+                            case.name,
+                            &self.screen.label(),
+                            "parent",
+                            text,
+                            a.rect,
+                            b.rect,
+                            false,
+                            self.frame,
+                            &self.operation,
+                        );
+                    } else {
+                        report.issue(
+                            case.name,
+                            &self.screen.label(),
+                            "parent",
+                            text,
+                            self.frame,
+                            "missing parent footer",
+                        );
+                    }
+                }
+            } else if parent.rect.is_some() {
+                self.parent_baseline = Some(parent);
+            }
+        }
         for (index, family) in case.row_families.iter().enumerate() {
             self.family_seen.extend(
                 self.snapshot
@@ -1737,8 +1802,29 @@ impl Harness {
             self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
             let deadline = self.frame + 120;
+            let mut input = phase
+                .input
+                .map(|key| {
+                    vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
             loop {
-                self.tick(case, Vec::new(), report);
+                self.tick(case, std::mem::take(&mut input), report);
                 let window_present = window_role
                     .is_none_or(|role| self.snapshot.widgets.iter().any(|w| w.role == role));
                 if self.snapshot.rect.is_some()
@@ -1800,7 +1886,7 @@ impl Harness {
                         "window",
                         a,
                         b,
-                        true,
+                        phase.input.is_none(),
                         self.frame,
                         &self.operation,
                     );
@@ -2144,6 +2230,9 @@ impl Harness {
             }
         }
 
+        if let Some(exercise) = case.exercise {
+            exercise(self, case, report);
+        }
         self.choices(case, report);
         if case.row_families.is_empty() {
             self.scroll_remaining(case, report);

@@ -69,7 +69,7 @@ pub(super) fn cases() -> Vec<Case> {
     let mut result = vec![make(
         "operation_customize_discard",
         "operation_customize",
-        // preferences.rs::draw_discard_changes_confirm receives this explicit Modal ID from its owner.
+        // preferences::draw_changes_confirm receives this explicit Modal ID from its owner.
         || egui::Id::unique("operation_customize_discard_changes_confirm"),
         "操作カスタマイズの変更を破棄しますか？",
         discard,
