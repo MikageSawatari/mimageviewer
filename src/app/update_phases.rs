@@ -1144,11 +1144,7 @@ impl App {
             let ctrl_a = self.keymap.pressed_action(ctx, KeyAction::GridSelectAll);
             let deselect = self.keymap.pressed_action(ctx, KeyAction::GridDeselect);
             if ctrl_a {
-                for &idx in &self.visible_indices {
-                    if self.grid_item_can_be_checked(idx) {
-                        self.checked.insert(idx);
-                    }
-                }
+                self.execute_grid_select_all();
             }
             if deselect {
                 self.checked.clear();
@@ -1292,12 +1288,7 @@ impl App {
         {
             let ctrl_o = self.keymap.pressed_action(ctx, KeyAction::GlobalOpenFolder);
             if ctrl_o {
-                self.open_folder_input = self
-                    .current_folder
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.open_folder_dialog.open();
+                self.execute_grid_open_folder();
             }
         }
 
@@ -1654,6 +1645,9 @@ impl App {
                     crate::ui_main::AddressBarNav::HistoryBack => {
                         self.dispatch_main_folder_history_input(FolderHistoryDirection::Back)
                     }
+                    crate::ui_main::AddressBarNav::ContextJump(request) => {
+                        self.begin_context_jump_to_folder(*request)
+                    }
                     crate::ui_main::AddressBarNav::HistoryForward => {
                         self.dispatch_main_folder_history_input(FolderHistoryDirection::Forward)
                     }
@@ -1781,6 +1775,9 @@ impl App {
                             }
                             crate::ui_main::AddressBarNav::HistoryBack => self
                                 .dispatch_main_folder_history_input(FolderHistoryDirection::Back),
+                            crate::ui_main::AddressBarNav::ContextJump(request) => {
+                                self.begin_context_jump_to_folder(*request)
+                            }
                             crate::ui_main::AddressBarNav::HistoryForward => self
                                 .dispatch_main_folder_history_input(
                                     FolderHistoryDirection::Forward,
@@ -2000,6 +1997,9 @@ impl App {
                         None
                     }
                     Some(crate::ui_main::AddressBarNav::SavedGroupReady(_)) => None,
+                    Some(crate::ui_main::AddressBarNav::ContextJump(request)) => {
+                        self.begin_context_jump_to_folder(*request)
+                    }
                     Some(
                         crate::ui_main::AddressBarNav::HistoryBack
                         | crate::ui_main::AddressBarNav::HistoryForward,
@@ -2677,6 +2677,9 @@ impl App {
     ) {
         #[cfg(test)]
         super::egui037_connection_tests::observe("materials_after", self, ctx);
+        if let Some(nav) = self.handle_favorite_picker_keys(ctx) {
+            return (nav, false, None);
+        }
         // フルスクリーンのキーが main/root 側に届いた場合は、main focus guard より先に
         // 処理する。F11 の window/fullscreen 切替など、main が focused になること自体が
         // 操作の副作用であるキーを、一覧へ戻りたい意図と誤認しないため。

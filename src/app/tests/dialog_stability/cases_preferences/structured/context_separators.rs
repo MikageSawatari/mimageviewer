@@ -178,6 +178,7 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
     case.position_checks = false;
     case.position_owner = Some("preferences_context_menu_layout");
     case.origin = "preferences_context_menu_layout";
+    case.opening_group = "context_separators_initial";
     case.ordered_choices = true;
     case.choices = navigation();
     case.choices.push(Choice::skip(
@@ -261,9 +262,14 @@ fn complement(name: &'static str, targets: &[Item], scenes: &[Scene]) -> Case {
             marker: "環境設定",
             apply,
             anchors: vec![Anchor::Footer(Role::Button, "キャンセル")],
+            allow_width: None,
             exercise_choices: true,
             idle_frames: 0,
             expect_disabled: None,
+            input: None,
+            expect_visible: None,
+            scroll_before: None,
+            reveal: Vec::new(),
         });
     }
     case

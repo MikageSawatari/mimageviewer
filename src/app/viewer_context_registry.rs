@@ -3474,6 +3474,29 @@ impl<'a> ContextRef<'a> {
         }
     }
 
+    pub(in crate::app) fn assignment_screen(self) -> crate::keymap::OperationScreenId {
+        use crate::keymap::OperationScreenId as Screen;
+        match self.source {
+            ContextRefSource::Mounted(app) => app
+                .page_overview
+                .session()
+                .is_some()
+                .then_some(Screen::PageOverview)
+                .or_else(|| app.assigned_edit_screen())
+                .or_else(|| app.local_adjust_mode.then_some(Screen::LocalAdjust))
+                .unwrap_or(Screen::Image),
+            ContextRefSource::AtRest(bundle) => {
+                if bundle.page_overview.session().is_some() {
+                    Screen::PageOverview
+                } else if bundle.local_adjust_mode {
+                    Screen::LocalAdjust
+                } else {
+                    Screen::Image
+                }
+            }
+        }
+    }
+
     /// Passive surfaces share the immutable projection and never create an overview owner.
     pub(in crate::app) fn page_overview_view(
         self,
@@ -7493,6 +7516,17 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn mount_foreground_context_for_test(&mut self, id: ViewerContextId) {
+        let ops = self
+            .viewer_contexts
+            .table
+            .plan_mount(id)
+            .expect("test foreground mount");
+        self.execute_viewer_context_ops(ops, None);
+        self.viewer_contexts.table.finish_mount();
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_window_context_for_test<R>(
         &mut self,
         id: ViewerContextId,
@@ -7541,7 +7575,7 @@ impl App {
         id
     }
 
-    pub(in crate::app) fn build_active_context_for_test(
+    pub(crate) fn build_active_context_for_test(
         &mut self,
         window_id: Option<u64>,
         source: DetachedSource,

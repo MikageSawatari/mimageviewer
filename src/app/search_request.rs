@@ -153,6 +153,23 @@ impl App {
         }
     }
 
+    pub(crate) fn execute_grid_name_search(
+        &mut self,
+        ctx: &egui::Context,
+        target: Kind,
+        query: String,
+    ) {
+        if !query.is_empty() {
+            self.open_search_with_text(ctx, SearchRequest { target, query });
+        }
+    }
+
+    pub(crate) fn execute_grid_name_part(&mut self, ctx: &egui::Context, query: &str) {
+        if let Some(index) = self.selected.filter(|_| !query.is_empty()) {
+            self.open_name_part_dialog(ctx, index);
+        }
+    }
+
     /// Called after handle_keyboard's existing ownership/IME/pane gates.
     pub(crate) fn handle_grid_search_name_keys(&mut self, ctx: &egui::Context) -> bool {
         let Some(query) = self
@@ -168,9 +185,7 @@ impl App {
             (KeyAction::GridSearchNameLocal, Kind::Local),
         ] {
             if self.keymap.consume_action_no_repeat(ctx, action) {
-                if !query.is_empty() {
-                    self.open_search_with_text(ctx, SearchRequest { target, query });
-                }
+                self.execute_grid_name_search(ctx, target, query);
                 return true;
             }
         }
@@ -178,9 +193,7 @@ impl App {
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::GridUseNamePart)
         {
-            if let Some(index) = self.selected.filter(|_| !query.is_empty()) {
-                self.open_name_part_dialog(ctx, index);
-            }
+            self.execute_grid_name_part(ctx, &query);
             return true;
         }
         false

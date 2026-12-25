@@ -1,5 +1,30 @@
 //! Pass-wide audits, sample completeness, and logical time.
 use super::*;
+#[test]
+fn dialog_stability_selftest_representative_respects_individual_choices() {
+    let mut case = cases_a::cases().remove(0);
+    let mut row = control();
+    row.role = accesskit::Role::Button;
+    row.text = "Row: one".into();
+    case.choices = vec![Choice::skip(row.role, "Row: one", "Sibling case")];
+    assert!(!representative_row(&case, &row, row.role, "Row: "));
+    case.choices[0] = Choice::not_shown(row.role, "Row: one", "Other state");
+    assert!(!representative_row(&case, &row, row.role, "Row: "));
+    case.choices[0] = Choice::click_witness(row.role, "Row: one", "Witness");
+    assert!(representative_row(&case, &row, row.role, "Row: "));
+    assert!(matches!(
+        case.choices
+            .iter()
+            .find(|choice| row.matches(choice))
+            .unwrap()
+            .action,
+        ChoiceAction::ClickWitness("Witness")
+    ));
+    // A changed row cannot substitute for an unchanged declared witness.
+    assert!(click_state_changed("row before", Some("row after")));
+    assert!(!click_state_changed("witness", Some("witness")));
+    assert!(!click_state_changed("witness", None));
+}
 fn control() -> probe::Widget {
     let id = egui::Id::unique("transient");
     let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(60.0, 20.0));
@@ -99,6 +124,77 @@ fn dialog_stability_selftest_partial_combo_is_not_complete() {
             .findings
             .iter()
             .any(|f| f.operation.contains("sample never selected: B"))
+    );
+}
+#[test]
+fn dialog_stability_selftest_row_families_do_not_cover_individual_choices() {
+    let mut case = cases_a::cases().remove(0);
+    let widget = control();
+    case.choices = vec![Choice::click(widget.role, "Transient")];
+    case.row_families = vec![RowFamily {
+        role: widget.role,
+        prefix: "Trans",
+        reason: "Repeated synthetic rows",
+    }];
+    assert!(row_family_errors(&case.row_families).is_empty());
+    let mut invalid = case.row_families.clone();
+    invalid[0].reason = "";
+    assert_eq!(row_family_errors(&invalid).len(), 1);
+    invalid[0].reason = "reason";
+    invalid[0].prefix = "";
+    assert_eq!(row_family_errors(&invalid).len(), 1);
+    let snapshot = probe::Snapshot {
+        rect: None,
+        widgets: vec![widget],
+        invisible: vec![],
+        hidden: 0,
+    };
+    let mut report = probe::Report::default();
+    audit_choices(
+        &case,
+        &snapshot,
+        &mut HashSet::new(),
+        &mut report,
+        "screen",
+        0,
+        "audit",
+    );
+    assert!(report.findings.is_empty());
+    let mut coverage = ChoiceCoverage::default();
+    coverage.seen.insert(case.choices[0].name());
+    coverage.validate_on_screen(case.name, "screen", &case.choices, &mut report);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.operation.contains("never activated"))
+    );
+    report.findings.clear();
+    case.choices.clear();
+    case.row_families[0].prefix = "Other";
+    audit_choices(
+        &case,
+        &snapshot,
+        &mut HashSet::new(),
+        &mut report,
+        "screen",
+        0,
+        "audit",
+    );
+    assert_eq!(report.findings.len(), 1);
+    report.findings.clear();
+    report_row_families(
+        &case,
+        &HashSet::new(),
+        &HashSet::new(),
+        "screen",
+        &mut report,
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.operation.contains("row family never seen"))
     );
 }
 #[test]
@@ -247,28 +343,21 @@ fn dialog_stability_selftest_split_origin_and_position_bound() {
     let mut part = execution::split(
         cases_preferences::cases()
             .into_iter()
-            .find(|c| c.name == "operation_customize_commands")
+            .find(|c| c.name == "preferences_spread_mode")
             .unwrap(),
     )
     .remove(0);
     part.position_owner = Some(case.name);
     assert!(position_owner_error(&part, &[(case.name, case.origin)]).is_some());
-    let mut declaration = Representative {
-        all: vec!["row".into()],
-        selected: vec!["row".into()],
-        kind: "rows",
-        source: "fixture",
-        reason: "fixture",
-        max_positions: Some(4),
-        max_hover_centers: Some(3),
-    };
-    part.position_budget = None;
-    assert!(!execution::representative_errors(&part, &declaration).is_empty());
-    declaration.max_positions = None;
-    assert!(!execution::representative_errors(&part, &declaration).is_empty());
-    declaration.max_positions = Some(3);
-    assert!(execution::representative_errors(&part, &declaration).is_empty());
-
+    part.position_budget = Some((4, 3));
+    let mut invalid = vec![part];
+    execution::validate(&mut invalid);
+    assert!(
+        invalid[0]
+            .declaration_errors
+            .iter()
+            .any(|error| error.contains("max_positions"))
+    );
     for (name, screen) in [
         ("preferences_spread_mode", "1600x900@1"),
         ("preferences_spread_mode_small", "1093x614@1.5"),

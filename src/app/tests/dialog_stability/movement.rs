@@ -13,12 +13,16 @@ struct ScrollFacts {
     new_interact: egui::Rect,
     was_at_end: bool,
     at_end: bool,
+    old_offset: f32,
+    new_offset: f32,
+    new_bottom: f32,
+    removed_bar_width: Option<f32>,
 }
 
 impl ScrollFacts {
     fn scroll_end(self, control_shift: egui::Vec2) -> bool {
         let shrink = self.old_height - self.new_height;
-        self.old_height.is_finite()
+        let unchanged_viewport = self.old_height.is_finite()
             && self.new_height.is_finite()
             && self.shift.x.abs() <= EPSILON
             && control_shift.x.abs() <= EPSILON
@@ -37,8 +41,71 @@ impl ScrollFacts {
             && (control_shift.x - self.shift.x).abs() <= EPSILON
             && (control_shift.y - self.shift.y).abs() <= EPSILON
             && self.old_height - self.new_height > EPSILON
-            && self.at_end
+            && self.at_end;
+        unchanged_viewport || self.fits_after_shrink(control_shift)
     }
+    fn fits_after_shrink(self, control: egui::Vec2) -> bool {
+        let right = self.new_interact.right() - self.old_interact.right();
+        self.old_height.is_finite()
+            && self.new_height.is_finite()
+            && self.old_height - self.new_height > EPSILON
+            && self.new_height <= self.old_visible
+            && self.new_offset.abs() <= EPSILON
+            && self.old_offset > EPSILON
+            && self.shift.x.abs() <= EPSILON
+            && control.x.abs() <= EPSILON
+            && (self.shift.y - self.old_offset).abs() <= EPSILON
+            && (control.y - self.old_offset).abs() <= EPSILON
+            && (self.new_interact.left() - self.old_interact.left()).abs() <= EPSILON
+            && (self.new_interact.top() - self.old_interact.top()).abs() <= EPSILON
+            && self.new_interact.bottom() <= self.old_interact.bottom() + EPSILON
+            && (self.new_interact.bottom() >= self.old_interact.bottom() - EPSILON
+                || (self.new_interact.bottom() - self.new_bottom).abs() <= EPSILON)
+            && right >= -EPSILON
+            && (right <= EPSILON
+                || self
+                    .removed_bar_width
+                    .is_some_and(|width| right <= width + EPSILON))
+    }
+}
+
+fn removed_bar_width(before: &Snapshot, after: &Snapshot, body: &Widget) -> Option<f32> {
+    // scroll_area::Prepared::end creates the bar in the content Ui's caller.
+    let caller = body.ancestors.iter().skip(1).find_map(|id| {
+        all(before).find(|w| {
+            w.id == *id
+                && w.rect.height() < body.rect.height() - EPSILON
+                && w.rect.contains_rect(body.interact)
+        })
+    })?;
+    let bar = all(before).find(|bar| {
+        bar.role == accesskit::Role::ScrollBar
+            && bar.layer == body.layer
+            && bar.rect.height() > bar.rect.width()
+            && (bar.rect.top() - body.interact.top()).abs() <= EPSILON
+            && (bar.rect.bottom() - body.interact.bottom()).abs() <= EPSILON
+            && bar.rect.left() >= body.interact.right() - EPSILON
+            && bar.ancestors.get(1) == Some(&caller.id)
+    })?;
+    let owner = *bar.ancestors.get(1)?;
+    // Reject a retained bar, including a replacement id in the same caller.
+    if all(after).any(|w| {
+        w.role == accesskit::Role::ScrollBar
+            && (w.id == bar.id
+                || w.ancestors.get(1) == Some(&owner) && w.rect.height() > w.rect.width())
+    }) {
+        return None;
+    }
+    let old_owner = all(before).find(|w| w.id == owner)?;
+    let new_owner = all(after).find(|w| w.id == owner)?;
+    if (old_owner.rect.right() - new_owner.rect.right()).abs() > EPSILON
+        || old_owner.rect.right() < bar.rect.right() - EPSILON
+    {
+        return None;
+    }
+    // The actual reserved gutter includes both margins, not just the painted track.
+    let slot = old_owner.rect.right() - body.interact.right();
+    (slot.is_finite() && slot > 0.0).then_some(slot)
 }
 
 fn all(snapshot: &Snapshot) -> impl Iterator<Item = &Widget> {
@@ -83,6 +150,10 @@ pub(super) fn explain(
                 new_interact: next.interact,
                 was_at_end: (body.rect.bottom() - body.interact.bottom()).abs() <= EPSILON,
                 at_end: (next.rect.bottom() - next.interact.bottom()).abs() <= EPSILON,
+                old_offset: body.interact.top() - body.rect.top(),
+                new_offset: next.interact.top() - next.rect.top(),
+                new_bottom: next.rect.bottom(),
+                removed_bar_width: removed_bar_width(before, after, body),
             })
         })
         .collect();
@@ -126,10 +197,10 @@ pub(super) fn explain(
         }
     }
     let content = facts.map_or_else(|| "content=none".into(), |facts| format!(
-        "content_shift=({:.2},{:.2}) content_h={:.2}->{:.2} visible_h={:.2}->{:.2} end={}->{} viewport={:?}->{:?}",
+        "content_shift=({:.2},{:.2}) content_h={:.2}->{:.2} visible_h={:.2}->{:.2} end={}->{} viewport={:?}->{:?} offset={:.2}->{:.2} removed_bar_width={:?}",
         facts.shift.x, facts.shift.y, facts.old_height, facts.new_height,
         facts.old_visible, facts.new_visible, facts.was_at_end, facts.at_end,
-        facts.old_interact, facts.new_interact));
+        facts.old_interact, facts.new_interact, facts.old_offset, facts.new_offset, facts.removed_bar_width));
     let explanation = format!(
         "class={} {} above_count={} above=[{}]",
         if scroll_end { "scroll-end" } else { "layout" },
@@ -174,6 +245,10 @@ mod tests {
             new_interact: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 160.0)),
             was_at_end: true,
             at_end: true,
+            old_offset: 21.0,
+            new_offset: 0.0,
+            new_bottom: 219.0,
+            removed_bar_width: None,
         }
     }
 

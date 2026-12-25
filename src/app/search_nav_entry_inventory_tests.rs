@@ -52,6 +52,10 @@ enum MenuEntry {
 fn key_entry(action: KeyAction) -> Entry {
     use KeyAction::*;
     match action {
+        GridMinimizeWindow | FsMinimizeWindow | GridCloseMainWindow | GridQuitApplication | FsQuitApplication | GridToggleSnapshotLock | GridScrollTop | GridScrollBottom | FsZoomModeToggle | GridOpenFavoritePicker | FsOpenFavoritePicker => Entry::NoLocationChange,
+        GridJumpToFolder|GridJumpToBookFolder=>Entry::ResultNavigation,
+        GridOpenFolderInExplorer|FsOpenFolderInExplorer=>Entry::External,
+        GridCopyEditBundle|GridPasteEditBundle|FsCopyEditBundle|FsPasteEditBundle=>Entry::NoLocationChange,
         // Stage 1 only registers these inputs. From stage 2 a script can return
         // a location/favorite/saved-group action as well as reader navigation,
         // so it is neither NoLocationChange nor result-session-only navigation.

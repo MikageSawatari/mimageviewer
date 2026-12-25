@@ -4,7 +4,6 @@ use super::App;
 use super::gamepad_input::GridSelectionEdge;
 use super::operation_script_runtime::ScriptRunResult;
 use crate::keymap::{KeyAction, RatingEdit, RatingStepDirection, RatingTargetFamily};
-use crate::operation_script::{ALLOWED_OPERATIONS, ScriptContext};
 
 pub(crate) fn script_rating_key_edit(
     action: KeyAction,
@@ -84,7 +83,8 @@ impl App {
         true
     }
 
-    /// Execute an already-resolved allowlisted grid action. Navigation stays with
+    /// Execute an already-resolved grid action. Script admission belongs to its entry.
+    /// Navigation stays with
     /// the caller's existing AddressBarNav dispatcher.
     pub(crate) fn execute_grid_key_action(
         &mut self,
@@ -93,25 +93,19 @@ impl App {
         source: &'static str,
     ) -> ScriptRunResult {
         let result = |nav, rejected| ScriptRunResult::Grid { nav, rejected };
-        if !ALLOWED_OPERATIONS
-            .iter()
-            .any(|entry| entry.action == action && entry.contexts.contains(ScriptContext::Grid))
-        {
-            return result(None, true);
+        if let Some(result) = self.execute_grid_assigned_body(ctx, action, source) {
+            return result;
         }
         if self.execute_grid_view_key_action(action) {
             return result(None, false);
         }
-        if action.book_slot_number().is_some()
-            || action.collection_slot_number().is_some()
-            || matches!(action, KeyAction::GridBookPrev | KeyAction::GridBookNext)
-        {
+        if super::SAVED_GROUP_ACTIONS.contains(&action) {
             return match self.try_apply_saved_group_key_action(ctx, action) {
                 Ok(nav) => result(nav, false),
                 Err(()) => result(None, true),
             };
         }
-        if action.favorite_slot_number().is_some() {
+        if super::LOCATION_NAVIGATION_ACTIONS.contains(&action) {
             let nav = self.apply_location_navigation_key_action(ctx, action, source);
             let rejected = nav.is_none();
             return result(nav, rejected);
@@ -202,6 +196,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::grid_item::GridItem;
+    use crate::operation_script::{ALLOWED_OPERATIONS, ScriptContext};
     use crate::operation_script::{CompiledOperationScript, OperationScriptState};
     use crate::ring_shortcut::{MouseButtonSlot, RingActionId, RingDirection, RingShortcutContext};
 

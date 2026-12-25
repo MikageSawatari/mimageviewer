@@ -19,7 +19,7 @@ pub(crate) use egui_ime::{
 /// Both plugins are idempotent by type, including repeated test setup calls.
 pub(crate) fn install_ime_input_policy(ctx: &egui::Context) {
     egui_ime::install_ime_input_policy(ctx);
-    crate::keyboard_input::install_popup_escape_policy(ctx);
+    crate::keyboard_input::install_pass_input_ownership_policy(ctx);
 }
 
 pub(crate) fn track_drag_value_focus(response: &egui::Response) {
@@ -1447,6 +1447,30 @@ mod tests {
 
     const RAW_TEXT_EDIT_EXEMPTIONS: &[RawTextEditExemption] = &[
         RawTextEditExemption {
+            path: "src/app/assigned_image_window_tests.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 2,
+            reason: "§1.1212 待機中の窓と main の生の TextEdit focus だけで、割り当て操作の可否が窓ごとに分かれることを検証する test fixture",
+        },
+        RawTextEditExemption {
+            path: "src/app/gamepad_input/favorite_picker_owner_tests.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 2,
+            reason: "§1.1212 helper の記録が無い生の TextEdit でも、選択画面が Esc / Enter を譲ることを検証する test fixture (製品の検索欄・アドレス欄は別の試験)",
+        },
+        RawTextEditExemption {
+            path: "src/app/gamepad_input/overview_viewer_chrome_tests/assigned_c1.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 2,
+            reason: "§1.1212 対象窓の生の TextEdit focus だけで、パッドの割り当て操作を譲ることを検証する test fixture",
+        },
+        RawTextEditExemption {
+            path: "src/keyboard_input.rs",
+            line_anchor: "singleline(&mut text)",
+            expected_occurrences: 2,
+            reason: "§1.1212 egui が Esc で focus を外す前の記録を、生の TextEdit で直接検証する低レベル test fixture",
+        },
+        RawTextEditExemption {
             path: "src/app/tests/typing/click_then_type.rs",
             line_anchor: "singleline(&mut *second_text)",
             expected_occurrences: 1,
@@ -1529,18 +1553,6 @@ mod tests {
             line_anchor: "singleline(&mut days_str)",
             expected_occurrences: 1,
             reason: "u32 日数だけを受け付ける数値入力",
-        },
-        RawTextEditExemption {
-            path: "src/ui_dialogs/preferences/pages.rs",
-            line_anchor: "singleline(&mut state.command_key_filter)",
-            expected_occurrences: 1,
-            reason: "F11 等のキー記法だけを検索する ASCII 入力",
-        },
-        RawTextEditExemption {
-            path: "src/ui_dialogs/preferences/pages.rs",
-            line_anchor: "singleline(input).hint_text(if idx == 0",
-            expected_occurrences: 1,
-            reason: "Ctrl+F 等の key chord grammar 専用入力",
         },
         RawTextEditExemption {
             path: "src/ui_dialogs/preferences/pages.rs",

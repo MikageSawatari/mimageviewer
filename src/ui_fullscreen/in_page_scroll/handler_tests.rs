@@ -60,7 +60,7 @@ pub(super) fn run_in_viewport(
             ..Default::default()
         },
     );
-    let output = ctx.run_pass(raw, |ctx| {
+    let output = crate::test_ui::run_1212_pass(ctx, raw, |ctx| {
         ctx.root_ui(|root| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
@@ -78,7 +78,7 @@ pub(super) fn frame(
     run_in_viewport(ctx, egui::ViewportId::ROOT, full_rect(), 1.0, events, body);
 }
 
-pub(super) fn paint(
+pub(in crate::ui_fullscreen) fn paint(
     app: &mut App,
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -179,7 +179,7 @@ pub(super) fn paint(
     (composition, sources)
 }
 
-pub(super) fn seed(ctx: &egui::Context, app: &mut App) {
+pub(in crate::ui_fullscreen) fn seed(ctx: &egui::Context, app: &mut App) {
     frame(ctx, vec![], |ui, ctx| {
         paint(app, ui, ctx);
     });
@@ -2156,5 +2156,32 @@ fn saved_k_press_runs_in_existing_handler_order_before_new_page_scroll_press() {
             assert!(!app.keymap.consume_action(ctx, KeyAction::FsPageNScrollNext));
             assert_eq!(app.fullscreen_idx, Some(0));
         });
+    }
+}
+
+#[test]
+fn arrow_owner_1212_scroll_handler_owns_down_instead_of_fixed_page_turn() {
+    let _serial = crate::key_input::lock_test_input();
+    for modal in [false, true] {
+        let ctx = egui::Context::default();
+        page_turn::install(&ctx);
+        let mut app = app(&ctx, SpreadMode::Single);
+        app.settings.fullscreen_up_down_key_action = FullscreenUpDownKeyAction::PageTurn;
+        app.keymap = crate::keymap::Keymap::from_ini_str("[FsImage]\nFsPageScrollDown = Down\n");
+        seed(&ctx, &mut app);
+        let before = app.fs_pan;
+        let idx = app.fullscreen_idx.unwrap();
+        frame(&ctx, tap(egui::Key::ArrowDown), |_, ctx| {
+            assert!(app.fs_scroll_layout_matches(ctx));
+            app.show_preferences = modal;
+            let result = app.handle_fs_key_input(ctx, idx, false);
+            assert!(result.page_nav.is_none());
+            if modal {
+                assert_eq!(app.fs_pan, before);
+            } else {
+                assert_ne!(app.fs_pan, before, "scroll must have a positive effect");
+            }
+        });
+        crate::key_input::clear_test_frame();
     }
 }

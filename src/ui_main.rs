@@ -868,6 +868,7 @@ pub(crate) enum LocationJumpTarget {
 
 #[derive(Debug)]
 pub(crate) enum AddressBarNav {
+    ContextJump(Box<crate::ui_dialogs::context_menu::JumpToFolderRequest>),
     DriveJump(crate::app::DriveJumpInput),
     LocationJump(LocationJumpTarget),
     AddressInput(LocationJumpTarget),
@@ -20037,6 +20038,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                         | AddressBarNav::AddressInput(_)
                                         | AddressBarNav::AddressEnterPhysical(_)
                                         | AddressBarNav::Breadcrumb(_)
+                                        | AddressBarNav::ContextJump(_)
                                         | AddressBarNav::WorkerFavorite(_)
                                         | AddressBarNav::RecentFolder(_)
                                         | AddressBarNav::SavedGroupReady(_),
@@ -43653,5 +43655,27 @@ mod panel_slider_g_tests {
                 app.draw_image_color_tolerance(ui);
             },
         );
+    }
+}
+
+#[cfg(test)]
+impl crate::app::App {
+    pub(crate) fn assigned_grid_pointer_entry_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        start: bool,
+    ) {
+        if start {
+            self.start_grid_secondary_press(ctx, egui::pos2(200.0, 200.0), None);
+        } else {
+            self.update_grid_mouse_ring_flick_at(ctx, egui::pos2(200.0, 80.0), false, true);
+        }
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn draw_favorite_picker_address_for_test(&mut self, ui: &mut egui::Ui) {
+        self.render_address_bar(ui, false, &[]);
     }
 }

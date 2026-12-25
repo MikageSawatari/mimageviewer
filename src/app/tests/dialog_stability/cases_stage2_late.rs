@@ -19,9 +19,15 @@ pub(super) fn case(
     choices: Vec<Choice>,
 ) -> Case {
     Case {
+        exercise: None,
+        watch_parent: false,
+        expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
+        opening_group: name,
         screen_exceptions: Vec::new(),
+        row_families: Vec::new(),
+        visible_rows: None,
         combo_displays: Vec::new(),
         execution: None,
         before_frame: None,
@@ -62,9 +68,14 @@ pub(super) fn phase(
         marker,
         apply,
         anchors,
+        allow_width: None,
         exercise_choices: false,
         idle_frames: 60,
         expect_disabled: None,
+        input: None,
+        expect_visible: None,
+        scroll_before: None,
+        reveal: Vec::new(),
     }
 }
 
@@ -234,9 +245,8 @@ pub(super) fn cases() -> Vec<Case> {
             "このPDFファイルを開くにはパスワードが必要です:",
             || window("PDF パスワード入力"),
             |app, _| {
-                app.pdf_password_request = Some(PdfPasswordRequest::legacy(
-                    crate::data_dir::get().join("dialog.pdf"),
-                ))
+                app.pdf_password_request =
+                    Some(PdfPasswordRequest::legacy(display_path("dialog.pdf")))
             },
             vec![
                 // pdf_password.rs:77: changes the prompt's save preference only; OK/DPAPI is never invoked.
@@ -360,8 +370,8 @@ pub(super) fn cases() -> Vec<Case> {
                 app.subfolder_expansion_pending =
                     Some(Box::new(subfolder_expansion::SubfolderExpansionPending {
                         navigation: None,
-                        root: crate::data_dir::get(),
-                        roots: vec![crate::data_dir::get()],
+                        root: display_path("subfolder-source"),
+                        roots: vec![display_path("subfolder-source")],
                         cancel: Arc::new(AtomicBool::new(false)),
                         rx: live(ctx, "late_subfolder_scan"),
                     }))
@@ -398,8 +408,8 @@ pub(super) fn cases() -> Vec<Case> {
                         navigation: None,
                         snapshot: subfolder_expansion::SubfolderExpansionSnapshot {
                             file_type_visibility: Default::default(),
-                            root: crate::data_dir::get(),
-                            roots: vec![crate::data_dir::get()],
+                            root: display_path("subfolder-source"),
+                            roots: vec![display_path("subfolder-source")],
                             scan_filter: Default::default(),
                             entries: Arc::new(vec![]),
                             video_thumb_overrides: Default::default(),

@@ -5,6 +5,7 @@ use super::*;
 use egui::accesskit;
 use std::collections::HashSet;
 use std::time::Instant;
+mod animated;
 mod cases_a;
 mod cases_b;
 mod cases_preferences;
@@ -17,8 +18,12 @@ mod cases_stage2_late_more;
 mod cases_stage2_late_remaining;
 mod cases_stage2_late_viewer;
 mod construction;
+mod delete_many;
 mod execution;
+mod fixture_text_audit;
+mod opening_check;
 mod runtime_rules;
+mod settled_size;
 use runtime_rules::*;
 mod growth;
 mod inventory;
@@ -33,11 +38,19 @@ mod selftest_order;
 mod selftest_probe;
 mod selftest_review;
 mod selftest_runtime;
+mod selftest_scroll_fit;
+mod selftest_settled_size;
+mod selftest_size_return;
 mod selftest_stage2;
 
 // vendor/egui/src/containers/window.rs:104 hashes title.text(), an Option.
 fn window(title: &str) -> egui::Id {
     egui::Id::unique(egui::Atoms::new(title).text())
+}
+
+// Display-only nonexistent sources: never pass these to a worker or commit action.
+fn display_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(r"C:\miv-dialog-fixture").join(name)
 }
 
 struct Representative {
@@ -52,10 +65,16 @@ struct Representative {
 
 #[derive(Clone)]
 struct Case {
+    expect_visible: Option<&'static str>,
+    exercise: Option<fn(&mut Harness, &Case, &mut probe::Report)>,
+    watch_parent: bool,
     execution: Option<execution::Execution>,
     declaration_errors: Vec<String>,
     origin: &'static str,
+    opening_group: &'static str,
     combo_displays: Vec<(&'static str, &'static str, ComboExpected)>,
+    row_families: Vec<RowFamily>,
+    visible_rows: Option<(accesskit::Role, &'static str)>,
     screen_exceptions: Vec<(&'static str, String, &'static str)>,
     before_frame: Option<fn(&mut App, &egui::Context)>,
     ordered_choices: bool,
@@ -78,6 +97,12 @@ struct Choice {
     text: &'static str,
     occurrence: usize,
     action: ChoiceAction,
+}
+#[derive(Clone)]
+struct RowFamily {
+    role: accesskit::Role,
+    prefix: &'static str,
+    reason: &'static str,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ComboExpected {
@@ -174,6 +199,7 @@ impl ChoiceCoverage {
 }
 #[derive(Clone)]
 struct Phase {
+    allow_width: Option<&'static str>,
     name: &'static str,
     marker: &'static str,
     apply: fn(&mut App, &egui::Context),
@@ -181,6 +207,10 @@ struct Phase {
     exercise_choices: bool,
     idle_frames: usize,
     expect_disabled: Option<&'static str>,
+    input: Option<egui::Key>,
+    expect_visible: Option<&'static str>,
+    scroll_before: Option<(accesskit::Role, &'static str)>,
+    reveal: Vec<(accesskit::Role, &'static str)>,
     condition: Option<fn(&App, &probe::Snapshot) -> bool>,
 }
 #[derive(Clone)]
@@ -211,8 +241,29 @@ fn cases() -> Vec<Case> {
             case.declaration_errors
                 .push("case name is not unique".into());
         }
+        if case.phases.iter().any(|phase| {
+            phase
+                .allow_width
+                .is_some_and(|reason| reason.trim().is_empty())
+        }) {
+            case.declaration_errors
+                .push("empty phase width reason".into());
+        }
         case.declaration_errors
             .extend(choice_reason_errors(&case.choices));
+        case.declaration_errors
+            .extend(row_family_errors(&case.row_families));
+        if let Some((role, prefix)) = case.visible_rows {
+            if prefix.is_empty()
+                || !case
+                    .row_families
+                    .iter()
+                    .any(|family| family.role == role && family.prefix == prefix)
+            {
+                case.declaration_errors
+                    .push("visible row picks require an exact declared family".into());
+            }
+        }
         let display_errors = combo_display_errors(case);
         case.declaration_errors.extend(display_errors);
         if let Some(error) = position_owner_error(case, &origins) {
@@ -340,6 +391,19 @@ impl Screen {
     }
 }
 struct Harness {
+    delete_opening_frames: usize,
+    delete_list_clip: Option<egui::Rect>,
+    animated_clock: Option<animated::Clock>,
+    fixed_clock: animated::Clock,
+    logical_time: f64,
+    size_allow_width: Option<&'static str>,
+    size_phase_allowed: bool,
+    size_epoch: u64,
+    size_armed: bool,
+    size_trackers: std::collections::HashMap<egui::Id, settled_size::SettledSize>,
+    last_parent_rect: Option<egui::Rect>,
+    // Drop the display-only nested override before restoring the original destination.
+    _display_output_dir_guard: Option<crate::capture::TestOutputDirGuard>,
     _output_dir_guard: crate::capture::TestOutputDirGuard,
     env: AppTestEnv,
     backend: eframe::HeadlessEpiIntegration,
@@ -355,6 +419,7 @@ struct Harness {
     activated: HashSet<String>,
     combo_selected: HashSet<(String, String)>,
     undeclared: HashSet<String>,
+    family_seen: HashSet<(usize, String)>,
     hidden: usize,
     pressed: usize,
     clicked_parts: HashSet<String>,
@@ -366,6 +431,9 @@ struct Harness {
     last_click_state: Option<String>,
     checked_positions: Vec<Vec<(egui::Id, egui::Vec2)>>,
     diagnostics: Vec<String>,
+    sequence_baselines: Option<(probe::Snapshot, probe::Snapshot)>,
+    settled_baseline: Option<probe::Snapshot>,
+    parent_baseline: Option<probe::Snapshot>,
     click_baseline: Option<probe::Snapshot>,
     hidden_in_click: bool,
     timing: [(u64, f64); 6],
@@ -378,12 +446,15 @@ struct Harness {
 struct FixtureApp<'a> {
     app: &'a mut App,
     prepare: Option<fn(&mut App, &egui::Context)>,
-    frame: u64,
+    time: f64,
+    dt: f32,
 }
 impl eframe::App for FixtureApp<'_> {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         eframe::App::raw_input_hook(self.app, ctx, input);
-        set_frame_time(input, self.frame);
+        input.time = Some(self.time);
+        input.input_clock = Some(self.time);
+        input.predicted_dt = self.dt;
     }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         eframe::App::logic(self.app, ctx, frame);
@@ -429,6 +500,9 @@ impl Harness {
         ctx.enable_accesskit();
         let backend = eframe::HeadlessEpiIntegration::new(ctx.clone());
         Self {
+            delete_opening_frames: 0,
+            delete_list_clip: None,
+            _display_output_dir_guard: None,
             _output_dir_guard: output_dir_guard,
             env,
             backend,
@@ -449,6 +523,7 @@ impl Harness {
             activated: HashSet::new(),
             combo_selected: HashSet::new(),
             undeclared: HashSet::new(),
+            family_seen: HashSet::new(),
             hidden: 0,
             pressed: 0,
             clicked_parts: HashSet::new(),
@@ -460,6 +535,18 @@ impl Harness {
             last_click_state: None,
             checked_positions: Vec::new(),
             diagnostics: Vec::new(),
+            sequence_baselines: None,
+            settled_baseline: None,
+            parent_baseline: None,
+            animated_clock: None,
+            fixed_clock: animated::Clock::fixed(),
+            logical_time: 0.0,
+            size_allow_width: None,
+            size_phase_allowed: false,
+            size_epoch: 0,
+            size_armed: false,
+            size_trackers: std::collections::HashMap::new(),
+            last_parent_rect: None,
             click_baseline: None,
             hidden_in_click: false,
             timing: [(0, 0.0); 6],
@@ -470,6 +557,7 @@ impl Harness {
         }
     }
     fn set_operation(&mut self, operation: String) {
+        self.size_epoch += 1;
         self.timing[self.timing_kind].1 += self.timing_started.elapsed().as_secs_f64();
         self.timing_started = Instant::now();
         self.timing_kind = if operation.starts_with("phase") {
@@ -487,17 +575,262 @@ impl Harness {
         };
         self.operation = operation;
     }
+
     fn tick(&mut self, case: &Case, events: Vec<egui::Event>, report: &mut probe::Report) {
+        let size_pointer_only = events.iter().all(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        });
+        let size_pointer_moved = events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        });
+        let size_hit = if size_pointer_moved {
+            settled_size::pointer_hit(&self.snapshot, self.ctx.input(|i| i.pointer.hover_pos()))
+        } else {
+            None
+        };
+        let size_input = !events.is_empty();
+        let size_wheel = events
+            .iter()
+            .any(|e| matches!(e, egui::Event::MouseWheel { .. }));
+        let (dt, time) = if let Some(clock) = &mut self.animated_clock {
+            clock.step()
+        } else {
+            self.fixed_clock.step()
+        };
+        self.logical_time = time;
         self.frame += 1;
         let output = self.backend.update(
             &mut FixtureApp {
                 app: &mut self.env.app,
                 prepare: case.before_frame,
-                frame: self.frame,
+                time: self.logical_time,
+                dt: dt as f32,
             },
             self.screen.input(events),
         );
+        if self.animated_clock.is_some() {
+            // App's first-pass theme application must preserve the configured animation duration.
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                assert_eq!(
+                    self.ctx.style_of(theme).animation_time,
+                    egui::Style::default().animation_time
+                );
+            }
+        }
         self.snapshot = probe::Snapshot::capture(&self.ctx, &output, (case.area)());
+        self.delete_list_clip = if case.name.starts_with("delete_confirm_many") {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.contains("\n\n対象:") => {
+                    Some(shape.clip_rect)
+                }
+                _ => None,
+            })
+        } else {
+            None
+        };
+        delete_many::observe_opening(self, case, report);
+        if let Some(clock) = &mut self.animated_clock {
+            if let Some(first) = &self.first_visible {
+                if self.operation == "open" && !delete_many::extended_opening(case) {
+                    clock.witness(first.rect, self.snapshot.rect, self.frame);
+                    animated::compare_frame(
+                        case,
+                        self.screen,
+                        clock.start,
+                        self.frame,
+                        self.logical_time,
+                        first,
+                        &self.snapshot,
+                        "open",
+                        report,
+                    );
+                }
+            }
+        }
+        if self.size_armed {
+            if let Some(rect) = self.snapshot.rect {
+                let tracker = self
+                    .size_trackers
+                    .entry((case.area)())
+                    .or_insert_with(|| settled_size::SettledSize::new(rect, false, self.frame - 1));
+                tracker.begin(
+                    self.size_epoch,
+                    &self.operation,
+                    size_input,
+                    size_wheel,
+                    self.size_phase_allowed,
+                    self.size_allow_width,
+                    case.name,
+                    &self.screen.label(),
+                    report,
+                );
+                tracker.pointer_input(size_hit.clone(), size_pointer_only, size_pointer_moved);
+                tracker.observe(rect, self.frame, size_input);
+                tracker.pointer_after(&self.snapshot, self.ctx.input(|i| i.pointer.hover_pos()));
+            } else if let Some(tracker) = self.size_trackers.get_mut(&(case.area)()) {
+                tracker.finish(case.name, &self.screen.label(), report);
+            }
+        }
+        if self.size_armed && delete_many::extended_opening(case) {
+            if let (Some(clock), Some(baseline)) =
+                (&mut self.animated_clock, &self.settled_baseline)
+            {
+                clock.witness(baseline.rect, self.snapshot.rect, self.frame);
+                animated::compare_frame(
+                    case,
+                    self.screen,
+                    clock.start,
+                    self.frame,
+                    self.logical_time,
+                    baseline,
+                    &self.snapshot,
+                    &self.operation,
+                    report,
+                );
+            }
+        }
+        if let (Some(clock), Some((_, previous))) =
+            (&mut self.animated_clock, &self.sequence_baselines)
+        {
+            clock.witness(previous.rect, self.snapshot.rect, self.frame);
+            animated::compare_frame(
+                case,
+                self.screen,
+                clock.start,
+                self.frame,
+                self.logical_time,
+                previous,
+                &self.snapshot,
+                &self.operation,
+                report,
+            );
+        }
+        if let Some((first, previous)) = &self.sequence_baselines {
+            compare_sequence_frame(
+                report,
+                case.name,
+                &self.screen.label(),
+                first,
+                &self.snapshot,
+                "sequence initial",
+                self.frame,
+                &self.operation,
+            );
+            compare_sequence_frame(
+                report,
+                case.name,
+                &self.screen.label(),
+                previous,
+                &self.snapshot,
+                "sequence previous",
+                self.frame,
+                &self.operation,
+            );
+        }
+        if case.watch_parent {
+            let mut parent = probe::Snapshot::capture(
+                &self.ctx,
+                &output,
+                egui::Id::unique("operation_customize_dialog_v2"),
+            );
+            parent.restore_widget_info(&self.ctx);
+            self.last_parent_rect = parent.rect;
+            if self.size_armed {
+                if let Some(rect) = parent.rect {
+                    let tracker = self
+                        .size_trackers
+                        .entry(egui::Id::unique("operation_customize_dialog_v2"))
+                        .or_insert_with(|| {
+                            settled_size::SettledSize::new(rect, true, self.frame - 1)
+                        });
+                    tracker.begin(
+                        self.size_epoch,
+                        &self.operation,
+                        size_input,
+                        size_wheel,
+                        self.size_phase_allowed,
+                        None,
+                        case.name,
+                        &self.screen.label(),
+                        report,
+                    );
+                    tracker.pointer_input(size_hit.clone(), size_pointer_only, size_pointer_moved);
+                    tracker.observe(rect, self.frame, size_input);
+                    tracker.pointer_after(&parent, self.ctx.input(|i| i.pointer.hover_pos()));
+                }
+            }
+            if let Some(before) = &self.parent_baseline {
+                if let (Some(a), Some(b)) = (before.rect, parent.rect) {
+                    report.compare(
+                        case.name,
+                        &self.screen.label(),
+                        "parent",
+                        "window",
+                        a,
+                        b,
+                        false,
+                        self.frame,
+                        &self.operation,
+                    );
+                } else {
+                    report.issue(
+                        case.name,
+                        &self.screen.label(),
+                        "parent",
+                        "window missing",
+                        self.frame,
+                        &self.operation,
+                    );
+                }
+                for text in ["  OK  ", "キャンセル"] {
+                    if let (Some(a), Some(b)) = (
+                        anchor_widget(before, accesskit::Role::Button, text),
+                        anchor_widget(&parent, accesskit::Role::Button, text),
+                    ) {
+                        report.compare(
+                            case.name,
+                            &self.screen.label(),
+                            "parent",
+                            text,
+                            a.rect,
+                            b.rect,
+                            false,
+                            self.frame,
+                            &self.operation,
+                        );
+                    } else {
+                        report.issue(
+                            case.name,
+                            &self.screen.label(),
+                            "parent",
+                            text,
+                            self.frame,
+                            "missing parent footer",
+                        );
+                    }
+                }
+            } else if parent.rect.is_some()
+                && anchor_widget(&parent, accesskit::Role::Button, "  OK  ").is_some()
+                && anchor_widget(&parent, accesskit::Role::Button, "キャンセル").is_some()
+            {
+                self.parent_baseline = Some(parent);
+            }
+        }
+        for (index, family) in case.row_families.iter().enumerate() {
+            self.family_seen.extend(
+                self.snapshot
+                    .widgets
+                    .iter()
+                    .filter(|widget| family.matches(widget))
+                    .map(|widget| (index, widget.name())),
+            );
+        }
         audit_choices(
             case,
             &self.snapshot,
@@ -598,6 +931,7 @@ impl Harness {
         if (self.ctx.pixels_per_point() - self.screen.scale).abs() > 0.001 {
             self.issue(case, report, "input", "native_pixels_per_point not applied");
         }
+
         self.hidden = self.hidden.max(self.snapshot.hidden);
         self.measured
             .extend(self.snapshot.widgets.iter().map(|w| w.id));
@@ -635,6 +969,22 @@ impl Harness {
     }
 
     fn clicked_position(&mut self, case: &Case, report: &mut probe::Report, old: &probe::Widget) {
+        if let (Some(before), Some(after)) = (
+            self.click_baseline
+                .as_ref()
+                .and_then(|snapshot| snapshot.rect),
+            self.snapshot.rect,
+        ) {
+            compare_window_x(
+                report,
+                case.name,
+                &self.screen.label(),
+                before,
+                after,
+                self.frame,
+                &self.operation,
+            );
+        }
         if let Some(now) = self.snapshot.find_any(old).cloned() {
             let mut operation = self.operation.clone();
             if !self.snapshot.widgets.iter().any(|w| w.id == now.id) {
@@ -723,7 +1073,10 @@ impl Harness {
             self.issue(case, report, "3", "more than 60 components; split case");
             return false;
         }
-        self.frame += 30; // Separate clicks by logical frames.
+        if self.animated_clock.is_none() {
+            self.frame += 30; // Separate clicks in the animation-free fixture.
+            self.fixed_clock.separate_clicks();
+        }
         let pos = widget.interact.center();
         if !widget.enabled
             || !widget.interact.is_positive()
@@ -772,6 +1125,8 @@ impl Harness {
                 }
             }
         }
+
+        self.last_click_state = self.snapshot.find_any(observer).map(|w| w.state.clone());
         if let Some(after) = self.snapshot.find_any(tracked) {
             let explanation = movement::explain(
                 self.click_baseline.as_ref().unwrap(),
@@ -935,20 +1290,10 @@ impl Harness {
         self.positions_checked += 1;
         let baseline = self.snapshot.clone();
         self.set_operation("idle".into());
-        if case
-            .execution
-            .is_none_or(|part| part.stage != execution::Stage::Hover)
-        {
-            for _ in 0..60 {
-                self.stable_tick(case, report, &baseline, "1", Vec::new());
-            }
+        for _ in 0..60 {
+            self.stable_tick(case, report, &baseline, "1", Vec::new());
         }
-        if case
-            .execution
-            .is_some_and(|part| part.stage == execution::Stage::Idle)
-        {
-            return;
-        }
+
         if let Some(rect) = baseline.rect {
             let clickable: Vec<_> = baseline
                 .widgets
@@ -1013,14 +1358,20 @@ impl Harness {
                         vec![egui::Event::PointerMoved(point)],
                     );
                 }
+                if self
+                    .size_trackers
+                    .values()
+                    .any(|tracker| !tracker.is_settled())
+                {
+                    self.stable_tick(case, report, &baseline, "2", Vec::new());
+                }
             }
         }
     }
     fn scroll_remaining(&mut self, case: &Case, report: &mut probe::Report) {
         if let Some(declaration) = case.representative {
             let declaration = declaration(&mut self.env.app);
-            let mut errors = representative_errors(&declaration);
-            errors.extend(execution::representative_errors(case, &declaration));
+            let errors = representative_errors(&declaration);
             if !errors.is_empty() {
                 for error in errors {
                     self.issue(case, report, "declaration", &error);
@@ -1067,25 +1418,7 @@ impl Harness {
             names.push(declaration.all.first().unwrap().clone());
             names.push(declaration.all.last().unwrap().clone());
             let mut visited = HashSet::new();
-            for (index, name) in names.clone().into_iter().enumerate() {
-                if case.execution.is_some_and(|part| {
-                    matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
-                }) && self.positions_checked >= 3
-                {
-                    eprintln!(
-                        "delegated case={} kind=representative-navigation owner={}_{}_survey count={} names={:?}",
-                        case.name,
-                        case.execution.unwrap().owner,
-                        if self.screen.scale > 1.0 {
-                            "small"
-                        } else {
-                            "large"
-                        },
-                        names.len() - index,
-                        &names[index..]
-                    );
-                    break;
-                }
+            for name in names.clone() {
                 if !visited.insert(name.clone()) {
                     continue;
                 }
@@ -1108,15 +1441,8 @@ impl Harness {
                     })
                     .cloned();
                 if let Some(target) = target {
-                    // Operation lists scroll vertically. Fully visible rows do
-                    // not create a new position; survey still checks every send.
-                    if case.execution.is_some_and(|part| {
-                        matches!(part.stage, execution::Stage::Idle | execution::Stage::Hover)
-                    }) && target.rect.top() >= target.interact.top() - probe::EPSILON
-                        && target.rect.bottom() <= target.interact.bottom() + probe::EPSILON
-                    {
-                        continue;
-                    }
+                    // Representative rows keep the same scroll exterior checks.
+
                     self.scroll_to(case, report, &target);
                 } else {
                     self.issue(
@@ -1210,6 +1536,10 @@ impl Harness {
                     break;
                 }
                 moved = true;
+                if !case.row_families.is_empty() {
+                    self.check_position(case, report);
+                    self.choices(case, report);
+                }
             }
             if !stopped {
                 self.issue(
@@ -1345,6 +1675,74 @@ impl Harness {
             .map(|w| w.name())
             .collect()
     }
+    fn click_choice(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        widget: &probe::Widget,
+        choice: &Choice,
+        returns: &mut Vec<(probe::Widget, Option<String>)>,
+    ) {
+        match &choice.action {
+            ChoiceAction::ClickWitness(text) => {
+                let observer = self
+                    .snapshot
+                    .widgets
+                    .iter()
+                    .chain(&self.snapshot.invisible)
+                    .find(|w| w.role == widget.role && w.text == *text && w.occurrence == 0)
+                    .cloned();
+                if let Some(observer) = observer {
+                    if self.click_observing(case, report, &widget, &widget, &observer) {
+                        if click_state_changed(&observer.state, self.last_click_state.as_deref()) {
+                            self.activated.insert(widget.name());
+                        } else {
+                            self.issue(
+                                case,
+                                report,
+                                "3",
+                                &format!(
+                                    "selection witness did not change {} -> {}",
+                                    widget.name(),
+                                    observer.name()
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    self.issue(
+                        case,
+                        report,
+                        "choices",
+                        &format!("missing selection witness {text} for {}", widget.name()),
+                    );
+                }
+            }
+            ChoiceAction::Click => {
+                if widget.role == accesskit::Role::DisclosureTriangle {
+                    returns.push((widget.clone(), None));
+                }
+                if self.click(case, report, &widget, &widget) {
+                    if !click_state_changed(&widget.state, self.last_click_state.as_deref()) {
+                        self.issue(
+                            case,
+                            report,
+                            "3",
+                            &format!("selection did not change {}", widget.name()),
+                        );
+                    } else {
+                        self.activated.insert(widget.name());
+                    }
+                }
+            }
+            _ => self.issue(
+                case,
+                report,
+                "choices",
+                "representative is not a click choice",
+            ),
+        }
+    }
     fn choices(&mut self, case: &Case, report: &mut probe::Report) {
         let mut visited = HashSet::new();
         let mut witnessed = self.activated.clone();
@@ -1428,65 +1826,10 @@ impl Harness {
             previous = self.enabled_choices(case);
             visited.insert(action_key(&widget));
             match &choice.action {
-                ChoiceAction::ClickWitness(text) => {
-                    let observer = self
-                        .snapshot
-                        .widgets
-                        .iter()
-                        .chain(&self.snapshot.invisible)
-                        .find(|w| w.role == widget.role && w.text == *text && w.occurrence == 0)
-                        .cloned();
-                    if let Some(observer) = observer {
-                        if self.click_observing(case, report, &widget, &widget, &observer) {
-                            if self
-                                .last_click_state
-                                .as_ref()
-                                .is_some_and(|state| *state != observer.state)
-                            {
-                                self.activated.insert(choice.name());
-                                witnessed.insert(choice.name());
-                            } else {
-                                self.issue(
-                                    case,
-                                    report,
-                                    "3",
-                                    &format!(
-                                        "selection witness did not change {} -> {}",
-                                        widget.name(),
-                                        observer.name()
-                                    ),
-                                );
-                            }
-                        }
-                    } else {
-                        self.issue(
-                            case,
-                            report,
-                            "choices",
-                            &format!("missing selection witness {text} for {}", widget.name()),
-                        );
-                    }
-                }
-                ChoiceAction::Click => {
-                    if widget.role == accesskit::Role::DisclosureTriangle {
-                        returns.push((widget.clone(), None));
-                    }
-                    if self.click(case, report, &widget, &widget) {
-                        if self
-                            .last_click_state
-                            .as_ref()
-                            .is_none_or(|state| *state == widget.state)
-                        {
-                            self.issue(
-                                case,
-                                report,
-                                "3",
-                                &format!("selection did not change {}", widget.name()),
-                            );
-                        } else {
-                            self.activated.insert(choice.name());
-                            witnessed.insert(choice.name());
-                        }
+                ChoiceAction::Click | ChoiceAction::ClickWitness(_) => {
+                    self.click_choice(case, report, &widget, choice, &mut returns);
+                    if self.activated.contains(&choice.name()) {
+                        witnessed.insert(choice.name());
                     }
                 }
                 ChoiceAction::Combo(items) => {
@@ -1571,10 +1914,120 @@ impl Harness {
             }
         }
     }
+    fn reveal_part(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        role: accesskit::Role,
+        text: &str,
+    ) {
+        let part = self
+            .snapshot
+            .widgets
+            .iter()
+            .chain(&self.snapshot.invisible)
+            .find(|w| w.role == role && w.text == text)
+            .cloned();
+        if let Some(part) = part {
+            if part.clipped || !self.snapshot.widgets.iter().any(|w| w.id == part.id) {
+                self.scroll_to(case, report, &part);
+            }
+        } else {
+            self.issue(
+                case,
+                report,
+                "phase-visible",
+                &format!("missing phase target: {text}"),
+            );
+        }
+    }
+    fn restore_phase_scroll(
+        &mut self,
+        case: &Case,
+        report: &mut probe::Report,
+        origin: &probe::Snapshot,
+    ) {
+        let mut bodies = origin.scroll_bodies();
+        bodies.sort_by_key(|body| std::cmp::Reverse(body.ancestors.len()));
+        for body in bodies {
+            let Some(now) = self.snapshot.find_any(&body).cloned() else {
+                self.issue(
+                    case,
+                    report,
+                    "phase-visible",
+                    "missing scroll body on return",
+                );
+                continue;
+            };
+            let delta = body.rect.min - now.rect.min;
+            if delta.x.abs() <= probe::EPSILON && delta.y.abs() <= probe::EPSILON {
+                continue;
+            }
+            let before = self.snapshot.clone();
+            let wheel = |phase, delta| egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // wheel_state.rs:126-175: a touch sequence applies point deltas without smoothing.
+            self.set_operation("restore phase scroll".into());
+            self.tick(
+                case,
+                vec![
+                    egui::Event::PointerMoved(now.interact.center()),
+                    wheel(egui::TouchPhase::Start, egui::Vec2::ZERO),
+                    wheel(egui::TouchPhase::Move, delta),
+                ],
+                report,
+            );
+            for frame in 0..=4 {
+                let roots = before.moving_roots(&self.snapshot, &now);
+                report.stable(
+                    case.name,
+                    &self.screen.label(),
+                    "scroll exterior",
+                    &outside_scroll(&before, &roots),
+                    &outside_scroll(&self.snapshot, &roots),
+                    self.frame,
+                    &self.operation,
+                );
+                if frame < 4 {
+                    let events = if frame == 0 {
+                        vec![
+                            wheel(egui::TouchPhase::End, egui::Vec2::ZERO),
+                            egui::Event::PointerGone,
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    self.tick(case, events, report);
+                }
+            }
+        }
+        for (id, position) in origin.position_key() {
+            if !self.snapshot.position_key().iter().any(|(now, current)| {
+                *now == id
+                    && (current.x - position.x).abs() <= probe::EPSILON
+                    && (current.y - position.y).abs() <= probe::EPSILON
+            }) {
+                self.issue(
+                    case,
+                    report,
+                    "phase-visible",
+                    &format!("phase scroll position not restored: {id:?}"),
+                );
+            }
+        }
+    }
     fn phases(&mut self, case: &Case, report: &mut probe::Report) {
         let mut history = Vec::new();
         for phase in &case.phases {
             self.checked_positions.clear();
+            if let Some((role, text)) = phase.scroll_before {
+                self.reveal_part(case, report, role, text);
+            }
             let baseline = self.snapshot.clone();
             // window.rs:700 exports the visible Area as Window; its remembered
             // rect alone can survive a phase's layer-order change.
@@ -1592,11 +2045,34 @@ impl Harness {
                 );
             }
             history.push(baseline.clone());
+            self.size_allow_width = phase.allow_width;
+            self.size_phase_allowed = phase.input.is_none();
             self.set_operation(format!("phase {}", phase.name));
             (phase.apply)(&mut self.env, &self.ctx);
             let deadline = self.frame + 120;
+            let mut input = phase
+                .input
+                .map(|key| {
+                    vec![
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed: false,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                })
+                .unwrap_or_default();
             loop {
-                self.tick(case, Vec::new(), report);
+                self.tick(case, std::mem::take(&mut input), report);
                 let window_present = window_role
                     .is_none_or(|role| self.snapshot.widgets.iter().any(|w| w.role == role));
                 if self.snapshot.rect.is_some()
@@ -1604,7 +2080,8 @@ impl Harness {
                     && phase.condition.map_or_else(
                         || phase_marker_changed(&baseline, &self.snapshot, phase.marker),
                         |condition| {
-                            self.snapshot.marker(phase.marker)
+                            // Visibility expectations report clipping separately from state readiness.
+                            (self.snapshot.marker(phase.marker) || phase.expect_visible.is_some())
                                 && condition(&self.env, &self.snapshot)
                         },
                     )
@@ -1621,7 +2098,32 @@ impl Harness {
                     break;
                 }
             }
-            for _ in 0..=12 {
+            for frame in 0..=12 {
+                if !phase_evidence(phase, &self.env, &self.snapshot) {
+                    self.issue(
+                        case,
+                        report,
+                        "4",
+                        "phase evidence lost during confirmation frames",
+                    );
+                }
+                if frame == 4 {
+                    if let Some(text) = phase.expect_visible {
+                        if !self
+                            .snapshot
+                            .widgets
+                            .iter()
+                            .any(|w| w.text.contains(text) && !w.clipped)
+                        {
+                            self.issue(
+                                case,
+                                report,
+                                "4",
+                                &format!("押した後に出た確認が見えない: {text}"),
+                            );
+                        }
+                    }
+                }
                 if let Some(text) = phase.expect_disabled {
                     if !self
                         .snapshot
@@ -1640,7 +2142,7 @@ impl Harness {
                         "window",
                         a,
                         b,
-                        true,
+                        phase.input.is_none(),
                         self.frame,
                         &self.operation,
                     );
@@ -1689,6 +2191,23 @@ impl Harness {
                     let before = anchor_widget(&baseline, role, text);
                     let after = anchor_widget(&self.snapshot, role, text);
                     if let (Some(a), Some(b)) = (before, after) {
+                        let shift = b.rect.min - a.rect.min;
+                        if shift.x.abs() > probe::EPSILON || shift.y.abs() > probe::EPSILON {
+                            let (scroll_end, explanation) =
+                                movement::explain(&baseline, &self.snapshot, a, b);
+                            eprintln!(
+                                "movement rule=4 case={} screen={} component={} operation={} frame={} {}",
+                                case.name,
+                                self.screen.label(),
+                                text,
+                                self.operation,
+                                self.frame,
+                                explanation
+                            );
+                            if scroll_end {
+                                continue;
+                            }
+                        }
                         let mut r = b.rect;
                         if footer {
                             r = r.translate(egui::vec2(a.rect.left() - b.rect.left(), 0.0));
@@ -1708,8 +2227,11 @@ impl Harness {
                         self.issue(case, report, "4", &format!("missing phase anchor {text}"));
                     }
                 }
+
                 self.tick(case, Vec::new(), report);
             }
+            self.size_allow_width = None;
+            self.size_phase_allowed = false;
             if phase.idle_frames != 0 {
                 let baseline = self.snapshot.clone();
                 self.set_operation(format!("phase {} idle", phase.name));
@@ -1738,7 +2260,55 @@ impl Harness {
             if phase.exercise_choices {
                 self.choices(case, report);
             }
-            self.scroll_remaining(case, report);
+            if case.row_families.is_empty() {
+                self.scroll_remaining(case, report);
+            } else {
+                // Transition comparisons finish before any visibility scroll.
+                let origin = self.snapshot.clone();
+                let targets = if phase.reveal.is_empty() {
+                    phase
+                        .anchors
+                        .iter()
+                        .rev()
+                        .find_map(|anchor| match anchor {
+                            Anchor::Widget(role, text) | Anchor::Row(role, _, text) => {
+                                Some((*role, *text))
+                            }
+                            _ => None,
+                        })
+                        .into_iter()
+                        .collect()
+                } else {
+                    phase.reveal.clone()
+                };
+                if targets.is_empty() {
+                    self.issue(case, report, "4", "phase has no visibility target");
+                }
+                for (role, text) in targets {
+                    self.reveal_part(case, report, role, text);
+                    for _ in 0..4 {
+                        self.tick(case, Vec::new(), report);
+                    }
+                    let visible = self.snapshot.clone();
+                    for _ in 0..12 {
+                        self.stable_tick(case, report, &visible, "phase-visible", Vec::new());
+                        if !self
+                            .snapshot
+                            .widgets
+                            .iter()
+                            .any(|w| w.role == role && w.text == text && !w.clipped)
+                        {
+                            self.issue(
+                                case,
+                                report,
+                                "phase-visible",
+                                &format!("phase target not visible: {text}"),
+                            );
+                        }
+                    }
+                }
+                self.restore_phase_scroll(case, report, &origin);
+            }
         }
     }
     fn opening_growth(&mut self, case: &Case, report: &mut probe::Report) {
@@ -1792,6 +2362,7 @@ impl Harness {
         }
     }
     fn run(&mut self, case: &Case, report: &mut probe::Report) {
+        delete_many::prepare_previous(self, case);
         self.set_operation("open".into());
         (case.open)(&mut self.env, &self.ctx);
         let deadline = self.frame + 120;
@@ -1825,68 +2396,178 @@ impl Harness {
                 ),
             );
         }
-        self.opening_growth(case, report);
-        let settled = self.growth_complete.then(|| self.snapshot.clone());
-        for _ in 0..4 {
-            self.tick(case, Vec::new(), report);
-            if let Some(baseline) = &settled {
-                report.stable(
+        if delete_many::extended_opening(case) {
+            // Finish exactly at visible frame 12, without waiting away any later movement.
+            let deadline = self.frame + 120;
+            while self.opening_remaining != 0 && self.frame < deadline {
+                self.tick(case, Vec::new(), report);
+            }
+            if self.opening_remaining != 0 {
+                self.issue(
+                    case,
+                    report,
+                    "opening",
+                    "12 visible opening frames were not reached",
+                );
+            }
+            if let (Some(first), Some(last)) = (
+                self.first_visible.as_ref().and_then(|s| s.rect),
+                self.snapshot.rect,
+            ) {
+                eprintln!(
+                    "delete-opening case={} screen={} first={first:?} last={last:?} edges=[{:.6},{:.6},{:.6},{:.6},{:.6},{:.6}]",
                     case.name,
-                    &self.screen.label(),
-                    "1",
-                    baseline,
-                    &self.snapshot,
-                    self.frame,
-                    "after opening-growth",
+                    self.screen.label(),
+                    last.left() - first.left(),
+                    last.top() - first.top(),
+                    last.right() - first.right(),
+                    last.bottom() - first.bottom(),
+                    last.width() - first.width(),
+                    last.height() - first.height()
+                );
+            }
+            delete_many::hold_after_opening(self, case, report);
+        } else {
+            if self.animated_clock.is_some() {
+                self.settle_animated_opening(case, report);
+            }
+            self.opening_growth(case, report);
+            let settled = self.growth_complete.then(|| self.snapshot.clone());
+            for _ in 0..4 {
+                self.tick(case, Vec::new(), report);
+                if let Some(baseline) = &settled {
+                    report.stable(
+                        case.name,
+                        &self.screen.label(),
+                        "1",
+                        baseline,
+                        &self.snapshot,
+                        self.frame,
+                        "after opening-growth",
+                    );
+                }
+            }
+        }
+        self.size_armed = true;
+        if let Some(rect) = self.snapshot.rect {
+            self.size_trackers.insert(
+                (case.area)(),
+                settled_size::SettledSize::new(rect, false, self.frame),
+            );
+        }
+        if case.watch_parent {
+            if let Some(rect) = self.last_parent_rect {
+                self.size_trackers.insert(
+                    egui::Id::unique("operation_customize_dialog_v2"),
+                    settled_size::SettledSize::new(rect, true, self.frame),
                 );
             }
         }
+        self.settled_baseline = Some(self.snapshot.clone());
+        if case.name.starts_with("delete_confirm_many") {
+            delete_many::log_size(self, case, "open");
+        }
         self.check_position(case, report);
-        if case.representative.is_some()
-            && case
-                .execution
-                .is_none_or(|part| part.stage != execution::Stage::Actions)
-        {
+        if case.representative.is_some() {
             self.scroll_remaining(case, report);
         }
-        if case
-            .execution
-            .is_some_and(|part| part.stage == execution::Stage::Actions)
-        {
-            if let Some(make) = case.representative {
-                if let Some(name) = make(&mut self.env.app).all.last() {
-                    let target = self
+        if let Some(text) = case.expect_visible {
+            if !self
+                .snapshot
+                .widgets
+                .iter()
+                .any(|w| w.text.contains(text) && !w.clipped)
+            {
+                self.issue(case, report, "expect_visible", text);
+            }
+        }
+        if let Some((role, prefix)) = case.visible_rows {
+            let mut rows: Vec<_> = self
+                .snapshot
+                .widgets
+                .iter()
+                .filter(|widget| representative_row(case, widget, role, prefix))
+                .cloned()
+                .collect();
+            rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+            if rows.first().is_none_or(|row| {
+                !self
+                    .snapshot
+                    .scroll_bodies()
+                    .iter()
+                    .any(|body| row.ancestors.contains(&body.id))
+            }) {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    "representative list must fill its scrolling viewport",
+                );
+            }
+            if rows.len() < 3 {
+                self.issue(
+                    case,
+                    report,
+                    "choices",
+                    "fewer than three visible representative rows",
+                );
+            } else {
+                for index in 0..3 {
+                    // Re-read after each edit pane change; bottom is tested first.
+                    rows = self
                         .snapshot
                         .widgets
                         .iter()
-                        .chain(&self.snapshot.invisible)
-                        .find(|w| {
-                            w.role == accesskit::Role::Label
-                                && format!("{}#{}", w.text, w.occurrence) == *name
-                        })
-                        .cloned();
-                    if let Some(target) = target {
-                        self.scroll_to(case, report, &target);
+                        .filter(|widget| representative_row(case, widget, role, prefix))
+                        .cloned()
+                        .collect();
+                    rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+                    if rows.len() < 3 {
+                        self.issue(
+                            case,
+                            report,
+                            "choices",
+                            "fewer than three eligible representative rows",
+                        );
+                        break;
+                    }
+                    let picked = match index {
+                        0 => rows.last(),
+                        1 => rows.get(rows.len() / 2),
+                        _ => rows.first(),
+                    }
+                    .cloned();
+                    if let Some(current) = picked {
+                        let fallback = Choice::click(current.role, "");
+                        let declared = case.choices.iter().find(|choice| current.matches(choice));
+                        let choice = declared.unwrap_or(&fallback);
+                        let mut returns = Vec::new();
+                        self.click_choice(case, report, &current, choice, &mut returns);
                     } else {
                         self.issue(
                             case,
                             report,
-                            "representative",
-                            "missing final row before actions",
+                            "3",
+                            "no visible representative row before click",
                         );
                     }
                 }
             }
         }
-        if case.execution.is_none_or(|part| {
-            matches!(
-                part.stage,
-                execution::Stage::Complete | execution::Stage::Actions
-            )
-        }) {
-            self.choices(case, report);
+
+        if let Some(exercise) = case.exercise {
+            exercise(self, case, report);
+        }
+        if case.name.starts_with("operation_customize_width_") {
+            return;
+        }
+        self.choices(case, report);
+        if case.row_families.is_empty() {
             self.scroll_remaining(case, report);
-            self.phases(case, report);
+        }
+        self.phases(case, report);
+        if !case.row_families.is_empty() {
+            self.scroll_remaining(case, report);
         }
     }
 }
@@ -1980,27 +2661,42 @@ fn phase_hits(before: &probe::Snapshot, after: &probe::Snapshot) -> String {
     table
 }
 
+// All scenes currently opt in; keep any future bounded run selection here.
 fn run(name: &str) {
-    let case = cases()
-        .into_iter()
+    let mut registered = cases();
+    registered.sort_by_key(|case| case.name);
+    let case = registered
+        .iter()
         .find(|c| c.name == name)
+        .cloned()
         .expect("registered case");
     let case = checked_case(&case).unwrap_or_else(|errors| panic!("{errors}"));
     let mut report = probe::Report::default();
-    for screen in [
-        Screen {
-            size: [1600.0, 900.0],
-            scale: 1.0,
-        },
-        Screen {
-            size: [1093.0, 614.0],
-            scale: 1.5,
-        },
-    ] {
-        if case
-            .execution
-            .is_some_and(|part| (screen.scale > 1.0) != part.small)
-        {
+    let screens = execution::run_screens(case.origin).unwrap_or_else(|| {
+        vec![
+            Screen {
+                size: [1600.0, 900.0],
+                scale: 1.0,
+            },
+            Screen {
+                size: [1093.0, 614.0],
+                scale: 1.5,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .collect()
+    });
+    eprintln!(
+        "animated-mode case={} full={}",
+        case.name,
+        animated::full_mode()
+    );
+    for (index, screen) in screens {
+        if case.execution.is_some_and(|part| {
+            part.screen
+                .map_or((screen.scale > 1.0) != part.small, |wanted| index != wanted)
+        }) {
             continue;
         }
         if let Some(part) = case.execution {
@@ -2012,88 +2708,161 @@ fn run(name: &str) {
                 part.stage
             );
         }
-        let mut harness = Harness::new(screen);
-        if let Some(owner) = case.position_owner {
-            eprintln!(
-                "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
-                case.name,
-                screen.label(),
-                owner,
-                case.position_checks,
-                case.position_budget
-            );
-        }
-        harness.run(&case, &mut report);
-        harness.set_operation(harness.operation.clone());
-        let t = &harness.timing;
-        eprintln!(
-            "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={}",
-            case.name,
-            screen.label(),
-            harness.setup_s,
-            t[0].0,
-            t[0].1,
-            t[1].0,
-            t[1].1,
-            t[2].0,
-            t[2].1,
-            t[3].0,
-            t[3].1,
-            t[4].0,
-            t[4].1,
-            t[5].0,
-            t[5].1,
-            harness.pressed,
-            harness.positions_checked
-        );
-        let mut coverage = ChoiceCoverage::default();
-        coverage.seen.extend(harness.seen.iter().cloned());
-        coverage.pressed.extend(harness.activated.iter().cloned());
-        coverage
-            .samples
-            .extend(harness.combo_selected.iter().cloned());
-        if case.execution.is_none_or(|part| {
-            matches!(
-                part.stage,
-                execution::Stage::Complete | execution::Stage::Actions
-            )
-        }) {
-            for (screen_name, name, _) in &case.screen_exceptions {
-                if *screen_name == screen.label() && coverage.pressed.contains(name) {
+        for &start in animated::starts(case.origin, screen) {
+            // Each wheel unit/location starts with a fresh fixture, so prior growth cannot mask it.
+            for (wheel_index, case) in delete_many::variants(case).into_iter().enumerate() {
+                let mut harness = Harness::new(screen);
+                harness.configure_display_defaults(&case);
+                if execution::width_screens(case.origin).is_some()
+                    || (case.name.starts_with("delete_confirm_many") && start < 6)
+                {
+                    harness.enable_animated_clock(start);
+                    eprintln!(
+                        "animation-run case={} screen={} start={start}",
+                        case.name,
+                        screen.label()
+                    );
+                }
+                if let Some(owner) = case.position_owner {
+                    eprintln!(
+                        "position-owner case={} screen={} owner={} idle_hover={} budget={:?}",
+                        case.name,
+                        screen.label(),
+                        owner,
+                        case.position_checks,
+                        case.position_budget
+                    );
+                }
+                harness.run(&case, &mut report);
+                for _ in 0..2 {
+                    if harness
+                        .size_trackers
+                        .values()
+                        .all(|tracker| tracker.is_settled())
+                    {
+                        break;
+                    }
+                    harness.tick(&case, Vec::new(), &mut report);
+                }
+                for tracker in harness.size_trackers.values_mut() {
+                    tracker.finish(case.name, &screen.label(), &mut report);
+                }
+                if let Some(clock) = &harness.animated_clock {
+                    animated::result(
+                        "sequence",
+                        case.name,
+                        screen,
+                        start,
+                        clock.first_change,
+                        harness.snapshot.rect.map(|r| r.width()),
+                    );
+                }
+                harness.set_operation(harness.operation.clone());
+                let t = &harness.timing;
+                eprintln!(
+                    "timing case={} screen={} setup_s={:.6} setup_frames=0 open_frames={} open_s={:.6} idle_frames={} idle_s={:.6} hover_frames={} hover_s={:.6} press_frames={} press_s={:.6} scroll_frames={} scroll_s={:.6} phase_frames={} phase_s={:.6} presses={} positions={} clock_start={}",
+                    case.name,
+                    screen.label(),
+                    harness.setup_s,
+                    t[0].0,
+                    t[0].1,
+                    t[1].0,
+                    t[1].1,
+                    t[2].0,
+                    t[2].1,
+                    t[3].0,
+                    t[3].1,
+                    t[4].0,
+                    t[4].1,
+                    t[5].0,
+                    t[5].1,
+                    harness.pressed,
+                    harness.positions_checked,
+                    start
+                );
+                let mut coverage = ChoiceCoverage::default();
+                coverage.seen.extend(harness.seen.iter().cloned());
+                coverage.pressed.extend(harness.activated.iter().cloned());
+                coverage
+                    .samples
+                    .extend(harness.combo_selected.iter().cloned());
+                for (screen_name, name, _) in &case.screen_exceptions {
+                    if *screen_name == screen.label() && coverage.pressed.contains(name) {
+                        report.issue(
+                            case.name,
+                            &screen.label(),
+                            "choices",
+                            name,
+                            harness.frame,
+                            "stale screen exception: control was activated",
+                        );
+                    }
+                }
+                let mut choices = case.choices.clone();
+                choices.retain(|choice| {
+                    !case.screen_exceptions.iter().any(|(label, name, reason)| {
+                        *label == screen.label()
+                            && *name == choice.name()
+                            && !reason.trim().is_empty()
+                    })
+                });
+                coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
+
+                let unseen_choices = case
+                    .choices
+                    .iter()
+                    .filter(|c| !harness.seen.contains(&c.name()))
+                    .count();
+                if case.watch_parent && harness.parent_baseline.is_none() {
                     report.issue(
                         case.name,
                         &screen.label(),
-                        "choices",
-                        name,
+                        "parent",
+                        "parent never found",
                         harness.frame,
-                        "stale screen exception: control was activated",
+                        "watch_parent",
                     );
                 }
+                report_row_families(
+                    &case,
+                    &harness.family_seen,
+                    &harness.activated,
+                    &screen.label(),
+                    &mut report,
+                );
+                eprintln!(
+                    "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
+                    case.name,
+                    screen.label(),
+                    harness.measured.len(),
+                    harness.pressed,
+                    unseen_choices,
+                    harness.hidden,
+                    harness.opening
+                );
+                let opening_baseline = harness.settled_baseline.clone();
+                drop(harness);
+                if wheel_index == 0
+                    && start == animated::starts(case.origin, screen)[0]
+                    && animated::owns_opening(&registered, &case, screen)
+                {
+                    if let Some(baseline) = opening_baseline {
+                        animated::audit_opening(&case, screen, &baseline, &mut report);
+                    } else {
+                        report.issue(
+                            case.name,
+                            &screen.label(),
+                            "animated-opening",
+                            "opening baseline missing",
+                            0,
+                            "open",
+                        );
+                    }
+                }
             }
-            let mut choices = case.choices.clone();
-            choices.retain(|choice| {
-                !case.screen_exceptions.iter().any(|(label, name, reason)| {
-                    *label == screen.label() && *name == choice.name() && !reason.trim().is_empty()
-                })
-            });
-            coverage.validate_on_screen(case.name, &screen.label(), &choices, &mut report);
         }
-        let unseen_choices = case
-            .choices
-            .iter()
-            .filter(|c| !harness.seen.contains(&c.name()))
-            .count();
-        eprintln!(
-            "dialog_stability {} / {}: measured={} pressed={} not-visible={} clipped-or-invisible-rects={} opening[4]={:?}",
-            case.name,
-            screen.label(),
-            harness.measured.len(),
-            harness.pressed,
-            unseen_choices,
-            harness.hidden,
-            harness.opening
-        );
     }
+    animated::print_comparisons(&report);
     known::finish(&report, &[case.name]);
 }
 macro_rules! case_tests {

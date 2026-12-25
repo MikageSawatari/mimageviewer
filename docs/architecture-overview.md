@@ -296,6 +296,8 @@ Web の AI は同じ worker で案内の文をコピーし、共通の App 受�
 `app/agent_operations` は設定と共有する許可・受付を検査して `apply_operation_customize_bundle` へ渡す。
 キーとリングの対応表は `ring_shortcut::ring_bindings_for_key_action` を窓と共有する。
 画面名・表示名・同時に効く scope は keymap の `OPERATION_SCREENS` 一表で所有し、重なり判定と画面の投影が同じ表を読む。
+矢印のヘルプ・保持用の `arrow_action_state_allowed` は表示状態だけを読み、ダイアログ・選択ピッカー・フォーカスの拒否は実入力の所有者側で行う。
+シーク一覧の媒体・編集・分析の条件は `fullscreen_seek_overlay_state_allowed` に共有し、通常の受付はこれにダイアログの拒否を加える。
 操作の要求内では override 名を一度ずつ解釈する索引を作り、実効キー・変更前後の値・置換位置に共有する。
 `agent/get_operations`・`agent/set_operations` は許可検査から応答までの `duration_ms`、`agent/set_operations_commit` は既存確定経路の時間を記録する。
 `agent-ipc::bound_page_rows` は設定と操作の単行・ページ合計予算を共通化し、所属を保ったまま大きい行を省く。
@@ -851,6 +853,11 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `app/folder_order_drag.rs` | サムネイル一覧の手動並べ替え。開始時の identity・可視選択・context・世代・revision・表示条件を固定し、変更時は取消す。挿入位置・挿入線・端数を保持する row 単位の外部スクロールを処理し、成功時は既存 sort refresh へ渡す。未確定操作は egui temporary data が所有し、App の inline field を増やさない |
 | `app/canvas_gesture.rs` | 補正・消しゴム・隠蔽 canvas の順序付き pointer transport。所有 viewport の press/move/release と frame 内の一度だけの消費を扱い、文書・Undo・保存は各編集 owner へ渡す（§1.679） |
 | `app/update_phases.rs` | service・input・render・post-renderの既存順序を所有。表示採用とGPU uploadはUI側へ残す |
+| `app/assigned_action.rs` | 割り当て済み操作の実行入口。一覧・画像・動画・音楽・ページ一覧・編集6種のキーと本体を共有し、移動先・閉じる結果・描画所有者用の `FsKeyAction`・拒否理由を返す。パッドの Key は対象 viewport の既存 TextEdit focus・IME・Popup を読み、その viewport へ再描画を要求する。追加画面の欄・継承・なしは既存の `assigned_route::resolve` で解決する（開放定数は空） |
+| `ui_fullscreen/assigned_edit_action.rs` | 受付時の編集画面を `AssignedSurface::Edit` に保持し、実行直前の画面変更と既存の foreground／projected 編集所有者を照合する。C2a の5本体と補正レイヤーの共有本体へ配送し、履歴の FocusedUi 例外・drag owner・pass ごとに1回の preview 前処理を共有する |
+| `ui_fullscreen/assigned_navigation.rs` | 追加画面の戻る・進むの受付。Browser の排出前に receiver viewport を決める。移動・閉じる結果を既存の `FsKeyAction`／root の dispatcher へ返し、同じ面・対象の後続キーは処理する。右ドラッグは `AssignmentOrigin::Own/Legacy(OperationScreenId)` を認識時に保持。自画面 LocalAdjust のジェスチャだけ、同じ描画 pass のキャンバス処理後へローカル値で渡す |
+| `ui_dialogs/context_menu/d2_action.rs` | メニューとキー・割り当ての対象計算・可否を共有し、エクスプローラの引数と編集内容の操作、調停前の場所移動要求を組み立てる |
+| `app/assigned_video_action.rs` | native 動画の解決済み操作の本体・受付。物理キーの照合順は `native_video.rs` に残し、★・パネルも共有する |
 | `app/prepared_edit.rs` | 紙めくり§28段階BのNext編集準備。局所補正・隠蔽・final・注釈をCPU workerで作り、既存`final_effect_pending`のComputing／CpuReady／Registeringで一括公開まで所有する。新しい待機ownerを持たず、表示引取りと編集入口の取消を同じ境界へ集約する。実装・検証進行中、結果は`target/pageturn-1461/implementation-report-b.md` |
 | `app/close_return.rs` / `app/root_lifecycle.rs` | teardown前に捕捉したClose帰還を存続mainの既存navigation ownerへ移し、root Closeをlogic直後のbackend終了判定へ接続する |
 | `crates/startup-diagnostics` | launcher/core共通の常時起動timeline。UIは固定容量のmemoryへ非blockingで公開し、独立writerがJSONLを保存する。UI heartbeatと独立した限定watchdog、同runの引継ぎ、保存先分類を所有する。詳細は [startup-diagnostics-plan.md](startup-diagnostics-plan.md) §3・§10 |
@@ -901,6 +908,8 @@ GPU 情報・ドライバー・段階・エラー行・試行履歴と条件付�
 | `egui_focus_policy.rs` | 共有 `egui-ime` の全域 Tab policy を再エクスポートする本体の入口。最初の widget 登録前に focus traversal を常に取り消し、Tab event は keymap / TextEdit の owner に残す。本体の登録順・既存テスト・viewport ごとの IME 出力引継ぎは変更しない |
 | `crates/egui-ime` | egui のみ依存する入力補正。各 Context の単一 plugin が viewport 別 composition を保持し、非空 Commit のない取消へ空 preedit を補う。viewport 消滅で当該状態を破棄し、focus 喪失で shortcut claim を終了しつつ取消の終端待ちを保持する。Windows の allow_ime が true のとき、egui-winit は Process press を遮断する。本家 0.34.0 #7967 の HashSet を物理キーごとの Hidden / Forwarded に置換し、配送済みは後続の Process repeat でも保持する。release は allow_ime にかかわらず状態を除去して Hidden のみ遮断、focus 喪失で全状態を消す。single-line helper、viewport / widget 別の次 pass 限りの retry、直前 pass の focus contract と read-only snapshot / pending event 最終状態の投影を所有する。focus 復帰は key ownership と分離し、pointer 無し・他 widget focus 無し・composing または Enter / Escape 無しで判定する。初回 focus 用の呼び出し側 latch は書き換えない。矢印 lock とホストが選ぶ全域 Tab policy も共有する。本体・エディタが同じ実装を使う。エディタの登録口は `musicvideo-ui::install_input_policy` で、ラボの `setup_egui` と headless Context が最初の pass 前に登録する。ホストの診断・keyboard owner・logger は知らない。設計・移植記録は [IME 計画](ime-process-keys-plan.md) |
 | `ime_focus.rs` | 共有 `egui-ime` の本体向け facade。既存の helper 引数・戻り値と App / presenter の参照入口を維持し、helper 描画前の診断開始と描画後の widget 観測を接続する。focused または直前 pass で focused だった helper field の key press に、widget id、focus 前後、keyboard owner / phase、side-panel close call site を `[text-input-key]` へ記録する。文字マスク・Sensitive redaction、通常 record の process あたり 1 MiB 予算と異常 record の継続は本体が所有する。理由付き allowlist 以外の本体 raw TextEdit を unit test で禁止し、共有クレートも構築境界と fixture の件数を検査する。全域 Tab policy の登録、App の viewport 入口と owner 決定は従来の本体に残る |
+| `assigned_route.rs` | KeyActionと既存RingActionIdの対応、全10画面の候補・保存・実行可否と理由、継承と画面別上書きの解決。パッドX+方向はリングと共用 |
+| `app/assigned_action.rs` | `run_assigned_action` が割り当ての実行入口。押下元・表示先の所有者とrepeatを確かめ、画面ごとのキー本体へ配送し、移動や閉じる結果を同じpassの所有者へ返す。既存IDの実行経路も維持する |
 | `operation_customize_share.rs` | 操作カスタマイズ (`keymap` / `ring_shortcuts` / 上部 `menu_layout` / 右クリック `context_menu_layout` / gamepad) の共有 JSON、未知項目の警告付き正規化、実効チョード単位の差分計算を担う純ロジック |
 | `settings_transfer.rs` | 環境設定の持ち運び。全 Settings field の一つの分類 policy から転送対象 projection / 検証 / draft 適用を生成し、形式 v1 の JSON だけを処理する。App 内の環境設定・操作カスタマイズの大きな draft はそれぞれ Box に収納し、既存の寿命を保つ。設定の復元画面が一つの転送状態を所有し、worker は App / DB を持たない。確定済み設定を書き出し、取り込みは検証成功後に環境設定の draft へ反映し、既存 OK で確定する。分類・所有・既存 OK の限界は [settings-export-import-plan.md](settings-export-import-plan.md) |
 | `settings_restore.rs` | 設定全体の世代復元に加え、過去世代を一時ディレクトリへ読み取り専用展開して操作カスタマイズだけを抽出し、取り込み前の `.mivkeys.json` 自動退避を管理 |
@@ -945,6 +954,8 @@ ROOT embedded viewer と別 viewport の Fullscreen surface はこの分類か�
 | `ui_dialogs/smart_folder_editor.rs` | 名前だけのスマートフォルダ作成、現在の実フォルダ + facet 条件をルールとして追加する確認 UI、ルール / グループ化単位の管理 UI。場所 / AI / 画像色など保存対象外の条件を明示する。管理中のテキストはローカル draft に保持し、フォーカス離脱・選択変更・ダイアログ操作の確定境界でだけ Settings 保存と対応 worker / snapshot の無効化を行う。終了・トレイ退避の共通保存境界では有効 draft を Settings へ確定するが worker は開始せず、トレイ復帰時だけ遅延した副作用を1回適用する |
 | `ui_fullscreen.rs` | フルスクリーンビューポート (`show_viewport_immediate`)。描画テクスチャの優先順位はここで決定。見開きのcanonical `SpreadDisplayUnit`はpage列と形成理由（paired / 本当に相方がない / 横長境界 / 非ペア境界）を同じcache tokenで所有し、共通compositionだけが端の単ページ配置を解決する。paged、F12、連結読み、holdover、Remoteはtyped placementを消費し、縦横を再判定しない |
 | `ui_fullscreen/in_page_scroll.rs` | 通常のページ単位表示の方向・N/Zスクロール。context 所有 `FullscreenPageLayout` の描画済み単位・幾何入力・実効倍率を照合し、既存pan制約を通した候補だけを書く。新しい持ち越し要求は作らず、遅延ホイールも受付時に照合済みの印を保持する。詳細は [§1.474の設計](fullscreen-in-page-scroll-plan.md) |
+| `ui_fullscreen/assigned_image_action.rs` | 画像の割り当て操作とキーの共有本体・受付。既存の script-slot 経路を操作へ広げ、同じ pass の描画所有者で表示対象を照合して `FsKeyAction` に合流する |
+| `ui_fullscreen/assigned_video_action.rs` | egui 動画・音楽の操作別受付と追加の共有本体。A3 の結果・表示識別・描画所有者への経路を共有する |
 | `page_overview.rs` / `ui_page_overview.rs` | viewer所有のClosed／Open、実ページprojection、stamp、cursor／仮想行／RTLの純粋モデルと共通描画。描画はstamped commandを返し、I/Oやページ移動を実行しない |
 | `app/page_overview.rs` / `app/detached_page_overview.rs` / `ui_fullscreen/page_overview.rs` | 一覧の適格性、root／detached入力所有、passive投影、bounded前面需要、既存LatestSeek着地を接続する。入力stampと実際のactive ownerを別々に検証する |
 | `seek_ruler.rs` | 静止画 / 本のページ数と動画 / 音楽の duration から、トラック幅に収まる 1 / 2 / 5 系の目盛り位置と大小区分を生成する純ロジック。3 面の共通寸法・低コントラスト色も所有する |
@@ -1309,6 +1320,7 @@ ReopenLoading / ReopenMissing / Dialog / Writing の単独所有者で、書き�
 | `edit_preview.rs` | 消しゴム・隠蔽の結果プレビュー共通受付。キー保持の解放待ち、目ボタンとの合成、プレビュー中の primary stream 所有を担当。処理要求・cache・viewport 配送は各既存経路を使用 |
 | `ui_dialogs/` | 環境設定・サムネイルキャッシュ管理・変換済みアーカイブ管理と EPUB 変換キャッシュ管理の独立したダイアログ (`archive_cache_manager.rs`)・アーカイブ変換ダイアログ (`archive_convert.rs`)・お気に入り編集・スライドショー設定・ネットワーク上のデータ保存先に関する起動案内等。アーカイブ変換は `ArchiveConvertState` が scan / password retry / convert 共通の cancel token と completion policy を所有し、state drop と競合 navigation で worker と receiver を同時に終了する。モーダル相当の表示状態は `App::common_modal_dialog_open` に集約し、`process_scroll` のポインタ直下 floating-layer guard と組み合わせてダイアログ内 wheel の背面グリッドへの伝播を防ぐ。TensorRT パック取得のような長時間ツール Window はモデルレスとし、表示中も閲覧を止めない |
 | `native_name_dialog.rs` | 名前変更 / 新規フォルダ作成で共有する Windows 標準の単一行入力画面。メモリ上のダイアログテンプレートを同期モーダル表示し、IME・書記素編集・クリップボード・Undo を OS に委譲する。非 Windows では no-op stub |
+| `ui_dialogs/preferences/operation_customize/` | 共通draft上の「操作から探す」「入力から決める」「動きの設定」。候補・画面別設定・まとめて設定の確認・キー重複表示・描き取りを担当。未確定変更がある間は共有画面への移動を止める |
 | `ui_dialogs/preferences.rs` | 環境設定ダイアログの状態、App 連携、ツリー / ページ dispatch。環境設定と操作カスタマイズの draft は App が `Option<Box<PreferencesState>>` で所有し、ページ追加による App のスタックサイズ増大を避ける |
 | `ui_dialogs/preferences/pages.rs` | 環境設定の各 `page_*` 描画関数 |
 | `ui_susie_diagnostic.rs` | Susie プラグイン診断パネルの描画。環境設定の「ファイル処理 → Susie プラグイン」ページから切り出し、`PoolStatus` 各バリアントごとにメッセージ・配色を出し分け。`egui_kittest` のスナップショットテスト対象 |
@@ -1827,3 +1839,5 @@ launcher へ `--browser-view <left,top,right,bottom,maximized> -- <path>` を渡
 登録世代は通常 runtime の掃除から独立する。ブラウザ拡張は別ブランチで実装済み・このブランチには未統合、ストアは未公開であり、
 中継 exe の成功は表示の成功を保証しない。[仕様](spec.md#812-ブラウザ連携1818) と
 [実装・検証状況](browser-to-miv-impl-plan.md) を参照。
+
+§1.1212 D3: 既存リング8種類の11 KeyActionは `execute_ring_command_key_action` から canonical な既存 ID へ揃え、`apply_ring_action` の既存本体を呼ぶ。終了・閉じる・★固定・最小化を複製しない。お気に入り選択の固定キーは同じ PadAction consumer に配送し、新しい永続状態は持たない。native の選択キーも App の割り当て解決前に同じ consumer へ渡し、決定の移動は mouse_ring_nav へ返す。egui backdrop では native 転送・固定 Esc より先に消費する。presenter の Esc の先取りは維持する。

@@ -1246,7 +1246,7 @@ fn legacy_archive_confirmation_cancel(action: ArchiveConfirmationAction) {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             crate::ime_focus::install_ime_input_policy(&ctx);
-            crate::keyboard_input::install_popup_escape_policy(&ctx);
+            crate::keyboard_input::install_pass_input_ownership_policy(&ctx);
             let deadline = Instant::now() + Duration::from_secs(30);
             while !app.collection_catalog_contains(added.snapshot.collection_id()) {
                 assert!(Instant::now() < deadline, "Collection catalog");
@@ -1537,7 +1537,7 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
             crate::ime_focus::install_ime_input_policy(&ctx);
-            crate::keyboard_input::install_popup_escape_policy(&ctx);
+            crate::keyboard_input::install_pass_input_ownership_policy(&ctx);
             let deadline = Instant::now() + Duration::from_secs(30);
             while !app.collection_catalog_contains(added.snapshot.collection_id()) {
                 assert!(Instant::now() < deadline, "Collection catalog");

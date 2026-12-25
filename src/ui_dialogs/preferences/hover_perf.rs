@@ -44,7 +44,7 @@ fn draw(
     let mut scroll = None;
     if matches!(scene, Scene::Keyboard | Scene::Commands) {
         let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
-        let size = egui::vec2(900.0, 640.0).min(safe.size());
+        let size = operation_customize::DIALOG_SIZE.min(safe.size());
         egui::Window::new("操作カスタマイズ")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("operation_customize_dialog_v2"))
@@ -57,36 +57,23 @@ fn draw(
             .max_size(safe.size())
             .constrain_to(safe)
             .show(ctx, |ui| {
-                draw_operation_customize_tabs(ui, state);
-                ui.separator();
-                let available = ui.available_size();
-                let height = (available.y - 42.0 - 12.0).max(140.0);
-                let panel = egui::vec2(available.x, height);
-                ui.allocate_ui_with_layout(panel, egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_max_size(panel);
-                    ui.spacing_mut().scroll = pref_panel_scroll_style();
-                    let output = egui::ScrollArea::vertical()
-                        .scroll_source(egui::scroll_area::ScrollSource {
-                            drag: egui::scroll_area::DragScroll::Always,
-                            ..Default::default()
+                let intent = operation_customize::contents(ui, state, false);
+                if matches!(scene, Scene::Commands) {
+                    scroll = ctx.data(|d| {
+                        let (viewport, _) = d.get_temp::<(egui::Rect, egui::Id)>(
+                            egui::Id::unique("operation_scroll_geometry"),
+                        )?;
+                        let (offset_y, content_height, _) = d.get_temp::<(f32, f32, f32)>(
+                            egui::Id::unique("operation_scroll_sample"),
+                        )?;
+                        Some(ScrollObservation {
+                            viewport,
+                            offset_y,
+                            content_height,
                         })
-                        .id_salt("operation_customize_panel")
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
-                        )
-                        .auto_shrink([false, false])
-                        .max_height(height)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            draw_operation_customize_page(ui, state, false);
-                        });
-                    scroll = Some(ScrollObservation {
-                        viewport: output.inner_rect,
-                        offset_y: output.state.clamped_offset().y,
-                        content_height: output.content_size.y,
                     });
-                });
-                footer(ui);
+                }
+                assert!(!intent.0 && !intent.1 && !intent.2);
             });
     } else {
         egui::Window::new("環境設定")
@@ -296,8 +283,10 @@ pub(super) fn state(overrides: bool) -> PreferencesState {
         }
     }
     let mut state = super::tests::preferences_state_for_test(&settings);
-    state.operation_tab = OperationCustomizeTab::Keyboard;
-    assert!(state.operation_keyboard_context.is_none());
+    state.operation_view.keyboard_diagram_open = true;
+    state.operation_tab = OperationCustomizeTab::Input;
+    state.operation_view.input = operation_customize::model::Input::Keyboard;
+    assert!(state.operation_assignment_keyboard_context.is_none());
     assert_eq!(state.selected, PreferencesPage::General);
     state
 }
@@ -326,6 +315,9 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     let initial_settings = serde_json::to_value(&state.settings).unwrap();
     let initial_expanded = state.expanded.clone();
     let mut shapes = Vec::new();
+    if scene == Scene::Keyboard {
+        state.operation_view.keyboard_diagram_open = true;
+    }
     for frame in 0..WARMUP {
         shapes = sample(&ctx, &mut state, scene, frame, None, false, 0.0).1;
     }
@@ -466,10 +458,10 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
     );
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
-    assert_eq!(state.operation_tab, OperationCustomizeTab::Keyboard);
-    assert!(state.operation_assignment_editor.is_none());
-    assert!(state.command_capture_slot.is_none());
-    assert!(state.command_selected.is_none());
+    assert_eq!(state.operation_tab, OperationCustomizeTab::Input);
+    assert!(state.operation_edit.key_action().is_none());
+    assert!(!state.operation_edit.capturing());
+    assert!(state.operation_view.selected.is_none());
     assert!(state.search_query.is_empty());
     if scene != Scene::Outside {
         assert!(
@@ -504,45 +496,25 @@ fn case(scene: Scene, overridden: bool, accessible: bool) -> Value {
         "samples": samples})
 }
 
-fn command_edit_rects(ctx: &egui::Context, shapes: &[ClippedShape]) -> Vec<egui::Rect> {
-    fn collect(shape: &Shape, clip: egui::Rect, texts: &mut Vec<egui::Rect>) {
-        match shape {
-            Shape::Text(text) if text.galley.text() == "編集" => {
-                let rect = text.visual_bounding_rect().intersect(clip);
-                if rect.is_positive() {
-                    texts.push(rect);
-                }
-            }
-            Shape::Vec(children) => {
-                for child in children {
-                    collect(child, clip, texts);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut texts = Vec::new();
-    for shape in shapes {
-        collect(&shape.shape, shape.clip_rect, &mut texts);
-    }
-    let interactive = ctx.interactive_rects_last_pass();
-    let mut rects: Vec<_> = texts
-        .into_iter()
-        .filter_map(|text| {
-            interactive
-                .iter()
-                .copied()
-                .filter(|r| r.contains(text.center()) && r.width() < 80.0 && r.height() < 40.0)
-                .min_by(|a, b| a.area().total_cmp(&b.area()))
-                .map(|r| r.intersect(text.expand(12.0)))
+fn command_edit_rects(ctx: &egui::Context, _shapes: &[ClippedShape]) -> Vec<egui::Rect> {
+    let (viewport, _) = ctx
+        .data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
         })
+        .unwrap();
+    let rows: Vec<_> = ctx
+        .interactive_rects_last_pass()
+        .into_iter()
+        .filter(|r| {
+            r.width() > viewport.width() * 0.8 && r.height() < 40.0 && viewport.contains(r.center())
+        })
+        .map(|r| r.intersect(viewport))
         .collect();
-    rects.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
     assert!(
-        rects.len() >= 4,
-        "Commands must show several actual edit buttons"
+        rows.len() >= 4,
+        "Commands must expose several full operation rows"
     );
-    rects
+    rows
 }
 
 fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
@@ -667,15 +639,22 @@ fn commands_case(overridden: bool, accessible: bool, scrolling: bool) -> Value {
     assert_eq!(initial_expanded, state.expanded);
     assert_eq!(state.selected, PreferencesPage::General);
     assert_eq!(state.operation_tab, OperationCustomizeTab::Commands);
-    assert!(state.operation_keyboard_context.is_none());
-    assert!(state.operation_assignment_editor.is_none());
-    assert!(state.command_selected.is_none());
-    assert!(state.command_edit_loaded_for.is_none());
-    assert!(state.command_capture_slot.is_none());
-    assert!(state.command_editor_source_chord.is_none());
-    assert!(state.command_chord_inputs.iter().all(String::is_empty));
+    assert!(state.operation_assignment_keyboard_context.is_none());
+    assert!(state.operation_edit.key_action().is_none());
+    assert!(state.operation_view.selected.is_none());
+    assert!(!state.operation_edit.key_open());
+    assert!(!state.operation_edit.capturing());
+    assert!(
+        !matches!(&state.operation_edit, operation_customize::OperationEdit::Keys(k) if k.source.is_some())
+    );
+    assert!(
+        !matches!(&state.operation_edit, operation_customize::OperationEdit::Keys(k) if k.inputs.iter().any(|s| !s.is_empty()))
+    );
     assert!(state.command_edit_error.is_none() && state.command_edit_notice.is_none());
-    assert!(state.command_filter.is_empty() && state.command_key_filter.is_empty());
+    assert!(
+        state.operation_view.filters.command_filter.is_empty()
+            && state.operation_view.filters.command_key_filter.is_empty()
+    );
     assert!(state.search_query.is_empty());
     if scrolling {
         assert_eq!(scrolled_frames, MEASURED);
@@ -730,26 +709,6 @@ fn headless_preferences_hover_measurement() {
         for accessible in [false, true] {
             for scrolling in [false, true] {
                 let result = commands_case(overrides, accessible, scrolling);
-                println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-                cases.push(result);
-            }
-        }
-    }
-    for overrides in [false, true] {
-        let result = pages::hover_measurement::breakdown(&mut state(overrides), WARMUP, MEASURED);
-        println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
-        cases.push(result);
-    }
-    for commands in [false, true] {
-        for overrides in [false, true] {
-            for accessible in [false, true] {
-                let result = pages::hover_measurement::phase_breakdown(
-                    &mut state(overrides),
-                    WARMUP,
-                    MEASURED,
-                    commands,
-                    accessible,
-                );
                 println!("HOVER_PERF {}", serde_json::to_string(&result).unwrap());
                 cases.push(result);
             }

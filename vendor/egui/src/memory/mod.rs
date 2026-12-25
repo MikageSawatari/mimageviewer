@@ -927,6 +927,11 @@ impl Memory {
         self.focused() == Some(id)
     }
 
+    /// Current focus in a live viewport; retired viewports have no focus entry.
+    pub fn focused_in(&self, viewport: ViewportId) -> Option<Id> {
+        self.focus.get(&viewport)?.focused()
+    }
+
     /// Which widget has keyboard focus?
     pub fn focused(&self) -> Option<Id> {
         self.focus()?.focused()

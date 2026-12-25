@@ -563,9 +563,14 @@ pub(super) fn cases() -> Vec<Case> {
                 anchors: vec![Anchor::None(
                     "Completion introduces the Close row; busy has no matching action",
                 )],
+                allow_width: None,
                 exercise_choices: false,
                 idle_frames: 60,
                 expect_disabled: None,
+                input: None,
+                expect_visible: None,
+                scroll_before: None,
+                reveal: Vec::new(),
             });
         }
     }

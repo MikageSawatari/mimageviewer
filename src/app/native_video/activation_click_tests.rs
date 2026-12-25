@@ -580,6 +580,7 @@ fn seed_cancel_guides(app: &App) {
         slots: Vec::new(),
     });
     let picker = Some(NativeOverlayRingPicker {
+        style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
         title: "cancel test".into(),
         rows: Vec::new(),
         selected_row: None,

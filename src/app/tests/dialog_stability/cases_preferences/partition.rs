@@ -198,6 +198,9 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 }
             };
             result.push(Case {
+                exercise: case.exercise,
+                watch_parent: case.watch_parent,
+                expect_visible: case.expect_visible,
                 name,
                 reason: case.reason,
                 area: case.area,
@@ -208,7 +211,21 @@ pub(super) fn cases(input: Vec<Case>) -> Vec<Case> {
                 phases: case.phases.clone(),
                 declaration_errors: case.declaration_errors.clone(),
                 origin: case.origin,
+                // EXIF later parts use a different open fixture; other parts copy open/before_frame.
+                opening_group: if index > 0
+                    && matches!(
+                        case.name,
+                        "preferences_exif_shooting"
+                            | "preferences_exif_image"
+                            | "preferences_exif_gps"
+                    ) {
+                    names[1]
+                } else {
+                    case.opening_group
+                },
                 screen_exceptions: case.screen_exceptions.clone(),
+                row_families: case.row_families.clone(),
+                visible_rows: case.visible_rows,
                 combo_displays: case.combo_displays.clone(),
                 execution: case.execution,
                 before_frame: case.before_frame,

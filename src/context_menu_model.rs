@@ -1339,7 +1339,7 @@ pub struct ContextMenuShortcutLabels {
 }
 
 /// `label` に、割り当てがあるときだけ ` (キー)` を足す。
-fn with_key(label: &str, key: Option<&String>) -> String {
+pub(crate) fn with_key(label: &str, key: Option<&String>) -> String {
     match key {
         Some(key) => format!("{label} ({key})"),
         None => label.to_string(),
@@ -1851,6 +1851,43 @@ fn combine_reopen_node(input: &ContextMenuInput) -> MenuNode {
     }
 }
 
+pub(crate) fn context_folder_jump_commands(
+    kind: ContextMenuItemKind,
+    surface: ContextMenuSurface,
+    in_search: bool,
+    reading_history: bool,
+    is_folder_context: bool,
+    collection_root_grid: bool,
+) -> (bool, bool) {
+    let can_jump_to_folder = (in_search || collection_root_grid)
+        && !is_folder_context
+        && (matches!(
+            kind,
+            ContextMenuItemKind::Folder
+                | ContextMenuItemKind::Image
+                | ContextMenuItemKind::Video
+                | ContextMenuItemKind::Audio
+                | ContextMenuItemKind::ZipFile
+                | ContextMenuItemKind::PdfFile
+                | ContextMenuItemKind::ConvertibleArchive
+                | ContextMenuItemKind::SearchContainer
+        ) || collection_root_grid && kind == ContextMenuItemKind::CollectionPlaceholder);
+    let can_jump_to_book = surface == ContextMenuSurface::Grid
+        && reading_history
+        && !is_folder_context
+        && matches!(
+            kind,
+            ContextMenuItemKind::Folder
+                | ContextMenuItemKind::ZipFile
+                | ContextMenuItemKind::PdfFile
+                | ContextMenuItemKind::ConvertibleArchive
+        );
+    (can_jump_to_folder, can_jump_to_book)
+}
+pub(crate) const EDIT_BUNDLE_CLIPBOARD_EMPTY_MESSAGE: &str = "コピーされた編集内容がありません";
+pub(crate) fn context_edit_bundle_available(kind: ContextMenuItemKind, has_checked: bool) -> bool {
+    !has_checked && kind.supports_page_edits()
+}
 pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     let mut nodes = Vec::new();
 
@@ -1959,7 +1996,7 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
                         label: format!("編集内容をまとめて貼り付け [{}件]", input.checked_count),
                         enabled: input.can_paste_edit_bundle,
                         disabled_reason: (!input.can_paste_edit_bundle)
-                            .then(|| "コピーされた編集内容がありません".to_string()),
+                            .then(|| EDIT_BUNDLE_CLIPBOARD_EMPTY_MESSAGE.to_string()),
                     },
                     item(
                         MenuCommand::ResetPageEdits,
@@ -2128,14 +2165,14 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
     if item_copy_command(input.kind, false, MenuCommand::RefBoardPlaceImage).is_some() {
         copy_group.push(item(MenuCommand::RefBoardPlaceImage, "付箋にする"));
     }
-    if input.kind.supports_page_edits() {
+    if context_edit_bundle_available(input.kind, input.has_checked) {
         copy_group.push(item(MenuCommand::CopyEditBundle, "編集内容をコピー"));
         copy_group.push(MenuNode::Item {
             command: MenuCommand::PasteEditBundle,
             label: "編集内容を貼り付け".to_string(),
             enabled: input.can_paste_edit_bundle,
             disabled_reason: (!input.can_paste_edit_bundle)
-                .then(|| "コピーされた編集内容がありません".to_string()),
+                .then(|| EDIT_BUNDLE_CLIPBOARD_EMPTY_MESSAGE.to_string()),
         });
     }
     push_group(&mut nodes, copy_group);
@@ -2195,29 +2232,14 @@ pub fn build_context_menu(input: &ContextMenuInput) -> Vec<MenuNode> {
 
     let collection_root_grid = input.surface == ContextMenuSurface::Grid
         && input.collection_reference.is_collection_root();
-    let can_jump_to_folder = (input.view.in_search || collection_root_grid)
-        && !input.is_folder_context
-        && (matches!(
-            input.kind,
-            ContextMenuItemKind::Folder
-                | ContextMenuItemKind::Image
-                | ContextMenuItemKind::Video
-                | ContextMenuItemKind::Audio
-                | ContextMenuItemKind::ZipFile
-                | ContextMenuItemKind::PdfFile
-                | ContextMenuItemKind::ConvertibleArchive
-                | ContextMenuItemKind::SearchContainer
-        ) || collection_root_grid && input.kind == ContextMenuItemKind::CollectionPlaceholder);
-    let can_jump_to_book = input.surface == ContextMenuSurface::Grid
-        && input.view.reading_history
-        && !input.is_folder_context
-        && matches!(
-            input.kind,
-            ContextMenuItemKind::Folder
-                | ContextMenuItemKind::ZipFile
-                | ContextMenuItemKind::PdfFile
-                | ContextMenuItemKind::ConvertibleArchive
-        );
+    let (can_jump_to_folder, can_jump_to_book) = context_folder_jump_commands(
+        input.kind,
+        input.surface,
+        input.view.in_search,
+        input.view.reading_history,
+        input.is_folder_context,
+        collection_root_grid,
+    );
     let mut navigation_group = Vec::new();
     if can_jump_to_folder {
         let label = if collection_root_grid {
@@ -6289,5 +6311,102 @@ mod tests {
             "dynamic association cannot be hidden by settings: {nodes:?}"
         );
         assert_eq!(nodes, normalize_menu(nodes.clone()));
+    }
+    crate::test_parts::in_parts!(d2_shared_admission_matches_frozen_menu_conditions=>d2_admission_part [p0 p1 p2 p3]);
+    fn d2_admission_part(part: usize, parts: usize) {
+        use ContextMenuItemKind::*;
+        let mut failures = Vec::new();
+        for kind in crate::test_parts::rows_of(
+            [
+                Folder,
+                Image,
+                Video,
+                Audio,
+                ZipFile,
+                PdfFile,
+                ConvertibleArchive,
+                ZipImage,
+                PdfPage,
+                Stack,
+                ZipDir,
+                SearchContainer,
+                CollectionPlaceholder,
+            ],
+            part,
+            parts,
+        ) {
+            for surface in [ContextMenuSurface::Grid, ContextMenuSurface::Fullscreen] {
+                for checked in [false, true] {
+                    for search in [false, true] {
+                        for history in [false, true] {
+                            for explorer in [false, true] {
+                                for clipboard in [false, true] {
+                                    let mut snapshot = input(kind, surface);
+                                    snapshot.has_checked = checked;
+                                    snapshot.checked_count = usize::from(checked);
+                                    snapshot.view.in_search = search;
+                                    snapshot.view.reading_history = history;
+                                    snapshot.has_explorer_folder = explorer;
+                                    snapshot.can_paste_edit_bundle = clipboard;
+                                    let nodes = build_context_menu(&snapshot);
+                                    // Frozen pre-extraction menu conditions, independent of the shared predicates.
+                                    let edits =
+                                        !checked && matches!(kind, Image | ZipImage | PdfPage);
+                                    let jump = search
+                                        && matches!(
+                                            kind,
+                                            Folder
+                                                | Image
+                                                | Video
+                                                | Audio
+                                                | ZipFile
+                                                | PdfFile
+                                                | ConvertibleArchive
+                                                | SearchContainer
+                                        );
+                                    let book = surface == ContextMenuSurface::Grid
+                                        && history
+                                        && matches!(
+                                            kind,
+                                            Folder | ZipFile | PdfFile | ConvertibleArchive
+                                        );
+                                    if context_edit_bundle_available(kind, checked) != edits
+                                        || context_folder_jump_commands(
+                                            kind, surface, search, history, false, false,
+                                        ) != (jump, book)
+                                    {
+                                        failures.push(format!(
+                                            "{kind:?}/{surface:?}: extracted admission changed"
+                                        ));
+                                    }
+                                    for (command, expected) in [
+                                        (MenuCommand::OpenFolderInExplorer, explorer),
+                                        (MenuCommand::CopyEditBundle, edits),
+                                        (MenuCommand::PasteEditBundle, edits),
+                                        (MenuCommand::JumpToFolder, !checked && jump),
+                                        (MenuCommand::JumpToBookFolder, !checked && book),
+                                    ] {
+                                        let state = command_state(&nodes, command.clone());
+                                        if state.is_some() != expected {
+                                            failures.push(format!("{kind:?}/{surface:?}/checked={checked}/search={search}/history={history}/{command:?}: {state:?} != {expected}"));
+                                        }
+                                        if command == MenuCommand::PasteEditBundle {
+                                            if let Some((_, enabled, reason)) = state {
+                                                if enabled != clipboard
+                                                    || reason.is_some() == clipboard
+                                                {
+                                                    failures.push(format!("{kind:?}/{surface:?}: paste admission/reason"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

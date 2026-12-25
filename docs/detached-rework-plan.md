@@ -1464,6 +1464,93 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-24: §1.1212 サブ PC 試験の前面所有者の準備
+
+- `viewer_context_registry.rs` に test 専用の `mount_foreground_context_for_test` を追加。
+  既存の `plan_mount` → `execute_viewer_context_ops` → `finish_mount` を使い、サービス用の一時投影と前面の切替を区別する。
+- C2b の編集 Undo と閉じる試験は、この前面マウント後に実行する。Undo 試験の入れ子の本体側投影はサービス用のままにし、
+  前面の編集を操作できない検査を残す。前面の入力は対象 viewport で処理し、main のページ・画素が変わらない検査も残す。
+- 製品の detached 述語・viewport 経路・編集所有権・閉じる配送は変更しない。§2 の所有原則に沿う試験の準備の訂正であり、
+  guard・待ち時間・状態フラグの追加はない。コンパイル・試験・実機確認は未実行。詳細は [22 件の修正記録](input-assignment-1212-fix22.md)。
+
+### 2026-12-24: §1.1212 D1 の状態判定・D2 の一覧受付と移動要求
+
+正本: 入力割り当て計画 §15・§16、[D2 実装と再レビュー対応](input-assignment-1212-d2-implementation.md)。
+D1 のヘルプ・保持は表示状態だけを読み、ダイアログ・ピッカーの拒否は実入力の既存所有者側へ分離した。
+D2 の一覧キーは、連動した F12 窓の有無そのものではなく、既存の `viewer_session_blocks_main_window`・一覧 owner・編集 modal の受付を共用する。
+ツリーが所有するキーを消費せず、移動要求は既存の `AddressBarNav::ContextJump`・ナビゲーション調停へ返し、採用後にだけ走査を開始する。
+native 動画音声モードの VST は既存の Escape／解除を先に解決し、その後で Explorer を解決する。
+触れた範囲は一覧キー配送・共通受付と native の操作解決、D1 の状態判定とヘルプ、およびその試験。窓の生成・配置・寿命やフォルダ・本の移動本体は変えない。
+新しい待ち・所有者記録・時間窓を追加せず、既存の所有境界と調停へ揃える構造的な直しであり、症状への当て布ではない。
+独立レビュー: Astra が AGREE (12-24)。今回の修正のコンパイル・試験・実機は未実施。
+
+### 2026-12-24: §1.1212 再レビュー D1 r3・C r2
+
+正本: [対応記録](input-assignment-1212-d1r3-cr2.md)、入力割り当て計画 §15。
+設計変更に従い、別 viewport のパッドは keyboard owner の過去の記録を使わず、対象の現在の TextEdit focus・IME・Popup とアプリ modal のみで受付する。
+既存 egui Memory の focus を読み、窓別記録は追加しない。viewport 退役時の focus 削除も既存処理を利用する。
+LocalAdjust の描画後ジェスチャもページ番号を含む既存 identity で前後を比較し、変更時は旧描画を終了する。
+窓の生成・配置・寿命、フォルダ・本の移動本体は変更しない。既存の所有境界・描画終了へ揃える構造的な修正である。
+受領した detached の判定は AGREE。今回の修正のコンパイル・試験・実機・再レビューは未実施。
+
+### 2026-12-24: §1.1212 C2b の編集所有者・配送結果と A3／C1 のパッド受付
+
+正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[C2b レビュー1対応](input-assignment-1212-c2b-review1.md)。
+編集画面の解決・実行で `page_edit_tools_owned_by_projected_context` と既存の active mount を照合し、別 context の一時投影に foreground の下書きを貸さない。
+追加画面の戻る・進むからの移動先と閉じる所有者を、FsKeyAction／既存のナビ・close dispatcher へ返す。画面・対象の変更後は古い fs_idx で続けない。
+パッドの Key は、対象 viewport の既存 keyboard owner・IME・Popup とアプリのモーダルを読み、非 ROOT の操作を ROOT の残存 focus で断らない。再描画も対象へ要求する。
+窓別の新しい記録・待ち・持ち越しは追加しない。物理キー・マウスの viewport 判定、窓の生成・配置・寿命、フォルダ・本の移動本体は変更しない。
+LocalAdjust 自画面ジェスチャの順序は同じ pass のローカル値で直し、common の順序は維持する。入力の所有境界と結果の返却を揃える構造的な修正である。
+設計担当の今回の決定に従う。受領した C2b レビューの detached 判定は **AGREE**。今回の修正の再レビュー・コンパイル・試験・実機は未実施。
+
+### 2026-12-24: §1.1212 C1・C2b の割り当て元と対象窓の所有境界
+
+正本: [入力割り当て計画](input-assignment-unify-1212-plan.md)、[レビュー1対応](input-assignment-1212-c1-c2b-review1.md)。
+認識した右ドラッグの命令に、自画面の欄／共通欄と `OperationScreenId` を保持する。
+止まっている窓の画面は `locate_window_context` と `with_viewer_context_ref` から読み、
+App 全体の編集 draft は foreground context の所有を照合する。画面固有欄の要求は実行直前の画面変更で捨てる。
+既存の識別情報・mount・持ち越し・閉じる結果の所有者を利用し、時限・再試行・新たな持ち越しは足さない。
+Browser は追加画面の receiver viewport を排出前に選び、非担当 root が子の入力を消費しないようにする。
+viewport の生成・配置・HWND 捕捉・寿命は変更しない。入力の出どころと所有境界を明示する構造的な変更である。
+設計担当の決定と Astra の判定は「**AGREE、ただし P2-2 は直すこと**」。その修正を C1・C2b に適用した。
+今回の修正の再レビュー、cargo 検査・試験・ビルド、実機確認は未実施。これ以外の判定は記載しない。
+
+
+2026-12-25 独立レビューの P2-2 を受け、別 viewport への実行判定を入力の source から独立させた。
+`assigned_remote_target` / `assigned_remote_owner_allowed` を画像・動画/音楽・ページ一覧・編集で共有し、
+判定する窓を実行する窓と同じにした構造の修正。編集の物理 hold / drag 前処理は対象窓の描画パスが所有する。
+窓 ID・世代・画面照合と一度だけの取り出し、既存 ID の配送受付は変更しない。追加試験は未実行。
+
+### 2026-12-24: §1.1212 A3・A4 割り当てた画像・動画・音楽の操作を、今の配送のまま動かす (構造的変更に合意、テスト・実機は未確認)
+
+正本: [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) §5.2・§5.4、「実装の記録 — A3」「実装の記録 — A4」。
+割り当てた `Key(..)` を、画像 (A3) と動画・音声モード・音楽 (A4) の画面で、キーと同じ本体で実行する。detached に関わる所は次のとおり。
+
+- **右ドラッグの配送**: 描画の前・描画の途中・止まっている窓 (parked) の今の 3 つの経路をそのまま使う。命令の型、取り出しと確認の条件、
+  配送先、前面の判定、mount の順番は変えていない。止まっている窓の操作は、今の確認を通って取り出した後に実行する。
+- **実行する画面 (`AssignedSurface`)**: 画像・egui の動画・音楽・native の動画のどれかを、入力を受け付けたときに 1 回だけ決める。
+  描画の所有者へ渡した要求は、実行の直前に画面・表示先・ページが変わっていたら捨てる。次の pass や別の窓へは持ち越さない。
+- **native の入口の印 (`native_assigned_ingress`)**: native のウィンドウと、source の切り替え中に取り置いた出力から届いた入力だと知らせる。
+  同期の呼び出しの間だけの印で、`Drop` で元に戻る。前面や focus を上書きするものではない。
+- **閉じる結果**: 今の `ViewerCloseResults` と `DetachedCloseOwner` のまま。native の Browser キー (`0xA6` / `0xA7`) が結果を捨てている件は、
+  この枝では直さず、`browse-nav-bundle` に任せる (正本 §9.1)。
+
+待ち時間・再試行・一括の reset・窓ごとの特例は足していない。入力ごとに違っていた実行と受付を、キーの本体に揃える変更で、症状パッチではない。
+設計担当 (ClaudeCode) と Astra の独立レビューが、構造的な変更であることに合意した
+(2026-12-24、A3 は `ade57465c`・`48c24aa2c`・`c762c8514`、A4 は `c762c8514`・`7aae44b16` の差分に対する AGREE)。
+新しい割り当ては `NEW_ASSIGNMENT_SCREENS` が空の間は設定に残らないので、途中の版で利用者に見える動きは変わらない。
+
+### 2026-12-24: §1.1212 A2 割り当てた一覧の操作を、キーと同じ受付で動かす (構造的変更に合意、テスト・実機は未確認)
+
+正本: [input-assignment-unify-1212-plan.md](input-assignment-unify-1212-plan.md) §5.2・§5.4、「実装の記録 — A2」。
+マウスのボタン・ジェスチャ・リング・パッドに割り当てた `Key(..)` を、一覧の画面で実行する入口 `run_assigned_action` を足した。
+detached に関わるのは受付だけで、使うのは今ある述語と本体だけ: `viewer_session_blocks_main_window()`・`viewer_mutation_modal_active()`・
+`detached_viewer_editing_blocks_grid_input()`・`toggle_detached_viewer_mode()`。閉じる結果は `ViewerCloseResults` のまま。
+前面の判定、待ち時間、再試行、repaint、窓の状態、配送先、持ち越しは足していない。入力が配送まで届く条件も変えていない。
+入力ごとに違っていた受付を、キーの受付の正本に揃える変更で、症状パッチではない。設計担当 (ClaudeCode) と Astra の独立レビューが、
+構造的な変更であることに合意した (2026-12-24、`ff9f36fa9` の差分に対する AGREE)。
+新しい割り当ては `NEW_ASSIGNMENT_SCREENS` が空の間は設定に残らないので、途中の版で利用者に見える動きは変わらない。
+
 ### 2026-12-24: §1.1259 準備中の別ウィンドウの書庫変換窓 (構造的修正に合意、テスト・実機確認済み。パスワードの窓の実機は未確認)
 
 範囲は殻の Esc の判定（後述）と、`App::service_mounted_document_open_dialogs` に書庫変換の描画を加え、
@@ -10512,3 +10599,19 @@ detached の症状パッチではない。overlay の中に、見本のために
 追加テストは `src/video/native_presenter/left_panel_lock_tests.rs` の `scrub_keeps_panels_1253_*`。
 画像は同ファイルの `gpu_tests::scrub_keeps_panels_1253_snapshot_both_locked_preview_over_left` (既存 GPU group の対象)、
 PNG 名は `scrub_keeps_panels_1253_both_locked_preview_over_left`。左右固定で左欄に重なる見本を本番 painter で描く。
+
+### D3 キー入力の接続 (§1.1212、検証待ち)
+
+依頼された最小化は既存 apply_ring_minimize_window の HWND / viewport 解決をそのまま使用し、detached 述語・配置・窓の生成を変更しない。
+選択画面のキーは既存の描画面と viewport が一致する窓でだけ受け、既存入力面の通知を使う。
+ページ送りの前に消費し、移動と閉じる結果を既存 finisher へ返す接続であり、遅延・再試行・窓の推定や新しい状態は追加しない。
+実装担当による構造上の照合のみで、独立レビュー・ClaudeCode の検収・実機確認は未実施。検収後の追加指示で native 選択キーも接続した。App に到着したキーだけを扱い、presenter の Esc の先取りを維持する。決定はパッドと同じ try_close_fullscreen を呼び、即時終了または TerminalClose の既存所有者へ渡す。追加の close_owner は作らず、移動だけを mouse_ring_nav へ返す。今回の追加差分のレビュー・実機確認は未実施。
+
+### D3 所有者の単純化
+
+途中案の待機・分割・retire から選択を閉じる処理は撤去した。
+MainWindow / Viewer(context) の所有者を保持し、favorite_picker_valid に存在・面/context・現在のviewport・モーダルなしの読み取り判定を集約する。読み取り入口は閉じず、通常キー処理へ譲る。
+終了確認は操作先contextがmountされた batch 配送の sidecar 早期return後に1回。パッドが設定で無効でも通し、別アプリ前面では閉じない。close_favorite_picker が旧所有者のnative表示を消す。開き直し前も同じ終了経路。
+registry の2か所、reset_detached_pause_foreground_modes と park_detached_context_as_live_media からの終了呼び出し、専用 end 関数を全撤去。content reset は無条件初期化に戻す。pending fork 中の projected_viewer_context_id 問い合わせは追加しない。
+SessionEnded はパッド有効時の本当の切断で全消去、設定で無効の毎フレーム通知ではパッド専用選択だけ消去。sidecarの既存全終了は維持する。
+待機・fork・retire は選択あり/なしで製品経路を通す試験を記述。独立レビューは「ACCEPT 不可」(P2 2 件)、2 件とも v6.6.0 と同じ動きのため見送り (詳細は input-assignment-unify-1212-plan.md の D3、残る絵は §1.1284)。コンパイルと関連試験は成功 (サブ PC の t1212c13・t1212c14)、実機は未実施。時間窓・retry・追加repaintによる対症処置はない。

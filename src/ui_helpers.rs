@@ -5283,3 +5283,78 @@ pub(crate) fn media_left_panel_lock_hint(
         chrome_lock_hint(base, locked && suppressed)
     }
 }
+
+/// Keep the complete gesture at the left and elide only the action name.
+pub(crate) fn gesture_guide_row_text(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    label: &str,
+    value: &str,
+    selected: bool,
+) -> (egui::Rect, egui::Rect) {
+    let font = egui::FontId::proportional(14.5);
+    let label_color = egui::Color32::from_white_alpha(if selected { 245 } else { 205 });
+    let label_galley = painter.layout_no_wrap(label.to_owned(), font.clone(), label_color);
+    let left = egui::pos2(
+        rect.left() + 10.0,
+        rect.center().y - label_galley.size().y * 0.5,
+    );
+    let label_rect = egui::Rect::from_min_size(left, label_galley.size());
+    let right = rect.right() - 10.0;
+    let remaining = (right - label_rect.right() - 8.0).max(0.0);
+    let full = painter.layout_no_wrap(value.to_owned(), font.clone(), egui::Color32::WHITE);
+    let galley = if full.size().x <= remaining {
+        full
+    } else {
+        let mut job =
+            egui::text::LayoutJob::simple(value.to_owned(), font, egui::Color32::WHITE, remaining);
+        job.wrap.max_rows = 1;
+        painter.layout_job(job)
+    };
+    painter
+        .with_clip_rect(rect)
+        .galley(left, label_galley, label_color);
+    if remaining <= 0.0 {
+        return (
+            label_rect,
+            egui::Rect::from_min_size(egui::pos2(right, rect.center().y), egui::Vec2::ZERO),
+        );
+    }
+    let pos = egui::pos2(
+        (right - galley.size().x).max(label_rect.right() + 8.0),
+        rect.center().y - galley.size().y * 0.5,
+    );
+    let value_rect = egui::Rect::from_min_size(pos, galley.size());
+    let name_clip = egui::Rect::from_min_max(
+        egui::pos2(label_rect.right() + 8.0, rect.top()),
+        egui::pos2(right, rect.bottom()),
+    );
+    painter
+        .with_clip_rect(rect.intersect(name_clip))
+        .galley(pos, galley, egui::Color32::WHITE);
+    (label_rect, value_rect.intersect(name_clip))
+}
+#[cfg(test)]
+mod gesture_row_geometry_tests {
+    #[test]
+    fn gesture_and_long_action_do_not_overlap_at_native_and_egui_widths() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            for width in [160.0, 340.0, 560.0] {
+                for text in ["↑", "↑←↓→", "↑←↓→↑←↓→"] {
+                    let (a, b) = super::gesture_guide_row_text(
+                        ui.painter(),
+                        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 32.0)),
+                        text,
+                        "とても長い操作の名前を表示するための検査",
+                        false,
+                    );
+                    assert!(a.right() + 7.5 <= b.left());
+                    assert!(b.right() <= width - 9.0);
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+}

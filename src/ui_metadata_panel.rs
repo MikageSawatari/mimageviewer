@@ -3377,7 +3377,7 @@ impl App {
         }
     }
 
-    fn copy_current_exif_to_clipboard(&mut self, ctx: &egui::Context) {
+    pub(crate) fn copy_current_exif_to_clipboard(&mut self, ctx: &egui::Context) {
         let Some(idx) = self.metadata_info_target_idx().0 else {
             return;
         };

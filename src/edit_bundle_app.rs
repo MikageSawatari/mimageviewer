@@ -167,8 +167,9 @@ impl App {
                 .flatten(),
         };
         if self.page_has_any_bundle_edit(idx, &target_key) {
-            // This request currently comes only from the context menu. Preserve
-            // immediate paste below; admit only the overwrite dialog here.
+            // Menus, keys and assigned actions share this request. Immediate paste
+            // keeps its existing admission; only the overwrite dialog needs the
+            // common dialog-entry gate (which excludes the invoking menu).
             if !self.dialog_entry_allowed() {
                 return;
             }

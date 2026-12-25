@@ -43,12 +43,12 @@ impl KeyContext {
     pub fn description(self) -> &'static str {
         match self {
             KeyContext::Global => "全体共通",
-            KeyContext::Grid => "サムネイル一覧",
+            KeyContext::Grid => OperationScreenId::Grid.label(),
             KeyContext::FsCommon => "フルスクリーン共通",
             KeyContext::FsPageOverview => "ページ一覧",
             KeyContext::Rating => "レーティング",
-            KeyContext::FsImage => "画像フルスクリーン",
-            KeyContext::FsVideo => "動画フルスクリーン",
+            KeyContext::FsImage => OperationScreenId::Image.label(),
+            KeyContext::FsVideo => OperationScreenId::Video.label(),
             KeyContext::Erase => "消しゴムモード",
             KeyContext::Conceal => "隠蔽加工モード",
             KeyContext::Crop => "切り取りモード",
@@ -1166,7 +1166,7 @@ impl Chord {
         Self::Modifier(kind)
     }
 
-    const fn key_name(self) -> Option<KeyName> {
+    pub(crate) const fn key_name(self) -> Option<KeyName> {
         match self {
             Self::Key { key, .. } => Some(key),
             Self::Modifier(_) => None,
@@ -1766,6 +1766,18 @@ pub enum KeyAction {
     GridHelpAskManual,
     GridCopyImage,
     GridCopyEditedImage,
+    GridOpenFolderInExplorer,
+    GridJumpToFolder,
+    GridJumpToBookFolder,
+    GridMinimizeWindow,
+    GridCloseMainWindow,
+    GridQuitApplication,
+    GridToggleSnapshotLock,
+    GridScrollTop,
+    GridScrollBottom,
+    GridOpenFavoritePicker,
+    GridCopyEditBundle,
+    GridPasteEditBundle,
     GridRefBoardPlaceImage,
     GridOrganizeFiles,
     GridToggleCheck,
@@ -1846,6 +1858,11 @@ pub enum KeyAction {
     GridDeleteEraseMask,
     GridDeleteConcealMask,
     FsToggleMetadata,
+    FsOpenFolderInExplorer,
+    FsMinimizeWindow,
+    FsQuitApplication,
+    FsOpenFavoritePicker,
+    FsZoomModeToggle,
     FsPageOverviewToggle,
     FsPageOverviewConfirm,
     FsPageOverviewPagePrev,
@@ -1918,6 +1935,8 @@ pub enum KeyAction {
     FsAddToCollectionTarget,
     FsExport,
     FsCopyEditedImage,
+    FsCopyEditBundle,
+    FsPasteEditBundle,
     FsRefBoardPlaceImage,
     FsCopyFiles,
     FsCopyPath,
@@ -2507,6 +2526,18 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridHelpAskManual,
     KeyAction::GridCopyImage,
     KeyAction::GridCopyEditedImage,
+    KeyAction::GridOpenFolderInExplorer,
+    KeyAction::GridJumpToFolder,
+    KeyAction::GridJumpToBookFolder,
+    KeyAction::GridMinimizeWindow,
+    KeyAction::GridCloseMainWindow,
+    KeyAction::GridQuitApplication,
+    KeyAction::GridToggleSnapshotLock,
+    KeyAction::GridScrollTop,
+    KeyAction::GridScrollBottom,
+    KeyAction::GridOpenFavoritePicker,
+    KeyAction::GridCopyEditBundle,
+    KeyAction::GridPasteEditBundle,
     KeyAction::GridRefBoardPlaceImage,
     KeyAction::GridOrganizeFiles,
     KeyAction::GridToggleCheck,
@@ -2587,6 +2618,11 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::GridDeleteEraseMask,
     KeyAction::GridDeleteConcealMask,
     KeyAction::FsToggleMetadata,
+    KeyAction::FsOpenFolderInExplorer,
+    KeyAction::FsMinimizeWindow,
+    KeyAction::FsQuitApplication,
+    KeyAction::FsOpenFavoritePicker,
+    KeyAction::FsZoomModeToggle,
     KeyAction::FsPageOverviewToggle,
     KeyAction::FsPageOverviewConfirm,
     KeyAction::FsPageOverviewPagePrev,
@@ -2659,6 +2695,8 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::FsAddToCollectionTarget,
     KeyAction::FsExport,
     KeyAction::FsCopyEditedImage,
+    KeyAction::FsCopyEditBundle,
+    KeyAction::FsPasteEditBundle,
     KeyAction::FsRefBoardPlaceImage,
     KeyAction::FsCopyFiles,
     KeyAction::FsCopyPath,
@@ -4406,6 +4444,704 @@ fn display_rating_family(container: bool) -> RatingTargetFamily {
 }
 
 impl KeyAction {
+    /// 操作一覧と割り当て候補で共用する分類。
+    pub fn assignment_category(self) -> &'static str {
+        use KeyAction::*;
+        match self {
+            GridMinimizeWindow => {
+                crate::ring_shortcut::RingActionId::MinimizeWindow.assignment_category()
+            }
+            FsMinimizeWindow => {
+                crate::ring_shortcut::RingActionId::MinimizeWindow.assignment_category()
+            }
+            GridCloseMainWindow => {
+                crate::ring_shortcut::RingActionId::CloseMainWindow.assignment_category()
+            }
+            GridQuitApplication => {
+                crate::ring_shortcut::RingActionId::QuitApplication.assignment_category()
+            }
+            FsQuitApplication => {
+                crate::ring_shortcut::RingActionId::QuitApplication.assignment_category()
+            }
+            GridToggleSnapshotLock => {
+                crate::ring_shortcut::RingActionId::GridToggleSnapshotLock.assignment_category()
+            }
+            GridScrollTop => {
+                crate::ring_shortcut::RingActionId::GridScrollTop.assignment_category()
+            }
+            GridScrollBottom => {
+                crate::ring_shortcut::RingActionId::GridScrollBottom.assignment_category()
+            }
+            GridOpenFavoritePicker => {
+                crate::ring_shortcut::RingActionId::CycleFavorite.assignment_category()
+            }
+            FsOpenFavoritePicker => {
+                crate::ring_shortcut::RingActionId::CycleFavorite.assignment_category()
+            }
+            FsZoomModeToggle => {
+                crate::ring_shortcut::RingActionId::ImageZoomMode.assignment_category()
+            }
+            GlobalLocalSearch
+            | GlobalFavSearch
+            | GlobalMetadataSearch
+            | GlobalEverythingSearch
+            | GlobalOpenFolder
+            | GridFavoritePrev
+            | GridFavoriteNext
+            | GridManageFavorites
+            | GridOpenFavorite1
+            | GridOpenFavorite2
+            | GridOpenFavorite3
+            | GridOpenFavorite4
+            | GridOpenFavorite5
+            | GridOpenFavorite6
+            | GridOpenFavorite7
+            | GridOpenFavorite8
+            | GridOpenFavorite9
+            | GridOpenFavorite10
+            | GridOpenFavorite11
+            | GridOpenFavorite12
+            | GridOpenFavorite13
+            | GridOpenFavorite14
+            | GridOpenFavorite15
+            | GridOpenFavorite16
+            | GridOpenFavorite17
+            | GridOpenFavorite18
+            | GridOpenFavorite19
+            | GridOpenFavorite20
+            | GridOpenDriveC
+            | GridOpenDriveD
+            | GridOpenDriveE
+            | GridOpenDriveF
+            | GridOpenDriveG
+            | GridOpenDriveH
+            | GridOpenDriveI
+            | GridOpenDriveJ
+            | GridOpenDriveK
+            | GridOpenDriveL
+            | GridOpenDriveM
+            | GridOpenDriveN
+            | GridOpenDriveO
+            | GridOpenDriveP
+            | GridOpenDriveQ
+            | GridOpenDriveR
+            | GridOpenDriveS
+            | GridOpenDriveT
+            | GridOpenDriveU
+            | GridOpenDriveV
+            | GridOpenDriveW
+            | GridOpenDriveX
+            | GridOpenDriveY
+            | GridOpenDriveZ
+            | GridOpenCurrentDriveRoot
+            | GridSwitchDriveC
+            | GridSwitchDriveD
+            | GridSwitchDriveE
+            | GridSwitchDriveF
+            | GridSwitchDriveG
+            | GridSwitchDriveH
+            | GridSwitchDriveI
+            | GridSwitchDriveJ
+            | GridSwitchDriveK
+            | GridSwitchDriveL
+            | GridSwitchDriveM
+            | GridSwitchDriveN
+            | GridSwitchDriveO
+            | GridSwitchDriveP
+            | GridSwitchDriveQ
+            | GridSwitchDriveR
+            | GridSwitchDriveS
+            | GridSwitchDriveT
+            | GridSwitchDriveU
+            | GridSwitchDriveV
+            | GridSwitchDriveW
+            | GridSwitchDriveX
+            | GridSwitchDriveY
+            | GridSwitchDriveZ
+            | GridOpenLocationDriveList
+            | GridOpenLocationReadingHistory
+            | GridOpenLocationRating1
+            | GridOpenLocationRating2
+            | GridOpenLocationRating3
+            | GridOpenLocationRating4
+            | GridOpenLocationRating5
+            | GridOpenLocationBooksRoot
+            | GridOpenLocationDesktop
+            | GridOpenLocationPictures
+            | GridOpenLocationDownloads
+            | GridClearRecentFolders
+            | GridClearSearchInputHistory
+            | GridClearReadingHistory
+            | GridClearQuickFolderSlots
+            | GridSearchNameEverything
+            | GridSearchNameMetadata
+            | GridSearchNameLocal
+            | GridJumpToFolder
+            | GridJumpToBookFolder
+            | GridParentFolder
+            | GridPhysicalParentFolder
+            | GridHistoryBack
+            | GridHistoryForward
+            | GridTreeFolderPrev
+            | GridTreeFolderNext
+            | GridSiblingFolderPrev
+            | GridSiblingFolderNext
+            | GridToggleFolderTreePane
+            | GridEnterFolderManualOrder
+            | FsPostFilterMegaDrive
+            | FsPostFilterComboMegaDriveCrt
+            | FsAdjustCopyGlobalDefaultToFavorite => "場所",
+            ToggleDetachedViewerMode
+            | ToggleAlwaysOnTop
+            | HelpShowContextShortcuts
+            | GridHelpAskManual
+            | GridToggleMaximize
+            | GridOpenPreferences
+            | GridOpenOperationCustomize
+            | FsClose
+            | FsToggleWindowMode
+            | VideoCloseFullscreen => "ウィンドウ",
+            ViewCvdSimToggle
+            | ViewCvdSimCycle
+            | ViewCvdSimProtan
+            | ViewCvdSimDeutan
+            | ViewCvdSimTritan
+            | ViewCvdSimAchromat
+            | ExternalToolPicker
+            | ExternalTool1
+            | ExternalTool2
+            | ExternalTool3
+            | ExternalTool4
+            | ExternalTool5
+            | ExternalTool6
+            | ExternalTool7
+            | ExternalTool8
+            | ExternalTool9
+            | ExternalTool10
+            | ExternalToolForContainer
+            | GridSelectAll
+            | GridDeselect
+            | GridUseNamePart
+            | GridRefBoardPlaceImage
+            | GridToggleCheck
+            | GridReload
+            | GridOpenSelected
+            | GridOpenSelectedAsList
+            | GridToggleStackMode
+            | GridConvertEpubToPdf
+            | GridRotateCw
+            | GridRotateCcw
+            | GridPin
+            | GridComparePin
+            | GridCombineSelection
+            | GridFlipbook
+            | GridCombineReopen
+            | GridColumnCount1
+            | GridColumnCount2
+            | GridColumnCount3
+            | GridColumnCount4
+            | GridColumnCount5
+            | GridColumnCount6
+            | GridColumnCount7
+            | GridColumnCount8
+            | GridColumnCount9
+            | GridColumnCount10
+            | GridColumnCount11
+            | GridColumnCount12
+            | GridColumnCount13
+            | GridColumnCount14
+            | GridColumnCount15
+            | GridColumnCount16
+            | GridColumnCount17
+            | GridColumnCount18
+            | GridColumnCount19
+            | GridColumnCount20
+            | GridToggleDetailsView
+            | GridApplyErase1
+            | GridApplyErase2
+            | GridApplyConceal1
+            | GridApplyConceal2
+            | FsToggleMetadata
+            | FsBackToList
+            | FsDisplayMirrorToggle
+            | FsSlideshow
+            | FsSpaceCheck
+            | FsCapture
+            | FsRefBoardPlaceImage
+            | FsCompareToggle
+            | FsCompareCycle
+            | FsCompareWipe
+            | FsCompareDiff
+            | FsRotateCw
+            | FsRotateCcw
+            | FsImageAnalysis
+            | FsZoomMode
+            | FsScrubZoomHold
+            | FsPanorama
+            | FsPanoramaProjection
+            | FsDepthParallax
+            | FsFisheyeIn
+            | FsFisheyeOut
+            | FsPlaneTiltReset
+            | FsNavigatorToggle
+            | FsNavigatorHold
+            | FsPixelGrid
+            | FsLoupeLockToggle
+            | FsLoupeHold
+            | FsEraseMode
+            | FsConcealMode
+            | FsTextMode
+            | FsSnsSplitMode
+            | FsBgCycle
+            | FsPin
+            | FsViewLandscapeSplit
+            | FsFitModeCycle
+            | FsZoomIn
+            | FsZoomOut
+            | FsAiModelReset
+            | FsMangaScopeCycle
+            | FsMangaScaleCycle
+            | FsAiModelAuto
+            | FsAiModelRealEsrganX4Plus
+            | FsAiModelRealEsrganAnime6B
+            | FsAiModelRealCugan4x
+            | FsAiModelNmkdSiax4x
+            | FsAiModelRealEsrGeneralV3
+            | FsDenoiseCycle
+            | FsPostFilterReset
+            | FsPostFilterNearest
+            | FsPostFilterUpscaleSharp
+            | FsPostFilterUpscaleAnime
+            | FsPostFilterUpscalePixelArt
+            | FsPostFilterCrtSimple
+            | FsPostFilterCrtFull
+            | FsPostFilterCrtArcade
+            | FsPostFilterDither1bit
+            | FsPostFilterGameBoy
+            | FsPostFilterPc98
+            | FsPostFilterGameGear
+            | FsPostFilterFamicom
+            | FsPostFilterMsx2Plus
+            | FsPostFilterSfc
+            | FsPostFilterComboFamicomCrt
+            | FsPostFilterComboPc98Crt
+            | FsPostFilterComboMsx2PlusCrt
+            | FsPostFilterComboSfcCrt
+            | FsPostFilterSepia
+            | FsPostFilterMonoNeutral
+            | FsPostFilterMonoCool
+            | FsPostFilterMonoWarm
+            | FsPostFilterWarmTone
+            | FsPostFilterCoolTone
+            | FsPostFilterTealOrange
+            | FsPostFilterKodakPortra
+            | FsPostFilterFujiVelvia
+            | FsPostFilterBleachBypass
+            | FsPostFilterCrossProcess
+            | FsPostFilterVintage
+            | FsPostFilterFilmGrain
+            | FsPostFilterVignette
+            | FsPostFilterLightLeak
+            | FsPostFilterSoftFocus
+            | FsPostFilterHalftone
+            | FsPostFilterOilPaint
+            | FsPostFilterSketch
+            | FsPostFilterPseudoColor4
+            | FsPostFilterPseudoColorSkin
+            | FsPostFilterSharpen
+            | FsApplyErase1
+            | FsApplyErase2
+            | FsApplyConceal1
+            | FsApplyConceal2 => "表示",
+            ClearVideoMediaMemory
+            | GridOpenExternalPlayer
+            | VideoExternalPlayer
+            | VideoPlayPause
+            | VideoSeekBackSmall
+            | VideoSeekForwardSmall
+            | VideoSeekBackMedium
+            | VideoSeekForwardMedium
+            | VideoSeekBackLarge
+            | VideoSeekForwardLarge
+            | VideoFrameStepBack
+            | VideoFrameStepForward
+            | VideoVolumeUp
+            | VideoVolumeDown
+            | VideoMute
+            | VideoAudioEffectsToggle
+            | VideoLoop
+            | VideoAbRepeat
+            | VideoAbRepeatSetEnd
+            | VideoAbRepeatClear
+            | VideoSpeedUp
+            | VideoSpeedDown
+            | VideoSpeedReset
+            | VideoSpeedCycle
+            | VideoRotateCw
+            | VideoRotateCcw
+            | VideoMarkerPrev
+            | VideoMarkerNext
+            | VideoPin
+            | VideoPerfOverlay
+            | VideoTileMode
+            | VideoSeekStripCycle
+            | VideoSeekStripToggle
+            | VideoSeekStripNone
+            | VideoSeekStripThumbnails
+            | VideoSeekStripWaveform
+            | VideoScaleFilterNext
+            | VideoAnime4kRemeasure
+            | VideoCapture
+            | VideoCompareToggle
+            | VideoCompareCycle
+            | VideoCompareWipe
+            | VideoCompareDiff
+            | VideoToggleAudioMode
+            | VideoNextAudioTrack => "再生",
+            ClearBookResumePositions
+            | GridBookPrev
+            | GridBookNext
+            | GridOpenActiveBook
+            | GridManageBooks
+            | GridCollectionPrev
+            | GridCollectionNext
+            | GridOpenCollectionTarget
+            | GridManageCollections
+            | GridOpenBook1
+            | GridOpenBook2
+            | GridOpenBook3
+            | GridOpenBook4
+            | GridOpenBook5
+            | GridOpenBook6
+            | GridOpenBook7
+            | GridOpenBook8
+            | GridOpenBook9
+            | GridOpenBook10
+            | GridOpenBook11
+            | GridOpenBook12
+            | GridOpenBook13
+            | GridOpenBook14
+            | GridOpenBook15
+            | GridOpenBook16
+            | GridOpenBook17
+            | GridOpenBook18
+            | GridOpenBook19
+            | GridOpenBook20
+            | GridOpenCollection1
+            | GridOpenCollection2
+            | GridOpenCollection3
+            | GridOpenCollection4
+            | GridOpenCollection5
+            | GridOpenCollection6
+            | GridOpenCollection7
+            | GridOpenCollection8
+            | GridOpenCollection9
+            | GridOpenCollection10
+            | GridOpenCollection11
+            | GridOpenCollection12
+            | GridOpenCollection13
+            | GridOpenCollection14
+            | GridOpenCollection15
+            | GridOpenCollection16
+            | GridOpenCollection17
+            | GridOpenCollection18
+            | GridOpenCollection19
+            | GridOpenCollection20
+            | GridAddToActiveBook
+            | GridAddToCollectionTarget
+            | RatingBookPreferred1
+            | RatingBookPreferred2
+            | RatingBookPreferred3
+            | RatingBookPreferred4
+            | RatingBookPreferred5
+            | RatingBookPreferredClear
+            | RatingBookPreferredStepUp
+            | RatingBookPreferredStepDown
+            | FsAddToActiveBook
+            | FsAddToCollectionTarget
+            | FsBookBookmark
+            | VideoBookmark
+            | VideoAddToActiveBook
+            | VideoAddToCollectionTarget => "本とコレクション",
+            GridCopyEditBundle
+            | GridPasteEditBundle
+            | FsCopyEditBundle
+            | FsPasteEditBundle
+            | UndoLastAction
+            | EraseConfirm
+            | EraseConfirmPolygon
+            | EraseRedo
+            | EraseUndo
+            | EraseDeleteShape
+            | EraseToolSelect
+            | EraseToolBrush
+            | EraseToolBucket
+            | EraseToolLasso
+            | EraseToolPolygon
+            | EraseToolVLine
+            | EraseToolHLine
+            | EraseToolLine
+            | EraseToolRect
+            | EraseToolEllipse
+            | ErasePaintMode
+            | EraseEraseMode
+            | EraseSpacePan
+            | EraseScrubZoomHold
+            | ErasePreviewHold
+            | ConcealExit
+            | ConcealConfirmPolygon
+            | ConcealRedo
+            | ConcealUndo
+            | ConcealDeleteShape
+            | ConcealPixelGrid
+            | ConcealTypeCycle
+            | ConcealPreset1
+            | ConcealPreset2
+            | ConcealPreset3
+            | ConcealPreset4
+            | ConcealPaintMode
+            | ConcealEraseMode
+            | ConcealToolSelect
+            | ConcealToolBrush
+            | ConcealToolBucket
+            | ConcealToolLasso
+            | ConcealToolPolygon
+            | ConcealToolLine
+            | ConcealToolVLine
+            | ConcealToolHLine
+            | ConcealToolRect
+            | ConcealToolEllipse
+            | ConcealSpacePan
+            | ConcealScrubZoomHold
+            | ConcealPreviewHold
+            | CropForceCreateHold
+            | CropSpacePan
+            | CropScrubZoomHold
+            | CropExecute
+            | SnsSplitExecute
+            | TextConfirm
+            | TextRedo
+            | TextUndo
+            | TextSpacePan
+            | TextScrubZoomHold
+            | LaShowSource
+            | LaShowMask
+            | LaPaintAdd
+            | LaPaintErase
+            | LaToolBrush
+            | LaToolBucket
+            | LaToolEdgeBrush
+            | LaToolGapFill
+            | LaToolLasso
+            | LaToolPolygon
+            | LaToolSelect
+            | LaToolLine
+            | LaToolVLine
+            | LaToolHLine
+            | LaToolRect
+            | LaToolEllipse
+            | LaConfirmPolygon
+            | LaDeleteShape
+            | LaSpacePan
+            | LaScrubZoomHold => "編集",
+            ScriptSlot1 | ScriptSlot2 | ScriptSlot3 | ScriptSlot4 | ScriptSlot5 | ScriptSlot6
+            | ScriptSlot7 | ScriptSlot8 | ScriptSlot9 | ScriptSlot10 | ScriptSlot11
+            | ScriptSlot12 | ScriptSlot13 | ScriptSlot14 | ScriptSlot15 | ScriptSlot16
+            | ScriptSlot17 | ScriptSlot18 | ScriptSlot19 | ScriptSlot20 | GridScriptSlot1
+            | GridScriptSlot2 | GridScriptSlot3 | GridScriptSlot4 | GridScriptSlot5
+            | GridScriptSlot6 | GridScriptSlot7 | GridScriptSlot8 | GridScriptSlot9
+            | GridScriptSlot10 | GridScriptSlot11 | GridScriptSlot12 | GridScriptSlot13
+            | GridScriptSlot14 | GridScriptSlot15 | GridScriptSlot16 | GridScriptSlot17
+            | GridScriptSlot18 | GridScriptSlot19 | GridScriptSlot20 | FsImageScriptSlot1
+            | FsImageScriptSlot2 | FsImageScriptSlot3 | FsImageScriptSlot4 | FsImageScriptSlot5
+            | FsImageScriptSlot6 | FsImageScriptSlot7 | FsImageScriptSlot8 | FsImageScriptSlot9
+            | FsImageScriptSlot10 | FsImageScriptSlot11 | FsImageScriptSlot12
+            | FsImageScriptSlot13 | FsImageScriptSlot14 | FsImageScriptSlot15
+            | FsImageScriptSlot16 | FsImageScriptSlot17 | FsImageScriptSlot18
+            | FsImageScriptSlot19 | FsImageScriptSlot20 | FsVideoScriptSlot1
+            | FsVideoScriptSlot2 | FsVideoScriptSlot3 | FsVideoScriptSlot4 | FsVideoScriptSlot5
+            | FsVideoScriptSlot6 | FsVideoScriptSlot7 | FsVideoScriptSlot8 | FsVideoScriptSlot9
+            | FsVideoScriptSlot10 | FsVideoScriptSlot11 | FsVideoScriptSlot12
+            | FsVideoScriptSlot13 | FsVideoScriptSlot14 | FsVideoScriptSlot15
+            | FsVideoScriptSlot16 | FsVideoScriptSlot17 | FsVideoScriptSlot18
+            | FsVideoScriptSlot19 | FsVideoScriptSlot20 => "スクリプト",
+            GridTogglePinnedTag1
+            | GridTogglePinnedTag2
+            | GridTogglePinnedTag3
+            | GridTogglePinnedTag4
+            | GridTogglePinnedTag5
+            | GridTogglePinnedTag6
+            | GridTogglePinnedTag7
+            | GridTogglePinnedTag8
+            | GridTogglePinnedTag9
+            | GridTogglePinnedTag10
+            | GridTogglePinnedTag11
+            | GridTogglePinnedTag12
+            | GridTogglePinnedTag13
+            | GridTogglePinnedTag14
+            | GridTogglePinnedTag15
+            | GridTogglePinnedTag16
+            | GridTogglePinnedTag17
+            | GridTogglePinnedTag18
+            | GridTogglePinnedTag19
+            | GridTogglePinnedTag20
+            | GridTagApply
+            | GridTagView
+            | RatingItem1
+            | RatingItem2
+            | RatingItem3
+            | RatingItem4
+            | RatingItem5
+            | RatingItemClear
+            | RatingItemStepUp
+            | RatingItemStepDown
+            | RatingContainer1
+            | RatingContainer2
+            | RatingContainer3
+            | RatingContainer4
+            | RatingContainer5
+            | RatingContainerClear
+            | RatingContainerStepUp
+            | RatingContainerStepDown
+            | VideoSeekStart
+            | VideoAbRepeatSetStart => "タグと評価",
+            GridOpenFolderInExplorer
+            | FsOpenFolderInExplorer
+            | GridCutFiles
+            | GridCopyFiles
+            | GridCopyPath
+            | GridCopyFileName
+            | GridCopyImage
+            | GridCopyEditedImage
+            | GridOrganizeFiles
+            | GridDelete
+            | GridRename
+            | GridExportSelection
+            | GridDeleteEraseMask
+            | GridDeleteConcealMask
+            | FsExport
+            | FsCopyEditedImage
+            | FsCopyFiles
+            | FsCopyPath
+            | FsCopyFileName
+            | FsCopyImage
+            | FsCopyExif
+            | FsDeleteEraseMask
+            | FsDeleteConcealMask
+            | VideoNextFile
+            | VideoPrevFile => "ファイル",
+            GridOpenSelectedAsPage
+            | GridMoveFirst
+            | GridMoveLast
+            | GridPagePrev
+            | GridPageNext
+            | FsPageOverviewToggle
+            | FsPageOverviewConfirm
+            | FsPageOverviewPagePrev
+            | FsPageOverviewPageNext
+            | FsPageOverviewFirst
+            | FsPageOverviewLast
+            | FsPageOverviewColumnsLess
+            | FsPageOverviewColumnsMore
+            | FsJumpFirst
+            | FsJumpLast
+            | FsCtrlNavPrev
+            | FsCtrlNavNext
+            | FsListOrderPrev
+            | FsListOrderNext
+            | FsSiblingPrev
+            | FsSiblingNext
+            | FsSiblingPrevLast
+            | FsListOrderPrevLast
+            | FsPagePrev
+            | FsPageNext
+            | FsFixedJumpPrev
+            | FsFixedJumpNext
+            | FsFixedJumpPrevNoRtl
+            | FsFixedJumpNextNoRtl
+            | FsStackJumpPrev
+            | FsStackJumpNext
+            | FsContinuousScrollForward
+            | FsContinuousScrollBack
+            | FsTogglePageAfterCoverAlone
+            | FsToggleLastPageAlone
+            | FsSeekStripToggle
+            | FsPageTurnAnimationToggle
+            | FsOriginalPreviewHold
+            | FsPageNScrollNext
+            | FsPageNScrollPrev
+            | FsPageScrollUp
+            | FsPageScrollDown
+            | FsPageScrollLeft
+            | FsPageScrollRight
+            | FsPageScrollOrTurnNext
+            | FsPageScrollOrTurnPrev
+            | FsAiModelNext
+            | FsAiModelPrev
+            | FsPostFilterNext
+            | FsPostFilterPrev => "移動",
+            GridAdjustSlot1
+            | GridAdjustSlot2
+            | GridAdjustSlot3
+            | GridAdjustSlot4
+            | GridAdjustSlot5
+            | GridAdjustSlot6
+            | GridAdjustSlot7
+            | GridAdjustSlot8
+            | GridAdjustSlot9
+            | GridAdjustSlot10
+            | GridClearAdjust
+            | FsLocalAdjustMode
+            | FsAdjustSlot1
+            | FsAdjustSlot2
+            | FsAdjustSlot3
+            | FsAdjustSlot4
+            | FsAdjustSlot5
+            | FsAdjustSlot6
+            | FsAdjustSlot7
+            | FsAdjustSlot8
+            | FsAdjustSlot9
+            | FsAdjustSlot10
+            | FsAdjustSlotDefault1
+            | FsAdjustSlotDefault2
+            | FsAdjustSlotDefault3
+            | FsAdjustSlotDefault4
+            | FsAdjustSlotDefault5
+            | FsAdjustSlotDefault6
+            | FsAdjustSlotDefault7
+            | FsAdjustSlotDefault8
+            | FsAdjustSlotDefault9
+            | FsAdjustSlotDefault10
+            | FsClearAdjust
+            | VideoAdjustSlot1
+            | VideoAdjustSlot2
+            | VideoAdjustSlot3
+            | VideoAdjustSlot4
+            | VideoAdjustSlot5
+            | VideoAdjustSlot6
+            | VideoAdjustSlot7
+            | VideoAdjustSlot8
+            | VideoAdjustSlot9
+            | VideoAdjustSlot10 => "補正",
+            FsSpreadShiftLeft
+            | FsSpreadShiftRight
+            | FsSpreadShiftPrev
+            | FsSpreadShiftNext
+            | FsSpreadStepPrev
+            | FsSpreadStepNext
+            | FsSpreadSingle
+            | FsViewSpread
+            | FsSpreadLtr
+            | FsSpreadLtrCover
+            | FsSpreadRtl
+            | FsSpreadRtlCover
+            | FsSpreadSplitLtr
+            | FsSpreadSplitRtl
+            | FsReadingFlowCycle
+            | FsReadingDirectionToggle => "見開き",
+        }
+    }
+
     pub fn all() -> &'static [KeyAction] {
         ALL_ACTIONS
     }
@@ -4525,6 +5261,17 @@ impl KeyAction {
         LOCATION_NAVIGATION_ACTIONS.contains(&self)
     }
 
+    pub(crate) fn menu_search_alias(self) -> &'static str {
+        match self {
+            Self::GridOpenFavoritePicker | Self::FsOpenFavoritePicker => {
+                "お気に入りを選ぶ画面を開く お気に入り巡回"
+            }
+            Self::GridOpenFolderInExplorer | Self::FsOpenFolderInExplorer => "フォルダを開く",
+            Self::GridCopyFileName | Self::FsCopyFileName => "ページ名をコピー",
+            Self::GridCopyPath | Self::FsCopyPath => "代表画像のパスをコピー",
+            _ => "",
+        }
+    }
     pub fn ini_name(self) -> &'static str {
         use KeyAction::*;
         if let Some(slot) = self.favorite_slot_number() {
@@ -4980,6 +5727,20 @@ impl KeyAction {
             GridHelpAskManual => "GridHelpAskManual",
             GridCopyImage => "GridCopyImage",
             GridCopyEditedImage => "GridCopyEditedImage",
+
+            GridOpenFolderInExplorer => "GridOpenFolderInExplorer",
+            GridJumpToFolder => "GridJumpToFolder",
+            GridJumpToBookFolder => "GridJumpToBookFolder",
+            GridMinimizeWindow => "GridMinimizeWindow",
+            GridCloseMainWindow => "GridCloseMainWindow",
+            GridQuitApplication => "GridQuitApplication",
+            GridToggleSnapshotLock => "GridToggleSnapshotLock",
+            GridScrollTop => "GridScrollTop",
+            GridScrollBottom => "GridScrollBottom",
+            GridOpenFavoritePicker => "GridOpenFavoritePicker",
+            GridCopyEditBundle => "GridCopyEditBundle",
+            GridPasteEditBundle => "GridPasteEditBundle",
+
             GridRefBoardPlaceImage => "GridRefBoardPlaceImage",
             GridOrganizeFiles => "GridOrganizeFiles",
             GridToggleCheck => "GridToggleCheck",
@@ -5060,6 +5821,12 @@ impl KeyAction {
             GridDeleteEraseMask => "GridDeleteEraseMask",
             GridDeleteConcealMask => "GridDeleteConcealMask",
             FsToggleMetadata => "FsToggleMetadata",
+
+            FsOpenFolderInExplorer => "FsOpenFolderInExplorer",
+            FsMinimizeWindow => "FsMinimizeWindow",
+            FsQuitApplication => "FsQuitApplication",
+            FsOpenFavoritePicker => "FsOpenFavoritePicker",
+            FsZoomModeToggle => "FsZoomModeToggle",
             FsPageOverviewToggle => "FsPageOverviewToggle",
             FsPageOverviewConfirm => "FsPageOverviewConfirm",
             FsPageOverviewPagePrev => "FsPageOverviewPagePrev",
@@ -5132,6 +5899,10 @@ impl KeyAction {
             FsAddToCollectionTarget => "FsAddToCollectionTarget",
             FsExport => "FsExport",
             FsCopyEditedImage => "FsCopyEditedImage",
+
+            FsCopyEditBundle => "FsCopyEditBundle",
+            FsPasteEditBundle => "FsPasteEditBundle",
+
             FsRefBoardPlaceImage => "FsRefBoardPlaceImage",
             FsCopyFiles => "FsCopyFiles",
             FsCopyPath => "FsCopyPath",
@@ -5869,8 +6640,8 @@ impl KeyAction {
             GridDeselect => "チェックをすべて解除する",
             GridCutFiles => "選択中またはチェック済みの実ファイル/実フォルダを切り取る",
             GridCopyFiles => "選択中またはチェック済みの実ファイル/実フォルダをコピーする",
-            GridCopyPath => "パスをコピー",
-            GridCopyFileName => "ファイル名をコピー",
+            GridCopyPath => "パスをコピー。チェックがないスタックでは代表画像のパスをコピー",
+            GridCopyFileName => "ファイル名をコピー。チェックがないPDFのページではページ名をコピー",
             GridSearchNameEverything => "名前で検索: Everything で探す",
             GridSearchNameMetadata => "名前で検索: アイテム検索で探す",
             GridSearchNameLocal => "名前で検索: この場所で絞り込む",
@@ -5878,6 +6649,18 @@ impl KeyAction {
             GridHelpAskManual => crate::help_ask::MENU_LABEL,
             GridCopyImage => "画像をクリップボードにコピー",
             GridCopyEditedImage => "編集を反映した画像をコピー",
+            GridOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
+            GridJumpToFolder => "フォルダに移動",
+            GridJumpToBookFolder => "この本のフォルダに移動",
+            GridMinimizeWindow => "ウィンドウ最小化",
+            GridCloseMainWindow => "メインウィンドウを閉じる",
+            GridQuitApplication => "アプリを終了する",
+            GridToggleSnapshotLock => "★固定",
+            GridScrollTop => "一覧の先頭へスクロール",
+            GridScrollBottom => "一覧の末尾へスクロール",
+            GridOpenFavoritePicker => "お気に入りを選ぶ",
+            GridCopyEditBundle => "編集内容をコピー",
+            GridPasteEditBundle => "編集内容を貼り付け",
             GridRefBoardPlaceImage => "付箋にする",
             GridOrganizeFiles => "選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ",
             GridToggleCheck => "選択中の項目のチェックを切り替える",
@@ -5964,6 +6747,11 @@ impl KeyAction {
             GridDeleteEraseMask => "選択中またはチェック済み画像の消しゴムマスクを削除する",
             GridDeleteConcealMask => "選択中またはチェック済み画像の隠蔽マスクを削除する",
             FsToggleMetadata => "左右パネルの表示モードを切り替える",
+            FsOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
+            FsMinimizeWindow => "ウィンドウ最小化",
+            FsQuitApplication => "アプリを終了する",
+            FsOpenFavoritePicker => "お気に入りを選ぶ",
+            FsZoomModeToggle => "全画面ズームモード",
             FsPageOverviewToggle => "ページ一覧の表示切替",
             FsPageOverviewConfirm => "ページ一覧で選択したページへ移動する",
             FsPageOverviewPagePrev => "ページ一覧を前の画面へ送る",
@@ -6036,10 +6824,12 @@ impl KeyAction {
             FsAddToCollectionTarget => "現在の実画像を追加先のコレクションへ追加する",
             FsExport => "現在の表示結果を別ファイルへ書き出す",
             FsCopyEditedImage => "編集を反映した画像をコピー",
+            FsCopyEditBundle => "編集内容をコピー",
+            FsPasteEditBundle => "編集内容を貼り付け",
             FsRefBoardPlaceImage => "付箋にする",
             FsCopyFiles => "表示中の実ファイルをコピーする",
             FsCopyPath => "パスをコピー",
-            FsCopyFileName => "ファイル名をコピー",
+            FsCopyFileName => "ファイル名をコピー。PDFのページではページ名をコピー",
             FsCopyImage => "画像をクリップボードにコピー",
             FsCopyExif => "EXIF をテキストでコピー",
             FsCompareToggle => "現在の画像を比較スロットに固定または解除する",
@@ -6577,6 +7367,18 @@ impl KeyAction {
             | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
+            | GridOpenFolderInExplorer
+            | GridJumpToFolder
+            | GridJumpToBookFolder
+            | GridMinimizeWindow
+            | GridCloseMainWindow
+            | GridQuitApplication
+            | GridToggleSnapshotLock
+            | GridScrollTop
+            | GridScrollBottom
+            | GridOpenFavoritePicker
+            | GridCopyEditBundle
+            | GridPasteEditBundle
             | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
@@ -6657,6 +7459,10 @@ impl KeyAction {
             | GridDeleteEraseMask
             | GridDeleteConcealMask => KeyContext::Grid,
             FsToggleMetadata
+            | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
             | FsToggleWindowMode
             | FsDisplayMirrorToggle
             | FsBackToList
@@ -6731,6 +7537,8 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsCopyEditBundle
+            | FsPasteEditBundle
             | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
@@ -6745,6 +7553,7 @@ impl KeyAction {
             | FsRotateCcw
             | FsImageAnalysis
             | FsZoomMode
+            | FsZoomModeToggle
             | FsDepthParallax
             | FsFisheyeIn
             | FsFisheyeOut
@@ -7268,6 +8077,18 @@ impl KeyAction {
             | GridHelpAskManual
             | GridCopyImage
             | GridCopyEditedImage
+            | GridOpenFolderInExplorer
+            | GridJumpToFolder
+            | GridJumpToBookFolder
+            | GridMinimizeWindow
+            | GridCloseMainWindow
+            | GridQuitApplication
+            | GridToggleSnapshotLock
+            | GridScrollTop
+            | GridScrollBottom
+            | GridOpenFavoritePicker
+            | GridCopyEditBundle
+            | GridPasteEditBundle
             | GridRefBoardPlaceImage
             | GridOrganizeFiles
             | GridToggleCheck
@@ -7348,6 +8169,11 @@ impl KeyAction {
             | GridDeleteEraseMask
             | GridDeleteConcealMask
             | FsToggleMetadata
+            | FsOpenFolderInExplorer
+            | FsMinimizeWindow
+            | FsQuitApplication
+            | FsOpenFavoritePicker
+            | FsZoomModeToggle
             | FsPageOverviewToggle
             | FsPageOverviewConfirm
             | FsPageOverviewPagePrev
@@ -7420,6 +8246,8 @@ impl KeyAction {
             | FsAddToCollectionTarget
             | FsExport
             | FsCopyEditedImage
+            | FsCopyEditBundle
+            | FsPasteEditBundle
             | FsRefBoardPlaceImage
             | FsCopyFiles
             | FsCopyPath
@@ -7981,6 +8809,19 @@ impl KeyAction {
             GridHelpAskManual => ChordList::EMPTY,
             GridCopyImage => ChordList::EMPTY,
             GridCopyEditedImage => ChordList::EMPTY,
+            GridOpenFolderInExplorer => ChordList::EMPTY,
+            GridJumpToFolder => ChordList::EMPTY,
+            GridJumpToBookFolder => ChordList::EMPTY,
+            GridMinimizeWindow => ChordList::EMPTY,
+            GridCloseMainWindow => ChordList::EMPTY,
+            GridQuitApplication => ChordList::EMPTY,
+            GridToggleSnapshotLock => ChordList::EMPTY,
+            GridScrollTop => ChordList::EMPTY,
+            GridScrollBottom => ChordList::EMPTY,
+            GridOpenFavoritePicker => ChordList::EMPTY,
+            GridCopyEditBundle => ChordList::EMPTY,
+            GridPasteEditBundle => ChordList::EMPTY,
+
             GridRefBoardPlaceImage => ChordList::EMPTY,
             GridToggleCheck => ChordList::one(Chord::key(Space)),
             GridDelete => ChordList::one(Chord::key(Delete)),
@@ -8050,6 +8891,11 @@ impl KeyAction {
             GridApplyConceal2 => ChordList::one(Chord::key(F10)),
             GridDeleteEraseMask => ChordList::two(Chord::shift(F7), Chord::shift(F8)),
             GridDeleteConcealMask => ChordList::two(Chord::shift(F9), Chord::shift(F10)),
+            FsOpenFolderInExplorer => ChordList::EMPTY,
+            FsMinimizeWindow => ChordList::EMPTY,
+            FsQuitApplication => ChordList::EMPTY,
+            FsOpenFavoritePicker => ChordList::EMPTY,
+            FsZoomModeToggle => ChordList::EMPTY,
             FsToggleMetadata => ChordList::two(Chord::key(I), Chord::key(Tab)),
             FsPageOverviewToggle => ChordList::one(Chord::key(O)),
             FsPageOverviewConfirm => ChordList::one(Chord::key(Enter)),
@@ -8117,6 +8963,9 @@ impl KeyAction {
             FsAddToCollectionTarget => ChordList::EMPTY,
             FsExport => ChordList::one(Chord::ctrl(E)),
             FsCopyEditedImage => ChordList::EMPTY,
+            FsCopyEditBundle => ChordList::EMPTY,
+            FsPasteEditBundle => ChordList::EMPTY,
+
             FsRefBoardPlaceImage => ChordList::EMPTY,
             FsCopyFiles => ChordList::EMPTY,
             FsCopyPath => ChordList::EMPTY,
@@ -8398,10 +9247,17 @@ impl KeyAction {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Keymap {
     overrides: HashMap<KeyAction, Vec<Chord>>,
     warnings: Vec<String>,
+    plain_arrow_candidates: [Vec<KeyAction>; 4],
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::with_arrow_candidates(HashMap::new(), Vec::new())
+    }
 }
 
 /// The limited inputs accepted by the edit-history ownership exception.
@@ -8540,6 +9396,8 @@ impl PageTurnConsumeResult {
 pub(crate) fn compact_key_action_label(action: KeyAction) -> String {
     let desc = action.description();
     let label = match action {
+        KeyAction::GridCopyPath => "パスをコピー",
+        KeyAction::GridCopyFileName | KeyAction::FsCopyFileName => "ファイル名をコピー",
         KeyAction::GlobalLocalSearch => "現在地フィルタ",
         KeyAction::GlobalFavSearch => "コンテナ検索",
         KeyAction::GlobalMetadataSearch => "アイテム検索",
@@ -8875,19 +9733,19 @@ pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
         id: OperationScreenId::Grid,
         name: "grid",
-        label: "サムネイル一覧",
+        label: "一覧",
         scopes: GRID_ACTIVE_SCOPES,
     },
     OperationScreen {
         id: OperationScreenId::Image,
         name: "image_fullscreen",
-        label: "画像フルスクリーン",
+        label: "画像",
         scopes: FS_IMAGE_ACTIVE_SCOPES,
     },
     OperationScreen {
         id: OperationScreenId::Video,
         name: "video_fullscreen",
-        label: "動画フルスクリーン",
+        label: "動画・音声",
         scopes: FS_VIDEO_ACTIVE_SCOPES,
     },
     OperationScreen {
@@ -8911,7 +9769,7 @@ pub(crate) const OPERATION_SCREENS: &[OperationScreen] = &[
     OperationScreen {
         id: OperationScreenId::Crop,
         name: "crop",
-        label: "切り抜き",
+        label: "切り取り",
         scopes: &[KeyContext::Crop],
     },
     OperationScreen {
@@ -8938,6 +9796,21 @@ pub(crate) fn action_active_on_screen(action: KeyAction, screen: &str) -> bool {
     let Some(screen) = OPERATION_SCREENS.iter().find(|entry| entry.name == screen) else {
         return false;
     };
+    if matches!(
+        action,
+        KeyAction::FsOpenFolderInExplorer
+            | KeyAction::FsMinimizeWindow
+            | KeyAction::FsQuitApplication
+            | KeyAction::FsOpenFavoritePicker
+    ) {
+        return matches!(screen.name, "image_fullscreen" | "video_fullscreen");
+    }
+    if matches!(
+        action,
+        KeyAction::FsCopyEditBundle | KeyAction::FsPasteEditBundle
+    ) {
+        return screen.name == "image_fullscreen";
+    }
     let scopes = screen.scopes;
     if scopes.contains(&KeyContext::FsPageOverview) {
         return page_overview_action_allowed(action);
@@ -9054,6 +9927,13 @@ pub enum ReservedBindingKind {
     EscapeNavigation,
     PlainArrowNavigation,
     GridRangeSelection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlainArrowNotice {
+    None,
+    Conflict,
+    ReplacesNavigation,
 }
 
 impl ReservedBindingKind {
@@ -9190,6 +10070,108 @@ pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
 }
 
 impl Keymap {
+    fn with_arrow_candidates(
+        overrides: HashMap<KeyAction, Vec<Chord>>,
+        warnings: Vec<String>,
+    ) -> Self {
+        let mut result = Self {
+            overrides,
+            warnings,
+            plain_arrow_candidates: Default::default(),
+        };
+        for action in KeyAction::all().iter().copied() {
+            for chord in result.effective_chords(action) {
+                for (index, key) in [KeyName::Left, KeyName::Right, KeyName::Up, KeyName::Down]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if chord == Chord::key(key)
+                        && !result.plain_arrow_candidates[index].contains(&action)
+                    {
+                        result.plain_arrow_candidates[index].push(action);
+                    }
+                }
+            }
+        }
+        result
+    }
+    pub(crate) fn plain_arrow_press_in_pass(&self, ctx: &egui::Context, key: KeyName) -> bool {
+        let chord = Chord::key(key);
+        #[cfg(windows)]
+        if crate::key_input::pressed_key_down(ctx.viewport_id(), |edge| {
+            chord.matches_key_edge(edge)
+        }) {
+            return true;
+        }
+        ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event,
+            egui::Event::Key {key,modifiers,pressed:true,..} if chord.matches_egui(*key,*modifiers))
+            })
+        })
+    }
+    pub(crate) fn plain_arrow_candidates(&self, key: KeyName) -> &[KeyAction] {
+        let index = match key {
+            KeyName::Left => 0,
+            KeyName::Right => 1,
+            KeyName::Up => 2,
+            KeyName::Down => 3,
+            _ => return &[],
+        };
+        &self.plain_arrow_candidates[index]
+    }
+    #[cfg(test)]
+    pub(crate) fn arrow_help_rows(
+        &self,
+        screen: OperationScreenId,
+        keys: &str,
+        fallback: &str,
+    ) -> Vec<(String, String)> {
+        self.arrow_help_rows_with(keys, fallback, |_, action| {
+            crate::assigned_route::action_screens(action).contains(&screen)
+        })
+    }
+    pub(crate) fn arrow_help_rows_with(
+        &self,
+        keys: &str,
+        fallback: &str,
+        mut receives: impl FnMut(KeyName, KeyAction) -> bool,
+    ) -> Vec<(String, String)> {
+        let mut assigned = Vec::new();
+        let mut fixed = Vec::new();
+        for token in keys.split(" / ") {
+            let key = match token {
+                "\u{2190}" => Some(KeyName::Left),
+                "\u{2192}" => Some(KeyName::Right),
+                "\u{2191}" => Some(KeyName::Up),
+                "\u{2193}" => Some(KeyName::Down),
+                _ => None,
+            };
+            let labels: Vec<_> = key
+                .into_iter()
+                .flat_map(|key| {
+                    self.plain_arrow_candidates(key)
+                        .iter()
+                        .copied()
+                        .filter(|action| receives(key, *action))
+                        .map(KeyAction::description)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if labels.is_empty() {
+                fixed.push(token);
+            } else {
+                assigned.push((token.to_owned(), labels.join(" / ")));
+            }
+        }
+        if assigned.is_empty() {
+            return vec![(keys.to_owned(), fallback.to_owned())];
+        }
+        if !fixed.is_empty() {
+            assigned.insert(0, (fixed.join(" / "), fallback.to_owned()));
+        }
+        assigned
+    }
     pub fn empty() -> Self {
         Self::default()
     }
@@ -9207,13 +10189,17 @@ impl Keymap {
                 overrides.insert(action, chords);
             }
         }
-        Self {
-            overrides,
-            warnings,
-        }
+        Self::with_arrow_candidates(overrides, warnings)
     }
 
     pub fn from_settings(settings: &KeymapSettings) -> Self {
+        let mut keymap = Self::for_assignment_preview(settings);
+        keymap.append_binding_conflict_warnings();
+        keymap
+    }
+
+    /// Dialog projections compute and present conflicts once, without also building warning strings.
+    pub(crate) fn for_assignment_preview(settings: &KeymapSettings) -> Self {
         let mut warnings = Vec::new();
         let mut overrides = HashMap::new();
         for binding in &settings.overrides {
@@ -9233,12 +10219,7 @@ impl Keymap {
                 ));
             }
         }
-        let mut keymap = Self {
-            overrides,
-            warnings,
-        };
-        keymap.append_binding_conflict_warnings();
-        keymap
+        Self::with_arrow_candidates(overrides, warnings)
     }
 
     pub fn load_from_file(path: &Path) -> Self {
@@ -9384,10 +10365,7 @@ impl Keymap {
             overrides.insert(action, chords);
         }
 
-        let mut keymap = Self {
-            overrides,
-            warnings,
-        };
+        let mut keymap = Self::with_arrow_candidates(overrides, warnings);
         keymap.append_binding_conflict_warnings();
         keymap
     }
@@ -9700,6 +10678,8 @@ impl Keymap {
     }
 
     pub fn consume_context_shortcuts_help_action(&self, ctx: &egui::Context) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(KeyAction::HelpShowContextShortcuts);
         let chords = self.effective_chords(KeyAction::HelpShowContextShortcuts);
         let mut consumed = false;
         for chord in chords.iter().copied() {
@@ -9711,6 +10691,14 @@ impl Keymap {
                 );
                 consumed = true;
             }
+        }
+        #[cfg(test)]
+        if consumed
+            && crate::ui_fullscreen::root_key_effect_probe::admission(
+                KeyAction::HelpShowContextShortcuts,
+            )
+        {
+            return false;
         }
         consumed
     }
@@ -9876,6 +10864,44 @@ impl Keymap {
         self.binding_conflicts_for_effective_bindings()
     }
 
+    /// Presentation only. Dispatch and exit-phase arbitration use binding_conflicts.
+    pub fn presented_binding_conflicts(&self) -> Vec<BindingConflict> {
+        self.binding_conflicts()
+            .into_iter()
+            .filter(|conflict| {
+                conflict.reserved_kind != Some(ReservedBindingKind::PlainArrowNavigation)
+                    || Self::plain_arrow_notice(conflict.action, conflict.chord)
+                        == PlainArrowNotice::Conflict
+            })
+            .collect()
+    }
+
+    pub fn plain_arrow_notice(action: KeyAction, chord: Chord) -> PlainArrowNotice {
+        use OperationScreenId::*;
+        if ![KeyName::Left, KeyName::Right, KeyName::Up, KeyName::Down]
+            .into_iter()
+            .any(|key| chord == Chord::key(key))
+        {
+            return PlainArrowNotice::None;
+        }
+        let horizontal = [KeyName::Left, KeyName::Right]
+            .into_iter()
+            .any(|key| chord == Chord::key(key));
+        let screens = crate::assigned_route::action_screens(action);
+        if screens
+            .iter()
+            .any(|screen| matches!(screen, Grid | Erase | Conceal | LocalAdjust))
+        {
+            PlainArrowNotice::Conflict
+        } else if screens.iter().any(|screen| {
+            matches!(screen, Image | PageOverview) || (*screen == Video && horizontal)
+        }) {
+            PlainArrowNotice::ReplacesNavigation
+        } else {
+            PlainArrowNotice::None
+        }
+    }
+
     fn binding_conflicts_for_effective_bindings(&self) -> Vec<BindingConflict> {
         let bindings = self.effective_bindings();
         let mut conflicts = Vec::new();
@@ -9940,7 +10966,7 @@ impl Keymap {
     }
 
     fn append_binding_conflict_warnings(&mut self) {
-        for conflict in self.binding_conflicts() {
+        for conflict in self.presented_binding_conflicts() {
             self.warnings.push(conflict.warning());
         }
     }
@@ -10091,6 +11117,8 @@ impl Keymap {
     /// The default policy is deliberately single-dispatch, so callers cannot
     /// accidentally multiply toggles or destructive actions by using this API.
     pub fn consume_action_press_count(&self, ctx: &egui::Context, action: KeyAction) -> usize {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10132,6 +11160,8 @@ impl Keymap {
         level_permit: Option<crate::keyboard_input::FocusedKeyStatePermit>,
         action: KeyAction,
     ) -> PageTurnConsumeResult {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10254,6 +11284,8 @@ impl Keymap {
         ctx: &egui::Context,
         action: KeyAction,
     ) -> Option<ActionPressInput> {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         debug_assert_eq!(
             action.press_multiplicity(),
@@ -10287,6 +11319,17 @@ impl Keymap {
     }
 
     pub fn consume_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
+        let accepted = self.consume_action_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn consume_action_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10338,6 +11381,8 @@ impl Keymap {
         }
         match key {
             EditHistoryKey::Action(action) => {
+                #[cfg(test)]
+                arrow_query_probe::record(action);
                 if !matches!(
                     action,
                     KeyAction::UndoLastAction
@@ -10413,6 +11458,17 @@ impl Keymap {
     }
 
     pub fn consume_action_no_repeat(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
+        let accepted = self.consume_action_no_repeat_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn consume_action_no_repeat_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::consume_pending_action(ctx, action) {
@@ -10451,6 +11507,17 @@ impl Keymap {
     }
 
     pub fn pressed_action(&self, ctx: &egui::Context, action: KeyAction) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
+        let accepted = self.pressed_action_observed(ctx, action);
+        #[cfg(test)]
+        if accepted && crate::ui_fullscreen::root_key_effect_probe::admission(action) {
+            return false;
+        }
+        accepted
+    }
+    #[inline]
+    fn pressed_action_observed(&self, ctx: &egui::Context, action: KeyAction) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         #[cfg(all(windows, feature = "test-script"))]
         if crate::test_script::peek_pending_action(ctx, action) {
@@ -10518,6 +11585,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::KeyHold);
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
@@ -10731,6 +11800,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::ModifierHold);
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
@@ -10750,6 +11821,8 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::ModifierHold);
         self.modifier_held_action_without_owner_gate(ctx, permit, action)
     }
@@ -10781,6 +11854,8 @@ impl Keymap {
         alt: bool,
     ) -> bool {
         #[cfg(test)]
+        arrow_query_probe::record(action);
+        #[cfg(test)]
         if self
             .effective_chords(action)
             .into_iter()
@@ -10807,6 +11882,8 @@ impl Keymap {
         action: KeyAction,
         key: &crate::video::native_window::NativeVideoKeyEvent,
     ) -> bool {
+        #[cfg(test)]
+        arrow_query_probe::record(action);
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
         let matches = |chord: Chord| {
             chord.matches_win32_parts(
@@ -10941,9 +12018,9 @@ impl Keymap {
         out.push_str("# - その直後の「AI のタグ付けの作成状況」(ToolsShowAutoTagProgress) もメニューだけの操作で、キー割り当てはありません。\n");
         out.push_str("# - 同時に有効になり得る Action へ同じキーを割り当てると起動時に警告ログを出します。\n");
         out.push_str(
-            "# - Esc / 修飾なし矢印キー、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。\n",
+            "# - Esc、一覧・図形編集の矢印、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。\n",
         );
-        out.push_str("#   割り当てても警告ログを出します。\n");
+        out.push_str("#   これらへの割り当ては警告します。閲覧中の矢印は、受け取れる割り当てを優先します。\n");
         out.push_str("# - 行末の ; 以降は説明コメントです。コメント解除後も残してかまいません。\n");
         out.push_str("# - 競合は拒否しません。競合時は先に判定された操作が有効になります。\n");
         out.push_str("# - 通常の押下操作は Ctrl/Shift/Alt + 通常キーを指定できます。\n");
@@ -10971,8 +12048,13 @@ impl Keymap {
             "# - Alt+F4 / Alt+Tab / Alt+Esc / Alt+Space / Ctrl+Alt+Del / Win キー系など、\n",
         );
         out.push_str("#   OS が予約しているショートカットは keymap.ini では上書きできません。\n");
-        out.push_str("# - マウス、ゲームパッド、ドラッグ&ドロップ、OS/egui の貼り付け、\n");
-        out.push_str("#   IME 確定、右クリックメニュー、Escape ナビゲーション、修飾なし矢印ナビゲーション、\n");
+        out.push_str(
+            "# - マウス3ボタン・ジェスチャ・リング（パッドX+方向と共用）の割り当ては操作カスタマイズで変更します。\n",
+        );
+        out.push_str("# - ゲームパッドの固定ボタン、ドラッグ&ドロップ、OS/egui の貼り付け、\n");
+        out.push_str(
+            "#   IME 確定、右クリックメニュー、Escape ナビゲーション、一覧・図形編集の矢印、\n",
+        );
         out.push_str("#   サムネイル一覧の Shift+矢印範囲選択は固定です。\n");
         out.push_str("#\n");
         out.push_str("# 例:\n");
@@ -12051,6 +13133,8 @@ fn is_context_shortcuts_help_question_chord(chord: Chord) -> bool {
 pub(crate) fn native_video_context_shortcuts_help_key_down(
     key: &crate::video::native_window::NativeVideoKeyEvent,
 ) -> bool {
+    #[cfg(test)]
+    arrow_query_probe::record(KeyAction::HelpShowContextShortcuts);
     const VK_OEM_2: u32 = 0xBF; // US/JIS: slash key, Shift produces '?'.
 
     if key.repeat {
@@ -13807,6 +14891,26 @@ mod tests {
     }
 
     #[test]
+    fn favorite_picker_labels_match_and_persisted_names_are_stable() {
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+
+        for (action, ini_name) in [
+            (KeyAction::GridOpenFavoritePicker, "GridOpenFavoritePicker"),
+            (KeyAction::FsOpenFavoritePicker, "FsOpenFavoritePicker"),
+        ] {
+            assert_eq!(action.description(), "お気に入りを選ぶ");
+            assert_eq!(compact_key_action_label(action), "お気に入りを選ぶ");
+            assert_eq!(action.ini_name(), ini_name);
+        }
+        let ring = RingActionId::CycleFavorite;
+        assert_eq!(ring.as_str(), "cycle_favorite");
+        for &context in RingShortcutContext::all() {
+            assert!(ring.is_valid_for_context(context));
+            assert_eq!(ring.label_for_context(context), "お気に入りを選ぶ");
+        }
+    }
+
+    #[test]
     fn ring_actions_are_classified_for_key_action_parity() {
         let mut key_handled = std::collections::BTreeSet::from([
             "AddToBook".to_string(),
@@ -13888,6 +14992,13 @@ mod tests {
             "OpenLocationDownloads".to_string(),
         ]);
         key_handled.extend([
+            "CycleFavorite".to_string(),
+            "CloseMainWindow".to_string(),
+            "QuitApplication".to_string(),
+            "GridScrollTop".to_string(),
+            "GridScrollBottom".to_string(),
+            "GridToggleSnapshotLock".to_string(),
+            "ImageOpenFolder".to_string(),
             "CollectionPrev".to_string(),
             "CollectionNext".to_string(),
             "BookPrev".to_string(),
@@ -13901,14 +15012,6 @@ mod tests {
         add_numbered_names(&mut key_handled, "GridColumnCount", 1..=20);
 
         let fixed_or_ring_only = std::collections::BTreeSet::from([
-            // Favorite picker / snapshot lock / Explorer open-folder are input-layer features.
-            "CycleFavorite".to_string(),
-            "CloseMainWindow".to_string(),
-            "QuitApplication".to_string(),
-            "GridScrollTop".to_string(),
-            "GridScrollBottom".to_string(),
-            "GridToggleSnapshotLock".to_string(),
-            "ImageOpenFolder".to_string(),
             // These are intentionally fixed because they depend on OS/browser routes
             // or reserved navigation semantics rather than ordinary keymap dispatch.
             "GridHistoryBack".to_string(),
@@ -14300,7 +15403,20 @@ mod tests {
                 assert_eq!(action.trigger(), KeyTrigger::Press);
                 assert!(action.is_user_facing());
                 if let Some(item) = menu_item {
-                    assert_eq!(action.description(), item.label());
+                    let expected = match action {
+                        KeyAction::GridCopyPath => {
+                            "パスをコピー。チェックがないスタックでは代表画像のパスをコピー"
+                        }
+                        KeyAction::GridCopyFileName => {
+                            "ファイル名をコピー。チェックがないPDFのページではページ名をコピー"
+                        }
+                        KeyAction::FsCopyFileName => {
+                            "ファイル名をコピー。PDFのページではページ名をコピー"
+                        }
+                        _ => item.label(),
+                    };
+                    assert_eq!(action.description(), expected);
+                    assert_eq!(compact_key_action_label(action), item.label());
                 }
                 let expected = if action == KeyAction::GridCopyFiles {
                     vec![Chord::ctrl(KeyName::C)]
@@ -14701,7 +15817,7 @@ mod tests {
             conflict.action == action || conflict.other_action == Some(action)
         }));
         assert!(Keymap::default_reference_ini().contains(
-            "[Grid] ; サムネイル一覧\n# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する"
+            "[Grid] ; 一覧\n# GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する"
         ));
         assert_eq!(
             keymap.menu_command_label(MenuCommandId::GlobalEverythingSearch),
@@ -21334,5 +22450,212 @@ mod help_manual_tests {
             [MenuCommandId::HelpAbout, MenuCommandId::HelpOpenManual]
         );
         assert!(help.commands.contains(&MenuCommandId::HelpAskManual));
+    }
+}
+
+#[cfg(test)]
+mod arrow_owner_1212_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_candidates_rebuild_on_apply_and_cancel() {
+        let base = Keymap::default();
+        let mut settings = KeymapSettings::default();
+        settings.set_override_chords(KeyAction::FsRotateCw, vec![Chord::key(KeyName::Right)]);
+        let changed = Keymap::from_settings(&settings);
+        assert!(
+            changed
+                .plain_arrow_candidates(KeyName::Right)
+                .contains(&KeyAction::FsRotateCw)
+        );
+        assert_eq!(
+            base.plain_arrow_candidates(KeyName::Right),
+            Keymap::from_settings(&KeymapSettings::default())
+                .plain_arrow_candidates(KeyName::Right)
+        );
+        assert!(
+            !base
+                .plain_arrow_candidates(KeyName::Right)
+                .contains(&KeyAction::FsRotateCw)
+        );
+    }
+    #[test]
+    fn arrow_owner_1212_presentation_keeps_raw_exit_conflicts() {
+        let map = Keymap::from_ini_str("[FsImage]\nFsClose = Right\n[FsVideo]\nVideoMute = Up\n");
+        assert!(
+            map.binding_conflicts()
+                .iter()
+                .any(|c| c.action == KeyAction::FsClose)
+        );
+        assert!(
+            !map.presented_binding_conflicts()
+                .iter()
+                .any(|c| c.reserved_kind == Some(ReservedBindingKind::PlainArrowNavigation))
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::FsClose, Chord::key(KeyName::Right)),
+            PlainArrowNotice::ReplacesNavigation
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::VideoMute, Chord::key(KeyName::Up)),
+            PlainArrowNotice::None
+        );
+        assert_eq!(
+            Keymap::plain_arrow_notice(KeyAction::GridSelectAll, Chord::key(KeyName::Right)),
+            PlainArrowNotice::Conflict
+        );
+    }
+    #[test]
+    fn arrow_owner_1212_help_keeps_opposite_and_modified_directions() {
+        let map = Keymap::from_ini_str("[FsImage]\nFsRotateCw = Right\nFsZoomIn = Up\n");
+        let rows = map.arrow_help_rows(
+            OperationScreenId::Image,
+            "\u{2190} / \u{2192} / Shift+\u{2191} / Shift+\u{2193}",
+            "fixed",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            (
+                "\u{2190} / Shift+\u{2191} / Shift+\u{2193}".to_owned(),
+                "fixed".to_owned()
+            )
+        );
+        assert_eq!(
+            rows[1],
+            (
+                "\u{2192}".to_owned(),
+                KeyAction::FsRotateCw.description().to_owned()
+            )
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn arrow_owner_1212_gate_accepts_only_unconsumed_same_viewport_win32_arrows() {
+        let _serial = crate::key_input::lock_test_input();
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::key_input::clear_test_frame();
+            }
+        }
+        let _cleanup = Cleanup;
+        let ctx = egui::Context::default();
+        let map = Keymap::default();
+        let edge = crate::key_input::KeyEdge {
+            operation_id: crate::key_input::KeyOperationId::unassigned(),
+            source_hwnd: 1,
+            source_viewport: egui::ViewportId::ROOT,
+            virtual_key: 0x27,
+            scan_code: 0x4d,
+            extended: true,
+            pressed: true,
+            repeat: false,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        ctx.run_pass(egui::RawInput::default(), |ctx| {
+            crate::key_input::set_test_frame_for_viewport(ctx.viewport_id(), vec![edge]);
+            assert!(map.plain_arrow_press_in_pass(ctx, KeyName::Right));
+            assert!(!map.plain_arrow_press_in_pass(ctx, KeyName::Left));
+            assert!(crate::key_input::consume_key_down(
+                ctx.viewport_id(),
+                true,
+                |_| true
+            ));
+            assert!(!map.plain_arrow_press_in_pass(ctx, KeyName::Right));
+        })
+        .drop_without_applying_deltas();
+        crate::key_input::clear_test_frame();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod arrow_query_probe {
+    use super::KeyAction;
+    std::thread_local! { static QUERIES: std::cell::RefCell<Option<Vec<KeyAction>>> = const { std::cell::RefCell::new(None) }; }
+    pub(crate) fn record(action: KeyAction) {
+        QUERIES.with_borrow_mut(|queries| {
+            if let Some(queries) = queries {
+                queries.push(action);
+            }
+        });
+    }
+    pub(crate) fn capture(run: impl FnOnce()) -> Vec<KeyAction> {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                QUERIES.with_borrow_mut(|queries| *queries = None);
+            }
+        }
+        QUERIES.with_borrow_mut(|queries| {
+            assert!(queries.is_none());
+            *queries = Some(Vec::new());
+        });
+        let _reset = Reset;
+        run();
+        QUERIES.with_borrow_mut(|queries| queries.take().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod d2_context_command_tests {
+    use super::*;
+    #[test]
+    fn d2_context_commands_have_unbound_press_metadata_and_only_connected_screens() {
+        use KeyAction::*;
+        let rows = [
+            (GridOpenFolderInExplorer, KeyContext::Grid),
+            (GridJumpToFolder, KeyContext::Grid),
+            (GridJumpToBookFolder, KeyContext::Grid),
+            (GridCopyEditBundle, KeyContext::Grid),
+            (GridPasteEditBundle, KeyContext::Grid),
+            (FsOpenFolderInExplorer, KeyContext::FsCommon),
+            (FsCopyEditBundle, KeyContext::FsImage),
+            (FsPasteEditBundle, KeyContext::FsImage),
+        ];
+        let defaults = Keymap::default();
+        let mut failures = Vec::new();
+        for (action, context) in rows {
+            if action.context() != context
+                || action.trigger() != KeyTrigger::Press
+                || !action.is_user_facing()
+                || !action.default_chords().is_empty()
+                || !defaults.effective_chords(action).is_empty()
+                || KeyAction::parse_ini_name(action.ini_name()) != Some(action)
+            {
+                failures.push(format!("{action:?}: metadata"));
+            }
+            let ini = format!("[{}]\n{} = F16\n", context.ini_name(), action.ini_name());
+            let rebound = Keymap::from_ini_str(&ini);
+            if rebound
+                .effective_chords(action)
+                .iter()
+                .map(|chord| chord.ini_name())
+                .collect::<Vec<_>>()
+                != vec!["F16".to_owned()]
+            {
+                failures.push(format!("{action:?}: rebind"));
+            }
+            for screen in OPERATION_SCREENS {
+                let expected = if context == KeyContext::Grid {
+                    screen.name == "grid"
+                } else {
+                    screen.name == "image_fullscreen"
+                        || action == FsOpenFolderInExplorer && screen.name == "video_fullscreen"
+                };
+                if action_active_on_screen(action, screen.name) != expected {
+                    failures.push(format!("{action:?}/{}: unexpected screen", screen.name));
+                }
+            }
+            if !Keymap::default_reference_ini().contains(&format!(
+                "# {} = none ; {}\n",
+                action.ini_name(),
+                action.description()
+            )) {
+                failures.push(format!("{action:?}: default reference"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

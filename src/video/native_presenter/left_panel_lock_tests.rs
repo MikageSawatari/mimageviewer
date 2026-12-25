@@ -770,6 +770,7 @@ fn scrub_keeps_panels_1253_dialogs_and_menus_keep_layer_priority() {
             }
             "ring" => {
                 o.ring_picker_overlay = Some(NativeOverlayRingPicker {
+                    style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
                     title: "menu".into(),
                     rows: Vec::new(),
                     selected_row: None,
@@ -2242,6 +2243,37 @@ fn notice_shapes<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
     }
 }
 
+#[test]
+fn arrow_owner_1212_native_fixed_help_heading_is_unchanged() {
+    let mut overlay = fixture();
+    overlay.video_metadata.as_mut().unwrap().shortcut_help = Arc::new(NativeOverlayShortcutHelp {
+        fixed_rows: vec![NativeOverlayShortcutHelpRow {
+            keys: "← / →".into(),
+            description: "中シークで戻る / 進む。タイルモード中はタイルカーソルを移動する".into(),
+        }],
+        ..Default::default()
+    });
+    overlay.open_shortcut_help_from_assignment();
+    draw(&mut overlay);
+    draw(&mut overlay);
+    let output = overlay.render_logical_once(false, true).unwrap();
+    let mut shapes = Vec::new();
+    for shape in &output.full_output.shapes {
+        notice_shapes(&shape.shape, &mut shapes);
+    }
+    let labels: Vec<_> = shapes
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("固定キー") => {
+                Some(text.galley.job.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["固定キー"]);
+    crate::egui_output::discard_headless_output(output.full_output);
+}
+
 fn notice_region_matches(region: &RECT, rect: egui::Rect, dpi: f32) -> bool {
     let px = |v: f32| (v * dpi).round() as i32;
     region.left == px(rect.left())
@@ -2759,5 +2791,28 @@ fn left_panel_lock_native_normalize_uses_video_horizontal_extent() {
                 .any(|r| notice_region_contains(r, rect, overlay.pixels_per_point))
         );
         crate::egui_output::discard_headless_output(output.full_output);
+    }
+}
+
+#[test]
+fn assigned_video_help_opens_without_toggling_and_uses_presenter_admission() {
+    for blocker in [0, 1, 2] {
+        let mut overlay = fixture();
+        if blocker == 1 {
+            overlay.tag_picker_open = true;
+        }
+        if blocker == 2 {
+            overlay.normalize_state.ui_state =
+                crate::video::normalize_types::NormalizeUiState::Scanning;
+        }
+        assert_eq!(overlay.can_open_shortcut_help(), blocker == 0);
+        overlay.open_shortcut_help_from_assignment();
+        assert_eq!(overlay.shortcut_help_open, blocker == 0);
+        overlay.open_shortcut_help_from_assignment();
+        assert_eq!(
+            overlay.shortcut_help_open,
+            blocker == 0,
+            "assignment cannot close help"
+        );
     }
 }

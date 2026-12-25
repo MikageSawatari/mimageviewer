@@ -977,7 +977,7 @@ fn prepare_edits_with_screens(
             before_keys.apply(&mut candidate.keymap, &key_changes, &changed_actions);
         result.conflicts = candidate_keys
             .keymap(&candidate.keymap)
-            .binding_conflicts()
+            .presented_binding_conflicts()
             .into_iter()
             .filter(|conflict| related(conflict, &changed_actions))
             .map(conflict_row)
@@ -1127,10 +1127,11 @@ fn get_operations_with_screens(
                             .is_none_or(|screen| keymap::action_active_on_screen(*action, screen))
                         && terms.iter().all(|term| {
                             format!(
-                                "{} {} {}",
+                                "{} {} {} {}",
                                 action.ini_name(),
                                 keymap::compact_key_action_label(*action),
-                                action.context().description()
+                                action.context().description(),
+                                action.menu_search_alias()
                             )
                             .to_lowercase()
                             .contains(term)
@@ -1300,7 +1301,7 @@ fn get_operations_with_screens(
             }
             overrides
                 .keymap(&candidate.keymap)
-                .binding_conflicts()
+                .presented_binding_conflicts()
                 .into_iter()
                 .filter(|conflict| {
                     actions
@@ -1400,13 +1401,36 @@ mod input_assignment_1212_agent {
     fn input_assignment_1212_ai_end_to_end() {
         let b = OperationCustomizeBundle::defaults();
         let open: Vec<_> = OperationScreenId::all().collect();
+        // Connected Press actions are selectable; holds remain key-only (§4).
+        for (slot, action, saved) in [
+            (
+                "mouse.screen.erase.back",
+                "key:EraseConfirm",
+                "key:EraseConfirm",
+            ),
+            (
+                "mouse.image.middle",
+                "key:FsOpenFolderInExplorer",
+                "image_open_folder",
+            ),
+        ] {
+            let edit: OperationEdits =
+                serde_json::from_value(json!({"inputs":{(slot):action}})).unwrap();
+            let (_, result) = prepare_edits_with_screens(&b, &edit, &open).unwrap();
+            assert_eq!(result.changed[0].after, json!(saved));
+        }
         let edit: OperationEdits =
             serde_json::from_value(json!({"inputs":{"mouse.screen.erase.back":"inherit"}}))
                 .unwrap();
         let (after, _) = prepare_edits_with_screens(&b, &edit, &open).unwrap();
         let query: OperationsQuery =
             serde_json::from_value(json!({"view":"inputs","slots":"mouse.screen.erase"})).unwrap();
-        assert!(get_operations(&b, &query).unwrap().items.is_empty());
+        assert!(
+            get_operations_with_screens(&b, &query, &[])
+                .unwrap()
+                .items
+                .is_empty()
+        );
         assert!(
             !get_operations_with_screens(&after, &query, &open)
                 .unwrap()
@@ -1416,10 +1440,10 @@ mod input_assignment_1212_agent {
         let query: OperationsQuery =
             serde_json::from_value(json!({"view":"choices","slot":"mouse.screen.erase.back"}))
                 .unwrap();
-        assert!(get_operations(&b, &query).is_err());
+        assert!(get_operations_with_screens(&b, &query, &[]).is_err());
         assert!(get_operations_with_screens(&b, &query, &open).is_ok());
         let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"mouse.screen.erase.back":"key:EraseConfirm"}}),
+            json!({"inputs":{"mouse.screen.erase.back":"key:ErasePreviewHold"}}),
         )
         .unwrap();
         assert!(prepare_edits_with_screens(&b, &edit, &open).is_err());
@@ -1495,13 +1519,32 @@ mod input_assignment_1212_agent {
         ))
         .unwrap();
         assert_eq!(
-            Slot::all().iter().map(|s| s.name()).collect::<Vec<_>>(),
+            Slot::all_with_screens(&[])
+                .iter()
+                .map(|s| s.name())
+                .collect::<Vec<_>>(),
             slots
         );
-        for slot in Slot::all() {
+        for slot in Slot::all_with_screens(&[]) {
             let key = fixture["slots"][slot.name()].as_str().unwrap();
+            for choice in slot
+                .choices_with_screens(&[])
+                .iter()
+                .filter(|choice| choice.value == json!("image_open_folder"))
+            {
+                // The picker and AI choices both call this context label function.
+                assert_eq!(
+                    choice.label,
+                    RingActionId::ImageOpenFolder
+                        .label_for_context(RingShortcutContext::ImageFullscreen)
+                );
+                assert_eq!(
+                    choice.label,
+                    KeyAction::FsOpenFolderInExplorer.description()
+                );
+            }
             assert_eq!(
-                serde_json::to_value(slot.choices()).unwrap(),
+                serde_json::to_value(slot.choices_with_screens(&[])).unwrap(),
                 fixture["choices"][key],
                 "{}",
                 slot.name()
@@ -1513,7 +1556,7 @@ mod input_assignment_1212_agent {
         let opened: Vec<_> = OperationScreenId::all().collect();
         let mut b = OperationCustomizeBundle::defaults();
         let slots = Slot::all_with_screens(&opened);
-        assert_eq!(slots.len(), Slot::all().len() + 12 + 6 * 4);
+        assert_eq!(slots.len(), Slot::all_with_screens(&[]).len() + 12 + 6 * 4);
         for slot in slots {
             if let Slot::Screen(screen, part) = slot {
                 assert!(!screen.is_edit() || !matches!(part, ScreenSlot::Ring(_)));
@@ -1540,10 +1583,70 @@ mod input_assignment_1212_agent {
                 assert!(Slot::parse_with_screens(&name, &opened).is_err());
             }
         }
+        // The image screen is connected (A3): places open there from a mouse button too.
         let slot = Slot::Mouse(RingShortcutContext::ImageFullscreen, MouseButtonSlot::Back);
+        assert_eq!(
+            slot.checked_action(&json!("key:GridOpenFavorite1"), &opened)
+                .unwrap(),
+            RingActionId::OpenFavorite1
+        );
         assert!(
-            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &opened)
+            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &[])
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod arrow_owner_1212_presentation_tests {
+    use super::*;
+    #[test]
+    fn arrow_owner_1212_agent_editor_and_log_share_presented_conflicts() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.keymap = KeymapSettings::default();
+        bundle.keymap.set_override_chords(
+            KeyAction::FsRotateCw,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle.keymap.set_override_chords(
+            KeyAction::GridSelectAll,
+            vec![Chord::key(keymap::KeyName::Right)],
+        );
+        bundle
+            .keymap
+            .set_override_chords(KeyAction::VideoMute, vec![Chord::key(keymap::KeyName::Up)]);
+        let map = Keymap::from_settings(&bundle.keymap);
+        let presented = map.presented_binding_conflicts();
+        let query: OperationsQuery = serde_json::from_value(json!({"view":"conflicts"})).unwrap();
+        let page = get_operations(&bundle, &query).unwrap();
+        let expected: Vec<_> = presented
+            .iter()
+            .copied()
+            .map(conflict_row)
+            .map(OperationRow::Conflict)
+            .map(PageRow::Value)
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&page.items).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(map.warnings().len(), presented.len());
+        assert!(map.binding_conflicts().len() > presented.len());
+    }
+}
+
+#[cfg(test)]
+mod eight_motion_contract {
+    use super::*;
+    #[test]
+    fn ai_gesture_parser_and_mcp_schema_accept_eight_motions() {
+        for (text, n) in [("ULDRU", 5), ("URURUR", 6), ("URDLURDL", 8)] {
+            assert_eq!(parse_pattern(text).unwrap().len(), n);
+        }
+        assert!(parse_pattern("URDLURDLU").is_none());
+        assert!(
+            include_str!("../crates/mcp-server/src/operations_tools.json")
+                .contains("U/R/D/L,1..8,")
         );
     }
 }

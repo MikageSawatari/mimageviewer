@@ -1,3 +1,6 @@
+#[cfg(all(test, windows))]
+#[path = "app/d2_action_tests.rs"]
+mod d2_action_tests;
 mod main_window_dialog;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
 pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
@@ -701,7 +704,9 @@ pub(crate) use folder_scan::OmittedFolderEntryCounts;
 mod gamepad_input;
 mod grid_scroll;
 mod quick_folder_missing;
-pub(crate) use gamepad_input::{GridSelectionEdge, RightDragGuide, draw_right_drag_guide};
+pub(crate) use gamepad_input::{
+    GridSelectionEdge, MouseButtonDispatchResult, RightDragGuide, draw_right_drag_guide,
+};
 #[cfg(test)]
 use grid_scroll::GridAspectLayout;
 pub(crate) use grid_scroll::{GRID_SCROLL_MIN_VIEWPORT_H, GridScrollGeometry, GridScrollState};
@@ -881,6 +886,7 @@ pub(crate) use external_open::{
     ExplicitOpenPath, ViewerOpenAdoption, ViewerOpenDisplayPolicy, ViewerOpenIntent,
     ViewerOpenNavigation, ViewerOpenRequest,
 };
+pub(crate) mod assigned_action;
 #[cfg(windows)]
 pub(crate) mod folder_targets;
 pub(crate) mod operation_script_grid;
@@ -18823,7 +18829,7 @@ pub struct App {
         Option<std::sync::Arc<[crate::video::native_presenter::NativeOverlayTagDef]>>,
     #[cfg(windows)]
     pub(crate) native_overlay_shortcut_help_cache:
-        Option<std::sync::Arc<crate::video::native_presenter::NativeOverlayShortcutHelp>>,
+        Option<native_video::NativeOverlayShortcutHelpCache>,
     pub(crate) fullscreen_tag_picker_open: bool,
     pub(crate) fullscreen_tag_picker_input: String,
     pub(crate) fullscreen_tag_picker_row_key: Option<String>,
@@ -26457,6 +26463,7 @@ impl App {
             self.collection_manager_open() => "collection_manager",
             self.collection_reorder_open() => "collection_reorder",
             self.show_settings_boot_problem_notice => "settings_boot_problem_notice",
+            self.operation_customize_reset_confirm_visible() => "operation_customize_reset_confirm",
             self.show_operation_customize => "operation_customize",
             self.show_operation_customize_discard_confirm => "operation_customize_discard_confirm",
             self.mouse_nav_migration_prompt_visible() => "mouse_nav_migration_prompt",
@@ -27442,6 +27449,17 @@ impl App {
                 if let Some(path) =
                     self.dispatch_main_folder_history_input(FolderHistoryDirection::Back)
                 {
+                    self.dispatch_main_input_nav_immediate(
+                        crate::ui_main::AddressBarNav::Direct(
+                            path,
+                            StartupListIntent::ExplicitList,
+                        ),
+                        fullscreen_close_origin,
+                    );
+                }
+            }
+            crate::ui_main::AddressBarNav::ContextJump(request) => {
+                if let Some(path) = self.begin_context_jump_to_folder(*request) {
                     self.dispatch_main_input_nav_immediate(
                         crate::ui_main::AddressBarNav::Direct(
                             path,
@@ -60812,6 +60830,13 @@ impl App {
             && self.bookmark_delete_pending.is_none()
             && self.admit_book_append_followup_mutation()
         {
+            #[cfg(test)]
+            if crate::ui_fullscreen::root_key_effect_probe::record(format!(
+                "bookmark_delete:{:?}",
+                rows.iter().map(|r| r.stable_key()).collect::<Vec<_>>()
+            )) {
+                return;
+            }
             self.bookmark_delete_pending = Some(crate::bookmark_browser::spawn_delete(rows));
         }
     }
@@ -66230,10 +66255,9 @@ impl App {
             self.toggle_stack_mode();
             return None;
         }
-        if !matches!(
+        if assigned_action::grid_key_action_allowed_during_refresh(
+            KeyAction::GridEnterFolderManualOrder,
             block,
-            crate::filename_stack_ui::GridItemInputBlock::DirectNavigationScan
-                | crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan
         ) && self
             .keymap
             .consume_action_no_repeat(ctx, KeyAction::GridEnterFolderManualOrder)
@@ -66288,10 +66312,9 @@ impl App {
             self.start_batch_convert_to_pdf();
             return None;
         }
-        if !matches!(
+        if assigned_action::grid_key_action_allowed_during_refresh(
+            KeyAction::GridToggleStackMode,
             block,
-            crate::filename_stack_ui::GridItemInputBlock::DirectNavigationScan
-                | crate::filename_stack_ui::GridItemInputBlock::ViewOrderRefreshScan
         ) && self
             .keymap
             .consume_action(ctx, KeyAction::GridToggleStackMode)
@@ -66456,6 +66479,35 @@ impl App {
             return None;
         }
 
+        if self.grid_item_input_allowed()
+            && !self.detached_viewer_editing_blocks_grid_input()
+            && !self.viewer_session_blocks_main_window()
+            && !self.viewer_mutation_modal_active()
+        {
+            for action in [
+                KeyAction::GridMinimizeWindow,
+                KeyAction::GridCloseMainWindow,
+                KeyAction::GridQuitApplication,
+                KeyAction::GridToggleSnapshotLock,
+                KeyAction::GridScrollTop,
+                KeyAction::GridScrollBottom,
+                KeyAction::GridOpenFavoritePicker,
+            ] {
+                if self.grid_action_owner_allowed(ctx, action)
+                    && self.keymap.consume_action_no_repeat(ctx, action)
+                {
+                    return self.execute_ring_command_key_action(ctx, action);
+                }
+            }
+            for action in [KeyAction::GridJumpToFolder, KeyAction::GridJumpToBookFolder] {
+                if self.grid_action_owner_allowed(ctx, action)
+                    && self.keymap.consume_action_no_repeat(ctx, action)
+                {
+                    return self.run_d2_grid_key_action(ctx, action).ok().flatten();
+                }
+            }
+        }
+
         if let Some(action) = self.keymap.consume_first_action(
             ctx,
             &[CommandScope::Grid],
@@ -66515,10 +66567,7 @@ impl App {
             .copied()
             .find(|action| self.keymap.consume_action_no_repeat(ctx, *action))
         {
-            let slot = action
-                .external_tool_slot_number()
-                .expect("external tool action array contains only numbered slots");
-            self.launch_grid_external_tool_slot(ctx, slot);
+            self.execute_grid_external_slot_action(ctx, action);
             return None;
         }
         if self
@@ -66803,102 +66852,19 @@ impl App {
         }
 
         if vi_len > 0 {
-            let sel = self
-                .selected
-                .unwrap_or_else(|| vi.first().copied().unwrap_or(0));
-            // visible_indices 内での現在位置
-            let vis_pos = vi.iter().position(|&i| i == sel).unwrap_or(0);
-            let cell_h = self.last_cell_h.max(1.0);
-            let visible_rows = (self.last_viewport_h / cell_h).floor() as usize;
-            let nav_cols = if self.settings.grid_view_mode == crate::settings::GridViewMode::Details
-            {
-                1
-            } else {
-                cols.max(1)
-            };
-            let page_items = visible_rows.max(1) * nav_cols;
-            let shift = ctx.input(|i| {
-                (input_permits.current_level.is_some() && i.modifiers.shift)
-                    || i.events.iter().any(|event| {
-                        matches!(
-                            event,
-                            egui::Event::Key {
-                                pressed: true,
-                                modifiers,
-                                ..
-                            } if modifiers.shift
-                        )
-                    })
-            });
-            // Shift+矢印の範囲チェックは下で線形区間として扱う。端をループさせると
-            // 隣接する 1 回の移動で一覧全体が範囲に入るため、Shift 中だけ従来どおりクランプする。
-            let cursor_wrap = self.settings.grid_cursor_wrap && !shift;
-
-            // 画面上の表示順で移動し、raw index に変換する。
-            let new_vis_pos = if let Some(direction) = cursor_direction {
-                grid_cursor_nav_target_pos(vis_pos, vi_len, nav_cols, direction, cursor_wrap)
-            } else if home {
-                Some(0)
-            } else if end {
-                Some(vi_len - 1)
-            } else if page_down && !ctrl_held {
-                Some((vis_pos + page_items).min(vi_len - 1))
-            } else if page_up && !ctrl_held {
-                Some(vis_pos.saturating_sub(page_items))
-            } else {
-                None
-            };
-
-            let new_sel = new_vis_pos.and_then(|vp| vi.get(vp).copied());
-
-            if cursor_direction.is_none() && (home || end) && !shift {
-                self.move_grid_selection_to_edge(
-                    ctx,
-                    if home {
-                        gamepad_input::GridSelectionEdge::First
-                    } else {
-                        gamepad_input::GridSelectionEdge::Last
-                    },
-                    "grid_key",
-                );
-            } else if let Some(s) = new_sel {
-                let movement = if shift {
-                    GridCursorMove::Extend {
-                        anchor: grid_selection_anchor(
-                            self.grid_click_selection_anchor,
-                            self.items_generation,
-                            self.selected,
-                            vi,
-                            sel,
-                        ),
-                    }
-                } else {
-                    GridCursorMove::Move
-                };
-                // Shift+カーソル: 移動元から移動先までの画像をチェックに追加
-                if shift && new_vis_pos.is_some() {
-                    let old_pos = vis_pos;
-                    let new_pos = new_vis_pos.unwrap();
-                    let (start, end) = if old_pos <= new_pos {
-                        (old_pos, new_pos)
-                    } else {
-                        (new_pos, old_pos)
-                    };
-                    for vp in start..=end {
-                        if let Some(&idx) = vi.get(vp)
-                            && self.grid_item_can_be_checked(idx)
-                        {
-                            self.checked.insert(idx);
-                        }
-                    }
-                }
-
-                self.move_grid_cursor(Some(s), GridCursorIntent::Explicit(movement));
-                self.grid_scroll.set_reveal_requested(true);
-                self.update_last_selected_image();
-                // perf: グリッドのカーソル移動イベントを記録
-                self.bump_input_seq("grid_key", Some(&format!("sel={s}")));
-            }
+            self.execute_grid_cursor_movement(
+                ctx,
+                vi,
+                cols,
+                cursor_direction,
+                home,
+                end,
+                page_down,
+                page_up,
+                ctrl_held,
+                input_permits.current_level.is_some(),
+                None,
+            );
 
             // スペースキー: チェック ON/OFF
             if space {
@@ -66920,14 +66886,10 @@ impl App {
 
             // L/R: 選択画像を回転
             if key_r {
-                if let Some(idx) = self.selected {
-                    self.rotate_image_cw(idx);
-                }
+                self.execute_grid_rotate(true);
             }
             if key_l {
-                if let Some(idx) = self.selected {
-                    self.rotate_image_ccw(idx);
-                }
+                self.execute_grid_rotate(false);
             }
 
             // F7/F8: 消しゴムマスクスロット 1/2 を一括適用
@@ -67011,13 +66973,7 @@ impl App {
                 if let Some(slot) = preset_slot {
                     // capture_adjust_full でラップして、N ページの一括書き換えを
                     // 1 つの UndoEntry にまとめて Ctrl+Z で全部戻せるようにする (Codex P2)。
-                    self.capture_adjust_full(
-                        format!(
-                            "スロット{}を一括適用",
-                            crate::adjustment::slot_key_label(slot)
-                        ),
-                        |app| app.apply_slot_to_grid_selection(slot),
-                    );
+                    self.execute_grid_adjust_slot(slot);
                 }
             }
 
@@ -67027,9 +66983,7 @@ impl App {
             {
                 let clear_key = self.keymap.consume_action(ctx, KeyAction::GridClearAdjust);
                 if clear_key {
-                    self.capture_adjust_full("個別設定を一括解除".to_string(), |app| {
-                        app.clear_page_params_for_selection()
-                    });
+                    self.execute_grid_clear_adjust();
                 }
             }
 
@@ -71444,6 +71398,17 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        #[cfg(test)]
+        if crate::ui_fullscreen::root_key_effect_probe::record(format!(
+            "shell:{verb:?}:{}:{:?}",
+            paths.len(),
+            paths
+                .iter()
+                .map(|p| p.file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        )) {
+            return;
+        }
         self.invoke_shell_clipboard_verb_for_paths(ctx, &paths, verb);
     }
 
@@ -71709,6 +71674,20 @@ impl App {
             }
         }
         self.handle_copy_action_keys(ctx, false);
+        for action in [
+            KeyAction::GridOpenFolderInExplorer,
+            KeyAction::GridCopyEditBundle,
+            KeyAction::GridPasteEditBundle,
+        ] {
+            if !self.folder_pane_blocks_grid_keyboard()
+                && !self.viewer_session_blocks_main_window()
+                && !self.viewer_mutation_modal_active()
+                && self.grid_action_owner_allowed(ctx, action)
+                && self.keymap.consume_action_no_repeat(ctx, action)
+            {
+                let _ = self.run_d2_grid_key_action(ctx, action);
+            }
+        }
 
         if ctrl_v {
             self.handle_clipboard_paste_with(
@@ -74288,7 +74267,7 @@ impl App {
         self.active_detached_context_is_at_rest()
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     fn detached_viewer_host_owns_surface(&self) -> bool {
         matches!(self.viewer_presentation, ViewerPresentation::DetachedWindow)
             || self.active_viewer_context_id().is_some()
@@ -79966,7 +79945,7 @@ impl App {
         self.observe_detached_window_host_placement(window_id, source)
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     pub(crate) fn active_detached_placement_observation_authority(
         &self,
     ) -> DetachedPlacementObservationAuthority {
@@ -114286,11 +114265,14 @@ impl App {
         true
     }
 
+    pub(crate) fn cvd_sim_shortcuts_allowed(&self, ctx: &egui::Context) -> bool {
+        !self.ime_input_active(ctx)
+            && !ctx.text_edit_focused()
+            && !self.any_modal_dialog_open_for_fullscreen_keys()
+    }
+
     pub(crate) fn consume_cvd_sim_shortcuts(&mut self, ctx: &egui::Context) -> bool {
-        if self.ime_input_active(ctx)
-            || ctx.text_edit_focused()
-            || self.any_modal_dialog_open_for_fullscreen_keys()
-        {
+        if !self.cvd_sim_shortcuts_allowed(ctx) {
             return false;
         }
         for action in Self::CVD_SIM_ACTIONS {

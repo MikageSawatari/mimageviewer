@@ -52,3 +52,43 @@ pub(crate) fn capture<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
     let effects = EFFECTS.with_borrow_mut(|slot| slot.take().unwrap());
     (result, effects)
 }
+
+// Admission-only captures stop before effects, so table-wide handler comparisons
+// can include destructive actions and external processes without invoking them.
+thread_local! { static ADMISSIONS: Cell<bool> = const { Cell::new(false) }; }
+pub(crate) fn admission(action: crate::keymap::KeyAction) -> bool {
+    if !ADMISSIONS.get() {
+        return false;
+    }
+    record(format!("admit:{action:?}"));
+    true
+}
+pub(crate) fn capture_admissions<R>(run: impl FnOnce() -> R) -> (R, Vec<String>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ADMISSIONS.set(false);
+        }
+    }
+    assert!(!ADMISSIONS.replace(true));
+    let _reset = Reset;
+    capture(run)
+}
+
+/// Normalize both ordinary and Debug-escaped fixture paths in captured requests.
+pub(crate) fn normalize_fixture_effects(
+    effects: Vec<String>,
+    root: &std::path::Path,
+) -> Vec<String> {
+    let debug = format!("{root:?}");
+    let debug = debug.trim_matches('"');
+    let plain = root.to_string_lossy();
+    effects
+        .into_iter()
+        .map(|effect| {
+            effect
+                .replace(debug, "<fixture>")
+                .replace(plain.as_ref(), "<fixture>")
+        })
+        .collect()
+}

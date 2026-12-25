@@ -1102,7 +1102,6 @@ mod tests {
         ] {
             let mut app = crate::app::setup_app_for_test();
             app.show_operation_customize = true;
-            app.open_settings_restore_dialog();
             let mut harness = crate::test_ui::builder()
                 .with_context_setup(crate::ui_fonts::configure_fonts)
                 .with_size(egui::vec2(1200.0, 950.0))
@@ -1118,22 +1117,41 @@ mod tests {
                 );
             harness.run();
             let action = KeyAction::GridToggleStackMode;
+            let name = crate::keymap::compact_key_action_label(action);
+            harness.get_by_label("操作を検索").click();
+            harness.run();
+            harness.get_by_label("操作を検索").type_text(&name);
+            harness.run();
+            harness
+                .get_by_label(&format!("操作を選ぶ: 一覧 / {name}"))
+                .click();
+            harness.run();
+            harness.get_by_label("キーを追加").scroll_to_me();
+            harness.run();
+            harness.get_by_label("キーを追加").click();
+            harness.run();
             let state = harness
                 .state_mut()
                 .operation_customize_state
                 .as_mut()
                 .unwrap();
-            state.operation_assignment_editor = Some(OperationAssignmentEditor {
-                target: OperationAssignmentTarget::Key(action),
-                tab: OperationAssignmentTab::Keyboard,
-            });
-            state.command_edit_loaded_for = Some(action);
-            state.command_chord_inputs = ["Ctrl+Q".into(), String::new(), String::new()];
-            state.command_capture_slot = Some(1);
+            assert!(state.operation_edit.key_open());
+            assert_eq!(
+                state.operation_view.selected,
+                Some(
+                    super::super::operation_customize::controls::OperationOverviewTarget::Key(
+                        action,
+                    )
+                )
+            );
+            operation_customize::open_key_edit(state, action);
+            state.key_edit_mut().inputs = ["Ctrl+Q".into(), String::new(), String::new()];
+            state.key_edit_mut().capture = Some(1);
             state.command_edit_notice = Some("existing notice".into());
-            let inputs = state.command_chord_inputs.clone();
+            let inputs = state.key_edit().inputs.clone();
             let notice = state.command_edit_notice.clone();
-            let editor = state.operation_assignment_editor.clone();
+            let editor = state.operation_edit.key_action();
+            harness.state_mut().open_settings_restore_dialog();
             let live_before = serde_json::to_value(&harness.state().settings).unwrap();
             let generation = crate::settings::save_generation();
             let _worker = match phase {
@@ -1161,12 +1179,12 @@ mod tests {
             harness.key_press(key);
             harness.run_steps(2);
             let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.command_capture_slot, Some(1), "{phase}: {key:?}");
-            assert_eq!(state.command_chord_inputs, inputs, "{phase}: {key:?}");
-            assert_eq!(state.command_edit_loaded_for, Some(action));
+            assert_eq!(state.key_edit().capture, Some(1), "{phase}: {key:?}");
+            assert_eq!(state.key_edit().inputs, inputs, "{phase}: {key:?}");
+            assert_eq!(state.operation_edit.key_action(), Some(action));
             assert_eq!(state.command_edit_notice, notice);
             assert_eq!(state.command_edit_error, None);
-            assert_eq!(state.operation_assignment_editor, editor);
+            assert_eq!(state.operation_edit.key_action(), editor);
             assert!(harness.state().show_operation_customize);
             assert_eq!(
                 serde_json::to_value(&harness.state().settings).unwrap(),
@@ -1188,8 +1206,8 @@ mod tests {
             harness.key_press(egui::Key::A);
             harness.run_steps(2);
             let state = harness.state().operation_customize_state.as_ref().unwrap();
-            assert_eq!(state.command_capture_slot, None);
-            assert_eq!(state.command_chord_inputs[1], "A");
+            assert_eq!(state.key_edit().capture, None);
+            assert_eq!(state.key_edit().inputs[1], "A");
         }
     }
 

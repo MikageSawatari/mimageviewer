@@ -749,6 +749,33 @@ impl App {
         changed
     }
 
+    fn page_overview_key_owner_allowed(&self, ctx: &egui::Context) -> bool {
+        !self.ime_input_active(ctx)
+            && !self
+                .keyboard_owner_for_pass(ctx)
+                .blocks_legacy_keymap_shortcuts()
+    }
+
+    /// The assignment path uses the same owner and no-repeat policy as the key consumer.
+    pub(crate) fn page_overview_assignment_allowed(
+        &self,
+        ctx: &egui::Context,
+        action: KeyAction,
+        repeat: bool,
+    ) -> bool {
+        self.page_overview.session().is_some()
+            && self.page_overview_key_owner_allowed(ctx)
+            && !crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx)
+            && self.fullscreen_idx.is_some_and(|idx| {
+                matches!(
+                    self.resolve_fs_key_surface_route(ctx, idx).disposition,
+                    FsKeyDisposition::Terminal(FsKeyPrefixOwner::PageOverview)
+                )
+            })
+            && (!repeat || overview_folder_navigation_action(action))
+            && self.page_overview_executable_actions().contains(&action)
+    }
+
     pub(crate) fn execute_page_overview_key_action(
         &mut self,
         ctx: &egui::Context,
@@ -871,7 +898,7 @@ impl App {
 
     pub(super) fn handle_page_overview_keys(&mut self, ctx: &egui::Context) {
         let owner = self.keyboard_owner_for_pass(ctx);
-        if self.ime_input_active(ctx) || owner.blocks_legacy_keymap_shortcuts() {
+        if !self.page_overview_key_owner_allowed(ctx) {
             return;
         }
         #[cfg(all(windows, feature = "test-script"))]

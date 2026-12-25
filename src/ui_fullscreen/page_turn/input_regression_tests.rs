@@ -4413,7 +4413,8 @@ mod script_navigation_1003 {
                         let slot = action
                             .script_slot
                             .take()
-                            .expect("the actual y shortcut is collected");
+                            .expect("the actual y shortcut is collected")
+                            .script_number();
                         let _ = app.run_fullscreen_script_slot_for_action(
                             ctx,
                             slot,

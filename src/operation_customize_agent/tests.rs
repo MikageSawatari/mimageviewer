@@ -201,7 +201,12 @@ fn operations_slots_choices_match_ui_validators_and_reject_wrong_addresses() {
     for slot in slots {
         assert_eq!(Slot::parse(&slot.name()).unwrap().name(), slot.name());
         for choice in slot.choices() {
-            let value = if matches!(slot, Slot::Gesture(_)) {
+            // "inherit" names the whole slot, never the action of one gesture row.
+            let value = if choice.value != json!("inherit")
+                && matches!(
+                    slot,
+                    Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
+                ) {
                 json!([{"pattern":"DR", "action":choice.value}])
             } else {
                 choice.value
@@ -275,7 +280,10 @@ fn operations_every_slot_restores_public_values_and_null_resets_to_its_default()
     let before = OperationCustomizeBundle::defaults();
     for slot in Slot::all() {
         let old = slot.value(&before);
-        let target = if matches!(slot, Slot::Gesture(_)) {
+        let target = if matches!(
+            slot,
+            Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
+        ) {
             json!([{"pattern":"LRLR","action":"none"},{"pattern":"LRLR","action":"none"}])
         } else {
             slot.choices()
@@ -307,10 +315,12 @@ fn operations_every_slot_restores_public_values_and_null_resets_to_its_default()
 
 #[test]
 fn operations_gesture_notation_round_trips_and_refuses_normalization() {
-    for pattern in ["U", "DR", "URDL", "LRLR"] {
+    for pattern in [
+        "U", "DR", "URDL", "LRLR", "UDLRU", "URURUR", "URDLURD", "URDLURDL",
+    ] {
         assert_eq!(pattern_name(&parse_pattern(pattern).unwrap()), pattern);
     }
-    for pattern in ["", "UU", "DRRR", "UDLRU", "dr", "D R", "↓→"] {
+    for pattern in ["", "UU", "DRRR", "UDLRUDLRU", "dr", "D R", "↓→"] {
         assert!(parse_pattern(pattern).is_none(), "{pattern}");
     }
     let before = OperationCustomizeBundle::defaults();
@@ -325,7 +335,7 @@ fn operations_gesture_notation_round_trips_and_refuses_normalization() {
         json!({"option.gamepad_enabled":1}),
         json!({"option.video_normal_wheel_action":"unknown"}),
         json!({"ring.grid.up":"video_capture"}),
-        json!({"mouse.image.back":"open_location_desktop"}),
+        json!({"mouse.image.back":"video_capture"}),
     ] {
         assert!(
             prepare_edits(
@@ -806,10 +816,14 @@ fn operations_conflict_preview_replaces_three_keys_and_filters_action_and_candid
             chords: vec!["F13".into(), "F16".into()],
         },
     ];
-    for key in ["F16", "F13", "Left"] {
+    for (action, key) in [
+        ("FsCopyImage", "F16"),
+        ("FsCopyImage", "F13"),
+        ("GridCopyImage", "Left"),
+    ] {
         let page = get_operations(
             &before,
-            &query(json!({"view":"conflicts", "actions":["FsCopyImage"], "key":key})),
+            &query(json!({"view":"conflicts", "actions":[action], "key":key})),
         )
         .unwrap();
         assert!(!page.items.is_empty(), "{key}");
@@ -818,12 +832,18 @@ fn operations_conflict_preview_replaces_three_keys_and_filters_action_and_candid
                 panic!("conflict row");
             };
             assert_eq!(row.key, key);
-            assert!(row.action == "FsCopyImage" || row.other == "FsCopyImage");
+            assert!(row.action == action || row.other == action);
             if key == "Left" {
                 assert_eq!(row.kind, "reserved");
             }
         }
     }
+    let image_left = get_operations(
+        &before,
+        &query(json!({"view":"conflicts", "actions":["FsCopyImage"], "key":"Left"})),
+    )
+    .unwrap();
+    assert!(image_left.items.is_empty());
     assert!(
         get_operations(
             &before,
@@ -904,9 +924,14 @@ fn operations_queries_use_and_matching_exact_context_names_and_page_bounds() {
         .unwrap(),
     );
     assert!(!rows.is_empty());
-    assert!(rows.iter().all(|row| row.context == "Grid"
-        && row.label.contains("画像")
-        && row.label.contains("コピー")));
+    assert!(rows.iter().all(|row| {
+        let action = KeyAction::parse_ini_name(&row.action).unwrap();
+        let searchable = format!("{} {}", row.label, action.menu_search_alias());
+        row.context == "Grid"
+            && ["画像", "コピー"]
+                .iter()
+                .all(|&word| searchable.contains(word))
+    }));
     for value in [
         json!({"context":"grid"}),
         json!({"screen":"image"}),
@@ -1108,4 +1133,119 @@ fn operations_key_inputs_use_the_shared_ring_button_and_gesture_mapping() {
     assert!(row.inputs.contains(&"mouse.image.middle".into()));
     assert!(row.inputs.contains(&"gesture.image".into()));
     assert!(row.keys.is_empty() && row.default.is_empty());
+}
+
+#[test]
+fn d2_operations_catalog_includes_all_unbound_context_commands() {
+    let bundle = OperationCustomizeBundle::defaults();
+    let mut failures = Vec::new();
+    for name in [
+        "GridOpenFolderInExplorer",
+        "GridJumpToFolder",
+        "GridJumpToBookFolder",
+        "GridCopyEditBundle",
+        "GridPasteEditBundle",
+        "FsOpenFolderInExplorer",
+        "FsCopyEditBundle",
+        "FsPasteEditBundle",
+    ] {
+        let rows = match get_operations(&bundle, &query(json!({"actions":[name]}))) {
+            Ok(result) => key_rows(result),
+            Err(error) => {
+                failures.push(format!("{name}: {error:?}"));
+                continue;
+            }
+        };
+        if rows.len() != 1 {
+            failures.push(format!("{name}: {} rows", rows.len()));
+            continue;
+        }
+        if rows[0].action != name || !rows[0].keys.is_empty() || !rows[0].default.is_empty() {
+            failures.push(format!("{name}: unexpected defaults"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn d2_menu_search_names_and_saved_explorer_inputs_use_existing_operations() {
+    let mut bundle = OperationCustomizeBundle::defaults();
+    bundle
+        .ring_shortcuts
+        .image
+        .slots
+        .fill(RingActionId::ImageOpenFolder);
+    bundle.ring_shortcuts.mouse_buttons_image.middle = RingActionId::ImageOpenFolder;
+    bundle.ring_shortcuts.mouse_gestures_image.bindings = vec![MouseGestureBinding::new(
+        parse_pattern("DR").unwrap(),
+        RingActionId::ImageOpenFolder,
+    )];
+    let mut failures = Vec::new();
+    for (name, alias) in [
+        ("GridOpenFolderInExplorer", "フォルダを開く"),
+        ("FsOpenFolderInExplorer", "フォルダを開く"),
+        ("GridCopyFileName", "ページ名をコピー"),
+        ("FsCopyFileName", "ページ名をコピー"),
+        ("GridCopyPath", "代表画像のパスをコピー"),
+    ] {
+        match get_operations(&bundle, &query(json!({"query":alias}))) {
+            Ok(page) => {
+                let rows: Vec<_> = key_rows(page)
+                    .into_iter()
+                    .filter(|row| row.action == name)
+                    .collect();
+                if rows.len() != 1 {
+                    failures.push(format!("{name}/{alias}: alias not found"));
+                }
+                if name == "FsOpenFolderInExplorer" {
+                    if let Some(row) = rows.first() {
+                        for slot in ["ring.image.up", "mouse.image.middle", "gesture.image"] {
+                            if !row.inputs.contains(&slot.to_owned()) {
+                                failures.push(format!("{name}: missing {slot}"));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => failures.push(format!("{name}: {error:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn d3_operations_catalog_lists_unbound_actions_and_picker_search() {
+    let bundle = OperationCustomizeBundle::defaults();
+    for name in [
+        "GridMinimizeWindow",
+        "FsMinimizeWindow",
+        "GridCloseMainWindow",
+        "GridQuitApplication",
+        "FsQuitApplication",
+        "GridToggleSnapshotLock",
+        "GridScrollTop",
+        "GridScrollBottom",
+        "GridOpenFavoritePicker",
+        "FsOpenFavoritePicker",
+        "FsZoomModeToggle",
+    ] {
+        let rows = key_rows(get_operations(&bundle, &query(json!({"actions":[name]}))).unwrap());
+        assert_eq!(rows.len(), 1, "{name}");
+        assert!(
+            rows[0].keys.is_empty() && rows[0].default.is_empty(),
+            "{name}"
+        );
+    }
+    for search in [
+        "お気に入りを選ぶ",
+        "お気に入りを選ぶ画面を開く",
+        "お気に入り巡回",
+    ] {
+        let rows = key_rows(get_operations(&bundle, &query(json!({"query":search}))).unwrap());
+        for name in ["GridOpenFavoritePicker", "FsOpenFavoritePicker"] {
+            let row = rows.iter().find(|row| row.action == name).unwrap();
+            assert_eq!(row.label, "お気に入りを選ぶ");
+        }
+        assert!(rows.iter().all(|row| !row.label.contains("お気に入り巡回")));
+    }
 }

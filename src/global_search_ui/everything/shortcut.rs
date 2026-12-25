@@ -4,34 +4,52 @@ use crate::keyboard_input::ShortcutSurface;
 use crate::keymap::KeyAction;
 
 impl App {
-    /// Only root-owned application input may explain a refusal. Modal and text
-    /// owners keep their keys, including a key-capture dialog's custom binding.
-    pub(crate) fn notify_everything_search_shortcut_refusal(
-        &mut self,
-        ctx: &egui::Context,
-    ) -> bool {
-        if ctx.viewport_id() != egui::ViewportId::ROOT {
+    pub(crate) fn everything_shortcut_owner_allowed(&self, ctx: &egui::Context) -> bool {
+        if !self.everything_shortcut_root_allowed(ctx) {
             return false;
+        }
+        self.keyboard_owner_for_pass(ctx)
+            .shortcut_permit()
+            .is_some_and(|permit| {
+                permit.scope().viewport == ctx.viewport_id()
+                    && permit.scope().surface == ShortcutSurface::Main
+            })
+    }
+    pub(crate) fn everything_resolved_shortcut_allowed(&self, ctx: &egui::Context) -> bool {
+        self.everything_shortcut_root_allowed(ctx)
+            && self.everything_shortcut_available()
+            && self.everything_shortcut_owner_allowed(ctx)
+    }
+    fn everything_shortcut_root_allowed(&self, ctx: &egui::Context) -> bool {
+        ctx.viewport_id() == egui::ViewportId::ROOT
+    }
+    fn everything_shortcut_available(&self) -> bool {
+        self.search_shortcut_availability(
+            crate::ui_pinned_search::PinnedSearchKind::Everything,
+            false,
+        )
+        .is_ok()
+    }
+    fn everything_shortcut_refusal_reason(&self, ctx: &egui::Context) -> Option<&'static str> {
+        if !self.everything_shortcut_root_allowed(ctx) {
+            return None;
         }
         let entry = self.everything_search_entry_availability();
         if entry == super::EverythingSearchEntryAvailability::ViewerContext {
-            return false;
+            return None;
         }
-        let Some(reason) = entry.reason_text() else {
-            return false;
-        };
-        let Some(permit) = self.keyboard_owner_for_pass(ctx).shortcut_permit() else {
-            return false;
-        };
-        if permit.scope().viewport != ctx.viewport_id()
-            || permit.scope().surface != ShortcutSurface::Main
-            || self.any_dialog_open()
-            || !self
-                .keymap
-                .consume_action_no_repeat(ctx, KeyAction::GlobalEverythingSearch)
-        {
-            return false;
+        let reason = entry.reason_text()?;
+        if !self.everything_shortcut_owner_allowed(ctx) || self.any_dialog_open() {
+            return None;
         }
+        Some(reason)
+    }
+    pub(crate) fn notify_everything_resolved_refusal(&mut self, ctx: &egui::Context) {
+        if let Some(reason) = self.everything_shortcut_refusal_reason(ctx) {
+            self.show_everything_shortcut_refusal(reason);
+        }
+    }
+    fn show_everything_shortcut_refusal(&mut self, reason: &str) {
         let message = format!("Everything ファイル名検索: {reason}");
         let duration = crate::feedback::feedback_toast_duration(&message);
         // A refusal: the notice-time setting must not shorten it below Standard (§1.402).
@@ -40,26 +58,30 @@ impl App {
             crate::app::ActionSurface::MainWindow,
             duration,
         );
+    }
+
+    /// Only root-owned application input may explain a refusal. Modal and text
+    /// owners keep their keys, including a key-capture dialog's custom binding.
+    pub(crate) fn notify_everything_search_shortcut_refusal(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(reason) = self.everything_shortcut_refusal_reason(ctx) else {
+            return false;
+        };
+        if !self
+            .keymap
+            .consume_action_no_repeat(ctx, KeyAction::GlobalEverythingSearch)
+        {
+            return false;
+        }
+        self.show_everything_shortcut_refusal(reason);
+
         true
     }
 
     pub(crate) fn dispatch_everything_search_shortcut(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.viewport_id() != egui::ViewportId::ROOT
-            || self
-                .search_shortcut_availability(
-                    crate::ui_pinned_search::PinnedSearchKind::Everything,
-                    false,
-                )
-                .is_err()
-        {
-            return false;
-        }
-        let Some(permit) = self.keyboard_owner_for_pass(ctx).shortcut_permit() else {
-            return false;
-        };
-        if permit.scope().viewport != ctx.viewport_id()
-            || permit.scope().surface != ShortcutSurface::Main
-        {
+        if !self.everything_resolved_shortcut_allowed(ctx) {
             return false;
         }
         if !self
