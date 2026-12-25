@@ -3221,6 +3221,7 @@ impl App {
         action.is_executable_in_page_overview(&self.page_overview_executable_actions())
     }
 
+    #[cfg(test)]
     fn ring_runtime_label(&self, context: RingShortcutContext, action: &RingActionId) -> String {
         let overview_actions = (context == RingShortcutContext::ImageFullscreen
             && self.page_overview.session().is_some())
@@ -4340,6 +4341,7 @@ impl App {
         self.execute_right_drag_command(ctx, command).navigation
     }
 
+    #[cfg(test)]
     fn right_drag_mouse_gesture_command(
         &self,
         context: RightDragContext,
@@ -4351,6 +4353,7 @@ impl App {
             crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
         )
     }
+    #[cfg(test)]
     pub(crate) fn right_drag_mouse_gesture_command_with_screens(
         &self,
         context: RightDragContext,
@@ -9329,6 +9332,7 @@ impl App {
         self.execute_right_drag_command(ctx, command).navigation
     }
 
+    #[cfg(test)]
     fn right_drag_ring_command(
         &self,
         context: RingShortcutContext,
