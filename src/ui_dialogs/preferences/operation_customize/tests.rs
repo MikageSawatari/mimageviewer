@@ -8198,8 +8198,8 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
                 1,
             ),
             (
-                controls::OperationOverviewTarget::Key(KeyAction::FsCopyFiles),
-                Some(KeyAction::FsCopyPath),
+                controls::OperationOverviewTarget::Key(KeyAction::FsOpenFolderInExplorer),
+                Some(KeyAction::FsMinimizeWindow),
                 2,
             ),
             (
@@ -8227,9 +8227,6 @@ fn command_editor_screen_choices_follow_keys_and_notices_and_keep_key_assignment
             };
             s.operation_view.selected = Some(target.clone());
             if let controls::OperationOverviewTarget::Key(k) = target {
-                for &action in KeyAction::all() {
-                    s.settings.keymap.set_override_chords(action, vec![]);
-                }
                 s.settings
                     .keymap
                     .set_override_chords(k, vec![Chord::key(KeyName::F24)]);
@@ -8329,9 +8326,6 @@ fn command_editor_warning_moves_only_following_screen_and_mouse_rows() {
         h.run();
         let target = controls::OperationOverviewTarget::Key(KeyAction::GridCopyFiles);
         let s = h.state_mut().operation_customize_state.as_mut().unwrap();
-        for &action in KeyAction::all() {
-            s.settings.keymap.set_override_chords(action, vec![]);
-        }
         s.settings
             .keymap
             .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F24)]);
