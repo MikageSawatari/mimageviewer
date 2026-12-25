@@ -9433,12 +9433,22 @@ fn add_menu_current_text_requests_confirmation_or_reports_already_assigned_witho
     }
 }
 
+fn animated_tab(index: usize) -> OperationCustomizeTab {
+    match index % 3 {
+        0 => OperationCustomizeTab::Commands,
+        1 => OperationCustomizeTab::Input,
+        _ => OperationCustomizeTab::Settings,
+    }
+}
+
 #[test]
 fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() {
     for scale in [1.0, 1.1, 1.3, 1.7, 2.0] {
-        for theme in [
-            crate::os_theme::ResolvedTheme::Light,
-            crate::os_theme::ResolvedTheme::Dark,
+        // Every tab is also the first one drawn, so an opening bar is covered.
+        for (start, theme) in [
+            (0, crate::os_theme::ResolvedTheme::Light),
+            (1, crate::os_theme::ResolvedTheme::Dark),
+            (2, crate::os_theme::ResolvedTheme::Light),
         ] {
             let ctx = egui::Context::default();
             crate::ui_fonts::configure_fonts(&ctx);
@@ -9450,18 +9460,28 @@ fn animated_operation_tabs_keep_the_exact_window_rect_with_uneven_frame_times() 
             assert!(ctx.global_style().animation_time > 0.0);
             let mut app = crate::app::setup_app_for_test();
             app.show_operation_customize = true;
+            let mut opened = state();
+            change_tab(&mut opened, animated_tab(start));
+            app.operation_customize_state = Some(Box::new(opened));
             let size = egui::vec2(1920.0 / scale, 1129.0 / scale);
             let mut time = 0.0;
             let mut first = None;
-            for frame in 0..216 {
-                let tab = match (frame / 12) % 3 {
-                    0 => OperationCustomizeTab::Commands,
-                    1 => OperationCustomizeTab::Input,
-                    _ => OperationCustomizeTab::Settings,
+            for frame in 0..360 {
+                // Then keep the operation list open while a search that matches
+                // nothing removes its bar and clearing the search restores it.
+                let searching = frame >= 216;
+                let tab = if searching {
+                    OperationCustomizeTab::Commands
+                } else {
+                    animated_tab(start + frame / 12)
                 };
-                if let Some(s) = app.operation_customize_state.as_mut() {
-                    change_tab(s, tab);
-                }
+                let s = app.operation_customize_state.as_mut().unwrap();
+                change_tab(s, tab);
+                s.operation_view.filters.command_filter = if searching && (frame / 12) % 2 == 0 {
+                    "該当しない検索語".into()
+                } else {
+                    String::new()
+                };
                 let dt = [3.0, 7.0, 11.0, 16.0, 23.0, 41.0][frame % 6] / 1000.0;
                 time += dt;
                 let mut input = egui::RawInput {
