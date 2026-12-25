@@ -423,11 +423,13 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
             ] {
                 let (rect,_) = ui.allocate_exact_size(egui::vec2(ui.available_width(),line_height),egui::Sense::hover());
                 if let Some(text)=message.filter(|text|!text.is_empty()) {
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect),|ui| {
+                    {
+                        let mut child=ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        let ui=&mut child;
                         ui.set_min_size(rect.size());
                         let r=ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
                         access(&r,text);r.on_hover_text(text);
-                    });
+                    }
                 }
             }
             ui.add_space(8.0);
@@ -457,6 +459,7 @@ pub(crate) fn draw_mouse_gesture_recorder_dialog(
 
     if add_pattern && !recorder.pattern.is_empty() {
         finish_recording(state, recorder);
+        ctx.request_discard("gesture recording destination changed");
     } else if open && !close_requested {
         state.operation_edit.set_recorder(Some(recorder));
     } else {

@@ -74,11 +74,6 @@ fn controls(case: &mut Case) {
         "割り当てのあるものだけ",
         "Keep transition rows in the same filter",
     ));
-    case.row_families.push(RowFamily {
-        role: Role::CheckBox,
-        prefix: "追加先: ",
-        reason: "Screen choices are measured in the add menu by target_menu_selection",
-    });
 }
 fn phase(
     name: &'static str,
@@ -403,12 +398,23 @@ pub(super) fn cases() -> Vec<Case> {
         command(app, Key::FsOpenFolderInExplorer);
         state(app).operation_view.targets = vec![Screen::Image, Screen::Video];
     };
+    menu.row_families.push(RowFamily {
+        role: Role::CheckBox,
+        prefix: "追加先: ",
+        reason: "The open target menu is exercised by target_menu_selection",
+    });
     menu.exercise = Some(super::checks::target_menu_selection);
     let mut family = base(
         "operation_customize_family_toggle",
         OperationCustomizeTab::Commands,
     );
     controls(&mut family);
+    family.row_families.push(RowFamily {
+        role: Role::Button,
+        prefix: "スクリプト操作 1〜20",
+        reason: "This scenario explicitly selects the script category and toggles this family",
+    });
+    family.exercise = Some(super::checks::family_toggle);
     family.open = |app, _| {
         open_snapshot(app, "opened");
         state(app).operation_view.filters.category = Key::ScriptSlot1.assignment_category().into();

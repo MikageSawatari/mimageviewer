@@ -313,7 +313,10 @@ pub(super) fn cases() -> Vec<Case> {
         Input::Keyboard,
     ] {
         let name = match input {
-            Input::Ring(direction) => format!("リングの方向を選ぶ: {}", direction.label()),
+            Input::Ring(direction) => format!(
+                "リングの方向を選ぶ: 一覧・画像・動画 / {}",
+                direction.label()
+            ),
             _ => format!("入力を選ぶ: {}", input.label()),
         };
         switch.choices.push(Choice::click(Role::Button, text(name)));
@@ -372,7 +375,7 @@ pub(super) fn cases() -> Vec<Case> {
         Role::Button,
         text(format!(
             "リング全体から選ぶ: {} / {}",
-            Screen::Image.label(),
+            "一覧・画像・動画",
             RingDirection::Right.label()
         )),
     ));
@@ -524,11 +527,9 @@ pub(super) fn cases() -> Vec<Case> {
         "分類で絞り込む",
         "Key candidates appear after the phase; categories are exercised in the entered-key case",
     ));
-    keyboard.choices.push(Choice::skip(
-        Role::ComboBox,
-        "キーを割り当てる場所",
-        "Key contexts are exercised in the entered-key case",
-    ));
+    keyboard
+        .choices
+        .push(Choice::combo("キーを割り当てる画面", &["一覧", "すべて"]));
     out.push(keyboard);
     let mut keys = pane("operation_customize_input_keyboard_candidates", "keys");
     family(&mut keys, "キーに追加: ");
@@ -540,9 +541,9 @@ pub(super) fn cases() -> Vec<Case> {
     for (name, samples, prefix) in [
         ("分類で絞り込む", &["ファイル", "移動"][..], "分類: "),
         (
-            "キーを割り当てる場所",
+            "キーを割り当てる画面",
             &["一覧", "動画・音声"][..],
-            "場所: ",
+            "画面: ",
         ),
     ] {
         keys.choices.push(Choice::combo(name, samples));

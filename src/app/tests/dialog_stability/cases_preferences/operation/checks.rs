@@ -760,6 +760,7 @@ pub(super) fn target_menu_selection(h: &mut Harness, case: &Case, report: &mut p
             );
             continue;
         };
+        let parent_before = h.snapshot.clone();
         let before = h
             .env
             .app
@@ -784,6 +785,15 @@ pub(super) fn target_menu_selection(h: &mut Harness, case: &Case, report: &mut p
         for _ in 0..12 {
             h.tick(case, Vec::new(), report);
         }
+        report.stable(
+            case.name,
+            &h.screen.label(),
+            "menu target parent",
+            &parent_before,
+            &h.snapshot,
+            h.frame,
+            "menu checkbox",
+        );
         if before
             == h.env
                 .app
@@ -819,4 +829,31 @@ pub(super) fn target_menu_selection(h: &mut Harness, case: &Case, report: &mut p
             h.issue(case, report, "scenario", "checkbox closed the menu");
         }
     }
+}
+
+pub(super) fn family_toggle(h: &mut Harness, case: &Case, report: &mut probe::Report) {
+    let family = &crate::keymap::OPERATION_FAMILIES[0];
+    let name = format!(
+        "{}{}を開く",
+        family.title,
+        family.actions[0].context().description()
+    );
+    // Virtual rows must be reached by scrolling before the normal choice driver clicks them.
+    for _ in 0..40 {
+        if part(h, Role::Button, &name).is_some() {
+            return;
+        }
+        let Some((rect, _)) = h.ctx.data(|d| {
+            d.get_temp::<(egui::Rect, egui::Id)>(egui::Id::unique("operation_scroll_geometry"))
+        }) else {
+            break;
+        };
+        wheel(h, case, report, rect.center(), -100.0);
+    }
+    h.issue(
+        case,
+        report,
+        "scenario",
+        &format!("missing declared family {name}"),
+    );
 }

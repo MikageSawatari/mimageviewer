@@ -245,7 +245,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 204.0;
+pub(super) const EDITOR_HEIGHT: f32 = 214.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
@@ -621,11 +621,12 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
         frame.min,
         egui::pos2(frame.right(), frame.bottom() - footer_height),
     );
-    let output = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            if confirmation_open {
-                return confirmation(ui, state);
-            }
+    let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    let output = {
+        let ui = &mut body_ui;
+        if confirmation_open {
+            confirmation(ui, state)
+        } else {
             let content_width = scroll_content_width(ui);
             egui::ScrollArea::vertical()
                 .scroll_source(egui::scroll_area::ScrollSource {
@@ -654,16 +655,18 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         });
                     }
                 })
-        })
-        .inner;
+        }
+    };
     if footer_height > 0.0 {
         let footer = egui::Rect::from_min_max(egui::pos2(frame.left(), body.bottom()), frame.max);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+        {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer));
+            let ui = &mut child;
             ui.set_clip_rect(footer.intersect(ui.clip_rect()));
             if let Some(action) = state.operation_edit.key_action() {
                 controls::command_editor_buttons(ui, state, action);
             }
-        });
+        }
     }
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -1213,7 +1216,9 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     title
                 }
             );
-            let reason = if reasons
+            let reason = if reasons.contains(&route::Unavailable::Hold) {
+                route::Unavailable::Hold.message()
+            } else if reasons
                 .iter()
                 .any(|r| matches!(r, route::Unavailable::WrongScreen(_)))
                 || reasons.windows(2).any(|r| r[0] != r[1])

@@ -968,7 +968,22 @@ pub(super) const KNOWN: &[Exception] = &[
         reason: "The phase transition changes the centered window height.",
     },
 ];
-pub(super) const ALLOWED: &[Exception] = &[];
+pub(super) const ALLOWED: &[Exception] = &[Exception {
+    kind: FindingKind::Compare,
+    case: "operation_customize_key_edit",
+    rule: "4",
+    component: "キーを追加",
+    screen: Some("1600x900@1"),
+    limit: Limit {
+        position: 224.0,
+        size: 0.0,
+    },
+    amount: "§1.1315 利用者報告: キー追加中は224ポイント上へ移動",
+    operation: "phase open keys",
+    backlog: "§21.9 利用者決定",
+    opening_growth: None,
+    reason: "キー追加中だけ一覧5行を残して編集枠を広げる。閉じるphaseの逆移動はこの例外の対象外。",
+}];
 
 fn same_identity(e: &Exception, f: &Finding) -> bool {
     e.case == f.case
@@ -979,6 +994,14 @@ fn same_identity(e: &Exception, f: &Finding) -> bool {
 }
 
 pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
+    // This design allowance belongs only to entering the expanded key editor.
+    if e.case == "operation_customize_key_edit"
+        && e.component == "キーを追加"
+        && e.rule == "4"
+        && f.operation != e.operation
+    {
+        return false;
+    }
     same_identity(e, f) && within_limit(e, f)
 }
 
@@ -1219,4 +1242,25 @@ fn dialog_stability_selftest_delete_opening_limits_and_post_opening() {
             assert!(unexpected.findings.iter().any(|f| f.rule == "1"));
         }
     }
+}
+
+#[test]
+fn key_editor_expansion_allowance_is_limited_to_its_named_phase() {
+    let e = &ALLOWED[0];
+    let mut finding = Finding {
+        kind: FindingKind::Compare,
+        case: e.case.into(),
+        screen: e.screen.unwrap().into(),
+        rule: e.rule.into(),
+        component: e.component.into(),
+        delta: [0.0, -214.0, 0.0, 0.0],
+        frame: 1,
+        operation: e.operation.into(),
+    };
+    assert!(matches(e, &finding));
+    finding.operation = "phase close keys".into();
+    assert!(!matches(e, &finding));
+    finding.operation = e.operation.into();
+    finding.component = "  OK  ".into();
+    assert!(!matches(e, &finding));
 }

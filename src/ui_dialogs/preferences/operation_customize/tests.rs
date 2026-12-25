@@ -75,7 +75,12 @@ fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_emp
         let bottom = texts
             .iter()
             .filter(|(t, r)| {
-                r.top() > top && (t.starts_with("今は働きません") || t == "右ドラッグで使えます")
+                r.top() > top
+                    && (t.starts_with("今は働きません")
+                        || t == "右ドラッグで使えます"
+                        || t == "使えます"
+                        || t == "働かない画面があります"
+                        || t.starts_with("リング ("))
             })
             .map(|(_, r)| r.top())
             .min_by(f32::total_cmp)
@@ -1116,7 +1121,7 @@ fn stage3_long_key_is_available_in_real_five_columns_and_editor() {
 #[test]
 fn stage2_f_screen_restore_keeps_other_screens_and_edit_common() {
     use egui_kittest::kittest::Queryable;
-    for (input, label) in [
+    for (input, _label) in [
         (Input::Button(MouseButtonSlot::Back), "戻るボタン"),
         (Input::Ring(RingDirection::Up), "リング ↑"),
         (Input::Gesture(vec![D::Up]), "ジェスチャ ↑"),
@@ -1139,7 +1144,12 @@ fn stage2_f_screen_restore_keeps_other_screens_and_edit_common() {
             )
         };
         h.run();
-        let button = format!("画像の{label}を既定に戻す");
+        let actual_label = if matches!(input, Input::Gesture(_)) {
+            format!("ジェスチャ {}", input.label())
+        } else {
+            input.label()
+        };
+        let button = format!("画像の{actual_label}を既定に戻す");
         h.get_by_label(&button).scroll_to_me();
         h.run();
         h.get_by_label(&button).click();
@@ -3464,8 +3474,8 @@ fn different_screen_values_have_independent_cross_buttons() {
         .with_size(egui::vec2(1400.0, 1000.0))
         .build_ui_state(|ui, s| by_operation::draw(ui, s), s);
     h.run();
-    h.get_by_label("戻るボタン (一覧)");
-    h.get_by_label("ホイールクリック (画像)");
+    h.get_by_label("戻るボタンの割り当てを外す: 一覧");
+    h.get_by_label("ホイールクリックの割り当てを外す: 画像");
     let remove = "ホイールクリックの割り当てを外す: 画像";
     h.get_by_label(remove).scroll_to_me();
     h.run();
@@ -6437,6 +6447,10 @@ fn stage6_operation_recording(multiple: bool) {
     ))
     .click();
     h.run();
+    h.get_by_label("形を追加").scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label("形を追加").click();
+    h.run_steps(8);
     for screen in [Screen::Grid, Screen::Video] {
         let wanted = multiple && screen == Screen::Grid;
         let present = h
@@ -6448,8 +6462,11 @@ fn stage6_operation_recording(multiple: bool) {
             .targets
             .contains(&screen);
         if present != wanted {
-            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, screen.label())
-                .click();
+            h.get_by_role_and_label(
+                egui::accesskit::Role::CheckBox,
+                &format!("追加先: {}", screen.label()),
+            )
+            .click();
             h.run();
         }
     }
@@ -6462,6 +6479,8 @@ fn stage6_operation_recording(multiple: bool) {
             .targets
             .contains(&Screen::Image)
     );
+    h.get_by_label("操作を検索").click();
+    h.run_steps(8);
     let before = h
         .state()
         .operation_customize_state
@@ -6803,8 +6822,26 @@ fn fixed_editor_keeps_pressed_controls_list_and_footer_in_place() {
         h.get_by_label("キーを追加").click();
         h.run();
         let before = sample(&h.ctx);
-        assert!(before.0.height() > normal.0.height());
+        if size.y > 614.0 {
+            assert!(before.0.height() > normal.0.height());
+        } else {
+            assert!(before.0.height() >= normal.0.height());
+        }
         assert_eq!(before.0.bottom(), normal.0.bottom());
+        let spacing = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
+            .unwrap();
+        let minimum_rows = 5.0;
+        if size.y > 614.0 {
+            assert!(before.2.height() >= minimum_rows * (ROW_HEIGHT + spacing) - spacing);
+        }
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("  OK  ").rect())
+        );
+
         assert_eq!(
             h.get_by_label("キーを追加").rect(),
             button.translate(egui::vec2(0.0, before.0.top() - normal.0.top()))
@@ -7044,11 +7081,14 @@ fn stable_screen_restore_reserves_the_disabled_row() {
             .with_size(size)
             .build_ui_state(by_input::draw, s);
         h.run();
-        let name = "一覧のリング ↑ を既定に戻す";
-        let before = h.get_by_label(name).rect();
-        h.get_by_label(name).click();
+        let name = format!(
+            "一覧の{}を既定に戻す",
+            Input::Ring(RingDirection::Up).label()
+        );
+        let before = h.get_by_label(&name).rect();
+        h.get_by_label(&name).click();
         h.run();
-        assert_eq!(h.get_by_label(name).rect(), before);
+        assert_eq!(h.get_by_label(&name).rect(), before);
         h.state_mut().operation_view.input_screen = None;
         h.run();
         let disabled = h.get_by_label("画面を選ぶと既定に戻せます");
@@ -7306,6 +7346,7 @@ fn conflict_peer_navigation_still_reveals_a_row_outside_the_reserved_list() {
     s.operation_view.reveal_selected = true;
     h.run();
     let before = operation_list_editor_layout(&h.ctx);
+    let ok = h.get_by_label("  OK  ").rect();
     let peer_prefix = format!(
         "操作を選ぶ: {} / {}",
         peer.context().description(),
@@ -7325,8 +7366,10 @@ fn conflict_peer_navigation_still_reveals_a_row_outside_the_reserved_list() {
     h.run();
     let after = operation_list_editor_layout(&h.ctx);
     assert_ne!(after.2, before.2);
-    assert_eq!(after.0, before.0);
-    assert_eq!(after.1, before.1);
+    assert_eq!(after.0.top(), before.0.top());
+    assert_eq!(after.3, before.3);
+    assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+    assert!(after.1.height() > before.1.height());
     let row = h
         .query_all_by_label_contains(&peer_prefix)
         .find(|n| after.0.contains_rect(n.rect()))
@@ -7547,8 +7590,29 @@ fn inline_key_fields_and_pinned_actions_are_visible_without_scrolling() {
             .ctx
             .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_frame")))
             .unwrap();
-        assert!(frame.height() > normal.height());
+        if size.y > 614.0 {
+            assert!(frame.height() > normal.height());
+        } else {
+            assert!(frame.height() >= normal.height());
+        }
         assert_eq!(frame.bottom(), normal.bottom());
+        let spacing = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
+            .unwrap();
+        let minimum_rows = 5.0;
+        if size.y > 614.0 {
+            assert!(
+                operation_list_editor_layout(&h.ctx).0.height()
+                    >= minimum_rows * (ROW_HEIGHT + spacing) - spacing
+            );
+        }
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("  OK  ").rect())
+        );
+
         assert_eq!(
             h.get_by_label("キーを追加").rect(),
             add.translate(egui::vec2(0.0, frame.top() - normal.top()))
@@ -7613,7 +7677,7 @@ fn input_changes_clear_candidate_filters_but_screen_changes_and_reselection_keep
     h.run();
     assert_eq!(h.state().operation_view.filters.candidate_category, "表示");
     h.get_by_label(&format!(
-        "リングの方向を選ぶ: 一覧・画像・動画 / {}",
+        "リングの方向を選ぶ: 画像 / {}",
         RingDirection::Down.label()
     ))
     .click();
@@ -10297,7 +10361,8 @@ fn ux_bulk_restore_buttons_keep_the_existing_screen_reset_results() {
             if screen != Screen::Grid {
                 h.get_by_label("初期値へ戻す画面").click();
                 h.run_steps(8);
-                h.get_by_label(screen.label()).click();
+                h.get_by_role_and_label(egui::accesskit::Role::Button, screen.label())
+                    .click();
                 h.run_steps(8);
             }
             let label = format!(
@@ -10352,6 +10417,34 @@ fn ux_confirmation_buttons_follow_the_table_and_remain_visible_in_both_tabs() {
                 row_owner::label(&change.before, change.screen),
                 row_owner::label(&change.after, change.screen)
             );
+            let p = s.operation_edit.proposal().unwrap();
+            let last = if let Some((screen, reason)) = p.unchanged.last() {
+                let before = model::resolved(
+                    &s.settings.ring_shortcuts,
+                    *screen,
+                    &p.input,
+                    s.assignment_screens,
+                )
+                .action;
+                format!(
+                    "{}: {} / 変わりません ({})",
+                    screen.label(),
+                    row_owner::label(&before, *screen),
+                    reason.short()
+                )
+            } else {
+                row.clone()
+            };
+            let note = (!p.inherited.is_empty()).then(|| {
+                format!(
+                    "画像を引き継いでいる画面 (そこも変わります): {}",
+                    p.inherited
+                        .iter()
+                        .map(|s| s.label())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )
+            });
             let mut h = ux_dialog!(s, egui::vec2(1093.0, 614.0));
             let accept = h.get_by_label("入れ替える").rect();
             let cancel = h.get_by_label("やめる").rect();
@@ -10359,7 +10452,12 @@ fn ux_confirmation_buttons_follow_the_table_and_remain_visible_in_both_tabs() {
             assert!(h.ctx.content_rect().contains_rect(cancel));
             assert!(accept.left() > h.get_by_label("キャンセル").rect().right());
             if !long {
-                let bottom = h.get_by_label(&row).rect().bottom();
+                let table_bottom = h.get_by_label(&last).rect().bottom();
+                let bottom = note
+                    .as_ref()
+                    .map(|text| h.get_by_label(text).rect().bottom())
+                    .unwrap_or(table_bottom);
+                assert!(bottom >= table_bottom);
                 assert!(accept.top() >= bottom && accept.top() - bottom < 20.0);
             }
             h.get_by_label("やめる").click();
@@ -10771,6 +10869,7 @@ fn ux_target_check_keeps_menu_open_and_candidate_and_window_rects_fixed() {
         h.state_mut().operation_customize_state.as_mut().unwrap(),
         KeyAction::FsOpenFolderInExplorer,
     );
+    h.run_steps(8);
     ux_target_open!(h, "ボタンを追加");
     let label = format!(
         "戻るボタンに{}を追加",
@@ -11057,6 +11156,8 @@ fn ux_family_filters_unfold_and_peer_reveal_opens_before_scrolling() {
     s.operation_view.open_families.clear();
     s.operation_view.filters.category = KeyAction::ScriptSlot1.assignment_category().into();
     let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    h.get_by_label("操作を検索").click();
+    h.run_steps(8);
     h.get_by_label("操作を検索")
         .type_text(&row_owner::key_label(KeyAction::ScriptSlot2));
     h.run_steps(8);
@@ -11164,7 +11265,7 @@ fn ux_family_both_candidate_views_expand_and_allow_numbered_operations() {
 }
 
 #[test]
-fn ux_height_normal_is_204_and_key_editor_gets_all_height_except_five_rows() {
+fn ux_height_normal_and_key_editor_preserve_screen_specific_row_budgets() {
     use egui_kittest::kittest::Queryable;
     for (size, scale) in [
         (egui::vec2(1600.0, 900.0), 1.0),
@@ -11187,12 +11288,30 @@ fn ux_height_normal_is_204_and_key_editor_gets_all_height_except_five_rows() {
         h.run_steps(8);
         let before = operation_list_editor_layout(&h.ctx);
         let ok = h.get_by_label("  OK  ").rect();
-        assert!(before.1.height() <= 204.0);
+        assert!(before.1.height() <= 214.0);
         h.get_by_label("キーを追加").click();
         h.run_steps(8);
         let editing = operation_list_editor_layout(&h.ctx);
-        assert!(editing.1.height() > before.1.height());
+        if size.y > 614.0 {
+            assert!(editing.1.height() > before.1.height());
+        } else {
+            assert!(editing.1.height() >= before.1.height());
+        }
         assert_eq!(editing.3, before.3);
+        let spacing = h
+            .ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::unique("operation_height_spacing")))
+            .unwrap();
+        let minimum_rows = 5.0;
+        if size.y > 614.0 {
+            assert!(editing.0.height() >= minimum_rows * (ROW_HEIGHT + spacing) - spacing);
+        }
+        assert!(
+            h.ctx
+                .content_rect()
+                .contains_rect(h.get_by_label("  OK  ").rect())
+        );
+
         assert_eq!(h.get_by_label("  OK  ").rect(), ok);
         assert!(
             editing
@@ -11210,6 +11329,7 @@ fn ux_height_normal_is_204_and_key_editor_gets_all_height_except_five_rows() {
 fn ux_height_recorded_gesture_shows_disabled_drag_guidance_in_the_first_return_frame() {
     use egui_kittest::kittest::Queryable;
     let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
     s.operation_tab = OperationCustomizeTab::Input;
     s.operation_view.input_screen = Some(Screen::Image);
     s.settings.ring_shortcuts.set_right_drag_mode(
@@ -11276,9 +11396,13 @@ fn ux_family_summary_counts_conflicts_and_four_filters_use_real_controls() {
         assert!(description.contains("重なり"));
         match filter {
             0 => {
+                h.get_by_label("操作を検索").click();
+                h.run_steps(8);
                 h.get_by_label("操作を検索").type_text("スクリプト操作 1");
             }
             1 => {
+                h.get_by_label("キーで絞り込む").click();
+                h.run_steps(8);
                 h.get_by_label("キーで絞り込む").type_text("F24");
             }
             2 => {
@@ -11957,6 +12081,59 @@ fn ux_keyedit_input_target_and_keyboard_capture_changes_share_finish_validation(
                     assert!(matches!(s.operation_edit, OperationEdit::InputCapture));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn ux_right_drag_grouped_buttons_wrap_and_reserved_messages_keep_the_parent_fixed() {
+    use crate::ring_shortcut::RightDragMode;
+    use egui_kittest::kittest::Queryable;
+    for gesture in [false, true] {
+        for size in [egui::vec2(1600.0, 900.0), egui::vec2(1093.0, 614.0)] {
+            let mut s = state();
+            s.assignment_screens = ALL_SCREENS;
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = if gesture {
+                Input::Gesture(vec![D::Down])
+            } else {
+                Input::Ring(RingDirection::Up)
+            };
+            s.operation_view.input_screen = None;
+            for &c in RightDragContext::all() {
+                s.settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(c, RightDragMode::Disabled);
+            }
+            let mut h = ux_dialog!(s, size);
+            let purpose = if gesture {
+                "ジェスチャ"
+            } else {
+                "リング"
+            };
+            let before = h
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                .unwrap();
+            assert_eq!(before.width(), 900.0);
+            let label = format!("一覧: 未使用 → {purpose}に使う");
+            h.get_by_label(&label).scroll_to_me();
+            h.run_steps(8);
+            let rect = h.get_by_label(&label).rect();
+            let below = h.get_by_label("割り当て候補を検索").rect();
+            h.get_by_label(&label).click();
+            h.run_steps(8);
+            assert_eq!(
+                h.get_by_label(&format!("一覧: {purpose}に使用中")).rect(),
+                rect
+            );
+            assert_eq!(h.get_by_label("割り当て候補を検索").rect(), below);
+            assert_eq!(
+                h.ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap(),
+                before
+            );
         }
     }
 }

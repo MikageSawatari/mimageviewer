@@ -112,7 +112,9 @@ pub(super) fn right_drag_status_for_selection(
             true,
         );
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let ui = &mut child;
             let color = if unavailable {
                 ui.visuals().warn_fg_color
             } else {
@@ -129,7 +131,7 @@ pub(super) fn right_drag_status_for_selection(
                 )
                 .wrap(),
             );
-        });
+        }
     }
     ui.horizontal_wrapped(|ui| {
         ui.label("右ドラッグ:");
@@ -216,17 +218,13 @@ pub(super) fn right_drag_status_for_selection(
                 ui.allocate_space(egui::vec2(button_width, ui.spacing().interact_size.y));
                 continue;
             }
-            let response = ui
-                .add_enabled_ui(
-                    index != 0 && state.operation_edit.proposal().is_none(),
-                    |ui| {
-                        ui.add_sized(
-                            [button_width, ui.spacing().interact_size.y],
-                            egui::Button::new(&labels[index]).truncate(),
-                        )
-                    },
-                )
-                .inner;
+            let (_, rect) =
+                ui.allocate_space(egui::vec2(button_width, ui.spacing().interact_size.y));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            if index == 0 || state.operation_edit.proposal().is_some() {
+                child.disable();
+            }
+            let response = child.put(rect, egui::Button::new(&labels[index]).truncate());
             let clicked = response.clicked();
             response
                 .on_hover_text(&labels[index])

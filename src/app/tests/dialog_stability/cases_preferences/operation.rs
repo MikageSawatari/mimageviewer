@@ -35,9 +35,6 @@ fn base(name: &'static str, tab: OperationCustomizeTab) -> Case {
     );
     case.position_budget = Some((3, 3));
     case.ordered_choices = true;
-    for family in crate::keymap::OPERATION_FAMILIES {
-        case.row_families.push(RowFamily { role: Role::Button, prefix: family.title, reason: "Numbered operations share family headers; family_toggle exercises opening and closing" });
-    }
 
     for text in [
         "操作から探す",

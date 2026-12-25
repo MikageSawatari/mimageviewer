@@ -9,7 +9,10 @@ use crate::ui_dialogs::preferences::operation_customize::GestureDestination;
 use egui::accesskit::Role;
 
 fn choices(group: usize) -> Vec<Choice> {
-    let mut out = Vec::new();
+    let mut out = vec![Choice::combo(
+        "初期値へ戻す画面",
+        &["画像", "切り取り", "一覧"],
+    )];
     // controls.rs:19-29/70/84/151-160 only edit the uncommitted settings.
     for (role, text) in [
         (
