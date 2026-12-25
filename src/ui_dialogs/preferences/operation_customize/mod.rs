@@ -190,7 +190,7 @@ pub(crate) fn confirmation_body(ui: &mut egui::Ui, state: &mut PreferencesState)
             route::assigned_route(&c.after, c.screen, p.input.kind(), &p.opened).execution
         {
             if r.condition != route::Condition::Always {
-                after = format!("{} ({})", after, r.condition.message());
+                after = format!("{} ({})", after, r.condition.inline_message());
             }
         }
         table_row(

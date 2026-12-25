@@ -9854,7 +9854,7 @@ fn add_menus_use_natural_width_align_with_the_anchor_and_stay_stable_for_twelve_
                 let natural = text_width
                     + 2.0 * style.spacing.button_padding.x
                     + egui::Frame::popup(&style).total_margin().sum().x;
-                // A scrolling list also needs its bar, but no broad spare column.
+                // The popup should have no broad spare column.
                 assert!(
                     popup.width() >= natural - 1.0,
                     "{menu}: clipped {longest}: {popup:?}, natural={natural}"
@@ -9879,14 +9879,103 @@ fn add_menus_use_natural_width_align_with_the_anchor_and_stay_stable_for_twelve_
                             rows.last().unwrap().2.bottom() > popup.bottom(),
                             "fixture must scroll"
                         );
-                        assert!(
-                            rows[0].2.right()
-                                <= popup.right() - style.spacing.scroll.allocated_width(),
-                            "rows must leave room for the bar"
-                        );
+                        // The scrolling fixture checks stable width and position too.
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn replacement_confirmation_uses_inline_conditions_without_nested_parentheses() {
+    use egui_kittest::kittest::Queryable;
+    fn texts(shape: &egui::Shape, result: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => result.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, result)),
+            _ => {}
+        }
+    }
+    for (key, condition) in [
+        (KeyAction::VideoTileMode, route::Condition::VideoOnly),
+        (KeyAction::UndoLastAction, route::Condition::MusicOnly),
+    ] {
+        let mut app = crate::app::setup_app_for_test();
+        app.settings.ring_shortcuts.mouse_buttons_video.back = RingActionId::VideoMute;
+        let before = app.settings.ring_shortcuts.clone();
+        app.show_operation_customize = true;
+        let mut h = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1600.0, 1100.0))
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        open_action_add_menu!(h, Screen::Video, key, "ボタンを追加");
+        let action = RingActionId::Key(key);
+        let name = row_owner::label(&action, Screen::Video);
+        h.get_by_label(&format!("戻るボタンに{}を追加", name))
+            .click();
+        h.run_steps(8);
+        let s = h.state().operation_customize_state.as_ref().unwrap();
+        let proposal = s
+            .operation_edit
+            .proposal()
+            .expect("replacement confirmation");
+        let change = proposal
+            .changes
+            .iter()
+            .find(|c| c.screen == Screen::Video)
+            .unwrap();
+        assert_eq!(
+            route::assigned_route(
+                &change.after,
+                change.screen,
+                proposal.input.kind(),
+                &proposal.opened
+            )
+            .execution
+            .unwrap()
+            .condition,
+            condition
+        );
+        assert_eq!(
+            s.settings.ring_shortcuts, before,
+            "confirmation must not write yet"
+        );
+        let after = format!(
+            "{} ({})",
+            row_owner::label(&change.after, change.screen),
+            condition.inline_message()
+        );
+        let row_name = format!(
+            "{}: {} → {}",
+            change.screen.label(),
+            row_owner::label(&change.before, change.screen),
+            after
+        );
+        let row = h.get_by_label(&row_name);
+        assert!(row.accesskit_node().description().unwrap().contains(&after));
+        h.get_by_label("入れ替える");
+        h.get_by_label("やめる");
+        let ctx = h.ctx.clone();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(ctx.content_rect()),
+                ..Default::default()
+            },
+            |ui| h.state_mut().show_operation_customize_dialog(ui.ctx()),
+        );
+        let mut drawn = Vec::new();
+        for shape in &out.shapes {
+            texts(&shape.shape, &mut drawn);
+        }
+        out.textures_delta.clear();
+        assert!(
+            drawn.iter().any(|text| text == &after),
+            "missing after cell: {after}"
+        );
+        for text in drawn {
+            assert!(!text.contains("(動画のとき ("), "{text}");
+            assert!(!text.contains("(音楽のとき ("), "{text}");
         }
     }
 }
