@@ -1,6 +1,6 @@
 # §1.1308 AI モデルを GPU メモリから自動で外す — 設計
 
-状態: 設計 (実装前)。v6.7。遅れるときは v6.8 へ回す。
+状態: 実装済み (実装の独立レビューと実機の計測は未了)。v6.7。遅れるときは v6.8 へ回す。
 設計の独立レビュー: GPT-6.3 Astra / high、2026-12-25、ACCEPT-WITH-CHANGES (P1 0 件、P2 4 件、P3 4 件)。
 P2・P3 は全部この版に反映した (§3・§3.1〜§3.3・§4・§5.1・§6・§7・§9)。
 
@@ -107,6 +107,10 @@ UI の入力時刻は使わない。UI の再描画も要求しない。
 | 一括の書き出し (`export_batch.rs`) | 同上 |
 | 本・書庫の書き出し (`materializer.rs` を使う複数ページの作業) | 同上 |
 | めくり動画の書き出し (`flipbook/export_worker.rs`) | 同上 |
+| 複数のプリセット・見開きの書き出し (`export_dialog.rs`) | 同上 |
+| 外部ツールへ渡す画像の実体化 (`external_tool.rs`) | 同上 |
+| 製本への追加 (`app.rs` の `book-append`) | 同上 |
+| 画像の結合 (`image_combine/worker.rs`) | 指示を受けてから、続けて届いた分を処理し終えるまで。worker はダイアログを開いている間ずっと生きるので、指示待ちの間は返す |
 
 - 対象は、段の指定に AI か消しゴムを含む作業。始めに分からない作業は、いつも持ってよい
   (害は、前から残っているモデルが外れるのが作業の終わりまで延びることだけ)。
@@ -188,7 +192,7 @@ Remote の AI 結果は `TrtRouteGeneration` (revision と pool の番号) を�
 - TensorRT の worker プロセスの中の runtime では動かさない (親がプロセスごと終わらせる)。
 - 起きたら、内蔵のモデル → 外部モデル → TensorRT の worker の順に外し、外したものがあるときだけ 1 行書く。
   `[AI] idle release: reason=idle_5min|tray models=[...] external=N trt_worker=true|false`
-  Sana は自分の worker で同じ形の 1 行を書く。
+  Sana は自分の worker で同じ形の 1 行を書く (理由は `idle_60sec` か `tray`)。
 - thread の起動に失敗したら、ログを出してこの機能なしで動く (今までと同じ動き)。まれな失敗は既定どおり割り切る。
 
 トレイ側は `App::release_gpu_resources` の先頭 (別ウィンドウが残るときの早い戻りより前) で、

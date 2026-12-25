@@ -1598,7 +1598,8 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | mIV Remote service lifetime | `remote-service-owner` worker + owned child + stderr reader + remote の既存 IPC maintainer | opt-in 時に owned child 最大 1。外部起動分は所有しない | local-only / current-user-only の named pipe server は core 起動中常設する。設定ダイアログの OK は希望状態を channel へ送り、専用 worker が同じディレクトリの remote exe を開始・終了するため UI thread は spawn / kill / wait しない。子には同じ `--data-dir` と `--managed-by-core` を渡し、Bearer token を含む stdout は破棄する。通常終了は owner が owned child を kill / wait してから IPC server を閉じる。強制終了時は管理 marker を受けた remote だけが IPC 接続不能の累積 15 秒で自ら終了する。marker のない手動起動は 250 ms〜5 秒 backoff で無期限に再接続を待つ |
 | Susie ワーカー | **別プロセス** (`mimageviewer-susie32.exe`、32bit ビルド) + ディスパッチャースレッド | 3 (設定で 1 に落とせる) | 32bit の Susie 画像プラグイン (`.spi`) をロードし IsSupported/GetPicture を呼び出す。プラグインクラッシュの隔離も兼ねる。`get_pool` の初期化待ちは待機開始から絶対期限 5 秒 (lib unit test は 100 ms)。早期 wake でも期限を延ばさず、init / reload / timeout fallback は pool 公開後に全 waiter へ通知する |
 | AI runtime 初期化 | `std::thread` (`ai-runtime-init`) + `AiRuntimeInitOwner` の Mutex / Condvar | GUI process 全体で constructor 1 回 | App 構築後に worker を開始し、DLL 展開と `ort::init_from` を UI thread 外で行う。App / Remote / materializer は同じ `Arc` owner の `Ready` / `Failed` terminal だけを消費する。background consumer は request cancel / generation を見ながら Condvar を待ち、App の UI producer は毎 frame snapshot を poll する。初期化中の final AI は provisional composite を保持し、terminal repaint 後に job が無ければ Ready へ投入または Failed 完了へ再評価する。spawn failure / panic も Failed を publish し、owner 外 constructor と process 内 retry は行わない |
-| AI 推論 (final pipeline) | `std::thread` (`final-ai-worker`, 常駐) + 優先度キュー (`AiJobQueue`) + 共有 mpsc | 1 | final AI (upscale/denoise) を `AiJob` キューから逐次処理。`AiRuntime` の sessions Mutex が全推論を直列化するため worker は 1 本で十分。**モデルロード (`load_model`) / 推論を worker スレッド上で実行し、UI スレッドは sessions ロックに触らない** (= per-job spawn だった旧設計の「UI THREAD HANG: 推論ロック飢餓」を解消、§3.2.1)。優先度は Display(表示中ページ, LIFO) → Prefetch(先読み, FIFO) |
+| AI 推論 (final pipeline) | `std::thread` (`final-ai-worker`, 常駐) + 優先度キュー (`AiJobQueue`) + 共有 mpsc | 1 | final AI (upscale/denoise) を `AiJob` キューから逐次処理。`AiRuntime` の sessions Mutex が全推論を直列化するため worker は 1 本で十分。**モデルロード (`acquire_model`) / 推論を worker スレッド上で実行し、UI スレッドは sessions ロックに触らない** (= per-job spawn だった旧設計の「UI THREAD HANG: 推論ロック飢餓」を解消、§3.2.1)。優先度は Display(表示中ページ, LIFO) → Prefetch(先読み, FIFO) |
+| AI モデルの自動解放 | `std::thread` (`ai-idle-release`) + `AiUseTracker` (`Mutex` + `Condvar`) | 0 or 1 (AI runtime の初期化を始めた時に 1 回) | AI を 5 分使わないか、トレイ格納の要求で、使っていない本体・外部モデルと TensorRT worker を外す。眠っている間は runtime の強い参照を持たず、owner の drop で終わる。詳細は 3.2.1 |
 | パラパラ再生の AI 拡大 (§1.995 §23) | 専用の準備 / 書き出し worker から `BookAiSnapshot` runner を直接呼ぶ | AI の読み込みは 1 本 | UI は材料・共通 runtime owner・`LocalAiActivityLease` の写しを渡すだけ。lease は初期化待ちから worker の実終了まで保持する。auto の拡大だけを使い、既存の sessions Mutex で他の推論と直列化する。準備は止めたコマから一周し、AI 出力を表示面・予算に縮めて容量 8 の channel へ送る。取消は同じフラグを runtime 待ち・タイル境界で確認する。AI の失敗は `AiFailed` で準備を終了し、UI が元の画像の準備へ戻す。書き出しも原画像から拡大し直し、失敗は書き出し全体の失敗とする |
 | 深度推論 (3D 写真・段 A) | `std::thread` (`depth-estimation`, 常駐) + `Mutex + Condvar` 最新 slot + 要求ごとの mpsc | 1 (process 共通) | 共通 runtime owner の取消可能な初期化待ち、固定 504² DA3 推論、guided 前処理・f16 化。pending Drop / 同 context の新要求で取消、別 context の active は保持。lease は実終了まで、結果は要求元 viewport へ repaint。viewer 接続は段 B |
 | カラー化 / 最終エフェクト | `std::thread` (`miv-final-effect-{idx}` / `miv-final-effect-prefetch-{idx}`、要求ごとの短命 worker) + 個別 mpsc | 表示要求 + 背景先読み最大 1 本 | final AI / sharpen 後の `ColorImage` に、モノクロ系判定、スクリーントーン濃淡変換、階調カラー LUT、ポストフィルタを順に適用する。AI と共通の前後枚数を候補にし、ページ送りでは従来どおり、連結読みでは `fs_vertical_cache_keep_set` との積に絞り、実テクスチャ会計が共有 pool 由来の LOW 未満のときだけ遠方ページを先読みする。厳密可視の前後 1 ユニットの準備帯は LOW をバイパスして非表示ページを 1 枚ずつ先行処理し、色調補正・smart sharpen も worker 上で行う。可視ページの表示要求は水位をバイパスする。先読み／表示開始時とも無着色の provisional texture を upload せず、完成結果だけを `final_composite_cache` へ upload する。表示要求が先読み中の同じ key に来た場合は job を昇格して再利用し、同一 viewer のページ送りでは完成まで直前ページを holdover する。連結読みでは keep-set 内の各表示済みページがページ別 transition texture を持ち、raw source 差し替えや incomplete → complete 再合成で live final が一時的に消えても黒い読込表示へ戻さない。complete final の GPU 登録後に差し替え、keep-set 離脱時は旧 texture も破棄する。ページ入場だけでは完成 cache / pending を破棄しない。別 key の表示要求、設定変更、keep-set 除外、context close / drop では `Arc<AtomicBool>` を立て、`items_generation` と composite key が一致する結果だけを採用する。pending map とページ別 transition は viewer context の swap / park と一緒に所有権移動するため、別ウィンドウの要求や表示を誤って共有しない |
@@ -2194,15 +2195,28 @@ App は起動時と環境設定の受理時に `AiRuntimeInitOwner::set_upscale_
 同じ `Arc<AtomicU32>` を初期化 owner の lifecycle、本体の `ModelSessions`、稼働中・今後開始する TRT pool が共有する。
 初期化前・初期化中の変更も同じ値へ届き、UI は sessions ロックを取らず、そこで解放しない。次の取得・返却の解放境界で参照する。
 各組の未使用を LRU 順に上限−1 個まで drop してから作成し、全候補が使用中なら一時的な超過を許し、lease の返却時に再び外す。
-ノイズ除去・消しゴム・深度は組に属さず、自動では外さない。
+ノイズ除去・消しゴム・深度は上限の無い組 `Retained` に属し、上限では外さないが、lease と使用中の印は同じように持つ。
+
+§1.1308: 使っていないモデルは自動で外す。`AiUseTracker` (`src/ai/idle_release.rs`) が App に 1 つあり、進行中の利用の数と
+最後の利用が終わった時刻を持つ。`ModelLease`・外部モデルの呼び出し・一時セッション・`TrtWorkerLease`・TensorRT の起動の作業が
+`AiUse` を持つので、入口での呼び忘れは起きない。最後の利用から 5 分、または `hide_to_tray` の要求 (1 回だけの前倒し) で、
+`ai-idle-release` thread が本体 → 外部 → TensorRT worker の順に外す。UI スレッドは要求を出すだけで、sessions のロックを取らない。
+時計は「使ってよいか」の許可ではない。使用中のものは pins と pool の参照数が守り、各資源の mutex を取った後に
+`still_idle` を見直して、判定の後に新しい利用があれば残りを外さない。ロックの順は資源 → tracker だけ。
+動画の拡大・一括の書き出し・製本への追加・外部ツールの実体化・AI タグ付けなど連続する作業は、作業の worker も `AiUse` を 1 つ持ち、
+項目の間で外れないようにする。動画の一時停止中と、画像結合の指示待ちの間は返す。新しい一括処理を足すときも同じ形にする。
+TensorRT worker は `Eligible` へ戻してプロセスごと終わらせ、次の要求で起動する。`resume_pool_id` で結果の世代を引き継ぐため、
+Remote の計算済みの結果は無効にならない。異常終了・設定の変更・パックの変更では引き継がない。
+Sana / Light V6 は今までどおり自分の worker が 60 秒で外し、トレイの要求だけを受ける。
+詳細は [設計](ai-idle-release-1308-plan.md)。
 被写体マスク (`SubjectMatte`) は `run_transient_session` で一回だけ使い、共有の `sessions` に入れない。
 専用の `subject_matte_lock` を worker が取り、取得後・作成前の取消確認 → 作成 → 推論 → 破棄まで同じ区間に保つ。
 viewer context ごとに重なる要求もこの境界で直列化し、取消待機者は作成せず終了する。始めた推論は完了後に破棄する。
 通常の sessions ロックは取らず、拡大・白黒漫画・他のモデルの寿命には触れない。
-`load_model` / `load_model_cpu` / `acquire_model` / 明示 TRT・既存モデル取得の各共有入口は SubjectMatte をエラーで拒否する。
+`acquire_model` / 明示 TRT・既存モデル取得の各共有入口は SubjectMatte をエラーで拒否する。
 `refresh_subject_matte_path` はパス・表示用キャッシュの更新だけを行い、モデルの unload や推論用ロック取得はしない。
 取得済みのパスは要求の実終了まで使い、次の要求から更新したパスを使う。被写体と他モデルが同時に動く場合の総 GPU メモリ上限は保証しない。
-`load_model` / `load_model_cpu` は両組をエラーで拒否する。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
+lease を返さない読み込みの入口は無い (§1.1308 で `load_model` / `load_model_cpu` を削除)。TensorRT ビルダーも `acquire_model` で warmup の終了まで保持する。
 TensorRT worker も同じ表と上限を使い、本体とは別に数える。親の source cache hit にかかわらず Infer ごとに
 実在確認と再取得を行い、各 Infer の終了まで保持する。動画の本体側 lease は従来どおり 1 フレームの全タイル・仕上げまで。
 TRT の `LoadModel` は上限も送り、worker はモデルの準備前に自身の atomic へ適用する。親の source cache は最後に送った上限も保持し、
@@ -2256,7 +2270,7 @@ blend / finalize の行の帯はプロセス共通の遅延作成する AI 用 R
    Session>>` を `session.run()` 実行中ずっと握る (= 全推論が単一 Mutex で直列化される)。
    旧 `maybe_start_final_ai` は **UI スレッド上で** `is_loaded` / `load_model` を呼んで
    いたため、推論 backlog がロックを握りっぱなしのとき UI スレッドが飢餓状態になっていた。
-   → **モデルロード (`load_model`) と推論はすべて `final-ai-worker` 上で実行**し、UI
+   → **モデルロード (`acquire_model`) と推論はすべて `final-ai-worker` 上で実行**し、UI
    スレッドはモデル「種別」決定 (`model_path` 存在チェックのみ、sessions 非接触) と
    enqueue だけを行う。`run_final_ai_job` / `ensure_model_loaded` が worker 側の実体。
 2. **ジョブ滞留に上限が無かった**: 通過したページの display ジョブは止めず (キャッシュを
