@@ -339,10 +339,16 @@ class GenerationTests(unittest.TestCase):
                      'modulation-just-intonation', 'saturation-f0-saturation', 'eq-harmonic-eq',
                      'analyzer-tuning-meter', 'spatial-speaker-virtualizer']:
             body = output[name + '.html'].decode().split('<main', 1)[1].split('</main>', 1)[0]
-            for unwanted in ['オーディオ設定', '書き出し', 'ファイル処理', 'AudioWorklet', 'SoundFont Player']:
+            for unwanted in ['3+4', '別のステレオペア', 'マルチチャンネル', 'オーディオ設定', '書き出し', 'ファイル処理', 'AudioWorklet', 'SoundFont Player']:
                 self.assertNotIn(unwanted, body, name)
         self.assertIn('ほかの処理レートでは音がそのまま通ります', output['modulation-just-intonation.html'].decode())
         self.assertNotIn('これまでの配置', output['visualizer.html'].decode())
+        for unwanted in ['iPhone', 'iPad', 'MacのSafari']:
+            self.assertNotIn(unwanted, output['visualizer.html'].decode())
+        self.assertIn('id="save-diagnostics"', output['README.html'].decode())
+        privacy = (docs.ROOT / 'htdocs/mimageviewer/privacy.html').read_text(encoding='utf-8')
+        self.assertIn('「診断情報…」で保存したときだけ', privacy)
+        self.assertIn('Diagnostic Information…', privacy)
 
     def test_v024_headphone_eq_multiple_measurements(self):
         page = docs.generate(docs.DEFAULT_SOURCE, 'v0.24.0-miv.1')['eq-headphone-eq.html'].decode()

@@ -100,5 +100,11 @@
     "heading_id": "プリセットの使用",
     "note": "プリセット一覧では、検索欄などに入力していないときに **↑**・**↓** で前後のプリセットへ切り替えられます。**Esc** で一覧を閉じます。",
     "reason": "plugin-preset-dialog.js:531 setupKeyboardNavigation is retained by the fork."
+  },
+  {
+    "operation": "insert_before_heading",
+    "heading_id": "セクション機能の使用方法",
+    "content": "## 診断情報の保存 {#save-diagnostics}\n\n**設定 > 診断情報…** を開くと、音響調整の版、処理中のサンプルレートとチャンネル数、遅延、CPU 使用率、直近の処理エラーを確かめて、選んだ場所へファイルとして保存できます。曲名やファイルの場所は含まれません。自動では送信しません。",
+    "reason": "vst-bootstrap.js showDiagnostics lists every line and calls diagnostics/export only on Save."
   }
 ]

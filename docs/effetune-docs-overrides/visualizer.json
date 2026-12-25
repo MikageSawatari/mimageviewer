@@ -232,5 +232,11 @@
     "anchor": "<h2 id=\"tune-and-read-the-graphs\">グラフを調整して読む</h2>",
     "replacement": "<p><a id=\"グラフを調整して読む\"></a></p>\n<h2 id=\"tune-and-read-the-graphs\">グラフを調整して読む</h2>",
     "reason": "Retain the published Japanese fragment alongside the upstream explicit ID."
+  },
+  {
+    "operation": "replace_paragraph",
+    "anchor": "MacのSafariと、iPhone・iPadのすべてのブラウザやアプリでは、**Blur**、**Color Adjust**、**Color Map**が効かず、**Glow**の効果も弱くなります。",
+    "replacement": "",
+    "reason": "mIV Sound runs on Windows only."
   }
 ]

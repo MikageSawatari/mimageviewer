@@ -193,5 +193,26 @@
     "anchor": "練習用の音源や MIDI 伴奏の音程を純正律に近づける",
     "replacement": "音楽や伴奏の音程を純正律に近づける",
     "reason": "mIV Sound plays no MIDI."
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**チャンネル** の初期設定 **Stereo** は、最初の 2 チャンネルを処理します。モノラル出力の場合も **Stereo** のままで、その 1 チャンネルを処理できます。使用できる出力に応じて **3+4** などのペアも選べます。**All** を選んだ場合や、**Left** などで単一チャンネルを指定した場合は、エフェクトがバイパスされます。",
+    "replacement": "**チャンネル** は初期設定の **Stereo** のまま使います。**All** や、**Left** などの単一チャンネルを選ぶと、エフェクトがバイパスされます。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "just-intonation"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**Channel** は、モノラルまたは最初のステレオペアなら **Stereo** を選びます。**3+4** など、利用可能な別のペアも選べます。",
+    "replacement": "**Channel** は **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "mode-swap"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "**チャンネル** では、モノラル出力または最初のステレオペアなら **Stereo** を選びます。利用可能な別のステレオペアも選べます。",
+    "replacement": "**チャンネル** は **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "pitch-correction"
   }
 ]

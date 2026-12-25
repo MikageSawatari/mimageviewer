@@ -258,5 +258,12 @@
     "replacement": "エフェクトが有効な間は、全ゲインが0 dBの場合も48 kHzで約100 ms、44.1 kHzで約109 msの遅延が生じます。",
     "reason": "mIV Sound does not export files.",
     "scope_heading_id": "harmonic-eq"
+  },
+  {
+    "operation": "replace_inline",
+    "anchor": "モノラルまたはステレオの音声ではStereoを、マルチチャンネルの音声では処理したいステレオペアを選んでください。",
+    "replacement": "チャンネルは **Stereo** のまま使います。",
+    "reason": "mIV Sound always processes one stereo pair.",
+    "scope_heading_id": "harmonic-eq"
   }
 ]
