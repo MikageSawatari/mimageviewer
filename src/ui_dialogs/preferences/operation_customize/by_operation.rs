@@ -1262,11 +1262,13 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                     egui::vec2(width, ui.spacing().interact_size.y),
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
-                                        ui.add_sized(
-                                            [
-                                                point_width(width - 32.0, false),
-                                                ui.spacing().interact_size.y,
-                                            ],
+                                        let label_size = egui::vec2(
+                                            point_width(width - 32.0, false),
+                                            ui.spacing().interact_size.y,
+                                        );
+                                        left_centered_label(
+                                            ui,
+                                            label_size,
                                             egui::Label::new(label).truncate(),
                                         )
                                         .on_hover_text(label);
@@ -1346,8 +1348,10 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                         } else {
                                             ui.visuals().text_color()
                                         };
-                                        ui.add_sized(
-                                            [label_width, ui.spacing().interact_size.y],
+                                        let label_size = egui::vec2(label_width, ui.spacing().interact_size.y);
+                                        left_centered_label(
+                                            ui,
+                                            label_size,
                                             egui::Label::new(
                                                 egui::RichText::new(heading).color(color),
                                             )

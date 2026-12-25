@@ -187,8 +187,9 @@ pub(super) fn right_drag_status_for_selection(
     )
     .min(width);
     ui.horizontal_wrapped(|ui| {
-        ui.add_sized(
-            [prefix_width, row_height],
+        left_centered_label(
+            ui,
+            egui::vec2(prefix_width, row_height),
             egui::Label::new("右ドラッグ:")
                 .truncate()
                 .halign(egui::Align::Min),
@@ -228,8 +229,9 @@ pub(super) fn right_drag_status_for_selection(
             } else {
                 ui.visuals().text_color()
             };
-            ui.add_sized(
-                [status_width, row_height],
+            left_centered_label(
+                ui,
+                egui::vec2(status_width, row_height),
                 egui::Label::new(egui::RichText::new(label).color(color)).truncate(),
             )
             .on_hover_text(label);

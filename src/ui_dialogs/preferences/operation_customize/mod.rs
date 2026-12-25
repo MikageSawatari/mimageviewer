@@ -373,6 +373,17 @@ fn point_width(width: f32, round_up: bool) -> f32 {
     }
 }
 
+/// Reserve the whole slot in a wrapping row; align only its label inside it.
+fn left_centered_label(ui: &mut egui::Ui, size: egui::Vec2, label: egui::Label) -> egui::Response {
+    let (_, rect) = ui.allocate_space(size);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.add(label)
+}
+
 /// Stable space for a vertical bar, even while the bar is absent.
 fn scroll_content_width(ui: &egui::Ui) -> f32 {
     point_width(

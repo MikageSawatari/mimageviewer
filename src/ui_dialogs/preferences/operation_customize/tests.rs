@@ -12919,6 +12919,12 @@ fn ux_registered_shape_selector_keeps_its_name_and_height_across_screens() {
     let height = h.get_by_label(&label).rect().height();
     for screen in [Screen::Video, Screen::PageOverview] {
         let screen_label = format!("{}の{}の設定", screen.label(), input.label());
+        if h.query_by_label(&screen_label).is_none() {
+            // The rows of the added screens start inside a closed section.
+            h.get_by_label_contains("ページ一覧・編集画面の設定")
+                .click();
+            h.run_steps(20);
+        }
         h.get_by_label(&screen_label).scroll_to_me();
         h.run_steps(8);
         h.get_by_label(&screen_label).click();
@@ -13004,11 +13010,15 @@ fn ux_unavailable_inherited_assignments_do_not_offer_crosses_or_drag_status() {
         s.settings.ring_shortcuts.mouse_gestures_edit.bindings =
             vec![MouseGestureBinding::new(vec![D::Up], action.clone())];
         if direct {
+            // The dialog stores the key form for the added screens.
+            let controls::OperationOverviewTarget::Key(key) = target else {
+                panic!("slideshow has a key action");
+            };
             model::write(
                 &mut s.settings.ring_shortcuts,
                 Screen::PageOverview,
                 &input,
-                Some(action),
+                Some(RingActionId::Key(key)),
             );
         }
         let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
