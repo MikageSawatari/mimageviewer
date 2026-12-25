@@ -307,7 +307,7 @@
 # GridToggleSnapshotLock = none ; ★固定
 # GridScrollTop = none ; 一覧の先頭へスクロール
 # GridScrollBottom = none ; 一覧の末尾へスクロール
-# GridOpenFavoritePicker = none ; お気に入り巡回
+# GridOpenFavoritePicker = none ; お気に入りを選ぶ
 # GridCopyEditBundle = none ; 編集内容をコピー
 # GridPasteEditBundle = none ; 編集内容を貼り付け
 # GridRefBoardPlaceImage = none ; 付箋にする
@@ -420,7 +420,7 @@
 # FsOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
 # FsMinimizeWindow = none ; ウィンドウ最小化
 # FsQuitApplication = none ; アプリを終了する
-# FsOpenFavoritePicker = none ; お気に入り巡回
+# FsOpenFavoritePicker = none ; お気に入りを選ぶ
 # FsPageOverviewToggle = O ; ページ一覧の表示切替
 # FsBackToList = Backspace ; フルスクリーンを閉じて一覧へ戻る
 # FsToggleWindowMode = F11 ; ウィンドウ表示と全画面表示を切り替える

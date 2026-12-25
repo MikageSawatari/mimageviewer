@@ -1602,7 +1602,7 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
                     gamepad_fixed_button_label(
                         ui,
                         "Start",
-                        "お気に入り",
+                        RingActionId::CycleFavorite.label_for_context(context),
                         "お気に入りの移動パネルを開きます。",
                     );
                 });

@@ -2092,7 +2092,7 @@ impl RingActionId {
             Self::ClearSearchInputHistory => "検索欄の入力履歴をすべて消去",
             Self::ClearReadingHistory => "閲覧履歴をすべてクリア",
             Self::ClearQuickFolderSlots => "A/B の記憶した場所と一覧位置をクリア",
-            Self::CycleFavorite => "お気に入り巡回",
+            Self::CycleFavorite => "お気に入りを選ぶ",
             Self::CollectionPrev
             | Self::CollectionNext
             | Self::BookPrev

@@ -1077,7 +1077,7 @@ VST 中の Explorer は Escape／解除の後で解決。タイル HWND・固定
 | 一覧の先頭へスクロール (`grid_scroll_top`) | 一覧 | `request_grid_scroll(Top)` | `GridScrollTop` |
 | 一覧の末尾へスクロール (`grid_scroll_bottom`) | 一覧 | `request_grid_scroll(Bottom)` | `GridScrollBottom` |
 | 全画面ズームモード (`image_zoom_mode`) | 画像 | `toggle_fs_zoom_mode_action` | `FsZoomModeToggle` (押し続ける `FsZoomMode` とは別) |
-| お気に入り巡回 (`cycle_favorite`) | 一覧・画像・動画と音声 | `handle_gamepad_start` | `GridOpenFavoritePicker`、`FsOpenFavoritePicker` |
+| お気に入りを選ぶ (`cycle_favorite`) | 一覧・画像・動画と音声 | `handle_gamepad_start` | `GridOpenFavoritePicker`、`FsOpenFavoritePicker` |
 
 - 名前は今の決まりに合わせ、一覧は `Grid`、画像と動画の共通は `Fs` (`FsCommon`)、画像だけは `Fs` (`FsImage`) とする。
 - キーも今のリングと同じ関数を呼ぶ。終了と閉じるは eframe の通常の閉じる経路 (トレイ常駐・保存を含む) のまま。

@@ -2448,8 +2448,8 @@ FXの復帰案内は既に丸括弧の文中なので、角括弧キーの場合
 | Grid | `GridToggleSnapshotLock` | ★固定 |
 | Grid | `GridScrollTop` | 一覧の先頭へスクロール |
 | Grid | `GridScrollBottom` | 一覧の末尾へスクロール |
-| Grid | `GridOpenFavoritePicker` | お気に入り巡回 (お気に入りを選ぶ画面を開く) |
-| FsCommon | `FsOpenFavoritePicker` | お気に入り巡回 (お気に入りを選ぶ画面を開く) |
+| Grid | `GridOpenFavoritePicker` | お気に入りを選ぶ (選択画面を開く) |
+| FsCommon | `FsOpenFavoritePicker` | お気に入りを選ぶ (選択画面を開く) |
 | FsImage | `FsZoomModeToggle` | 全画面ズームモード |
 
 一覧・画像・動画 (egui/native)・音楽・音声モードの該当する画面で使う。ページ一覧・編集画面には追加しない。

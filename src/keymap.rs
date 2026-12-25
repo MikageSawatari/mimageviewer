@@ -6658,7 +6658,7 @@ impl KeyAction {
             GridToggleSnapshotLock => "★固定",
             GridScrollTop => "一覧の先頭へスクロール",
             GridScrollBottom => "一覧の末尾へスクロール",
-            GridOpenFavoritePicker => "お気に入り巡回",
+            GridOpenFavoritePicker => "お気に入りを選ぶ",
             GridCopyEditBundle => "編集内容をコピー",
             GridPasteEditBundle => "編集内容を貼り付け",
             GridRefBoardPlaceImage => "付箋にする",
@@ -6750,7 +6750,7 @@ impl KeyAction {
             FsOpenFolderInExplorer => "このフォルダをエクスプローラで開く",
             FsMinimizeWindow => "ウィンドウ最小化",
             FsQuitApplication => "アプリを終了する",
-            FsOpenFavoritePicker => "お気に入り巡回",
+            FsOpenFavoritePicker => "お気に入りを選ぶ",
             FsZoomModeToggle => "全画面ズームモード",
             FsPageOverviewToggle => "ページ一覧の表示切替",
             FsPageOverviewConfirm => "ページ一覧で選択したページへ移動する",
@@ -14887,6 +14887,26 @@ mod tests {
                         .any(|chord| chord == Chord::key(KeyName::K))),
                 "{ini_name} must be the only K binding in {context:?}"
             );
+        }
+    }
+
+    #[test]
+    fn favorite_picker_labels_match_and_persisted_names_are_stable() {
+        use crate::ring_shortcut::{RingActionId, RingShortcutContext};
+
+        for (action, ini_name) in [
+            (KeyAction::GridOpenFavoritePicker, "GridOpenFavoritePicker"),
+            (KeyAction::FsOpenFavoritePicker, "FsOpenFavoritePicker"),
+        ] {
+            assert_eq!(action.description(), "お気に入りを選ぶ");
+            assert_eq!(compact_key_action_label(action), "お気に入りを選ぶ");
+            assert_eq!(action.ini_name(), ini_name);
+        }
+        let ring = RingActionId::CycleFavorite;
+        assert_eq!(ring.as_str(), "cycle_favorite");
+        for &context in RingShortcutContext::all() {
+            assert!(ring.is_valid_for_context(context));
+            assert_eq!(ring.label_for_context(context), "お気に入りを選ぶ");
         }
     }
 

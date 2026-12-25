@@ -148,7 +148,7 @@ fitは画像閲覧専用として編集モードの候補／マウス実行か�
 ### 4.3 既存固定入力との非衝突
 
 - マウス中ボタン (ホイール押し込み+ドラッグ=ズーム) は不変。リングは右ボタンに置く。
-- パッドの既存固定割り当て (`Start`=お気に入り巡回 / `Y`=ツリー開閉・S 相当 /
+- パッドの既存固定割り当て (`Start`=お気に入りを選ぶ / `Y`=ツリー開閉・S 相当 /
   `LB`・`RB`=前後フォルダ / `LT`・`RT`=ズーム・スクロール・シーク) とは**重複させない**。
   → リングのデフォルトにこれらの機能は入れない。
 
@@ -432,7 +432,7 @@ FsCommon/FsImage/FsVideo)。native video の Ctrl 系ナビは KeyAction 経由�
 | 親フォルダへ | Backspace 直接 | Grid | 戻 / 環 |
 | ページジャンプ 前/次 (10%) | `FsFixedJumpPrev` / `FsFixedJumpNext` | ImageFS | 輪 |
 | 同一一覧 先頭/末尾 | `RingActionId::ImageHome/End` → Home/End 相当 | ImageFS | 戻 / 環 |
-| お気に入り巡回 | Start 直接ハンドラ | Grid / ImageFS / VideoFS | 環 |
+| お気に入りを選ぶ | Start 直接ハンドラ | Grid / ImageFS / VideoFS | 環 |
 | お気に入り 1〜20 を開く | `RingActionId::OpenFavorite1..20` → `AddressBarNav::Direct` | Grid / ImageFS / VideoFS | 戻 / 環 |
 | `C:\`〜`Z:\` を開く | `RingActionId::OpenDriveC..Z` → `AddressBarNav::Direct` | Grid / ImageFS / VideoFS | 戻 / 環 |
 | 場所▼の固定項目 | `RingActionId::OpenLocation*` → `AddressBarNav` / `enter_rating_view` | Grid / ImageFS / VideoFS | 戻 / 環 |
