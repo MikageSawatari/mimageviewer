@@ -3287,6 +3287,7 @@ pub(crate) fn prepare_preferences_settings_for_commit(
 pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited: &mut crate::settings::Settings,
     initial_video_normal_wheel_settings: crate::ring_shortcut::VideoNormalWheelSettings,
+    initial_seekbar_wheel_settings: (bool, u32),
     initial_fullscreen_primary_click: crate::settings::FullscreenPrimaryClickMode,
     live: &mut crate::settings::Settings,
 ) {
@@ -3294,6 +3295,11 @@ pub(crate) fn prepare_preferences_edited_settings_for_commit(
         initial_video_normal_wheel_settings,
         edited.ring_shortcuts.video_normal_wheel_settings(),
         live.ring_shortcuts.video_normal_wheel_settings(),
+    );
+    let resolved_seekbar_wheel_settings = resolve_dialog_edited_value(
+        initial_seekbar_wheel_settings,
+        edited.ring_shortcuts.seekbar_wheel_settings(),
+        live.ring_shortcuts.seekbar_wheel_settings(),
     );
     let resolved_primary_click = resolve_dialog_edited_value(
         initial_fullscreen_primary_click,
@@ -3309,6 +3315,9 @@ pub(crate) fn prepare_preferences_edited_settings_for_commit(
     edited
         .ring_shortcuts
         .set_video_normal_wheel_settings(resolved_normal_wheel_settings);
+    edited
+        .ring_shortcuts
+        .set_seekbar_wheel_settings(resolved_seekbar_wheel_settings);
     // 取り込み・AI で draft を変更した場合はその値を優先する。
     // 未変更なら、操作カスタマイズで確定した live 値を保つ。
     edited.fullscreen_primary_click = resolved_primary_click;
@@ -3325,6 +3334,7 @@ fn prepare_preferences_state_settings_for_commit(
     prepare_preferences_edited_settings_for_commit(
         &mut state.settings,
         state.initial_video_normal_wheel_settings,
+        state.initial_ring_shortcuts.seekbar_wheel_settings(),
         state.initial_fullscreen_primary_click,
         live,
     );
@@ -3540,6 +3550,7 @@ impl App {
         prepare_preferences_edited_settings_for_commit(
             &mut edited,
             state.initial_video_normal_wheel_settings,
+            state.initial_ring_shortcuts.seekbar_wheel_settings(),
             state.initial_fullscreen_primary_click,
             &mut live,
         );
@@ -3806,6 +3817,7 @@ impl App {
             prepare_preferences_edited_settings_for_commit(
                 &mut edited,
                 state.initial_video_normal_wheel_settings,
+                state.initial_ring_shortcuts.seekbar_wheel_settings(),
                 state.initial_fullscreen_primary_click,
                 &mut live,
             );
@@ -5128,18 +5140,29 @@ impl App {
             bundle.ring_shortcuts.video_normal_wheel_settings(),
             self.settings.ring_shortcuts.video_normal_wheel_settings(),
         );
+        let seekbar_wheel_settings = resolve_dialog_edited_value(
+            state.initial_ring_shortcuts.seekbar_wheel_settings(),
+            bundle.ring_shortcuts.seekbar_wheel_settings(),
+            self.settings.ring_shortcuts.seekbar_wheel_settings(),
+        );
         // Resolve the shared wheel triple separately from the remaining ring
         // group. Editing only the wheel must not discard an imported ring map.
         let mut edited_ring = bundle.ring_shortcuts.clone();
         let mut live_ring = self.settings.ring_shortcuts.clone();
         edited_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
         live_ring.set_video_normal_wheel_settings(state.initial_video_normal_wheel_settings);
+        edited_ring
+            .set_seekbar_wheel_settings(state.initial_ring_shortcuts.seekbar_wheel_settings());
+        live_ring.set_seekbar_wheel_settings(state.initial_ring_shortcuts.seekbar_wheel_settings());
         bundle.ring_shortcuts =
             resolve_dialog_edited_value(&state.initial_ring_shortcuts, &edited_ring, &live_ring)
                 .clone();
         bundle
             .ring_shortcuts
             .set_video_normal_wheel_settings(wheel_settings);
+        bundle
+            .ring_shortcuts
+            .set_seekbar_wheel_settings(seekbar_wheel_settings);
         bundle
     }
 

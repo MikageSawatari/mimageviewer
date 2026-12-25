@@ -1,8 +1,8 @@
 # §1.1263 動画・音楽のシークバーの上でホイールを回すと、カーソルが左右に動く
 
-- 状態: 設計 (2026-12-25)。実装は未着手。枝 `claude/seekbar-wheel-1263` (§1.1212 の本線 `c6c871ea7` から)。
+- 状態: 実装済み・コンパイルと実機確認は未実施 (2026-12-26)。§1.1212 の操作カスタマイズ画面 (901f37797) を取り込んだ作業枝。
 - 要件と決定の正本: [next-release-backlog.md](next-release-backlog.md) の §1.1263。
-- この文書のコードの場所は `c6c871ea7` のもの。実行時の動きはすべて未確認 (コードの読み)。
+- 設計時のコードの場所は `c6c871ea7` のもの。実装前にホイールの入口順・send_control の FIFO・bottom_front_regions・速度端数・共用設定 UI の前提が現コードでも成立することを確認。実行時の動きは未確認。
 
 ## 1. 決まっていること (利用者 2026-12-24)
 
@@ -132,3 +132,53 @@
 ## 9. 公開文書
 
 `video.html` (通常ホイール・シークバー・360 度・拡大・タイルの説明)、`music.html`、`settings.html`、`shortcuts.html`、`tut-video.html`、更新履歴 (シークバーの上では前後のファイル送りが使えなくなること)。`docs/keymap-spec.md` に、固定の入力にする理由を書く。`docs/video-architecture.md` のホイールの順番を直す。
+
+## 10. 実装の引き継ぎ (2026-12-26)
+
+- 設計の動作・対象・設定値は変更していない。設定は `seekbar_wheel_reverse`（false）と `seekbar_wheel_pixels`（5）を追加し、欠落時は serde の既定値を使う。既存の通常ホイールと同様、OK の確定で三者解決し、書き出し・取り込み・option.* に接続した。
+- 端数は単一の `WheelRemainder` の Speed / Seek で所有する。Seek の数値単位は 120 分の 1 物理ピクセルとし、小さい整数の回転を先に足してから割る。毎回ピクセルへ割って足す際の丸め誤差を避けるための表現上の詳細で、仮の位置は保持しない。
+- egui の Rect::contains は右下も含む。物理範囲は整数の半開区間とし、元の当たり判定へ pixel / scale で戻して両端を補正する。画面原点は別に物理座標へ丸め、負座標も保つ。
+- 動画の単発指示は既存の IME 中断と同じ取り出し口で、置換される visual に残る前に send_control へ移す。一度の描画に多数の回転が来ても control キューの枠を回転数だけ使わないよう、既存の指示列を順序のまま一つの FIFO メッセージへまとめる。新しい待機・再試行・位置の状態は作らない。
+- 音楽は既存の入力開始位置を再利用し、各 raw event の位置・ボタンを順に読み、シーク行が所有したホイールだけを消費する。再生エラーで下部バーを描かない場合も対象外。
+- 別ウィンドウの判定・表示先の切り替えは変更していない。
+
+実装担当は cargo を実行していない。コンパイル・Rust テスト・実機確認・検証バイナリの作成は未実施。PNG も未生成。
+
+追加したテストは `cargo nextest run -p mimageviewer --lib -E 'test(/seekbar_wheel/)'` で選べる（ここでは未実行）。通常の回帰範囲は `playback_overflow`、`playback_speed_music`、`left_panel_lock`、`video_normal_wheel_setting_tests`、`operation_customize_agent`、`operation_customize_share`、`operation_customize_commit_tests`、`preferences::search_index`。
+
+PNG を作るテスト（次の担当が既存の snapshot 更新手順で実行する）:
+
+- `seekbar_wheel_preferences_video_snapshot_dark` → `seekbar_wheel_preferences_video_dark`
+- `seekbar_wheel_operation_behavior_snapshot_dark` → `seekbar_wheel_operation_behavior_dark`
+- `video_normal_wheel_seek_settings_snapshot_dark` → 既存 `video_normal_wheel_seek_settings_dark` の更新
+
+追加したテスト名（未実行）:
+
+```text
+agent_operations_seekbar_wheel_readback_persistence_and_settings_projection
+operations_seekbar_wheel_choices_edits_reset_and_invalid_values
+seekbar_wheel_1263_amount_modifiers_reversal_and_ownership
+seekbar_wheel_1263_fine_native_deltas_do_not_lose_pixels
+seekbar_wheel_1263_fractional_dpi_round_trip_keeps_endpoint_owned
+seekbar_wheel_1263_inclusive_integer_right_bottom_accept_inward_motion
+seekbar_wheel_1263_physical_edges_and_live_cursor_accumulation
+seekbar_wheel_bundle_round_trip_and_old_bundle_defaults
+seekbar_wheel_cursor_commands_survive_visual_overwrite_and_route_only_to_original_epoch
+seekbar_wheel_edit_commit_and_cursor_effect_in_both_dialogs
+seekbar_wheel_music_fractions_speed_switch_and_contact
+seekbar_wheel_music_front_scope_duration_and_origin
+seekbar_wheel_music_leaving_and_returning_discards_fraction_in_order
+seekbar_wheel_music_modifiers_order_physical_pixels_and_edges
+seekbar_wheel_music_player_error_disables_hidden_seek_row
+seekbar_wheel_music_uses_each_events_pointer_position
+seekbar_wheel_native_batch_65_through_256_uses_one_control_slot_in_order
+seekbar_wheel_native_buttons_consume_without_movement_or_seek
+seekbar_wheel_native_fraction_resets_on_leave_and_owner_change
+seekbar_wheel_native_gates_and_front_surfaces
+seekbar_wheel_native_modifiers_precede_all_background_routes_without_seek
+seekbar_wheel_native_physical_bounds_stay_inside_hit_rect_at_all_scales
+seekbar_wheel_native_touch_consumes_without_movement
+seekbar_wheel_operation_behavior_snapshot_dark
+seekbar_wheel_pair_merges_independently_from_ring_and_normal_wheel
+seekbar_wheel_preferences_video_snapshot_dark
+```

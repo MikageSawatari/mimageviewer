@@ -9,6 +9,157 @@ use crate::operation_customize_share::OperationCustomizeBundle;
 use crate::settings::FullscreenPrimaryClickMode;
 
 #[test]
+fn seekbar_wheel_edit_commit_and_cursor_effect_in_both_dialogs() {
+    use egui_kittest::kittest::Queryable;
+    for preferences in [false, true] {
+        let mut app = crate::app::setup_app_for_test();
+        let state = preferences_state_for_test(&app.settings);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 600.0))
+            .build_ui_state(
+                move |ui, state: &mut PreferencesState| {
+                    if preferences {
+                        draw_video_normal_wheel_action_settings(ui, &mut state.settings);
+                    } else {
+                        operation_customize::controls::page_mouse_buttons(ui, state);
+                    }
+                },
+                state,
+            );
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "シークバーの上のホイール")
+            .click();
+        harness.run();
+        harness.get_by_label("上へ回すと左").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "1 回で動く幅:")
+            .focus();
+        harness.run();
+        harness.get_by_label("1 回で動く幅:").type_text("17");
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let edited = harness.state().settings.clone();
+        // The dialog's OK path receives the draft produced by real widgets.
+        let mut state = preferences_state_for_test(&app.settings);
+        state.settings = edited;
+        if preferences {
+            app.pref_state = Some(Box::new(state));
+            app.apply_preferences_dialog(&harness.ctx);
+        } else {
+            app.apply_operation_customize_state(Box::new(state));
+        }
+        assert_eq!(
+            app.settings.ring_shortcuts.seekbar_wheel_settings(),
+            (true, 17)
+        );
+        assert_eq!(
+            Settings::load().ring_shortcuts.seekbar_wheel_settings(),
+            (true, 17)
+        );
+        let ring = &app.settings.ring_shortcuts;
+        for (shift, ctrl, expected) in [(false, false, -17), (true, false, -34), (true, true, -1)] {
+            let mut remainder = crate::seekbar_wheel::WheelRemainder::default();
+            assert_eq!(
+                crate::seekbar_wheel::seek_pixels(
+                    &mut remainder,
+                    120.0,
+                    ring.seekbar_wheel_reverse,
+                    ring.seekbar_wheel_pixels,
+                    shift,
+                    ctrl,
+                ),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn seekbar_wheel_pair_merges_independently_from_ring_and_normal_wheel() {
+    for preferences in [false, true] {
+        for edited in [(false, 5), (true, 5), (false, 17)] {
+            let mut app = crate::app::setup_app_for_test();
+            let mut state = preferences_state_for_test(&app.settings);
+            state
+                .settings
+                .ring_shortcuts
+                .set_seekbar_wheel_settings(edited);
+            app.settings
+                .ring_shortcuts
+                .set_seekbar_wheel_settings((true, 23));
+            app.settings.ring_shortcuts.mouse_ring_help_visible = false;
+            app.settings.ring_shortcuts.video_normal_wheel_seek_secs = 41;
+            let expected = if edited == (false, 5) {
+                (true, 23)
+            } else {
+                edited
+            };
+            if preferences {
+                prepare_preferences_state_settings_for_commit(&mut state, &mut app.settings);
+                assert_eq!(
+                    state.settings.ring_shortcuts.seekbar_wheel_settings(),
+                    expected
+                );
+                assert!(!state.settings.ring_shortcuts.mouse_ring_help_visible);
+                assert_eq!(
+                    state.settings.ring_shortcuts.video_normal_wheel_seek_secs,
+                    41
+                );
+            } else {
+                app.apply_operation_customize_state(Box::new(state));
+                assert_eq!(
+                    app.settings.ring_shortcuts.seekbar_wheel_settings(),
+                    expected
+                );
+                assert!(!app.settings.ring_shortcuts.mouse_ring_help_visible);
+                assert_eq!(app.settings.ring_shortcuts.video_normal_wheel_seek_secs, 41);
+            }
+        }
+    }
+}
+
+mod gpu_tests {
+    use super::*;
+
+    fn seekbar_settings_snapshot(preferences: bool, name: &str) {
+        let settings = Settings::default();
+        let state = preferences_state_for_test(&settings);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(|ctx| {
+                crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
+                crate::ui_fonts::configure_fonts(ctx);
+            })
+            .with_size(egui::vec2(680.0, if preferences { 1800.0 } else { 600.0 }))
+            .build_ui_state(
+                move |ui, state: &mut PreferencesState| {
+                    if preferences {
+                        pages::page_video(ui, state);
+                    } else {
+                        operation_customize::controls::page_mouse_buttons(ui, state);
+                    }
+                },
+                state,
+            );
+        harness.run();
+        harness.snapshot(name);
+    }
+
+    #[test]
+    fn seekbar_wheel_preferences_video_snapshot_dark() {
+        seekbar_settings_snapshot(true, "seekbar_wheel_preferences_video_dark");
+    }
+
+    #[test]
+    fn seekbar_wheel_operation_behavior_snapshot_dark() {
+        seekbar_settings_snapshot(false, "seekbar_wheel_operation_behavior_dark");
+    }
+}
+
+#[test]
 fn preferences_operation_customize_commit_covers_every_bundle_setting() {
     let defaults = OperationCustomizeBundle::defaults();
     let changed = changed_operation_bundle();
@@ -52,6 +203,9 @@ fn changed_operation_bundle() -> OperationCustomizeBundle {
         crate::ring_shortcut::VideoNormalWheelActionId::Seek;
     changed.ring_shortcuts.video_normal_wheel_seek_secs = 17;
     changed.ring_shortcuts.video_normal_wheel_alt_seek_secs = 23;
+    changed
+        .ring_shortcuts
+        .set_seekbar_wheel_settings((true, 37));
     changed
         .menu_layout
         .hidden_commands

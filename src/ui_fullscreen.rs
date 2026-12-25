@@ -4043,6 +4043,11 @@ fn fs_navigator_frame_input_cache_id() -> egui::Id {
     egui::Id::unique("fs_navigator_frame_input_snapshots")
 }
 
+/// Reuse the viewport-scoped begin-pass pointer provenance for raw HUD input.
+pub(crate) fn fullscreen_pointer_position_before_events(ctx: &egui::Context) -> Option<egui::Pos2> {
+    FsNavigatorFrameInput::for_current_pass(ctx).initial_pointer_pos
+}
+
 pub(crate) fn install_fs_navigator_input_tracking(ctx: &egui::Context) {
     page_turn::install(ctx);
     let installation_id = egui::Id::unique("miv_fs_navigator_input_tracking_installed");
@@ -46938,6 +46943,14 @@ impl App {
         if music_view_active && let Some(fs_idx) = panel_fs_idx {
             let hud = music_hud_rects(full_rect)[1];
             self.prepare_music_hud_for_wheel(ui, full_rect, hud, fs_idx);
+            let front_ui = self.any_modal_dialog_open_for_fullscreen_keys()
+                || music_audio_popup_open
+                || self.spread_popup_open
+                || self.fit_popup_open
+                || self.panorama_projection_popup_open
+                || fs_rotation_popup_open(ctx)
+                || fs_still_seek_strip_popup_open(ctx);
+            self.consume_music_seek_wheel(ui, front_ui);
         }
         let wheel_options = ctx.options(|o| o.input_options);
         let wheel_segments =
@@ -119476,3 +119489,56 @@ mod left_panel_lock_snapshot_tests;
 
 #[cfg(all(test, windows))]
 mod favorite_picker_key_tests;
+
+#[cfg(all(test, windows))]
+#[test]
+fn seekbar_wheel_music_player_error_disables_hidden_seek_row() {
+    for error in [false, true] {
+        let (mut app, ctx) = music_full_width_hud_tests::music_click_1211_fixture(false, false);
+        if let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) {
+            assert!(player.duration() > 0.0);
+            if error {
+                player.set_error_for_test("fixture decode error".into());
+            }
+        } else {
+            panic!("music player fixture");
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(301.0, 200.0));
+        let hud = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(301.0, 100.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(egui::pos2(100.0, 111.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .inner_rect = Some(screen);
+        let mut remaining = 0;
+        let (_, commands) = crate::seekbar_wheel::with_test_cursor((100, 111), || {
+            let output = ctx.run_ui(input, |ui| {
+                app.prepare_music_hud_for_wheel(ui, screen, hud, 0);
+                app.consume_music_seek_wheel(ui, false);
+                remaining = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                        .count()
+                });
+            });
+            crate::egui_output::discard_headless_output(output);
+        });
+        assert_eq!(commands.len(), usize::from(!error));
+        assert_eq!(remaining, usize::from(error));
+    }
+}

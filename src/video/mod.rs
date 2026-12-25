@@ -658,8 +658,10 @@ impl NativeBarLockState {
 }
 
 /// Raw policy owned by the source's viewer context. Resolve at the render destination.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeChromePolicy {
+    pub seekbar_wheel_reverse: bool,
+    pub seekbar_wheel_pixels: u32,
     pub progress_style: crate::settings::FullscreenProgressStyle,
     pub bars: NativeBarLockState,
     pub side_panel_mode: crate::settings::FsSidePanelMode,
@@ -668,6 +670,23 @@ pub struct NativeChromePolicy {
     pub left_locked: bool,
     pub suppression: crate::settings::FullscreenChromeSuppression,
     pub notification_duration: crate::settings::NotificationDuration,
+}
+
+impl Default for NativeChromePolicy {
+    fn default() -> Self {
+        Self {
+            seekbar_wheel_reverse: false,
+            seekbar_wheel_pixels: 5,
+            progress_style: Default::default(),
+            bars: Default::default(),
+            side_panel_mode: Default::default(),
+            info_open: Default::default(),
+            info_locked: false,
+            left_locked: false,
+            suppression: Default::default(),
+            notification_duration: Default::default(),
+        }
+    }
 }
 
 /// Exact existing window lease/host incarnation, carried across the prepare boundary.

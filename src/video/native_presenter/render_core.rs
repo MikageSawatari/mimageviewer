@@ -1,3 +1,4 @@
+use crate::seekbar_wheel::WheelRemainder;
 use crate::ui_fullscreen::progress_style::{FsProgressLine, FsProgressStyle};
 use crate::video::gpu_renderer::OUTPUT_RING_SIZE;
 use crate::video::native_diagnostics::{
@@ -3291,7 +3292,10 @@ struct NativeEguiOverlayState {
     seek_status_visible_since: Option<Instant>,
     seek_status_visible: bool,
     playback_popup: PlaybackPopup,
-    speed_wheel_remainder: f32,
+    wheel_remainder: WheelRemainder,
+    seekbar_wheel_reverse: bool,
+    seekbar_wheel_pixels: u32,
+    pending_cursor_intents: Vec<NativeWindowIntent>,
     pending_front_wheel_ordinals: Vec<u32>,
     bottom_control_placements: NativeControlPlacements,
     last_drawn_overflow_panel_rect: Option<egui::Rect>,
@@ -13025,7 +13029,10 @@ impl NativeEguiOverlayState {
             seek_status_visible_since: None,
             seek_status_visible: false,
             playback_popup: PlaybackPopup::Closed,
-            speed_wheel_remainder: 0.0,
+            wheel_remainder: WheelRemainder::None,
+            seekbar_wheel_reverse: false,
+            seekbar_wheel_pixels: 5,
+            pending_cursor_intents: Vec::new(),
             pending_front_wheel_ordinals: Vec::new(),
             bottom_control_placements: NativeControlPlacements::default(),
             last_drawn_overflow_panel_rect: None,
@@ -13773,6 +13780,71 @@ impl NativeEguiOverlayState {
         front.bar_speed.is_some_and(|rect| rect.contains(pos))
     }
 
+    fn seek_wheel_target(&self, pos: egui::Pos2) -> Option<egui::Rect> {
+        if self.hud_dimmed
+            || !self.bottom_hud_visible
+            || self.tile_overlay.is_some()
+            || self.navigation_preview.is_some()
+            || !crate::video::seek_strip::video_position_controls_available(
+                self.video_duration_secs,
+            )
+            || matches!(
+                self.normalize_state.ui_state,
+                crate::video::normalize_types::NormalizeUiState::Scanning
+            )
+        {
+            return None;
+        }
+        let front = self.bottom_front_regions();
+        if [front.child, front.panel, front.bar_speed]
+            .into_iter()
+            .flatten()
+            .any(|rect| rect.contains(pos))
+        {
+            return None;
+        }
+        let ppp = self.pixels_per_point.max(f32::MIN_POSITIVE);
+        let geometry = self.seek_geometry(egui::vec2(
+            self.width as f32 / ppp,
+            self.height as f32 / ppp,
+        ));
+        if !geometry.normal_seek_bar_visible {
+            return None;
+        }
+        let rect = native_seek_row_rects(
+            native_bottom_hud_rows(geometry.normal_bar_rect, true).seek_row_rect,
+        )
+        .hit_rect;
+        rect.contains(pos).then_some(rect)
+    }
+
+    fn seek_wheel_pointer_busy(&self) -> bool {
+        let mut buttons = self.egui_ctx.input(|input| {
+            std::array::from_fn::<_, 5, _>(|index| {
+                input.pointer.button_down(
+                    [
+                        egui::PointerButton::Primary,
+                        egui::PointerButton::Secondary,
+                        egui::PointerButton::Middle,
+                        egui::PointerButton::Extra1,
+                        egui::PointerButton::Extra2,
+                    ][index],
+                )
+            })
+        });
+        for event in &self.pending_events {
+            if let egui::Event::PointerButton {
+                button, pressed, ..
+            } = event
+            {
+                buttons[*button as usize] = *pressed;
+            }
+        }
+        buttons.into_iter().any(|down| down)
+            || self.native_touch.is_contact_active()
+            || self.window_observation.global_lbutton_down
+    }
+
     fn push_native_wheel_event(
         &mut self,
         wheel: crate::video::native_window::NativeVideoMouseWheelEvent,
@@ -13788,7 +13860,7 @@ impl NativeEguiOverlayState {
             self.normalize_state.ui_state,
             crate::video::normalize_types::NormalizeUiState::Scanning
         ) {
-            self.speed_wheel_remainder = 0.0;
+            self.wheel_remainder = WheelRemainder::None;
             // Keep the scan modal for zoom, tile columns and panel scrolling. Route the
             // remaining wheel commands as usual; App resolves settings and blocks scan seeks.
             let command = immediate_native_wheel_command(
@@ -13834,7 +13906,7 @@ impl NativeEguiOverlayState {
                 pos,
             );
         if front_ui_owns_wheel {
-            self.speed_wheel_remainder = 0.0;
+            self.wheel_remainder = WheelRemainder::None;
             self.pending_events.push(egui::Event::PointerMoved(pos));
             self.pending_front_wheel_ordinals
                 .push(self.pending_events.len() as u32);
@@ -13851,13 +13923,8 @@ impl NativeEguiOverlayState {
         if self.speed_wheel_target(pos, modifiers) {
             let delta = f32::from(wheel.delta);
             if delta != 0.0 {
-                if self.speed_wheel_remainder.signum() != delta.signum() {
-                    self.speed_wheel_remainder = 0.0;
-                }
-                self.speed_wheel_remainder += delta;
-                let steps = (self.speed_wheel_remainder / 120.0).trunc() as i32;
+                let steps = crate::seekbar_wheel::speed_steps(&mut self.wheel_remainder, delta);
                 if steps != 0 {
-                    self.speed_wheel_remainder -= steps as f32 * 120.0;
                     self.pending_overlay_commands
                         .push(NativeOverlayCommand::StepPlaybackSpeed { delta: steps });
                 }
@@ -13866,7 +13933,34 @@ impl NativeEguiOverlayState {
             self.dirty = true;
             return NativeOverlayInputDisposition::OverlayRegion;
         }
-        self.speed_wheel_remainder = 0.0;
+        if let Some(rect) = self.seek_wheel_target(pos) {
+            if self.seek_wheel_pointer_busy() {
+                self.wheel_remainder = WheelRemainder::None;
+            } else {
+                let delta = crate::seekbar_wheel::seek_pixels(
+                    &mut self.wheel_remainder,
+                    f32::from(wheel.delta),
+                    self.seekbar_wheel_reverse,
+                    self.seekbar_wheel_pixels,
+                    wheel.shift,
+                    wheel.ctrl,
+                );
+                if delta != 0
+                    && let Some(bounds) = crate::seekbar_wheel::physical_bounds(
+                        rect,
+                        egui::Pos2::ZERO,
+                        pixels_per_point,
+                    )
+                {
+                    self.pending_cursor_intents
+                        .push(NativeWindowIntent::MoveSeekCursor { delta, bounds });
+                }
+            }
+            self.pending_events.push(egui::Event::PointerMoved(pos));
+            self.dirty = true;
+            return NativeOverlayInputDisposition::OverlayRegion;
+        }
+        self.wheel_remainder = WheelRemainder::None;
 
         let over_seek_strip = self.bottom_hud_visible
             && self.seek_strip.is_some()
@@ -13920,8 +14014,8 @@ impl NativeEguiOverlayState {
     // §1.1164: polling resolves ownership itself; do not feed a generic leave
     // through the HUD handoff/dimmed filters.
     fn clear_pointer_for_cursor_polling(&mut self) {
-        let cleared = self.speed_wheel_remainder != 0.0 || self.raw_hover_pos.is_some();
-        self.speed_wheel_remainder = 0.0;
+        let cleared = self.wheel_remainder != WheelRemainder::None || self.raw_hover_pos.is_some();
+        self.wheel_remainder = WheelRemainder::None;
         self.raw_hover_pos = None;
         if self.native_touch.is_contact_active() {
             self.dirty |= cleared;
@@ -13958,16 +14052,32 @@ impl NativeEguiOverlayState {
         }
         match &event {
             NativeEvent::MouseMove(mouse) => {
-                if !self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers) {
-                    self.speed_wheel_remainder = 0.0;
+                if !match self.wheel_remainder {
+                    WheelRemainder::Speed(_) => {
+                        self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers)
+                    }
+                    WheelRemainder::Seek(_) => self
+                        .seek_wheel_target(self.native_pos(mouse.x, mouse.y))
+                        .is_some(),
+                    WheelRemainder::None => true,
+                } {
+                    self.wheel_remainder = WheelRemainder::None;
                 }
             }
             NativeEvent::MouseButton(mouse) => {
-                if !self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers) {
-                    self.speed_wheel_remainder = 0.0;
+                if !match self.wheel_remainder {
+                    WheelRemainder::Speed(_) => {
+                        self.speed_wheel_target(self.native_pos(mouse.x, mouse.y), self.modifiers)
+                    }
+                    WheelRemainder::Seek(_) => self
+                        .seek_wheel_target(self.native_pos(mouse.x, mouse.y))
+                        .is_some(),
+                    WheelRemainder::None => true,
+                } {
+                    self.wheel_remainder = WheelRemainder::None;
                 }
             }
-            NativeEvent::MouseLeave => self.speed_wheel_remainder = 0.0,
+            NativeEvent::MouseLeave => self.wheel_remainder = WheelRemainder::None,
             _ => {}
         }
         self.event_count = self.event_count.saturating_add(1);
@@ -14600,7 +14710,7 @@ impl NativeEguiOverlayState {
     }
 
     fn close_playback_popup(&mut self) {
-        self.speed_wheel_remainder = 0.0;
+        self.wheel_remainder = WheelRemainder::None;
         self.playback_popup = PlaybackPopup::Closed;
         self.last_drawn_overflow_panel_rect = None;
         self.last_drawn_speed_popup_rect = None;
@@ -14651,6 +14761,8 @@ impl NativeEguiOverlayState {
     }
 
     fn set_chrome_state(&mut self, state: crate::video::NativeChromeState) {
+        self.seekbar_wheel_reverse = state.policy.seekbar_wheel_reverse;
+        self.seekbar_wheel_pixels = state.policy.seekbar_wheel_pixels;
         if self.left_panel_locked != state.policy.left_locked {
             self.left_panel_locked = state.policy.left_locked;
             self.dirty = true;
@@ -16780,7 +16892,7 @@ impl NativeEguiOverlayState {
         preserve_earlier_repaint_deadline: bool,
         record_draw_rects: bool,
     ) -> Result<NativeOverlayLogicalOutput, String> {
-        let mut window_intents = Vec::new();
+        let mut window_intents = std::mem::take(&mut self.pending_cursor_intents);
         let render_t0 = Instant::now();
         let seek_status_active = self.update_seek_status_for_render(render_t0);
         let ppp = self.pixels_per_point;
@@ -18614,11 +18726,12 @@ impl NativeEguiOverlayState {
             );
             frame_step_hold = None;
         }
-        if previous_speed_place
-            != self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
-            || self.bottom_control_placements.speed_button.is_none()
+        if matches!(self.wheel_remainder, WheelRemainder::Speed(_))
+            && (previous_speed_place
+                != self.bottom_control_placements.places[super::bottom_hud::Item::Speed as usize]
+                || self.bottom_control_placements.speed_button.is_none())
         {
-            self.speed_wheel_remainder = 0.0;
+            self.wheel_remainder = WheelRemainder::None;
         }
         self.playback_popup = playback_popup;
         self.last_drawn_overflow_panel_rect = last_drawn_overflow_panel_rect;
@@ -21712,7 +21825,7 @@ mod chrome_suppression_interaction_tests {
                     .iter()
                     .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
             );
-            assert_eq!(state.speed_wheel_remainder, 0.0);
+            assert_eq!(state.wheel_remainder, WheelRemainder::None);
         }
 
         #[test]
@@ -21972,7 +22085,7 @@ mod chrome_suppression_interaction_tests {
                         .iter()
                         .all(|c| !matches!(c, NativeOverlayCommand::StepPlaybackSpeed { .. }))
                 );
-                assert_eq!(state.speed_wheel_remainder, 0.0);
+                assert_eq!(state.wheel_remainder, WheelRemainder::None);
             }
             let mut state = narrow();
             open_panel(&mut state);
@@ -22163,7 +22276,7 @@ mod chrome_suppression_interaction_tests {
             };
             state.pending_overlay_commands.clear();
             state.push_native_wheel_event(wheel(90));
-            assert_eq!(state.speed_wheel_remainder, 90.0);
+            assert_eq!(state.wheel_remainder, WheelRemainder::Speed(90.0));
             let mut synthetic = false;
             poll_overlay_cursor(
                 Some(&mut state),
@@ -22175,7 +22288,7 @@ mod chrome_suppression_interaction_tests {
             );
             pointer(&mut state, pos);
             state.push_native_wheel_event(wheel(30));
-            assert_eq!(state.speed_wheel_remainder, 30.0);
+            assert_eq!(state.wheel_remainder, WheelRemainder::Speed(30.0));
             assert!(state.pending_overlay_commands.is_empty());
         }
 
@@ -22222,7 +22335,7 @@ mod chrome_suppression_interaction_tests {
                         .collect::<Vec<_>>(),
                     expected
                 );
-                assert_eq!(state.speed_wheel_remainder, remainder);
+                assert_eq!(state.wheel_remainder, WheelRemainder::Speed(remainder));
             }
             state.push_native_wheel_event(NativeVideoMouseWheelEvent {
                 delta: 30,
@@ -22233,7 +22346,7 @@ mod chrome_suppression_interaction_tests {
                 alt: false,
             });
             pointer(&mut state, egui::pos2(20.0, 300.0));
-            assert_eq!(state.speed_wheel_remainder, 0.0);
+            assert_eq!(state.wheel_remainder, WheelRemainder::None);
         }
     }
     mod transcript_native_tests {
@@ -25097,18 +25210,18 @@ mod chrome_suppression_interaction_tests {
                     overlay.hud_dimmed = dimmed;
                     overlay.pointer_pos = if dimmed { None } else { Some(pos) };
                     overlay.raw_hover_pos = if dimmed { Some(pos) } else { None };
-                    overlay.speed_wheel_remainder = 90.0;
+                    overlay.wheel_remainder = WheelRemainder::Speed(90.0);
                     overlay.pending_events.clear();
                     overlay.push_native_event(NativeVideoWindowEvent::MouseLeave);
                     if has_hud && ownership != Unknown {
                         assert_eq!(overlay.raw_hover_pos, if dimmed { Some(pos) } else { None });
                         assert_eq!(overlay.pointer_pos, if dimmed { None } else { Some(pos) });
-                        assert_eq!(overlay.speed_wheel_remainder, 90.0);
+                        assert_eq!(overlay.wheel_remainder, WheelRemainder::Speed(90.0));
                         assert!(overlay.pending_events.is_empty());
                     } else {
                         assert_eq!(overlay.pointer_pos, None);
                         assert_eq!(overlay.raw_hover_pos, None);
-                        assert_eq!(overlay.speed_wheel_remainder, 0.0);
+                        assert_eq!(overlay.wheel_remainder, WheelRemainder::None);
                     }
                 }
             }
@@ -25123,7 +25236,7 @@ mod chrome_suppression_interaction_tests {
             overlay.hud_dimmed = true;
             overlay.pointer_pos = None;
             overlay.raw_hover_pos = Some(egui::pos2(150.0, 202.0));
-            overlay.speed_wheel_remainder = 90.0;
+            overlay.wheel_remainder = WheelRemainder::Speed(90.0);
             overlay.pending_events.clear();
             let mut synthetic = false;
             assert!(!poll_overlay_cursor(
@@ -25135,7 +25248,7 @@ mod chrome_suppression_interaction_tests {
                 &mut synthetic
             ));
             assert_eq!(overlay.raw_hover_pos, None);
-            assert_eq!(overlay.speed_wheel_remainder, 0.0);
+            assert_eq!(overlay.wheel_remainder, WheelRemainder::None);
             assert!(
                 overlay
                     .pending_events
@@ -25150,6 +25263,216 @@ mod chrome_suppression_interaction_tests {
                 None
             );
         }
+    }
+
+    fn seek_wheel_event(
+        pos: egui::Pos2,
+        delta: i16,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+    ) -> crate::video::native_window::NativeVideoMouseWheelEvent {
+        crate::video::native_window::NativeVideoMouseWheelEvent {
+            x: pos.x as i32,
+            y: pos.y as i32,
+            delta,
+            shift,
+            ctrl,
+            alt,
+        }
+    }
+
+    fn seek_wheel_center(state: &NativeEguiOverlayState) -> egui::Pos2 {
+        let ppp = state.pixels_per_point;
+        let geometry = state.seek_geometry(egui::vec2(
+            state.width as f32 / ppp,
+            state.height as f32 / ppp,
+        ));
+        native_seek_row_rects(native_bottom_hud_rows(geometry.normal_bar_rect, true).seek_row_rect)
+            .hit_rect
+            .center()
+    }
+
+    #[test]
+    fn seekbar_wheel_native_modifiers_precede_all_background_routes_without_seek() {
+        for bits in 0..8 {
+            let (mut state, _) = fixture(false);
+            let pos = seek_wheel_center(&state);
+            state.panorama_pose = Some(PanoPose::new(
+                0.0,
+                0.0,
+                90.0,
+                crate::panorama::PanoProjection::default(),
+            ));
+            state.video_zoom_scale = Some(2.0);
+            state.pending_overlay_commands.clear();
+            assert_eq!(
+                state.push_native_wheel_event(seek_wheel_event(
+                    pos,
+                    120,
+                    bits & 1 != 0,
+                    bits & 2 != 0,
+                    bits & 4 != 0
+                )),
+                NativeOverlayInputDisposition::OverlayRegion
+            );
+            assert!(state.pending_overlay_commands.is_empty());
+            let expected = if bits & 2 != 0 {
+                1
+            } else if bits & 1 != 0 {
+                10
+            } else {
+                5
+            };
+            assert!(
+                matches!(state.pending_cursor_intents.as_slice(), [NativeWindowIntent::MoveSeekCursor { delta, .. }] if *delta == expected)
+            );
+            state.pending_cursor_intents.clear();
+            for _ in 0..3 {
+                state.push_native_wheel_event(seek_wheel_event(pos, 120, false, false, false));
+            }
+            assert_eq!(
+                state.pending_cursor_intents.len(),
+                3,
+                "no drawing may replace one-shot movement"
+            );
+            assert!(state.pending_overlay_commands.is_empty());
+        }
+    }
+
+    #[test]
+    fn seekbar_wheel_native_fraction_resets_on_leave_and_owner_change() {
+        let (mut state, _) = fixture(false);
+        let pos = seek_wheel_center(&state);
+        state.push_native_wheel_event(seek_wheel_event(pos, 12, false, false, false));
+        assert!(state.pending_cursor_intents.is_empty());
+        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(60.0));
+        state.push_native_wheel_event(seek_wheel_event(pos, -12, false, false, false));
+        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(-60.0));
+        state.push_native_wheel_event(seek_wheel_event(
+            egui::pos2(640.0, 300.0),
+            12,
+            false,
+            false,
+            false,
+        ));
+        assert_eq!(state.wheel_remainder, WheelRemainder::None);
+        state.wheel_remainder = WheelRemainder::Speed(90.0);
+        state.push_native_wheel_event(seek_wheel_event(pos, 12, false, false, false));
+        assert_eq!(state.wheel_remainder, WheelRemainder::Seek(60.0));
+    }
+
+    #[test]
+    fn seekbar_wheel_native_buttons_consume_without_movement_or_seek() {
+        for button in [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+            egui::PointerButton::Extra1,
+            egui::PointerButton::Extra2,
+        ] {
+            let (mut state, _) = fixture(false);
+            let pos = seek_wheel_center(&state);
+            state.pending_overlay_commands.clear();
+            state.pending_events.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            state.push_native_wheel_event(seek_wheel_event(pos, 120, true, true, true));
+            assert!(state.pending_cursor_intents.is_empty());
+            assert!(state.pending_overlay_commands.is_empty());
+            assert_eq!(state.wheel_remainder, WheelRemainder::None);
+        }
+    }
+
+    #[test]
+    fn seekbar_wheel_native_touch_consumes_without_movement() {
+        let (mut state, _) = fixture(false);
+        let pos = seek_wheel_center(&state);
+        touch(&mut state, pos, NativeVideoTouchPhase::Start);
+        assert!(state.native_touch.is_contact_active());
+        state.pending_overlay_commands.clear();
+        state.push_native_wheel_event(seek_wheel_event(pos, 120, false, false, false));
+        assert!(state.pending_cursor_intents.is_empty());
+        assert!(state.pending_overlay_commands.is_empty());
+    }
+
+    #[test]
+    fn seekbar_wheel_native_physical_bounds_stay_inside_hit_rect_at_all_scales() {
+        for (scale, width, height) in [
+            (1.0, 1281, 721),
+            (1.25, 1281, 721),
+            (1.5, 1281, 721),
+            (2.0, 1281, 721),
+            (1.5, 1537, 721),
+        ] {
+            let (mut state, _) = fixture(false);
+            state.pixels_per_point = scale;
+            state.resize_dimensions(width, height);
+            state.bottom_hud_visible = true;
+            let pos = seek_wheel_center(&state);
+            let rect = state.seek_wheel_target(pos).unwrap();
+            state.push_native_wheel_event(seek_wheel_event(pos * scale, 120, false, false, false));
+            let NativeWindowIntent::MoveSeekCursor { bounds, .. } = state.pending_cursor_intents[0]
+            else {
+                panic!("cursor intent")
+            };
+            // Use exactly the handler's physical-to-point conversion, including
+            // the inclusive right/bottom edge at 150% with width 1537.
+            for (x, y) in [
+                (bounds.left, bounds.top),
+                (bounds.right - 1, bounds.top),
+                (bounds.left, bounds.bottom - 1),
+                (bounds.right - 1, bounds.bottom - 1),
+            ] {
+                let native_pos = state.native_pos(x, y);
+                assert!(
+                    rect.contains(native_pos),
+                    "scale={scale} width={width} point={native_pos:?} rect={rect:?}"
+                );
+                assert!(state.seek_wheel_target(native_pos).is_some());
+                for _ in 0..3 {
+                    state.push_native_wheel_event(seek_wheel_event(
+                        egui::pos2(x as f32, y as f32),
+                        120,
+                        true,
+                        false,
+                        false,
+                    ));
+                }
+            }
+            assert_eq!(state.pending_cursor_intents.len(), 13);
+            assert!(state.pending_overlay_commands.is_empty());
+        }
+    }
+
+    #[test]
+    fn seekbar_wheel_native_gates_and_front_surfaces() {
+        let (mut state, _) = fixture(false);
+        let pos = seek_wheel_center(&state);
+        assert!(state.seek_wheel_target(pos).is_some());
+        state.video_duration_secs = 0.0;
+        assert!(state.seek_wheel_target(pos).is_none());
+        state.video_duration_secs = 600.0;
+        state.bottom_hud_visible = false;
+        assert!(state.seek_wheel_target(pos).is_none());
+        state.bottom_hud_visible = true;
+        state.normalize_state.ui_state = crate::video::normalize_types::NormalizeUiState::Scanning;
+        assert!(state.seek_wheel_target(pos).is_none());
+        state.normalize_state.ui_state = crate::video::normalize_types::NormalizeUiState::Off;
+        state.shortcut_help_open = true;
+        state.pending_overlay_commands.clear();
+        state.push_native_wheel_event(seek_wheel_event(pos, 120, false, false, false));
+        assert!(state.pending_cursor_intents.is_empty());
+        assert!(state.pending_overlay_commands.is_empty());
+        assert!(
+            state
+                .pending_events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+        );
     }
 
     fn fixture(strip: bool) -> (NativeEguiOverlayState, crate::video::NativeChromeState) {

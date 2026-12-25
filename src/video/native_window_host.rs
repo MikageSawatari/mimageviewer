@@ -12,7 +12,7 @@ use std::thread::ThreadId;
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionTarget};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{
     CANDIDATEFORM, COMPOSITIONFORM, CPS_CANCEL, ImmGetContext, ImmNotifyIME, ImmReleaseContext,
@@ -177,6 +177,10 @@ pub(crate) enum NativeCursorIcon {
 pub(crate) enum NativeWindowIntent {
     ClaimTextInputFocus,
     InterruptImeComposition,
+    MoveSeekCursor {
+        delta: i32,
+        bounds: crate::seekbar_wheel::CursorBounds,
+    },
     UpdateImeCursorArea {
         x: i32,
         y: i32,
@@ -922,6 +926,20 @@ impl NativeWindowHost {
                             ("set_focus_ok", serde_json::Value::from(report.set_focus_ok)),
                         ],
                     );
+                }
+                NativeWindowIntent::MoveSeekCursor { delta, bounds } => {
+                    let mut origin = POINT::default();
+                    if unsafe { ClientToScreen(self.hwnd(), &mut origin) }.as_bool() {
+                        let translated = crate::seekbar_wheel::CursorBounds {
+                            left: bounds.left.saturating_add(origin.x),
+                            right: bounds.right.saturating_add(origin.x),
+                            top: bounds.top.saturating_add(origin.y),
+                            bottom: bounds.bottom.saturating_add(origin.y),
+                        };
+                        crate::seekbar_wheel::move_cursor(delta, translated);
+                    } else {
+                        log::warn!("seek cursor client origin unavailable");
+                    }
                 }
                 NativeWindowIntent::InterruptImeComposition => self.interrupt_ime_composition(),
                 NativeWindowIntent::UpdateImeCursorArea {

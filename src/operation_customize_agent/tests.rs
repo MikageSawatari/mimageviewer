@@ -112,6 +112,68 @@ fn undo(result: &OperationsWriteResult) -> OperationEdits {
 }
 
 #[test]
+fn operations_seekbar_wheel_choices_edits_reset_and_invalid_values() {
+    let before = OperationCustomizeBundle::defaults();
+    let pixels = Slot::Option(OptionSlot::SeekbarWheelPixels);
+    let reverse = Slot::Option(OptionSlot::SeekbarWheelReverse);
+    assert_eq!(pixels.choices().len(), 100);
+    assert_eq!(pixels.choices().first().unwrap().value, json!(1));
+    assert_eq!(pixels.choices().last().unwrap().value, json!(100));
+    assert_eq!(reverse.choices().len(), 2);
+    for width in [1, 17, 100] {
+        let (after, result) = prepare_edits(
+            &before,
+            &edits(json!({"inputs":{
+                "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":width
+            }})),
+        )
+        .unwrap();
+        assert_eq!(after.ring_shortcuts.seekbar_wheel_settings(), (true, width));
+        let (restored, _) = prepare_edits(&after, &undo(&result)).unwrap();
+        assert_eq!(public_values(&restored), public_values(&before));
+        let (reset, _) = prepare_edits(
+            &after,
+            &edits(json!({"inputs":{
+                "option.seekbar_wheel_reverse":null, "option.seekbar_wheel_pixels":null
+            }})),
+        )
+        .unwrap();
+        assert_eq!(reset.ring_shortcuts.seekbar_wheel_settings(), (false, 5));
+    }
+    for invalid in [
+        json!(0),
+        json!(101),
+        json!(-1),
+        json!(1.0),
+        json!(true),
+        json!("5"),
+        json!(u64::MAX),
+    ] {
+        assert!(
+            prepare_edits(
+                &before,
+                &edits(json!({"inputs":{
+                    "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":invalid
+                }}))
+            )
+            .is_err()
+        );
+        assert_eq!(before.ring_shortcuts.seekbar_wheel_settings(), (false, 5));
+    }
+    for invalid in [json!(0), json!("true")] {
+        assert!(
+            prepare_edits(
+                &before,
+                &edits(json!({"inputs":{
+                    "option.seekbar_wheel_reverse":invalid
+                }}))
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn operations_video_normal_wheel_seek_choices_integer_values_and_reset_round_trip() {
     let before = OperationCustomizeBundle::defaults();
     assert!(

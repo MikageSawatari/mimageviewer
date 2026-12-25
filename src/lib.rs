@@ -113,6 +113,7 @@ pub(crate) mod test_ui {
         output
     }
 }
+mod seekbar_wheel;
 mod wgpu_backend_policy;
 mod wheel_input;
 

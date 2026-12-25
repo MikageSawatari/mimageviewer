@@ -220,8 +220,9 @@ enum PumpCommand {
     CursorActivity {
         epoch: u64,
     },
-    InterruptImeComposition {
+    ApplyOneShotIntents {
         epoch: u64,
+        intents: Vec<NativeWindowIntent>,
     },
     RenderFault {
         request: u64,
@@ -249,7 +250,7 @@ impl PumpCommand {
             | Self::RaiseHud { .. }
             | Self::SetZOrderRecoveryPermit { .. }
             | Self::CursorActivity { .. }
-            | Self::InterruptImeComposition { .. } => None,
+            | Self::ApplyOneShotIntents { .. } => None,
         }
     }
 }
@@ -533,16 +534,28 @@ impl NativeWindowPumpRenderClient {
     pub(crate) fn publish_visual(&self, mut update: NativeWindowVisualUpdate) {
         // One-shot commands cannot live in the replaceable visual snapshot.
         // A failed send uses the existing channel-fault terminal, without retry.
+        let mut one_shots = Vec::new();
         update.window_intents.retain(|intent| {
-            if matches!(intent, NativeWindowIntent::InterruptImeComposition) {
-                let _ = self.send_control(PumpCommand::InterruptImeComposition {
-                    epoch: update.epoch,
-                });
+            if matches!(
+                intent,
+                NativeWindowIntent::MoveSeekCursor { .. }
+                    | NativeWindowIntent::InterruptImeComposition
+            ) {
+                one_shots.push(*intent);
                 false
             } else {
                 true
             }
         });
+        // A logical batch may contain 256 wheel events, while the control channel
+        // has 64 slots. Preserve their order in one command rather than using a
+        // slot per event and treating a normal input burst as a channel fault.
+        if !one_shots.is_empty() {
+            let _ = self.send_control(PumpCommand::ApplyOneShotIntents {
+                epoch: update.epoch,
+                intents: one_shots,
+            });
+        }
         if let Ok(mut latest) = self.latest.visual.try_lock() {
             *latest = Some(update);
         }
@@ -1056,9 +1069,14 @@ impl PumpRuntime {
                     }))?;
                 }
             }
-            PumpCommand::InterruptImeComposition { epoch } => {
-                apply_ime_interrupt_to_epoch(&self.hosts, WindowEpoch(epoch), |host| {
-                    host.apply_render_intents(&[NativeWindowIntent::InterruptImeComposition]);
+            PumpCommand::ApplyOneShotIntents { epoch, mut intents } => {
+                if cursor_input_epoch(self.state) != Some(WindowEpoch(epoch)) {
+                    intents.retain(|intent| {
+                        !matches!(intent, NativeWindowIntent::MoveSeekCursor { .. })
+                    });
+                }
+                apply_host_intent_to_epoch(&self.hosts, WindowEpoch(epoch), |host| {
+                    host.apply_render_intents(&intents);
                 });
             }
             PumpCommand::CursorActivity { epoch } => {
@@ -2466,7 +2484,7 @@ fn active_epoch(state: WindowHostState) -> Option<WindowEpoch> {
 }
 
 // The lookup is shared with fake-host regressions; retired epochs are never retargeted.
-fn apply_ime_interrupt_to_epoch<T>(
+fn apply_host_intent_to_epoch<T>(
     hosts: &HashMap<WindowEpoch, T>,
     epoch: WindowEpoch,
     apply: impl FnOnce(&T),
@@ -2500,6 +2518,174 @@ mod tests {
         WS_POPUP,
     };
     use windows::core::w;
+
+    #[test]
+    fn seekbar_wheel_cursor_commands_survive_visual_overwrite_and_route_only_to_original_epoch() {
+        let (command_tx, command_rx) = crossbeam_channel::bounded(8);
+        let (_, lifecycle_rx) = crossbeam_channel::bounded(8);
+        let channel_fault =
+            Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
+        let (_, render_events) = native_window_event_route(8, Arc::clone(&channel_fault));
+        let latest = Arc::new(LatestPumpValues::default());
+        let client = NativeWindowPumpRenderClient {
+            command_tx,
+            lifecycle_rx,
+            render_events,
+            latest: Arc::clone(&latest),
+            channel_fault,
+        };
+        let bounds = crate::seekbar_wheel::CursorBounds {
+            left: -100,
+            right: 100,
+            top: 10,
+            bottom: 30,
+        };
+        let update = |window_intents| NativeWindowVisualUpdate {
+            epoch: 7,
+            window_intents,
+            hud_regions: None,
+            toast_active: false,
+            toast_diagnostic: None,
+            fullscreen_overlay_active: false,
+            debug_description: None,
+        };
+        let guard = latest.visual.lock().unwrap();
+        for delta in [5, 10, -1] {
+            client.publish_visual(update(vec![NativeWindowIntent::MoveSeekCursor {
+                delta,
+                bounds,
+            }]));
+        }
+        drop(guard);
+        client.publish_visual(update(Vec::new()));
+        assert!(
+            latest
+                .visual
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .window_intents
+                .is_empty()
+        );
+        let hosts = HashMap::from([
+            (WindowEpoch(7), std::cell::RefCell::new(Vec::new())),
+            (WindowEpoch(8), std::cell::RefCell::new(Vec::new())),
+        ]);
+        while let Ok(command) = command_rx.try_recv() {
+            let PumpCommand::ApplyOneShotIntents { epoch, intents } = command else {
+                panic!("cursor control");
+            };
+            for intent in intents {
+                let NativeWindowIntent::MoveSeekCursor {
+                    delta,
+                    bounds: delivered,
+                } = intent
+                else {
+                    panic!("cursor intent");
+                };
+                assert_eq!(delivered, bounds);
+                apply_host_intent_to_epoch(&hosts, WindowEpoch(epoch), |host| {
+                    host.borrow_mut().push(delta)
+                });
+            }
+        }
+        assert_eq!(*hosts[&WindowEpoch(7)].borrow(), vec![5, 10, -1]);
+        assert!(hosts[&WindowEpoch(8)].borrow().is_empty());
+        let successor_only = HashMap::from([(WindowEpoch(8), std::cell::Cell::new(false))]);
+        apply_host_intent_to_epoch(&successor_only, WindowEpoch(7), |host| host.set(true));
+        assert!(!successor_only[&WindowEpoch(8)].get());
+    }
+
+    #[test]
+    fn seekbar_wheel_native_batch_65_through_256_uses_one_control_slot_in_order() {
+        for count in 65..=256 {
+            let (command_tx, command_rx) = crossbeam_channel::bounded(1);
+            let (_, lifecycle_rx) = crossbeam_channel::bounded(CONTROL_CAPACITY);
+            let channel_fault =
+                Arc::new(crate::video::native_channel_fault::NativeChannelFaults::default());
+            let (_, render_events) =
+                native_window_event_route(CONTROL_CAPACITY, Arc::clone(&channel_fault));
+            let latest = Arc::new(LatestPumpValues::default());
+            let client = NativeWindowPumpRenderClient {
+                command_tx,
+                lifecycle_rx,
+                render_events,
+                latest: Arc::clone(&latest),
+                channel_fault: Arc::clone(&channel_fault),
+            };
+            let bounds = crate::seekbar_wheel::CursorBounds {
+                left: -300,
+                right: 300,
+                top: 20,
+                bottom: 50,
+            };
+            let mut input = Vec::new();
+            for index in 0..count {
+                input.push(NativeWindowIntent::MoveSeekCursor {
+                    delta: if index % 2 == 0 { index } else { -index },
+                    bounds,
+                });
+                if index % 19 == 0 {
+                    input.push(NativeWindowIntent::InterruptImeComposition);
+                }
+            }
+            let update = |window_intents| NativeWindowVisualUpdate {
+                epoch: 7,
+                window_intents,
+                hud_regions: None,
+                toast_active: false,
+                toast_diagnostic: None,
+                fullscreen_overlay_active: false,
+                debug_description: None,
+            };
+            // Simulate the render thread not publishing/presenting another frame,
+            // and the pump not draining any control until the entire intake is sent.
+            let visual_guard = latest.visual.lock().unwrap();
+            client.publish_visual(update(input.clone()));
+            drop(visual_guard);
+            client.publish_visual(update(Vec::new()));
+            assert_eq!(
+                command_rx.len(),
+                1,
+                "{count} wheel movements fit one control slot"
+            );
+            assert!(
+                channel_fault.snapshot().is_empty(),
+                "{count}: normal intake must not quarantine output"
+            );
+            let PumpCommand::ApplyOneShotIntents { epoch, intents } =
+                command_rx.try_recv().unwrap()
+            else {
+                panic!("one-shot batch");
+            };
+            assert_eq!(epoch, 7);
+            assert_eq!(intents.len(), input.len());
+            for (actual, expected) in intents.into_iter().zip(input) {
+                match (actual, expected) {
+                    (
+                        NativeWindowIntent::MoveSeekCursor {
+                            delta,
+                            bounds: actual,
+                        },
+                        NativeWindowIntent::MoveSeekCursor {
+                            delta: expected,
+                            bounds,
+                        },
+                    ) => {
+                        assert_eq!(delta, expected);
+                        assert_eq!(actual, bounds);
+                    }
+                    (
+                        NativeWindowIntent::InterruptImeComposition,
+                        NativeWindowIntent::InterruptImeComposition,
+                    ) => {}
+                    other => panic!("one-shot order changed: {other:?}"),
+                }
+            }
+            assert!(command_rx.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn native_ime_interrupt_real_focus_output_survives_visual_replacement_and_epoch_retirement() {
@@ -2595,10 +2781,14 @@ mod tests {
         ]);
         let mut deliveries = 0;
         while let Ok(command) = command_rx.try_recv() {
-            let PumpCommand::InterruptImeComposition { epoch } = command else {
+            let PumpCommand::ApplyOneShotIntents { epoch, intents } = command else {
                 panic!("unexpected control command")
             };
-            apply_ime_interrupt_to_epoch(&hosts, WindowEpoch(epoch), |host| {
+            assert!(matches!(
+                intents.as_slice(),
+                [NativeWindowIntent::InterruptImeComposition]
+            ));
+            apply_host_intent_to_epoch(&hosts, WindowEpoch(epoch), |host| {
                 host.set(host.get() + 1);
                 deliveries += 1;
             });
@@ -2610,11 +2800,16 @@ mod tests {
         let visual_guard = latest.visual.lock().unwrap();
         client.publish_visual(update(7, vec![NativeWindowIntent::InterruptImeComposition]));
         drop(visual_guard);
-        let PumpCommand::InterruptImeComposition { epoch } = command_rx.try_recv().unwrap() else {
+        let PumpCommand::ApplyOneShotIntents { epoch, intents } = command_rx.try_recv().unwrap()
+        else {
             panic!("interrupt control")
         };
+        assert!(matches!(
+            intents.as_slice(),
+            [NativeWindowIntent::InterruptImeComposition]
+        ));
         let successor_only = HashMap::from([(WindowEpoch(8), Cell::new(0))]);
-        apply_ime_interrupt_to_epoch(&successor_only, WindowEpoch(epoch), |host| {
+        apply_host_intent_to_epoch(&successor_only, WindowEpoch(epoch), |host| {
             host.set(host.get() + 1)
         });
         assert_eq!(successor_only[&WindowEpoch(8)].get(), 0);
