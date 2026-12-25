@@ -4,7 +4,7 @@ use super::*;
 
 struct ComboFixture {
     ctx: egui::Context,
-    selected: [usize; 3],
+    choices: [usize; 3],
     frame: u64,
 }
 
@@ -16,7 +16,7 @@ impl ComboFixture {
         ctx.enable_accesskit();
         Self {
             ctx,
-            selected: [0; 3],
+            choices: [0; 3],
             frame: 0,
         }
     }
@@ -29,7 +29,7 @@ impl ComboFixture {
         }
         .input(events);
         input.time = Some(self.frame as f64 / 60.0);
-        let selected = &mut self.selected;
+        let choices = &mut self.choices;
         let output = self.ctx.run_pass(input, |ctx| {
             egui::Window::new("Probe selftest")
                 .id(egui::Id::unique("probe_selftest"))
@@ -38,7 +38,7 @@ impl ComboFixture {
                 .collapsible(false)
                 .resizable(false)
                 .show(ctx, |ui| {
-                    for (index, value) in selected.iter_mut().enumerate() {
+                    for (index, value) in choices.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             let label = (index == 0).then(|| ui.label("Format"));
                             let response = egui::ComboBox::from_id_salt(index)
@@ -111,7 +111,7 @@ fn dialog_stability_selftest_labelled_by_label_value_names_combo_after_pointer_s
         .clone();
     let after = fixture.select_beta(&combo);
     assert_eq!(
-        fixture.selected[0], 1,
+        fixture.choices[0], 1,
         "pointer selection must change the model"
     );
     let now = after.find(&combo).unwrap();
@@ -137,7 +137,7 @@ fn dialog_stability_selftest_unnamed_combos_keep_occurrences_after_pointer_selec
     assert_eq!(unnamed[0].occurrence, 0);
     assert_eq!(unnamed[1].occurrence, 1);
     let after = fixture.select_beta(&unnamed[0]);
-    assert_eq!(fixture.selected, [0, 1, 0]);
+    assert_eq!(fixture.choices, [0, 1, 0]);
     for combo in &unnamed {
         assert_eq!(after.find(combo).unwrap().name(), combo.name());
     }
