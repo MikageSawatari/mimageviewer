@@ -517,9 +517,7 @@ impl App {
             .trt_worker_lifecycle()
             .ai_use_tracker()
             .request_early_release();
-        if let Some(service) = self.sana_colorize.service() {
-            service.request_early_release();
-        }
+        self.request_ai_colorize_early_release_for_tray();
         let keep_detached_viewer_alive = self.viewer_session_is_detached_or_switching();
         // グリッドサムネ: Loaded → Evicted で TextureHandle を drop。
         // 動画サムネは Windows Shell API 経由で復帰後の再 spawn 経路が無く、

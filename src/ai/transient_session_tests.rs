@@ -346,9 +346,10 @@ fn matte_shared_cache_entries_reject_before_io_or_shared_lock() {
             Err(AiError::ImageProcessing(_))
         ));
     });
+    let ai_use = runtime.trt_worker_lifecycle().ai_use_tracker().begin();
     let mut store = runtime.sessions.lock().unwrap();
     assert!(matches!(
-        runtime.acquire_model_locked(&mut store, MATTE, || panic!("must not create")),
+        runtime.acquire_model_locked(&mut store, MATTE, ai_use, || panic!("must not create")),
         Err(AiError::ImageProcessing(_))
     ));
     assert!(!store.contains_key(&MATTE));
