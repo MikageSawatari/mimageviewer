@@ -129,6 +129,74 @@ mod effetune_policy_tests {
     }
 
     #[test]
+    fn loaded_slot_wakes_after_unlock_and_projection_publication() {
+        let bridge = DspBridge::new();
+        let donor = DspBridge::new();
+        let (host, _commands, _events) = Bridge::fake_host_for_test();
+        host.set_cached_latency_for_test(0, 128);
+        donor.install_fake_host_for_test(host);
+        let slot = donor.inner.lock().unwrap().slots.remove(0);
+        let observed = Arc::new(AtomicUsize::new(0));
+        let wake_count = observed.clone();
+        let weak = Arc::downgrade(&bridge);
+        bridge.set_gui_result_wake(Arc::new(move || {
+            let bridge = weak.upgrade().unwrap();
+            assert!(bridge.inner.try_lock().is_ok());
+            assert!(bridge.gui_result_wake.try_lock().is_ok());
+            assert_eq!(bridge.projected_latency_samples(), 128);
+            assert_eq!(bridge.active_slot_count(), 1);
+            wake_count.fetch_add(1, Ordering::AcqRel);
+        }));
+        assert_eq!(bridge.publish_loaded_slot(slot), 0);
+        assert_eq!(observed.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn latency_projection_and_apply_match_at_limit_with_bypassed_and_unloaded_slots() {
+        for report_only in [false, true] {
+            for active_latency in [96_000, 96_001] {
+                let bridge = if report_only {
+                    crate::effetune::new_bridge()
+                } else {
+                    DspBridge::new()
+                };
+                for (latency, bypass, state) in [
+                    (active_latency, false, SlotState::Loaded),
+                    (200_000, true, SlotState::Loaded),
+                    (300_000, false, SlotState::Loading),
+                    (400_000, false, SlotState::Error),
+                ] {
+                    let (host, _commands, _events) = Bridge::fake_host_for_test();
+                    host.set_cached_latency_for_test(0, latency);
+                    bridge.install_fake_host_for_test(host);
+                    let mut inner = bridge.inner.lock().unwrap();
+                    let slot = inner.slots.last_mut().unwrap();
+                    slot.bypass = bypass;
+                    slot.state = state;
+                }
+                bridge.active_slot_count.store(1, Ordering::Release);
+                let projected = bridge.projected_latency_samples();
+                let expected = if !report_only && active_latency > 96_000 {
+                    0
+                } else {
+                    active_latency
+                };
+                assert_eq!(projected, expected);
+                assert_eq!(bridge.active_slot_count(), 1);
+                assert!(!bridge.inner.lock().unwrap().slots[0].bypass);
+                assert_eq!(bridge.total_latency_samples(), projected);
+                assert_eq!(bridge.projected_latency_samples(), projected);
+                assert_eq!(bridge.active_slot_count(), usize::from(expected > 0));
+                let inner = bridge.inner.lock().unwrap();
+                assert_eq!(inner.slots[0].latency_samples, active_latency);
+                assert_eq!(inner.slots[1].latency_samples, 200_000);
+                assert_eq!(inner.slots[2].latency_samples, 0);
+                assert_eq!(inner.slots[3].latency_samples, 0);
+            }
+        }
+    }
+
+    #[test]
     fn editor_bypass_chrome_defaults_on_and_effetune_can_hide_it() {
         let user = DspBridge::new();
         assert_eq!(user.gui_owner_policy, GuiOwnerPolicy::Auto);
@@ -1178,9 +1246,44 @@ impl DspBridge {
         self.session_disabled_reason.lock().unwrap().clone()
     }
 
-    fn latency_snapshot(&self, inner: &DspBridgeInner) -> (Vec<(u32, bool, bool)>, u32) {
+    fn latency_limit_samples(&self) -> u32 {
         let rate = self.sample_rate();
         let rate = if rate == 0 { 48_000 } else { rate };
+        (MAX_PDC_LATENCY_SECS * rate as f64) as u32
+    }
+
+    fn latest_slot_latency(slot: &PluginSlot) -> u32 {
+        let latest = slot.bridge.cached_latency_samples_value_slot(slot.slot_id);
+        if latest == u32::MAX {
+            slot.latency_samples
+        } else {
+            latest
+        }
+    }
+
+    fn current_latency_total(inner: &DspBridgeInner) -> u32 {
+        inner
+            .slots
+            .iter()
+            .filter(|slot| matches!(slot.state, SlotState::Loaded) && !slot.bypass)
+            .fold(0u32, |sum, slot| {
+                sum.saturating_add(Self::latest_slot_latency(slot))
+            })
+    }
+
+    fn update_slot_latency(slot: &mut PluginSlot, latest: u32) {
+        if matches!(slot.state, SlotState::Loaded) && latest != slot.latency_samples {
+            crate::logger::log(format!(
+                "[VST3 PDC] slot latency_samples updated: '{}' {} -> {}",
+                slot.plugin_name.as_deref().unwrap_or("?"),
+                slot.latency_samples,
+                latest
+            ));
+            slot.latency_samples = latest;
+        }
+    }
+
+    fn latency_snapshot(&self, inner: &DspBridgeInner) -> (Vec<(u32, bool, bool)>, u32) {
         let slots = inner
             .slots
             .iter()
@@ -1199,7 +1302,7 @@ impl DspBridge {
                 )
             })
             .collect();
-        (slots, (MAX_PDC_LATENCY_SECS * rate as f64) as u32)
+        (slots, self.latency_limit_samples())
     }
 
     pub(crate) fn projected_latency_samples(&self) -> u32 {
@@ -1208,6 +1311,11 @@ impl DspBridge {
             return processor.latency();
         }
         let inner = self.inner.lock().unwrap();
+        let total = Self::current_latency_total(&inner);
+        if self.latency_policy != LatencyPolicy::AutoBypass || total <= self.latency_limit_samples()
+        {
+            return total;
+        }
         let (slots, max) = self.latency_snapshot(&inner);
         plan_latency(
             &slots,
@@ -1244,7 +1352,7 @@ impl DspBridge {
     /// 2. **合計 active total** が `MAX_PDC_LATENCY_SECS` を超えるなら、active slot の
     ///    うち latency_samples 最大のものを bypass する (= 合計が cap 以下になるまで loop)。
     ///    複数 plugin の合計が原因のケース (= 個別はどれも < 2s だが合計 > 2s) に対応。
-    ///    既に `auto_bypassed_for_latency && bypass` の slot にはログを再発火しない。
+    ///    選ばれた有効スロットごとにログを 1 回出す。
     ///
     /// settings には永続化しない (= ランタイム保護、再起動後は再評価される)。
     pub fn total_latency_samples(&self) -> u32 {
@@ -1254,6 +1362,17 @@ impl DspBridge {
         }
         let sr = self.sample_rate();
         let mut inner = self.inner.lock().unwrap();
+        let total = Self::current_latency_total(&inner);
+        if self.latency_policy != LatencyPolicy::AutoBypass || total <= self.latency_limit_samples()
+        {
+            for slot in &mut inner.slots {
+                if matches!(slot.state, SlotState::Loaded) {
+                    let latest = Self::latest_slot_latency(slot);
+                    Self::update_slot_latency(slot, latest);
+                }
+            }
+            return total;
+        }
         let (slots, max) = self.latency_snapshot(&inner);
         let (total, decisions) = plan_latency(
             &slots,
@@ -1263,13 +1382,7 @@ impl DspBridge {
         for (index, (slot, &(latest, _, updated))) in inner.slots.iter_mut().zip(&slots).enumerate()
         {
             if updated {
-                crate::logger::log(format!(
-                    "[VST3 PDC] slot latency_samples updated: '{}' {} -> {}",
-                    slot.plugin_name.as_deref().unwrap_or("?"),
-                    slot.latency_samples,
-                    latest
-                ));
-                slot.latency_samples = latest;
+                Self::update_slot_latency(slot, latest);
             }
             if decisions
                 .iter()
@@ -1288,18 +1401,15 @@ impl DspBridge {
         }
         for decision in decisions.iter().filter(|decision| !decision.individual) {
             let slot = &mut inner.slots[decision.index];
-            let already_logged = slot.auto_bypassed_for_latency && slot.bypass;
             slot.bypass = true;
             slot.auto_bypassed_for_latency = true;
-            if !already_logged {
-                crate::logger::log(format!(
-                    "[VST3 PDC] AUTO-BYPASS (total): chain total {:.1}ms exceeds {:.1}s cap, disabling largest active plugin '{}' ({:.1}ms).",
-                    decision.total_before as f64 / sr.max(1) as f64 * 1000.0,
-                    MAX_PDC_LATENCY_SECS,
-                    slot.plugin_name.as_deref().unwrap_or("?"),
-                    slot.latency_samples as f64 / sr.max(1) as f64 * 1000.0
-                ));
-            }
+            crate::logger::log(format!(
+                "[VST3 PDC] AUTO-BYPASS (total): chain total {:.1}ms exceeds {:.1}s cap, disabling largest active plugin '{}' ({:.1}ms).",
+                decision.total_before as f64 / sr.max(1) as f64 * 1000.0,
+                MAX_PDC_LATENCY_SECS,
+                slot.plugin_name.as_deref().unwrap_or("?"),
+                slot.latency_samples as f64 / sr.max(1) as f64 * 1000.0
+            ));
         }
         if !decisions.is_empty() {
             let count = inner
@@ -1667,11 +1777,7 @@ impl DspBridge {
         // sample_rate を DspBridge に保存 (= UI 表示用、初回 add_plugin で設定)
         self.sample_rate.store(sample_rate, Ordering::Release);
 
-        // ── 完成したスロットを Vec に追加 (Mutex 内で短時間) ──
-        let mut inner = self.inner.lock().unwrap();
-        let idx = inner.slots.len();
-        inner.next_slot_id = inner.next_slot_id.max(slot_id.saturating_add(1)).max(1);
-        inner.slots.push(PluginSlot {
+        let idx = self.publish_loaded_slot(PluginSlot {
             slot_id,
             bridge: bridge_arc,
             plugin_path: plugin_path.to_string(),
@@ -1695,11 +1801,28 @@ impl DspBridge {
             gui_app_active_signal: None,
             gui_resize_session_active: false,
         });
-        self.recalc_active_count(&inner);
-        drop(inner);
         self.refresh_editor_hwnds_snapshot();
         self.prewarm_slot_gui(idx);
         Ok(idx)
+    }
+
+    fn publish_loaded_slot(&self, slot: PluginSlot) -> usize {
+        let idx = {
+            let mut inner = self.inner.lock().unwrap();
+            let idx = inner.slots.len();
+            inner.next_slot_id = inner
+                .next_slot_id
+                .max(slot.slot_id.saturating_add(1))
+                .max(1);
+            inner.slots.push(slot);
+            self.recalc_active_count(&inner);
+            idx
+        };
+        let wake = self.gui_result_wake.lock().unwrap().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+        idx
     }
 
     /// 全 Loaded スロットのプラグイン内部状態 (= EQ カーブ / chunk) を **並列に** query する。

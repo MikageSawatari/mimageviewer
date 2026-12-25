@@ -242,7 +242,7 @@ fn sound_chain_ui_admits_ticket_and_worker_waits_without_loading_or_saving() {
 }
 
 #[test]
-fn sound_chain_ui_accepts_requests_while_latency_is_over_limit() {
+fn sound_chain_ui_admits_get_ticket_while_latency_is_over_limit() {
     struct HighLatency;
     impl crate::video::dsp::TestAudioProcessor for HighLatency {
         fn reset(&self) -> Result<(), String> {

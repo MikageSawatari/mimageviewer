@@ -465,3 +465,91 @@ fn sound_controller_user_release_publishes_one_notice_and_record_after_poll() {
     assert!(host_commands.try_recv().is_err());
     assert!(!path.exists());
 }
+
+#[test]
+fn sound_controller_over_limit_apply_undo_and_ab_switch_succeed_on_queue_worker() {
+    use super::sound_document::{Pipeline, SelectInput};
+    for operation in ["apply", "undo", "select"] {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("mixwright-state.json");
+        let (mut controller, _host_commands) = loading_controller(&state_path);
+        let bridge = fake_dsp(directory.path());
+        let (host, commands, events) = Bridge::fake_host_for_test();
+        host.set_cached_latency_for_test(0, 107_520);
+        bridge.install_fake_host_for_test(host.clone());
+        controller.set_test_load_bridge_completion(bridge.clone());
+        assert!(controller.poll());
+        assert!(
+            controller
+                .slot
+                .admit(0.0, bridge.projected_latency_samples() as f64 / 48_000.0)
+                .is_err()
+        );
+        let request = match operation {
+            "apply" => SoundRequest::Apply {
+                lock: "controller-test-lock".into(),
+                revision: "controller-test-lock:0".into(),
+                input: serde_json::from_value(json!({"pipeline":"A","effects":[]})).unwrap(),
+            },
+            "undo" => SoundRequest::Undo {
+                lock: "controller-test-lock".into(),
+            },
+            _ => SoundRequest::Select {
+                lock: "controller-test-lock".into(),
+                revision: "controller-test-lock:0".into(),
+                input: SelectInput {
+                    use_pipeline: Some(Pipeline::B),
+                    bypass: None,
+                },
+            },
+        };
+        let ticket = controller.submit_sound(
+            request,
+            "latency-worker",
+            ChangeController::new(),
+            0.0,
+            None,
+        );
+        let mut saved = state("over-limit");
+        if operation == "undo" {
+            let undo = command(&commands, "sound_undo_locked");
+            let mut result = reply(&undo, "Undone", None);
+            result.generation = 1;
+            events.emit(Event::SoundUndoLocked(result));
+        } else {
+            let get = command(&commands, "sound_get");
+            events.emit(Event::SoundGet(reply(&get, "State", Some(&saved))));
+            let replace = command(&commands, "sound_replace_locked");
+            saved = base64::engine::general_purpose::STANDARD
+                .decode(replace["state"].as_str().unwrap())
+                .unwrap();
+            let mut result = reply(&replace, "Replaced", None);
+            result.generation = 1;
+            events.emit(Event::SoundReplaceLocked(result));
+        }
+        let persist = command(&commands, "sound_get");
+        let mut result = reply(&persist, "State", Some(&saved));
+        result.generation = 1;
+        events.emit(Event::SoundGet(result));
+        let response = ticket.wait().unwrap();
+        assert!(matches!(
+            response.outcome,
+            SoundOutcome::Accepted { .. } | SoundOutcome::Undone { .. }
+        ));
+        assert!(response.persistence_warning.is_none());
+        assert_eq!(fs::read(&state_path).unwrap(), saved);
+        assert!(
+            host.fake_command_threads_for_test()
+                .iter()
+                .all(|name| name == "effetune-state-capture")
+        );
+        assert!(controller.slot.snapshot().is_some());
+        assert!(controller.slot.is_stale());
+        assert!(bridge.projected_latency_samples() > 96_000);
+        assert!(matches!(
+            controller.runtime,
+            EffetuneRuntime::Running { .. }
+        ));
+        assert!(commands.try_recv().is_err());
+    }
+}

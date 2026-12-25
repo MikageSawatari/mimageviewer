@@ -2947,11 +2947,12 @@ fn run_pump(
                 {
                     if let Some((generation, bridge)) = slot.snapshot() {
                         if effetune_reset_failed_serial != Some(raw.seek_serial) {
-                            let effetune_latency_secs =
+                            let mut effetune_latency_secs =
                                 bridge.total_latency_samples() as f64 / sample_rate as f64;
-                            let admission =
+                            let mut admission =
                                 slot.admit(current_pdc_latency_secs, effetune_latency_secs);
-                            let recovery = if admission.is_ok() && slot.is_stale() {
+                            let recovering = admission.is_ok() && slot.is_stale();
+                            let recovery = if recovering {
                                 slot.reset_if_admitted(
                                     current_pdc_latency_secs,
                                     effetune_latency_secs,
@@ -2961,6 +2962,13 @@ fn run_pump(
                             } else {
                                 Ok(())
                             };
+                            if recovering && recovery.is_ok() {
+                                // Reset may publish a new latency. Re-admit once, without another reset.
+                                effetune_latency_secs =
+                                    bridge.total_latency_samples() as f64 / sample_rate as f64;
+                                admission =
+                                    slot.admit(current_pdc_latency_secs, effetune_latency_secs);
+                            }
                             if let Err(error) = &recovery {
                                 effetune_reset_failed_serial = Some(raw.seek_serial);
                                 slot.report_failure_once(
@@ -3168,16 +3176,16 @@ fn run_pump(
                             };
                             let user_secs =
                                 local_user_latency_secs(dsp_bridge.as_ref(), sample_rate as f64);
-                            if !slot.tail_allowed(
-                                user_secs,
-                                bridge.total_latency_samples() as f64 / sample_rate as f64,
-                            ) {
+                            let sound_latency = bridge.total_latency_samples();
+                            if !slot
+                                .tail_allowed(user_secs, sound_latency as f64 / sample_rate as f64)
+                            {
                                 return false;
                             }
                             if live_generation != generation
                                 || !bridge.is_enabled()
                                 || bridge.active_slot_count() == 0
-                                || bridge.total_latency_samples() as usize != latency_frames
+                                || sound_latency as usize != latency_frames
                             {
                                 return false;
                             }
@@ -4737,6 +4745,7 @@ mod tests {
         flushes: AtomicU64,
         latency: u32,
         fail_reset: AtomicBool,
+        latency_after_reset: AtomicU64,
         gain: Mutex<f32>,
         reported_latency: AtomicU64,
         events: Mutex<Vec<&'static str>>,
@@ -4753,6 +4762,7 @@ mod tests {
                 flushes: AtomicU64::new(0),
                 latency: 4,
                 fail_reset: AtomicBool::new(false),
+                latency_after_reset: AtomicU64::new(u64::MAX),
                 gain: Mutex::new(1.0),
                 reported_latency: AtomicU64::new(u64::MAX),
                 events: Mutex::new(Vec::new()),
@@ -4767,6 +4777,10 @@ mod tests {
             self.resets.fetch_add(1, Ordering::AcqRel);
             if self.fail_reset.load(Ordering::Acquire) {
                 return Err("fixture reset failure".into());
+            }
+            let after = self.latency_after_reset.load(Ordering::Acquire);
+            if after != u64::MAX {
+                self.reported_latency.store(after, Ordering::Release);
             }
             *self.delay.lock().unwrap() =
                 std::collections::VecDeque::from(vec![0.0; self.latency as usize * 2]);
@@ -5445,6 +5459,48 @@ mod tests {
         assert_eq!(fixture.user.resets.load(Ordering::Acquire), user_resets);
         assert_eq!(fixture.user.calls.load(Ordering::Acquire), 4);
         assert_eq!(fixture.clock.current_seek_serial(), serial);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_local_recovery_readmits_changed_latency_without_second_reset() {
+        let fixture = latency_fixture();
+        fixture.exceed_sound_latency();
+        fixture.latency_block(1.02);
+        fixture.restore_sound_latency();
+        fixture
+            .sound
+            .latency_after_reset
+            .store(96_001, Ordering::Release);
+        fixture.sound.events.lock().unwrap().clear();
+        let chunk = fixture.latency_block(1.04);
+        assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset"]);
+        assert_eq!(chunk.effetune_generation, None);
+        assert!(
+            chunk.samples[480..]
+                .iter()
+                .all(|s| (*s - 0.25).abs() < 1e-6)
+        );
+        assert!(fixture.chain.effetune.snapshot().is_some());
+        assert!(fixture.chain.effetune.is_stale());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn latency_limit_local_recovery_publishes_latency_read_after_reset() {
+        let fixture = latency_fixture();
+        fixture.exceed_sound_latency();
+        fixture.latency_block(1.02);
+        fixture.restore_sound_latency();
+        fixture
+            .sound
+            .latency_after_reset
+            .store(12, Ordering::Release);
+        fixture.sound.events.lock().unwrap().clear();
+        let chunk = fixture.latency_block(1.04);
+        assert_eq!(*fixture.sound.events.lock().unwrap(), ["reset", "process"]);
+        assert!((chunk.pdc_latency_secs_at_process - (0.010 + 16.0 / 48_000.0)).abs() < 1e-9);
+        assert!(fixture.chain.effetune.snapshot().is_some());
     }
 
     #[cfg(windows)]

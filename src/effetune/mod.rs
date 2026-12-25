@@ -286,7 +286,8 @@ impl EffetuneAudioSlot {
         *current = None;
     }
 
-    /// Only the processing permit holder or the exclusive handoff worker writes stale.
+    /// Processing permit holders and exclusive handoff workers write stale;
+    /// UI publish/clear also clear it when replacing or removing the bridge.
     pub(crate) fn admit(&self, user_secs: f64, sound_secs: f64) -> Result<(), f64> {
         let result = composition::admit_effetune(user_secs, sound_secs);
         if result.is_err() {
@@ -2015,8 +2016,8 @@ fn load_worker(
             EffetuneFailure::LoadFailed(error)
         }
     })?;
-    // A freshly loaded bridge has only warmup silence; playback handoff resets it.
-    // Resetting here can time out when restored latency arrives after the request.
+    // A freshly loaded bridge contains only warmup silence. When published during
+    // playback, it is used directly without going through a handoff.
     let rx = captures
         .request_initial(Arc::clone(&bridge), saved.is_some())
         .map_err(|error| EffetuneFailure::LoadFailed(error.to_string()))?;
@@ -3161,9 +3162,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mixwright-state.json");
         let state = fixture(r#"[{"name":"Gain","enabled":true}]"#, "[]", "A", false);
-        let reply = state.clone();
+        let reply = Arc::new(Mutex::new(state.clone()));
+        let capture_reply = Arc::clone(&reply);
         app.effetune.captures = Arc::new(CaptureQueue::new_with_capture(path.clone(), move |_| {
-            Ok(reply.clone())
+            Ok(capture_reply.lock().unwrap().clone())
         }));
         assert!(app.effetune_latency_exceeded().is_some());
         app.effetune.capture_on_hide();
@@ -3175,10 +3177,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fs::read(&path).unwrap(), state);
+        let exit_state = fixture(r#"[{"name":"Gain","enabled":true}]"#, "[]", "B", false);
+        assert_ne!(state, exit_state);
+        *reply.lock().unwrap() = exit_state.clone();
         let fence = app.effetune.begin_exit_capture();
         assert!(fence.is_some());
         app.effetune.finish_for_exit(fence);
-        assert_eq!(fs::read(&path).unwrap(), state);
+        assert_eq!(fs::read(&path).unwrap(), exit_state);
         assert!(matches!(
             app.effetune.runtime,
             EffetuneRuntime::Running { .. }

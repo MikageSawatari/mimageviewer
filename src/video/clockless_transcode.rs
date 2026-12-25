@@ -1930,16 +1930,14 @@ impl ClocklessAudioProcessor {
                     .map_or(0.0, |c| {
                         c.processor.total_latency_samples() as f64 / self.sample_rate as f64
                     });
-                let sound_secs =
-                    chain.processor.total_latency_samples() as f64 / self.sample_rate as f64;
+                let sound_latency = chain.processor.total_latency_samples();
+                let sound_secs = sound_latency as f64 / self.sample_rate as f64;
                 if let Err(total) = self.effetune_slot.admit(user_secs, sound_secs) {
                     chain.failed.store(true, Ordering::Release);
                     chain.status.mark_latency_exceeded(total);
                     return false;
                 }
-                if self.effetune_slot.is_stale()
-                    || chain.processor.total_latency_samples() as usize != latency_frames
-                {
+                if self.effetune_slot.is_stale() || sound_latency as usize != latency_frames {
                     return false;
                 }
                 match chain.processor.process_if_available(input, output) {
