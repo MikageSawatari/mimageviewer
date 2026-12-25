@@ -44,7 +44,7 @@ fn draw(
     let mut scroll = None;
     if matches!(scene, Scene::Keyboard | Scene::Commands) {
         let safe = ctx.content_rect().shrink2(egui::vec2(24.0, 32.0));
-        let size = egui::vec2(900.0, 640.0).min(safe.size());
+        let size = operation_customize::DIALOG_SIZE.min(safe.size());
         egui::Window::new("操作カスタマイズ")
             .drag_area(egui::WindowDrag::Anywhere)
             .id(egui::Id::unique("operation_customize_dialog_v2"))

@@ -219,6 +219,18 @@ impl App {
             .collect()
     }
 
+    fn rating_membership_row(&self, index: usize) -> Option<(usize, String)> {
+        self.items.get(index)?;
+        self.rating_membership_key(index).map(|key| (index, key))
+    }
+
+    fn rating_membership_rows(&self, order: &[usize]) -> (Vec<usize>, Vec<String>) {
+        order
+            .iter()
+            .filter_map(|&index| self.rating_membership_row(index))
+            .unzip()
+    }
+
     fn rating_membership_full_indices(&mut self, media: Option<bool>) -> Vec<usize> {
         let mut indices = (0..self.items.len()).collect::<Vec<_>>();
         if self.details_header_sort_active()
@@ -357,19 +369,30 @@ impl App {
                 })
             })
             .collect::<Vec<_>>();
+        // Capture each row together with its key. A stale endpoint after an items
+        // replacement must stay absent even when adoption uses same-generation rows.
+        let (grid_rows, grid) = self.rating_membership_rows(self.current_grid_order());
+        let (reader_rows, reader) = self.rating_membership_rows(&reader);
+        let (selected_row, selected) = self
+            .selected
+            .and_then(|index| self.rating_membership_row(index))
+            .unzip();
+        let (shift_anchor_row, shift_anchor) = self
+            .grid_click_selection_anchor
+            .and_then(|anchor| anchor.index_for_generation(self.items_generation))
+            .and_then(|index| self.rating_membership_row(index))
+            .unzip();
+        let (page_row, page) = endpoint
+            .and_then(|index| self.rating_membership_row(index))
+            .unzip();
         RatingMembershipSnapshot {
             owner: self.projected_viewer_context_id().serial(),
             listing: self.rating_listing_identity(),
-            grid: self.rating_membership_keys(self.current_grid_order()),
-            reader: self.rating_membership_keys(&reader),
-            selected: self
-                .selected
-                .and_then(|idx| self.rating_membership_key(idx)),
-            shift_anchor: self
-                .grid_click_selection_anchor
-                .and_then(|anchor| anchor.index_for_generation(self.items_generation))
-                .and_then(|idx| self.rating_membership_key(idx)),
-            page: endpoint.and_then(|idx| self.rating_membership_key(idx)),
+            grid,
+            reader,
+            selected,
+            shift_anchor,
+            page,
             page_origin: if deferred.is_some() {
                 RatingPageOrigin::Deferred
             } else {
@@ -378,13 +401,11 @@ impl App {
             media,
             generation: self.items_generation,
             rows: RatingMembershipRows {
-                grid: self.current_grid_order().to_vec(),
-                reader,
-                selected: self.selected,
-                shift_anchor: self
-                    .grid_click_selection_anchor
-                    .and_then(|anchor| anchor.index_for_generation(self.items_generation)),
-                page: endpoint,
+                grid: grid_rows,
+                reader: reader_rows,
+                selected: selected_row,
+                shift_anchor: shift_anchor_row,
+                page: page_row,
             },
         }
     }
@@ -396,11 +417,11 @@ impl App {
         &mut self,
     ) -> RatingMembershipSnapshot {
         let mut old = self.capture_rating_membership();
-        old.rows.grid = self.rating_membership_full_indices(None);
-        old.grid = self.rating_membership_keys(&old.rows.grid);
+        let grid = self.rating_membership_full_indices(None);
+        (old.rows.grid, old.grid) = self.rating_membership_rows(&grid);
         if old.media || !self.slideshow_shuffle_active() {
-            old.rows.reader = self.rating_membership_full_indices(Some(old.media));
-            old.reader = self.rating_membership_keys(&old.rows.reader);
+            let reader = self.rating_membership_full_indices(Some(old.media));
+            (old.rows.reader, old.reader) = self.rating_membership_rows(&reader);
         }
         old
     }
@@ -769,6 +790,56 @@ impl App {
 #[cfg(test)]
 mod shuffle_tests {
     use super::*;
+
+    #[test]
+    fn section1287_capture_omits_rows_outside_current_items() {
+        for count in [0, 3] {
+            for filter_change in [false, true] {
+                let mut app = crate::app::setup_app_for_test();
+                app.items = (0..count)
+                    .map(|index| GridItem::Image(PathBuf::from(format!("C:/fixture/{index}.jpg"))))
+                    .collect();
+                app.thumbnails = vec![ThumbnailState::Pending; count];
+                app.image_metas = vec![None; count];
+                // Include a stale grid row as well as stale cursor and viewer endpoints.
+                app.visible_indices = (0..count).chain([4]).collect();
+                app.selected = Some(4);
+                app.fullscreen_idx = Some(4);
+                app.grid_click_selection_anchor =
+                    Some(GridClickSelectionAnchor::new(4, app.items_generation));
+                let old = if filter_change {
+                    app.capture_rating_membership_for_filter_change()
+                } else {
+                    app.capture_rating_membership()
+                };
+                assert_eq!(old.rows.grid, (0..count).collect::<Vec<_>>());
+                assert_eq!(old.rows.reader, (0..count).collect::<Vec<_>>());
+                assert_eq!(old.grid, app.rating_membership_keys(&old.rows.grid));
+                assert_eq!(old.reader, app.rating_membership_keys(&old.rows.reader));
+                assert_eq!(old.rows.selected, None);
+                assert_eq!(old.selected, None);
+                assert_eq!(old.rows.shift_anchor, None);
+                assert_eq!(old.shift_anchor, None);
+                assert_eq!(old.rows.page, None);
+                assert_eq!(old.page, None);
+                app.visible_indices = (0..count).collect();
+                app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+                assert_eq!(app.fullscreen_idx, Some(4));
+            }
+        }
+    }
+
+    #[test]
+    fn section1287_empty_capture_reconcile_keeps_open_endpoint() {
+        let mut app = crate::app::setup_app_for_test();
+        app.items.clear();
+        app.visible_indices.clear();
+        app.fullscreen_idx = Some(0);
+        app.selected = Some(0);
+        let old = app.capture_rating_membership();
+        app.adopt_rating_membership(old, RatingAdoptionIntent::Reconcile);
+        assert_eq!(app.fullscreen_idx, Some(0));
+    }
 
     #[test]
     fn same_generation_filter_keeps_each_duplicate_row_and_its_neighbors() {

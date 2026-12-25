@@ -245,7 +245,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 420.0;
+pub(super) const EDITOR_HEIGHT: f32 = 288.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
@@ -373,24 +373,15 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             )
         },
     );
-    let selected_at_start = state.operation_view.selected.clone();
     // Content never changes these budgets. Small windows reserve 65% for the editor.
     let available = ui.available_height().max(0.0);
     let minimum_list = (5.0 * row_step(ui) - ui.spacing().item_spacing.y).min(available);
-    let editing = selected_at_start.is_some() || state.operation_edit.proposal().is_some();
-    let gap = if editing {
-        ui.spacing()
-            .item_spacing
-            .y
-            .min((available - minimum_list).max(0.0))
-    } else {
-        0.0
-    };
-    let reserve = if editing {
-        EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65))
-    } else {
-        0.0
-    };
+    let gap = ui
+        .spacing()
+        .item_spacing
+        .y
+        .min((available - minimum_list).max(0.0));
+    let reserve = EDITOR_HEIGHT.min((available - minimum_list - gap).max(available * 0.65));
     let list_height = (available - reserve - gap).max(0.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -537,9 +528,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 }
             });
             if clicked && state.operation_edit.proposal().is_none() {
-                if selected_at_start.is_none() {
-                    state.operation_view.reveal_selected = true;
-                }
                 cancel_capture(state);
                 state.operation_view.selected = Some(r.target.clone());
                 select_targets(state, &r.target);
@@ -563,12 +551,6 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
     #[cfg(not(test))]
     let _ = output;
-    if !editing {
-        if state.operation_view.selected.is_some() {
-            ui.ctx().request_repaint();
-        }
-        return;
-    }
     let content_width = (editor_width - ui.spacing().scroll.allocated_width()).max(1.0);
     let confirmation_open = state.operation_edit.proposal().is_some();
     let key_action = state.operation_edit.key_action();
@@ -600,11 +582,18 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 .max_height(body.height())
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(content_width);
+                    ui.set_max_width(content_width);
+                    align_wrapping_content(ui);
                     if confirmation_open {
                         confirmation_body(ui, state);
                     } else if let Some(target) = state.operation_view.selected.clone() {
                         editor(ui, state, &target);
+                    } else {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            align_wrapping_content(ui);
+                            ui.set_min_width(ui.available_width());
+                            ui.weak("操作を選ぶと、ここで割り当てを変えられます");
+                        });
                     }
                 })
         })
@@ -828,6 +817,7 @@ pub(in crate::ui_dialogs::preferences) fn filters(ui: &mut egui::Ui, state: &mut
 fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
     let a = action(target);
     egui::Frame::group(ui.style()).show(ui, |ui| {
+        align_wrapping_content(ui);
         ui.horizontal(|ui| {
             let width = ui.available_width();
             let title = match target {
@@ -1342,6 +1332,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                             .id_salt(("assignment_add_menu", menu))
                             .max_height((ui.ctx().content_rect().height() * 0.55).max(80.0))
                             .show(ui, |ui| {
+                                align_wrapping_content(ui);
                                 if kind == route::AssignmentInput::Gesture
                                     && ui.button("描いて追加…").clicked()
                                 {
@@ -1427,15 +1418,21 @@ fn edit_row(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     let width = ui.available_width();
-    let name_width = width * 0.30;
-    let add_width = 114.0;
+    let gap = pixel_width(ui, 6.0_f32.min(width / 2.0), false);
+    let add_width = pixel_width(ui, 114.0_f32.min(width - 2.0 * gap), false);
+    let name_width = pixel_width(ui, width * 0.30, true).min(pixel_width(
+        ui,
+        width - add_width - 2.0 * gap,
+        false,
+    ));
+    let value_width = pixel_width(ui, width - name_width - add_width - 2.0 * gap, false);
     let top = ui.cursor().min;
     let background = ui.painter().add(egui::Shape::Noop);
     ui.allocate_ui_with_layout(
         egui::vec2(width, 28.0),
         egui::Layout::left_to_right(egui::Align::TOP),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(
                 egui::vec2(name_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1444,7 +1441,6 @@ fn edit_row(
                     ui.label(title);
                 },
             );
-            let value_width = (width - name_width - add_width - 12.0).max(40.0);
             ui.allocate_ui_with_layout(
                 egui::vec2(value_width, 28.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1652,6 +1648,64 @@ mod screen_choice_edit_state_tests {
             assert!(h.state().command_edit_notice.is_none());
             assert_eq!(h.state().settings.keymap, keys);
             assert!(!h.state().operation_view.targets.contains(&Screen::Grid));
+        }
+    }
+}
+
+#[cfg(test)]
+mod pixel_column_width_tests {
+    use super::*;
+    #[test]
+    fn editor_content_never_exceeds_fractional_widths_at_any_scale() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut state = PreferencesState::for_commit(
+                &crate::settings::Settings::default(),
+                #[cfg(windows)]
+                &[],
+            );
+            select_targets(&mut state, &Target::Key(KeyAction::GridCopyFiles));
+            for base in (500..=900).step_by(2) {
+                for fraction in [0.0, 0.125, 0.5, 0.875] {
+                    let width = base as f32 + fraction;
+                    if width > 900.0 {
+                        continue;
+                    }
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(2000.0, 12000.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let mut content = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(width, 10000.0),
+                                    ))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            content.set_width(width);
+                            editor(
+                                &mut content,
+                                &mut state,
+                                &Target::Key(KeyAction::GridCopyFiles),
+                            );
+                            assert!(
+                                content.min_rect().width() <= width + 1.0 / 32.0,
+                                "{scale}/{width}: {:?}",
+                                content.min_rect()
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                }
+            }
         }
     }
 }
