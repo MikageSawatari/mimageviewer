@@ -248,27 +248,16 @@ fn assert_late_crossing_resume(
     assert!(player.loop_enabled_for_test());
     assert_eq!(player.current_seek_serial(), serial);
     assert!(player.position_secs() >= boundary);
-    // Go back with a real seek: only a seek moves the repeated section.
-    let player = app.fs_video_player(idx).unwrap();
-    player.seek(
-        6.0,
-        crate::video::SeekPlayback::PreserveIntent,
-        crate::video::SeekOrigin::User,
-    );
-    player.complete_seek_for_test(6.0);
-    player.consume_post_seek_output_for_test();
-    player.present_position_for_test(6.0);
-    let serial = player.current_seek_serial();
+    // A new crossing after resumption must still loop normally.
     playing_position(app, idx, 6.0);
     app.poll_video(ctx);
-    // A new crossing after resumption must still loop normally.
     assert_eq!(
         app.fs_video_player(idx).unwrap().current_seek_serial(),
         serial
     );
     app.fs_video_player(idx)
         .unwrap()
-        .present_position_for_test(boundary + 0.01);
+        .set_position_for_test(boundary + 0.01);
     app.poll_video(ctx);
     let player = app.fs_video_player(idx).unwrap();
     assert!(player.current_seek_serial() > serial);

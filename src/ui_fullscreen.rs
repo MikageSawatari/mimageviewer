@@ -69937,7 +69937,7 @@ impl App {
             crate::os_theme::apply_dark_ui(&mut child);
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
-            // Keep open/resume centering pending until player metadata is published.
+            // Sample movements only when metadata is ready; row reanchoring keeps its baseline behavior.
             let center_sample = self.music_timeline_center_sample(
                 fs_idx,
                 timeline_dur,
@@ -70315,6 +70315,75 @@ impl App {
 #[cfg(all(test, windows))]
 mod music_full_width_hud_tests {
     use super::*;
+
+    #[test]
+    fn music_timeline_blocked_waveform_drag_does_not_consume_moves_or_open_reanchor() {
+        let _input = crate::key_input::lock_test_input();
+        let (mut app, ctx) = music_click_1211_fixture(false, false);
+        let size = egui::vec2(820.0, 600.0);
+        let probe = music_click_1211_frame(&mut app, &ctx, size, vec![]);
+        let (_, graph, clip, row_h, row_gap) = music_click_1211_geometry(&ctx);
+        let stride = row_h + row_gap;
+        // Content origin can be above the visible viewport after automatic follow.
+        let row = ((clip.top() - graph.top()).max(0.0) / stride).ceil();
+        let start = egui::pos2(graph.left() + 100.0, graph.top() + row * stride + 10.0);
+        assert!(clip.contains(start));
+        music_click_1211_frame(
+            &mut app,
+            &ctx,
+            size,
+            music_click_1211_button(start, true, false),
+        );
+        let press = ctx
+            .data(|data| {
+                data.get_temp::<(bool, bool, Option<f64>)>(egui::Id::unique(
+                    "music_timeline_primary_seek_probe",
+                ))
+            })
+            .unwrap();
+        assert!(
+            press.0,
+            "the waveform must own the press before testing a blocked drag"
+        );
+        app.music_seek_to(0, 1800.0);
+        app.music_timeline_reanchor_playhead_once = true;
+        let player = app.fs_video_player(0).unwrap();
+        let moves = player.playback_moves();
+        let serial = player.current_seek_serial();
+        let blocked = ctx
+            .read_response(probe.scope.with(("music_tl_scroll", true)))
+            .unwrap()
+            .rect
+            .center();
+        music_click_1211_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(blocked)],
+        );
+        let drag = ctx
+            .data(|data| {
+                data.get_temp::<(bool, bool, Option<f64>)>(egui::Id::unique(
+                    "music_timeline_primary_seek_probe",
+                ))
+            })
+            .unwrap();
+        assert!(drag.1, "the waveform drag must actually be active");
+        assert!(
+            drag.2.is_some(),
+            "a waveform seek must exist before the overlaid button rejects it"
+        );
+        assert!(app.music_timeline_reanchor_playhead_once);
+        let sample = app
+            .music_timeline_center_sample(0, 3600.0, 30.0, clip.height())
+            .unwrap();
+        assert_eq!(sample.0, Some(moves));
+        assert!(sample.1.is_some());
+        assert_eq!(
+            app.fs_video_player(0).unwrap().current_seek_serial(),
+            serial
+        );
+    }
 
     include!("ui_fullscreen/music_click_1211_tests.rs");
     include!("ui_fullscreen/music_left_lock_1148_tests.rs");
@@ -116863,61 +116932,6 @@ mod music_overflow_tests {
             })
             .collect();
         app.music_analysis = Some(std::sync::Arc::new(analysis));
-    }
-
-    #[test]
-    fn music_timeline_blocked_waveform_drag_does_not_consume_moves_or_open_reanchor() {
-        let (mut app, ctx) = fixture();
-        for _ in 0..3 {
-            frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
-        }
-        let (_, graph, clip, _, _) = ctx
-            .data(|data| {
-                data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32, f32)>(egui::Id::unique(
-                    "music_click_1211_timeline_geometry",
-                ))
-            })
-            .unwrap();
-        let start = egui::pos2(graph.left() + 100.0, graph.top() + 10.0);
-        frame(
-            &mut app,
-            &ctx,
-            vec![
-                egui::Event::PointerMoved(start),
-                egui::Event::PointerButton {
-                    pos: start,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            egui::Modifiers::NONE,
-        );
-        app.music_seek_to(0, 1800.0);
-        app.music_timeline_reanchor_playhead_once = true;
-        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
-            panic!()
-        };
-        let moves = player.loop_section_moves();
-        let serial = player.current_seek_serial();
-        // The active waveform drag crosses the overlaid up button: seek is discarded there.
-        let blocked = egui::pos2(clip.right() - 29.0, clip.top() + 23.0);
-        frame(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(blocked)],
-            egui::Modifiers::NONE,
-        );
-        assert!(app.music_timeline_reanchor_playhead_once);
-        let sample = app
-            .music_timeline_center_sample(0, 3600.0, 30.0, clip.height())
-            .unwrap();
-        assert_eq!(sample.0, moves);
-        assert!(sample.1.is_some());
-        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
-            panic!()
-        };
-        assert_eq!(player.current_seek_serial(), serial);
     }
 
     #[test]

@@ -109,7 +109,7 @@ impl MusicTimelineDrawnView {
 pub struct TimelineTextureCache {
     key: Option<TimelineTextureCacheKey>,
     last_drawn_view: Option<MusicTimelineDrawnView>,
-    seen_moves: crate::video::loop_section::LoopSectionMoves,
+    seen_moves: crate::video::playback_moves::PlaybackMoves,
     rows: Vec<Option<TimelineRowTexture>>,
     pending: Vec<Option<TimelinePendingRow>>,
     row_versions: Vec<u64>,
@@ -198,13 +198,13 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
-    pub(crate) fn note_moves(&mut self, moves: crate::video::loop_section::LoopSectionMoves) {
+    pub(crate) fn note_moves(&mut self, moves: crate::video::playback_moves::PlaybackMoves) {
         self.seen_moves = moves;
     }
 
     pub(crate) fn needs_move_center(
         &self,
-        moves: crate::video::loop_section::LoopSectionMoves,
+        moves: crate::video::playback_moves::PlaybackMoves,
         target: f64,
     ) -> bool {
         moves.moves != self.seen_moves.moves
@@ -852,6 +852,17 @@ pub fn draw_music_timeline(
             duration_secs,
         );
     }
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("music_timeline_primary_seek_probe"),
+            (
+                response.is_pointer_button_down_on(),
+                response.dragged_by(egui::PointerButton::Primary),
+                seek_request,
+            ),
+        )
+    });
     let background_clicked = response.clicked()
         && response.interact_pointer_pos().is_some()
         && seek_request.is_none()
@@ -4043,26 +4054,26 @@ mod center_repeat_tests {
         let mut cache = TimelineTextureCache::default();
         cache.last_drawn_view = Some(view);
         assert!(cache.needs_move_center(
-            crate::video::loop_section::LoopSectionMoves {
+            crate::video::playback_moves::PlaybackMoves {
                 moves: 0,
                 loop_returns: 1
             },
             0.0
         ));
-        let loop_move = crate::video::loop_section::LoopSectionMoves {
+        let loop_move = crate::video::playback_moves::PlaybackMoves {
             moves: 0,
             loop_returns: 1,
         };
         cache.note_moves(loop_move);
         assert!(!cache.needs_move_center(loop_move, 0.0));
         cache.last_drawn_view = Some(browsing);
-        let another_loop = crate::video::loop_section::LoopSectionMoves {
+        let another_loop = crate::video::playback_moves::PlaybackMoves {
             moves: 0,
             loop_returns: 2,
         };
         assert!(!cache.needs_move_center(another_loop, 0.0));
         cache.note_moves(another_loop);
-        let ordinary_and_loop = crate::video::loop_section::LoopSectionMoves {
+        let ordinary_and_loop = crate::video::playback_moves::PlaybackMoves {
             moves: 1,
             loop_returns: 3,
         };

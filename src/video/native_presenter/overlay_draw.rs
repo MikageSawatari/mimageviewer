@@ -10478,11 +10478,20 @@ pub(crate) mod tests {
             entry(0.0, Chapter, "C1"),
             entry(10.0, Chapter, "C2"),
         ];
-        let state = crate::video::loop_section::LoopSectionState {
-            requested: Some(10.0),
+        let clock =
+            crate::video::clock::AvClock::new(1.0, Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        clock.set_paused_position(9.9997);
+        clock.request_seek(9.9997);
+        let state = crate::video::UserSeekCoalesceState {
+            last_issued: Some(crate::video::IssuedUserSeek {
+                target_secs: 10.0,
+                serial: clock.current_seek_serial(),
+                at: std::time::Instant::now(),
+                displayed_seq: 0,
+            }),
             ..Default::default()
         };
-        let requested_position = state.selection_position(9.9997, false);
+        let requested_position = crate::video::loop_selection_position(&clock, &state);
         assert_eq!(
             find_active_jump_row(&entries, requested_position, Bookmark),
             Some(1)
@@ -10497,7 +10506,8 @@ pub(crate) mod tests {
                 .pts_secs,
             10.0
         );
-        let interrupted_position = state.selection_position(9.9997, true);
+        clock.mark_seek_interrupted(clock.current_seek_serial());
+        let interrupted_position = crate::video::loop_selection_position(&clock, &state);
         assert_eq!(
             find_active_jump_row(&entries, interrupted_position, Bookmark),
             Some(0)

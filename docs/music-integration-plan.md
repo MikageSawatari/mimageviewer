@@ -7,22 +7,17 @@ Status: 計画 v1（着手前レビュー用のドラフト）。
 
 ### シーク先の波形を中央に表示する (§1.1295、2026-12-26)
 
-- player の `LoopSectionMoves` は通常の位置移動とループ戻りを別々に数える。
-  timeline cache が最後に消費した値を保持し、描画時に比較する。シーク元ごとの中央寄せ通知や
-  移動先のコピーは持たず、現在の `marker_selection_position_secs()` を使う。
-- 通常移動は一度だけ中央へ寄せる。ループ戻りだけなら、直前に描いた再生行が見えていて
-  戻り先が見えない場合だけ寄せる。手動閲覧中に画面外の再生行へ引き戻す規則は追加しない。
-- source を確立したときに現カウンターで初期化し、open/resume・行秒数変更だけ既存の
-  `music_timeline_reanchor_playhead_once` を保留する。metadata・描画領域が有効で、波形シークの
-  ない描画を終えるまでカウンターを消費しない。非表示中や VST 表示中の移動も次の描画で拾う。
-- 波形クリック・ドラッグはシーク後のカウンターまで同期し、保留中の移動も含めて中央寄せを
-  取り消す。別 source/context/player の波形操作は cache や保留を変更しない。
-  シークバー上のホイール (§1.1263) はカーソル移動だけで、移動カウンターを変えない。
-- cache と直前描画の geometry は source 変更・close 時に破棄する。消費時も既存の
-  context/player/load/track の source identity を照合する。App の追加 pending や callback、
-  worker・タイマー・モーダル、registry API・bundle transfer の変更は不要。
-- 関連テストは
-  `music_timeline_center_tests`、`center_repeat_tests`、既存の `seekbar_wheel_music_tests`。
+- player の `playback_moves::PlaybackMoves` が位置移動とループ戻りを別々に数える。
+  timeline cache が描画時に比較し、現在の `marker_selection_position_secs()` へ一度だけ寄せる。
+  シーク元別の通知や移動先のコピーは持たない。
+- ループ戻りだけなら直前に描いた再生行が見えていて、戻り先が見えない場合だけ寄せる。
+  source 初期化時に現カウンターを記録し、既存の open・行秒数変更の中央寄せは維持する。
+  player の長さが不明でも解析の長さを使い、行秒数変更は従来どおりメタデータ前でも寄せる。
+- 有効な描画を終えるまでカウンターを消費しない。非表示・VST 表示中の移動や取消しも次の描画で拾う。
+  波形操作だけはシーク後の値まで同期して中央寄せを取り消す。別 source/context/player の状態は触らない。
+  シークバー上のホイール (§1.1263) はカーソル移動だけでカウンターを変えない。
+- 関連テスト: `music_timeline_center_tests`、`center_repeat_tests`、`seekbar_wheel_music_tests`、
+  実描画の行秒数変更・波形操作抑止のテスト。
 
 ラボ（`tools/music_lab` + `crates/music-core`、実装 Codex）で作った音声再生・解析・タイムライン
 表示機能を、本体 mImageViewer（`C:\home\mimageviewer`、master）へ統合する計画。

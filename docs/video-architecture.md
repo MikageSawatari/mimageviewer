@@ -3862,14 +3862,15 @@ Chapter/Bookmark を Full に降格する (= 再生挙動だけ Full と等価�
 
 ループ復帰 seek 先は `VideoPlayer::loop_target_bits: AtomicU64` (秒、`f64::to_bits`) に持つ。
 `EngineActor::OpenOptions.loop_enabled` は触らず、EOF 経路は `VideoPlayer::tick` 側で
-`loop_target_secs()` → `clamp_loop_seek_target` → `relocate` → `clock.request_seek` の順で呼ぶ。
+`loop_target_secs()` → `clamp_loop_seek_target` → `clock.request_seek` の順で呼ぶ。
 入力サニタイズ (NaN/inf/負値) は setter で済ませ、duration クランプは EOF 直前に既存の
 `clamp_loop_seek_target` を経由する。
 
 CH/BM ループは「次境界の手前で現区間の開始へ seek」を `tick_native_video_loop_boundary`
 (`app/native_video.rs`) が `poll_video` Phase 3 (= native_events 反映後) で行う。判定は
-player が保持する区間の終点と選択位置を比較する。`decide_boundary_action` は A-B 用に残す。
-境界 Vec は
+**`prev_pos` 側の区間で計算する** 純関数 `decide_boundary_action` (`settings.rs`) に委譲し、
+serial 変化や巻き戻り時は baseline 更新のみで誤爆 seek を防ぐ (= シークバー / J/K /
+タイル seek 直後に勝手にループ開始点へ戻されない)。境界 Vec は
 `boundary_starts_from_chapters` (`video/decoder.rs`) /
 `boundary_starts_from_bookmarks` (`video_bookmarks.rs`) で finite + nonneg + sort + dedup
 正規化済み `&[f64]` を作り、`start_at` / `first_boundary_after` (`settings.rs`) は
@@ -3881,47 +3882,25 @@ player が保持する区間の終点と選択位置を比較する。`decide_bo
 Phase 2 で `handle_native_video_output_event` (= 入力イベント反映)、その event batch 後に標準 raw
 XButton の context-owned hold を tickし、Phase 3 で `tick_native_video_loop_boundary` (= 境界 tick)。
 UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` deadlineへ合流する。順序は P2/P3を
-入れ替えると入力直後の選択位置を境界判定へ渡せないため固定。
+入れ替えると serial guardが直近 seekを検出できないため固定。
 
-### 区間リピートの所有 (§1.1290)
+### ループの位置と波形の移動回数 (§1.1290 / §1.1295)
 
-`VideoPlayer` が `LoopSectionState { section, requested, moves, loop_returns }` を 1 つ所有する。
-動画・音楽の apply と境界 tick は `resolve_loop_section` を共用し、EOF の戻り先も
-その区間の start を `loop_target_secs` に設定する。`last_loop_pos` は A-B の跨ぎの
-基準だけを持ち、区間リピートでは参照しない。F12 の付け替え用 map は増やさない。
+`loop_position_secs()` は、今の serial と一致し中断されていない `last_issued` の目標と時計の
+大きい方を返す。区間や requested は保存しない。動画・音楽の apply と境界 tick に使い、
+A-B の間は、停止中の baseline も含めて実位置だけを使う。
 
-- 位置を変える seek / immediate / relative / paused / with-play-state、Remote seek、
-  終了後の再生し直し、続きからの再開、EOF の 2 経路は、実際に使う clamp 後の位置で
-  `relocate` する。coalesce や DSP 待ちより前の依頼時に記録する。
-- `relocate` は requested を記録し、target が保持区間の start と等しい場合だけ区間を残す。
-  音声トラック、インターレース解除、DSP の受け渡し等の位置を変えない内部 seek
-  (Normalize / Seek / Dsp / AudioTrack) は両方を維持する。User / Loop / Transport は位置を
-  動かす依頼として `SeekOrigin::relocates_position` で共通分類する。コマ送りは両方を消し、
-  着地待ちの resolve は区間を保存しない。位置を変えない seek の入口では、直前 serial が
-  中断済みなら共通処理で requested と区間を捨ててから新しい serial へ進める。
-- 選択位置の基準は保留中のシーク目標、DSP が保持する位置、現在の時計の順で選び、
-  requested との大きい方を使う。最初の絵の表示回数は待たない。native 描画も同じ基準を使う。
-  現在 serial の seek が中断されたら
-  requested は使わない。`resolve` は残っていた requested と section を 1 回だけ捨て、
-  今の位置から選び直す。requested が無ければ区間を保つ。
-- `resolve(starts, base, interrupted)` は start が 0 または starts の要素、end が
-  `first_boundary_after(start)` と一致する間、保持区間を返す。不一致なら base から選ぶ。
-  印の追加・削除や遅いチャプター到着も同じ規則で扱う。Off / Full / 印なし /
-  A-B Active / 連続再生は区間だけを消す。
-- 動画と音楽の終点判定は `tick_loop_section_boundary` に集約した。再生中で end があり、
-  player が着地済み (保留目標・DSP のシーク・clock の seeking が無い) と判定し、
-  選択位置 p が `p >= end - 0.020 && p > start` なら start へ戻す。次の起床時刻も p と end
-  から求める。着地待ちは出力消費による解除を既存 HUD と同じ 50 ms 間隔でも確認する。
-  A-B 用の基準には毎回 (cur, serial) を記録する。
-- 保留を取り消す処理は、実際に捨てた場合だけ requested を今の serial の last_issued へ
-  戻し、区間を捨てる。新しいシークで置き換える処理は保留だけを捨て、新しい requested を保つ。
-- relocate は通常の移動を moves、Loop の戻りを loop_returns に数える。EOF の 2 経路も
-  Loop として数える。残り 1 秒未満を 0.0 へ戻す規則は維持する。波形は描画時に回数を比較する。
+`marker_selection_position_secs()` は保留中の目標、DSP の保持位置、ループ位置の順で選ぶ。
+一覧の印と波形の中央寄せに使う。native は `user_seek_coalesce` の Arc だけを共有し、保留目標か
+同じループ位置の規則を使う。DSP は渡さず、印だけで再生中の毎コマの描き直しを起こさない。
 
-ジャンプ一覧と今の印の帯も同じ選択位置を使う。native 描画スレッドには source ごとに
-同じ状態の読み取り口を渡し、表示時計・シークバーの実位置とは分ける。
-設計の簡素化として既存 player の寿命と source の受け渡しを利用し、窓ごとの追加状態や
-モーダル化・回復処理は設けない。実機での挙動は未確認。
+`PlaybackMoves` は通常の移動とループ戻りを別々に数える。保留を実際に捨てた時も通常の移動を
+1 回数える。波形は source ごとの seen と比較して描画時の選択位置へ 1 回寄せ、波形の直接操作は
+回数を消費する。通常の移動は metadata を待ち、長さは解析の値を使う。open・行秒数変更の
+一度だけの中央寄せは従来の描画条件を保つ。
+
+- v6.6.0 と同じ動き: 着地が次の区間まで行き過ぎた時は次の区間になる (とても短い区間だけ)。
+- v6.6.0 と同じ動き: ブックマークの位置ちょうどで止めたまま音声トラックなどを変えると、1 つ前の区間になり得る。
 
 ### A-B リピート (§1.1143)
 
