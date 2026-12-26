@@ -24,7 +24,7 @@ fn popup_harness(
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
-            crate::keyboard_input::install_pass_input_ownership_policy(ctx);
+            crate::keyboard_input::install_popup_escape_policy(ctx);
         })
         .with_size(egui::vec2(700.0, 600.0))
         .build_ui_state(

@@ -873,7 +873,13 @@ impl App {
     /// 消しゴムモード中のキー入力を処理する。
     /// 通常のフルスクリーンショートカットをブロックし、消しゴム専用キーのみ有効にする。
     pub(crate) fn handle_erase_keys(&mut self, ctx: &egui::Context, fs_idx: usize) -> FsKeyAction {
-        self.prepare_edit_key_pass(ctx);
+        let drawing_in_progress = self.erase_drawing_in_progress();
+        self.erase_preview_hold.read_before_keys(
+            ctx,
+            &self.keymap,
+            KeyAction::ErasePreviewHold,
+            drawing_in_progress,
+        );
         if self.erase_input_blocked() {
             return Default::default();
         }
@@ -1801,7 +1807,7 @@ impl App {
 
     // ── 入力処理 ──────────────────────────────────────────────────
 
-    pub(crate) fn erase_drawing_in_progress(&self) -> bool {
+    fn erase_drawing_in_progress(&self) -> bool {
         self.erase_last_paint_pos.is_some()
             || self.erase_line_start.is_some()
             || self.erase_shape_drag_start.is_some()
@@ -1885,8 +1891,12 @@ impl App {
         let primary_pressed = input.pressed();
         let primary_down = input.down();
         let primary_released = input.released();
-        let secondary_pressed =
-            input.secondary() && self.settings.ring_shortcuts.edit_secondary_click_allowed();
+        let secondary_pressed = input.secondary()
+            && self
+                .settings
+                .ring_shortcuts
+                .right_drag_mode(crate::ring_shortcut::RightDragContext::EditMode)
+                != crate::ring_shortcut::RightDragMode::MouseGesture;
         let pointer_pos = input.position();
         let paint = self.erase_paint_mode;
         // KeyHold は keymap 経由。Windows では内部で OS 状態も読むので、
@@ -3146,9 +3156,9 @@ impl App {
                             矢印:シフト [/]:回転 (Ctrl:10倍)\n\
                             {hint2}\n\
                             Shift/Alt+ハンドル:拘束/中心固定\n\
-                            多角形:始点クリック{polygon_mouse}{polygon_key}で確定 Escで取消\n\
+                            多角形:始点クリック/右クリック{polygon_key}で確定 Escで取消\n\
                             {hint3}  {hint4}\n\
-                            {hint5}", polygon_mouse = if self.settings.ring_shortcuts.edit_secondary_click_allowed() { "/右クリック" } else { "" }, polygon_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseConfirmPolygon).map(|key| format!("/{key}")).unwrap_or_default(), hint0 = self.keymap.erase_exit_hint(), hint1 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseSpacePan).map(|key| format!("{key}+ドラッグ:一時パン")).unwrap_or_default(), hint2 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseToolSelect).map(|key| format!("{key}:選択/ハンドル微調整")).unwrap_or_default(), hint3 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseUndo).map(|key| format!("{key}:戻す")).unwrap_or_default(), hint4 = Some(self.keymap.chord_labels(crate::keymap::KeyAction::EraseRedo).join("/" )).filter(|keys| !keys.is_empty()).map(|key| format!("{key}:やり直す")).unwrap_or_default(), hint5 = self.keymap.erase_delete_hint());
+                            {hint5}", polygon_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseConfirmPolygon).map(|key| format!("/{key}")).unwrap_or_default(), hint0 = self.keymap.erase_exit_hint(), hint1 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseSpacePan).map(|key| format!("{key}+ドラッグ:一時パン")).unwrap_or_default(), hint2 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseToolSelect).map(|key| format!("{key}:選択/ハンドル微調整")).unwrap_or_default(), hint3 = self.keymap.ui_chord_label(crate::keymap::KeyAction::EraseUndo).map(|key| format!("{key}:戻す")).unwrap_or_default(), hint4 = Some(self.keymap.chord_labels(crate::keymap::KeyAction::EraseRedo).join("/" )).filter(|keys| !keys.is_empty()).map(|key| format!("{key}:やり直す")).unwrap_or_default(), hint5 = self.keymap.erase_delete_hint());
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(help)

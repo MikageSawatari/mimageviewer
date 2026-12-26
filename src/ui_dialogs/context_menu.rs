@@ -1,12 +1,5 @@
 //! サムネイルグリッドの右クリックコンテキストメニュー。
 
-#[cfg(test)]
-#[path = "context_menu/d2_tests.rs"]
-mod d2_tests;
-
-#[path = "context_menu/d2_action.rs"]
-mod d2_action;
-use d2_action::{bookmark_explorer_target, explorer_target, launch_explorer};
 use eframe::egui;
 
 #[cfg(test)]
@@ -1020,10 +1013,7 @@ impl crate::app::App {
     ) -> bool {
         self.dispatch_copy_key_action_with(ctx, action, |app, ctx, command, target| {
             #[cfg(test)]
-            if crate::ui_fullscreen::root_key_effect_probe::record(format!(
-                "copy:{command:?}:index={:?}:shell={:?}:real={:?}:item={:?}",
-                target.item_index, target.shell_paths, target.real_paths, target.item
-            )) {
+            if crate::ui_fullscreen::root_key_effect_probe::record(format!("copy:{command:?}")) {
                 return;
             }
             let _ = app.dispatch_native_grid_context_command(ctx, command, target);
@@ -1215,7 +1205,19 @@ impl crate::app::App {
         idx: usize,
     ) -> Option<ContextMenuAction> {
         let row = self.bookmark_browser_rows.get(idx)?.clone();
-        let explorer_target = bookmark_explorer_target(&row, !self.checked.is_empty());
+        let source = row.source_path().to_path_buf();
+        let explorer_target = match &row.source {
+            crate::bookmark_browser::BookmarkRowSource::Book(bookmark)
+                if matches!(
+                    bookmark.container_kind,
+                    crate::book_bookmarks::BookContainerKind::CompiledBook
+                        | crate::book_bookmarks::BookContainerKind::ImageFolder
+                ) =>
+            {
+                Some(source.clone())
+            }
+            _ => source.parent().map(Path::to_path_buf),
+        };
         let mut open = true;
         let mut close = false;
         let mut open_bookmark = false;
@@ -1245,16 +1247,7 @@ impl crate::app::App {
                     close = true;
                 }
                 if explorer_target.is_some()
-                    && ui
-                        .button(crate::context_menu_model::with_key(
-                            "このフォルダをエクスプローラで開く",
-                            self.keymap
-                                .first_chord_label(
-                                    crate::keymap::KeyAction::GridOpenFolderInExplorer,
-                                )
-                                .as_ref(),
-                        ))
-                        .clicked()
+                    && ui.button("このフォルダをエクスプローラで開く").clicked()
                 {
                     open_explorer = true;
                     close = true;
@@ -1296,8 +1289,8 @@ impl crate::app::App {
         if open_bookmark {
             self.open_bookmark_browser_row(ctx, &row);
         }
-        if open_explorer && let Some(target) = explorer_target {
-            launch_explorer(&target);
+        if open_explorer && let Some(folder) = explorer_target {
+            open_directory_in_explorer(&folder);
         }
         if delete_bookmark {
             if self.checked.is_empty() {
@@ -1325,35 +1318,57 @@ impl crate::app::App {
 
         // usize::MAX = 空フォルダでの右クリック（フォルダ操作のみ）
         let is_folder_context = idx == usize::MAX;
-        if !is_folder_context && self.items.get(idx).is_none() {
-            self.context_menu_idx = None;
-            return None;
-        }
+        let item = if is_folder_context {
+            // 現在のフォルダをフォルダアイテムとして扱う
+            match self.current_folder.clone() {
+                Some(p) => GridItem::Folder(p),
+                None => {
+                    self.context_menu_idx = None;
+                    return None;
+                }
+            }
+        } else {
+            match self.items.get(idx) {
+                Some(item) => item.clone(),
+                None => {
+                    self.context_menu_idx = None;
+                    return None;
+                }
+            }
+        };
+
+        let has_checked = !is_folder_context && !self.checked.is_empty();
         if self.items_are_bookmark_view && !is_folder_context {
             return self.show_bookmark_grid_context_menu(ctx, idx);
         }
-        let Some(d2_action::ContextTargetSeed {
-            item,
-            is_folder_context: _,
-            has_checked,
-            folder_command_target,
-            explorer_folder,
-        }) = self.context_target_seed(
-            (!is_folder_context).then_some(idx),
-            ContextMenuSurface::Grid,
-        )
-        else {
-            self.context_menu_idx = None;
-            return None;
-        };
         let mut nav: Option<ContextMenuAction> = None;
         // 検索結果ビュー中だけ「フォルダに移動」を出す。タグビューも対象 —
         // ディスク中に散在するタグ付きヒットから収納フォルダへ飛ぶのは
         // タグビューの主要動線そのもの (UX レビュー【🟧11】)。
-        let in_search = self.context_menu_is_search_context();
+        let in_search = self.items_are_global_search_view
+            || self.global_search.drill.is_some()
+            || self.favsearch.on_results_grid()
+            || !self.favsearch.nav_stack.is_empty()
+            || self.items_are_tag_view
+            || !self.tag_view.nav_stack.is_empty();
         // 実フォルダ背景に対する mIV 管理操作 (新規フォルダ作成など) は
         // 「検索結果グリッドを表示中」だけ無効化する (外部 D&D と同じ判定)。
         // 検索前の実フォルダへ誤って作用しないよう、`active` ではなく on-results-grid で判定する。
+        let on_search_results = self.items_are_global_search_view
+            || self.favsearch.on_results_grid()
+            || self.items_are_tag_view
+            || self.tag_view.on_results_grid();
+        let folder_command_target = if on_search_results {
+            None
+        } else {
+            self.current_favorite_target()
+        };
+        let explorer_folder = context_explorer_folder(
+            &item,
+            is_folder_context,
+            has_checked,
+            folder_command_target.as_deref(),
+        );
         let mut close = false;
 
         // 記録済みの座標に固定表示
@@ -1424,6 +1439,30 @@ impl crate::app::App {
         }
 
         nav
+    }
+
+    pub(crate) fn open_item_folder_in_explorer(&mut self, idx: usize) -> bool {
+        let Some(item) = self.items.get(idx).cloned() else {
+            return false;
+        };
+        let path = match item {
+            GridItem::Image(path)
+            | GridItem::Video(path)
+            | GridItem::Audio(path)
+            | GridItem::Folder(path)
+            | GridItem::ZipFile(path)
+            | GridItem::PdfFile(path) => path,
+            GridItem::ConvertibleArchive { path, .. } | GridItem::SearchContainer { path, .. } => {
+                path
+            }
+            GridItem::ZipImage { zip_path, .. } | GridItem::ZipDir { zip_path, .. } => zip_path,
+            GridItem::PdfPage { pdf_path, .. } => pdf_path,
+            // ファイル名スタック: 代表画像を含むフォルダを開く。
+            GridItem::Stack { representative, .. } => representative,
+            GridItem::CollectionPlaceholder { .. } => return false,
+        };
+        open_folder_in_explorer(&path);
+        true
     }
 
     fn try_show_native_grid_context_menu(
@@ -1921,7 +1960,6 @@ impl crate::app::App {
             layout: self.settings.context_menu_layout.clone(),
         };
         let mut nodes = crate::context_menu_model::build_context_menu(&input);
-        d2_action::append_d2_shortcuts(&mut nodes, &self.keymap, target.surface);
         if target.surface == ContextMenuSurface::Grid
             && !target.is_folder_context
             && !target.has_checked
@@ -2191,32 +2229,6 @@ impl crate::app::App {
                 ))
         {
             return None;
-        }
-        #[cfg(test)]
-        if matches!(
-            command,
-            MenuCommand::OpenFolderInExplorer
-                | MenuCommand::JumpToFolder
-                | MenuCommand::JumpToBookFolder
-                | MenuCommand::CopyEditBundle
-                | MenuCommand::PasteEditBundle
-        ) {
-            let intercepted = crate::ui_fullscreen::root_key_effect_probe::record(format!(
-                "d2-command:{command:?}:surface={:?}:index={:?}:item={:?}:checked={}:folder={:?}",
-                target.surface,
-                target.item_index,
-                target.item,
-                target.has_checked,
-                target.explorer_folder
-            ));
-            if intercepted
-                && matches!(
-                    command,
-                    MenuCommand::CopyEditBundle | MenuCommand::PasteEditBundle
-                )
-            {
-                return None;
-            }
         }
         match command {
             MenuCommand::ScriptSlot(_) => unreachable!("script slots are dispatched above"),
@@ -2603,15 +2615,7 @@ impl crate::app::App {
             }
             MenuCommand::OpenFolderInExplorer => {
                 if let Some(folder) = target.explorer_folder.as_deref() {
-                    let target = explorer_target(
-                        &target.item,
-                        target.is_folder_context,
-                        target.has_checked,
-                        Some(folder),
-                    );
-                    if let Some(target) = target {
-                        launch_explorer(&target);
-                    }
+                    open_directory_in_explorer(folder);
                 }
                 None
             }
@@ -2856,20 +2860,20 @@ impl crate::app::App {
             None => return FsContextMenuResult::default(),
         };
 
-        let Some(d2_action::ContextTargetSeed {
-            item,
-            explorer_folder,
-            ..
-        }) = self.context_target_seed(Some(idx), ContextMenuSurface::Fullscreen)
-        else {
-            self.fs_context_menu_idx = None;
-            return FsContextMenuResult::default();
+        let item = match self.items.get(idx) {
+            Some(item) => item.clone(),
+            None => {
+                self.fs_context_menu_idx = None;
+                return FsContextMenuResult::default();
+            }
         };
 
         let mut close = false;
         let mut close_fullscreen = false;
         let mut script_slot = None;
         let pos = self.fs_context_menu_pos;
+        let explorer_folder = context_explorer_folder(&item, false, false, None);
+
         match self.try_show_native_grid_context_menu(
             ctx,
             pos,
@@ -3152,7 +3156,11 @@ impl crate::app::App {
         // (`fullscreen_idx.is_some()` の旧述語だと detached 窓を開いている間
         // グリッドの Delete キーが無効化される)。GridDelete は Grid コンテキストの
         // KeyAction なので、detached 窓側のキー入力がここへ流れることはない。
-        if !self.grid_delete_action_allowed() {
+        if self.viewer_session_blocks_main_window()
+            || self.address_has_focus
+            || self.any_dialog_open()
+            || !self.grid_item_input_allowed()
+        {
             return;
         }
         let del = self
@@ -3162,17 +3170,6 @@ impl crate::app::App {
             return;
         }
 
-        self.execute_grid_delete_action();
-    }
-
-    pub(crate) fn grid_delete_action_allowed(&self) -> bool {
-        !self.viewer_session_blocks_main_window()
-            && !self.address_has_focus
-            && !self.any_dialog_open()
-            && self.grid_item_input_allowed()
-    }
-
-    pub(crate) fn execute_grid_delete_action(&mut self) {
         if self.items_are_bookmark_view {
             self.delete_selected_bookmarks();
             return;
@@ -4044,6 +4041,37 @@ fn context_explorer_folder(
         GridItem::PdfPage { pdf_path, .. } => pdf_path.parent().map(Path::to_path_buf),
         GridItem::Stack { representative, .. } => representative.parent().map(Path::to_path_buf),
         GridItem::CollectionPlaceholder { .. } => None,
+    }
+}
+
+fn open_directory_in_explorer(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(native_path_text(path))
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+fn open_folder_in_explorer(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        // `explorer /select,` は区切り文字にバックスラッシュを要求する。検索結果由来の
+        // パスは正規化形 (スラッシュ区切り) のことがあり、その場合 explorer がパスを
+        // 解決できず既定フォルダ (OneDrive 等) を開いてしまう。
+        let native = native_path_text(path);
+        let _ = std::process::Command::new("explorer")
+            .arg("/select,")
+            .arg(&native)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
     }
 }
 

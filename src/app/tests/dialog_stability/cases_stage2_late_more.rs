@@ -112,8 +112,7 @@ pub(super) fn cases() -> Vec<Case> {
             |app, ctx| {
                 use crate::ui_dialogs::archive_convert::*;
                 app.archive_convert = Some(Box::new(ArchiveConvertState {
-                    // Scanning waits on the held fixture channel; this path is display-only.
-                    src_path: display_path("検証用.7z"),
+                    src_path: crate::data_dir::get().join("検証用.7z"),
                     input_seq: 1,
                     format: crate::archive_converter::ArchiveFormat::SevenZ,
                     password: None,

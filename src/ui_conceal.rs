@@ -799,7 +799,13 @@ impl App {
         ctx: &egui::Context,
         _fs_idx: usize,
     ) -> FsKeyAction {
-        self.prepare_edit_key_pass(ctx);
+        let drawing_in_progress = self.conceal_drawing_in_progress();
+        self.conceal_preview_hold.read_before_keys(
+            ctx,
+            &self.keymap,
+            KeyAction::ConcealPreviewHold,
+            drawing_in_progress,
+        );
         if self.conceal_input_blocked() {
             return Default::default();
         }
@@ -1527,7 +1533,7 @@ impl App {
         true
     }
 
-    pub(crate) fn conceal_drawing_in_progress(&self) -> bool {
+    fn conceal_drawing_in_progress(&self) -> bool {
         self.conceal_pointer_operation_in_progress() || !self.conceal_lasso_points.is_empty()
     }
 
@@ -1601,8 +1607,12 @@ impl App {
         let primary_pressed = input.pressed();
         let primary_down = input.down();
         let primary_released = input.released();
-        let secondary_pressed =
-            input.secondary() && self.settings.ring_shortcuts.edit_secondary_click_allowed();
+        let secondary_pressed = input.secondary()
+            && self
+                .settings
+                .ring_shortcuts
+                .right_drag_mode(crate::ring_shortcut::RightDragContext::EditMode)
+                != crate::ring_shortcut::RightDragMode::MouseGesture;
         let pointer_pos = input.position();
         let paint = self.conceal_paint_mode;
         // KeyHold は keymap 経由。Windows では内部で OS 状態も読むので、
@@ -3350,14 +3360,14 @@ impl App {
                                             Shift+ハンドル:拘束/等比/15°snap\n\
                                             Alt+ハンドル:中心固定\n\
                                             {hint1}  {hint2}  {preset_hint}\n\
-                                            多角形:始点クリック{polygon_mouse}{polygon_key}で確定 Escで取消\n\
+                                            多角形:始点クリック/右クリック{polygon_key}で確定 Escで取消\n\
                                             {hint4}  {hint5}\n\
                                             {hint6}\n\
                                             Esc:解除/終了  {hint7}\n\
                                             終了時に保存", preset_hint = {
                                                 let keys = [crate::keymap::KeyAction::ConcealPreset1, crate::keymap::KeyAction::ConcealPreset2, crate::keymap::KeyAction::ConcealPreset3, crate::keymap::KeyAction::ConcealPreset4].iter().filter_map(|action| self.keymap.ui_chord_label(*action)).collect::<Vec<_>>();
                                                 if keys.is_empty() { String::new() } else { format!("{}:プリセット", if keys == ["1", "2", "3", "4"] { "1-4".to_owned() } else { keys.join("/") }) }
-                                            }, polygon_mouse = if self.settings.ring_shortcuts.edit_secondary_click_allowed() { "/右クリック" } else { "" }, polygon_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealConfirmPolygon).map(|key| format!("/{key}")).unwrap_or_default(), hint0 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealSpacePan).map(|key| format!("{key}+ドラッグ:一時パン")).unwrap_or_default(), hint1 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealTypeCycle).map(|key| format!("{key}:タイプ")).unwrap_or_default(), hint2 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealPixelGrid).map(|key| format!("{key}:グリッド")).unwrap_or_default(), hint4 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealUndo).map(|key| format!("{key}:戻す")).unwrap_or_default(), hint5 = Some(self.keymap.chord_labels(crate::keymap::KeyAction::ConcealRedo).join("/" )).filter(|keys| !keys.is_empty()).map(|key| format!("{key}:やり直す")).unwrap_or_default(), hint6 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealDeleteShape).map(|key| format!("{key}:選択削除")).unwrap_or_default(), hint7 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealExit).map(|key| format!("{key}:終了")).unwrap_or_default());
+                                            }, polygon_key = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealConfirmPolygon).map(|key| format!("/{key}")).unwrap_or_default(), hint0 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealSpacePan).map(|key| format!("{key}+ドラッグ:一時パン")).unwrap_or_default(), hint1 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealTypeCycle).map(|key| format!("{key}:タイプ")).unwrap_or_default(), hint2 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealPixelGrid).map(|key| format!("{key}:グリッド")).unwrap_or_default(), hint4 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealUndo).map(|key| format!("{key}:戻す")).unwrap_or_default(), hint5 = Some(self.keymap.chord_labels(crate::keymap::KeyAction::ConcealRedo).join("/" )).filter(|keys| !keys.is_empty()).map(|key| format!("{key}:やり直す")).unwrap_or_default(), hint6 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealDeleteShape).map(|key| format!("{key}:選択削除")).unwrap_or_default(), hint7 = self.keymap.ui_chord_label(crate::keymap::KeyAction::ConcealExit).map(|key| format!("{key}:終了")).unwrap_or_default());
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(help)

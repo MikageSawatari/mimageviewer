@@ -194,7 +194,10 @@ impl App {
     ) -> bool {
         // Share the current-player normalize predicate with native input. Text/IME
         // ownership stays with each caller (native receives a root egui Context).
-        if !self.saved_position_clear_shortcuts_allowed() {
+        if self.fullscreen_idx.is_some_and(|idx| {
+            self.music_normalize_modal_active(idx)
+                || (self.fs_music_view_active(idx) && self.music_bookmark_modal_open())
+        }) {
             return false;
         }
         for action in [
@@ -207,13 +210,6 @@ impl App {
             }
         }
         false
-    }
-
-    pub(crate) fn saved_position_clear_shortcuts_allowed(&self) -> bool {
-        !self.fullscreen_idx.is_some_and(|idx| {
-            self.music_normalize_modal_active(idx)
-                || (self.fs_music_view_active(idx) && self.music_bookmark_modal_open())
-        })
     }
 
     pub(crate) fn execute_saved_position_clear(

@@ -74550,11 +74550,6 @@ mod still_window_mode_key_tests {
 
     fn passive_rotate_command() -> crate::ring_shortcut::RightDragCommand {
         crate::ring_shortcut::RightDragCommand::RingShortcut {
-            origin: crate::assigned_route::AssignmentOrigin::Legacy(
-                crate::assigned_route::screen_for_context(
-                    crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
-                ),
-            ),
             context: crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
             action: crate::ring_shortcut::RingActionId::ImageRotateRight,
             direction: crate::ring_shortcut::RingDirection::Right,
@@ -89577,11 +89572,6 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
                     }
                 } else {
                     RightDragCommand::RingShortcut {
-                        origin: crate::assigned_route::AssignmentOrigin::Legacy(
-                            crate::assigned_route::screen_for_context(
-                                crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
-                            ),
-                        ),
                         context: crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
                         action: crate::ring_shortcut::RingActionId::CloseFullscreen,
                         direction: crate::ring_shortcut::RingDirection::Right,

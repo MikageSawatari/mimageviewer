@@ -207,10 +207,12 @@ fn section1069_page_key_and_continuous_item_step_route_previous() {
         app.settings.fullscreen_manual_nav_advance_backward = true;
         app.reading_flow = flow;
         let mut action = FsKeyAction::default();
-        assert!(
-            app.apply_fullscreen_shared_key_action(&ctx, 0, KeyAction::FsPagePrev, &mut action)
-                .accepted()
-        );
+        assert!(app.apply_fullscreen_shared_key_action(
+            &ctx,
+            0,
+            KeyAction::FsPagePrev,
+            &mut action
+        ));
         app.finish_fullscreen_key_action(&ctx, 0, action);
         assert!(app.folder_nav_in_flight(), "{flow:?}");
         assert!(matches!(

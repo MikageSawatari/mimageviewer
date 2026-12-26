@@ -468,38 +468,6 @@ mod tests {
     }
 
     #[test]
-    fn assigned_manual_order_already_manual_remains_accepted() {
-        let (mut app, _) = fixture();
-        let ctx = egui::Context::default();
-        let action = crate::keymap::KeyAction::GridEnterFolderManualOrder;
-        assert!(matches!(
-            app.execute_grid_assigned_body(&ctx, action, "manual-test"),
-            Some(
-                crate::app::operation_script_runtime::ScriptRunResult::Grid {
-                    rejected: false,
-                    ..
-                }
-            )
-        ));
-        finish_refresh(&mut app);
-        assert!(
-            app.listing_sort_capabilities()
-                .manual_order_disabled_reason
-                .is_none()
-        );
-        assert!(!app.select_folder_sort(FolderSortChoice::Manual));
-        assert!(matches!(
-            app.execute_grid_assigned_body(&ctx, action, "manual-test"),
-            Some(
-                crate::app::operation_script_runtime::ScriptRunResult::Grid {
-                    rejected: false,
-                    ..
-                }
-            )
-        ));
-    }
-
-    #[test]
     fn folder_manual_choice_is_enter_only_and_preserves_details_header() {
         let (mut app, folder) = fixture();
         app.settings.details_sort_key = crate::settings::DetailsSortKey::Name;

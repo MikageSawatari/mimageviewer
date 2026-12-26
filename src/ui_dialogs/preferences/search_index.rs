@@ -2600,25 +2600,6 @@ mod tests {
                         "super::audio_output::draw(ui, &mut state.settings, &mut state.audio_output_devices)"
                     ));
                     include_str!("audio_output.rs")
-                } else if entry.anchor == "video/normal-wheel" {
-                    let page_source = PAGES_SOURCE
-                        .split_once("pub(super) fn page_video(")
-                        .unwrap()
-                        .1;
-                    let anchored_source = page_source
-                        .split_once("anchored(ui, state, \"video/normal-wheel\"")
-                        .unwrap()
-                        .1;
-                    assert_call_contains_argument(
-                        anchored_source,
-                        "draw_video_normal_wheel_action_settings",
-                        "ui,&mutstate.settings",
-                    );
-                    assert!(
-                        PAGES_SOURCE
-                            .contains("pub(crate) use super::operation_customize::controls::*;")
-                    );
-                    include_str!("operation_customize/controls.rs")
                 } else if entry.anchor == "thumbnail/folder-background" {
                     assert!(PAGES_SOURCE.contains(
                         "super::folder_background::draw_settings(ui, &mut state.settings)"

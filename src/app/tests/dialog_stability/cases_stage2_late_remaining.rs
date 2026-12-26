@@ -202,54 +202,13 @@ pub(super) fn cases() -> Vec<Case> {
     );
     confirm.reason = Some("smart_folder_transition");
     out.push(confirm);
-    let mut many = case(
-        "delete_confirm_many",
-        "削除の確認",
-        || egui::Id::unique("delete_confirm_modal"),
-        delete_many::open,
-        vec![
-            Choice::skip(
-                Role::Button,
-                "削除[Y]",
-                "Starts Shell deletion; wheel-only fixture never confirms",
-            ),
-            Choice::skip(
-                Role::Button,
-                "キャンセル[N]",
-                "Keep the confirmation visible throughout the wheel sequence",
-            ),
-        ],
-    );
-    many.reason = Some("delete_confirm");
-    many.before_frame = Some(|app, _| delete_many::safe(app));
-    many.exercise = Some(delete_many::exercise);
-    let mut long = many.clone();
-    long.name = "delete_confirm_many_long";
-    long.origin = long.name;
-    long.opening_group = long.name;
-    long.open = delete_many::open_long;
-    let mut fresh = many.clone();
-    fresh.name = "delete_confirm_many_fresh";
-    fresh.origin = fresh.name;
-    fresh.opening_group = fresh.name;
-    out.push(many);
-    out.push(long);
-    out.push(fresh);
     out.extend(additional);
     out.extend(super::cases_stage2_late_export::cases());
     out
 }
 pub(super) const COVERAGE: &[(&str, &[&str])] = &[
     ("epub_convert", &["epub_convert"]),
-    (
-        "delete_confirm",
-        &[
-            "delete_confirm",
-            "delete_confirm_many",
-            "delete_confirm_many_long",
-            "delete_confirm_many_fresh",
-        ],
-    ),
+    ("delete_confirm", &["delete_confirm"]),
     (
         "edit_bundle_bulk_pending",
         &[
@@ -275,7 +234,7 @@ pub(super) const COVERAGE: &[(&str, &[&str])] = &[
 ];
 pub(super) const UNAVAILABLE: &[(&str, &str)] = &[];
 macro_rules! tests { ($($name:ident),* $(,)?) => { $(#[test] fn $name() { super::run(stringify!($name).strip_prefix("dialog_stability_").unwrap()); })* }; }
-tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_delete_confirm_many, dialog_stability_delete_confirm_many_long, dialog_stability_delete_confirm_many_fresh, dialog_stability_edit_bundle_bulk_pending,
+tests! { dialog_stability_epub_convert, dialog_stability_delete_confirm, dialog_stability_edit_bundle_bulk_pending,
 dialog_stability_edit_bundle_bulk_paste_confirm, dialog_stability_edit_bundle_bulk_waiting, dialog_stability_edit_bundle_bulk_running,
 dialog_stability_smart_folder_pending, dialog_stability_smart_folder_prepare_pending,
 dialog_stability_smart_folder_confirm_pending, dialog_stability_smart_folder_transition, dialog_stability_smart_folder_transition_confirm }

@@ -1561,13 +1561,6 @@ impl super::App {
 
     /// 現在の最上位一覧を、その surface が所有する再入場経路で更新する。
     pub(crate) fn reload_top_level_grid(&mut self, ctx: &egui::Context) {
-        #[cfg(test)]
-        if crate::ui_fullscreen::root_key_effect_probe::record(format!(
-            "reload:{:?}",
-            self.current_folder.as_ref().and_then(|p| p.file_name())
-        )) {
-            return;
-        }
         let surface = self.top_level_grid_view.surface().clone();
         if matches!(surface, TopLevelGridSurface::Folder)
             && self.projection_recipe.extracted_surface().is_some()

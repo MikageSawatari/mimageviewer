@@ -59,7 +59,7 @@ fn picker_harness(size: egui::Vec2) -> egui_kittest::Harness<'static, PickerStat
         .with_context_setup(|ctx| {
             crate::ui_fonts::configure_fonts(ctx);
             crate::ime_focus::install_ime_input_policy(ctx);
-            crate::keyboard_input::install_pass_input_ownership_policy(ctx);
+            crate::keyboard_input::install_popup_escape_policy(ctx);
         })
         .with_size(size)
         .with_step_dt(1.0 / 60.0)

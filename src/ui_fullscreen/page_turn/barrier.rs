@@ -120,7 +120,6 @@ impl App {
             })
             .map(|fact| fact.operation_id)
     }
-
     pub(crate) fn page_turn_presentation_pending(&self) -> bool {
         matches!(
             self.page_turn_presentation.state,

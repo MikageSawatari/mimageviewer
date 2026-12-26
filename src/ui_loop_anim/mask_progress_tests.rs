@@ -167,7 +167,7 @@ mod gpu_tests {
             .with_pixels_per_point(scale)
             .with_context_setup(|ctx| {
                 crate::ui_fonts::configure_fonts(ctx);
-                crate::keyboard_input::install_pass_input_ownership_policy(ctx);
+                crate::keyboard_input::install_popup_escape_policy(ctx);
                 crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
             })
             .build_ui_state(

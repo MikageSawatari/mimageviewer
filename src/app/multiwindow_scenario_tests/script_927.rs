@@ -145,11 +145,6 @@ fn script_927_multiwindow_real_grid_open_and_passive_command_resume_remain_ineli
         assert!(app.queue_recognized_detached_right_drag_command(
             first,
             crate::ring_shortcut::RightDragCommand::RingShortcut {
-                origin: crate::assigned_route::AssignmentOrigin::Legacy(
-                    crate::assigned_route::screen_for_context(
-                        crate::ring_shortcut::RingShortcutContext::ImageFullscreen
-                    )
-                ),
                 context: crate::ring_shortcut::RingShortcutContext::ImageFullscreen,
                 action: crate::ring_shortcut::RingActionId::ScriptSlot1,
                 direction: crate::ring_shortcut::RingDirection::Right,

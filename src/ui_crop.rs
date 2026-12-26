@@ -356,7 +356,7 @@ impl App {
         true
     }
 
-    pub(crate) fn service_export_crop_drag(
+    fn service_export_crop_drag(
         &mut self,
         ctx: &egui::Context,
         idx: usize,

@@ -92,7 +92,7 @@ fn key_event(key: egui::Key) -> egui::Event {
 
 fn context_with_key(key: egui::Key, egui_delivery: bool) -> egui::Context {
     let ctx = egui::Context::default();
-    crate::keyboard_input::install_pass_input_ownership_policy(&ctx);
+    crate::keyboard_input::install_popup_escape_policy(&ctx);
     ctx.begin_pass(egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,

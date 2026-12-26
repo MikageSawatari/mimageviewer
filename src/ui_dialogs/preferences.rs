@@ -189,7 +189,6 @@ mod browser_integration;
 mod hover_809;
 #[cfg(test)]
 mod hover_perf;
-pub(crate) mod operation_customize;
 mod pages;
 #[cfg(test)]
 mod ref_board_tests;
@@ -448,28 +447,6 @@ fn draw_discard_changes_confirm(
     message: &str,
     escape: bool,
 ) -> Option<bool> {
-    draw_changes_confirm(
-        ctx,
-        id,
-        title,
-        message,
-        Some("保存していない変更は元に戻せません。"),
-        "破棄して閉じる",
-        "編集に戻る",
-        escape,
-    )
-}
-
-fn draw_changes_confirm(
-    ctx: &egui::Context,
-    id: &'static str,
-    title: &str,
-    message: &str,
-    warning: Option<&str>,
-    accept_label: &str,
-    cancel_label: &str,
-    escape: bool,
-) -> Option<bool> {
     let id = egui::Id::unique(id);
     let was_open = super::modal_backdrop::confirmation_was_open(ctx, id, true);
     let escape = super::modal_backdrop::confirmation_escape(
@@ -486,17 +463,15 @@ fn draw_changes_confirm(
         ui.add_space(8.0);
         ui.label(message);
         ui.add_space(4.0);
-        if let Some(warning) = warning {
-            ui.label(egui::RichText::new(warning).weak());
-        }
+        ui.label(egui::RichText::new("保存していない変更は元に戻せません。").weak());
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(accept_label).clicked() {
+            if ui.button("破棄して閉じる").clicked() {
                 discard = true;
             }
-            if ui.button(cancel_label).clicked() {
+            if ui.button("編集に戻る").clicked() {
                 keep_editing = true;
             }
         });
@@ -1083,7 +1058,99 @@ impl PreferencesPage {
     }
 }
 
-pub(crate) use operation_customize::OperationCustomizeTab;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperationCustomizeTab {
+    Settings,
+    Commands,
+    RingShortcut,
+    Keyboard,
+    MouseGesture,
+    Gamepad,
+}
+
+impl OperationCustomizeTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "設定",
+            Self::Commands => "コマンド一覧",
+            Self::RingShortcut => "リングショートカット",
+            Self::Keyboard => "キーボード",
+            Self::MouseGesture => "マウスジェスチャ",
+            Self::Gamepad => "ゲームパッド",
+        }
+    }
+
+    fn all() -> &'static [Self] {
+        &[
+            Self::Settings,
+            Self::Commands,
+            Self::RingShortcut,
+            Self::Keyboard,
+            Self::MouseGesture,
+            Self::Gamepad,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperationSettingsTab {
+    Behavior,
+    RightDrag,
+    MouseButtons,
+    Gamepad,
+}
+
+impl OperationSettingsTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Behavior => "動作",
+            Self::RightDrag => "右ドラッグ・右クリック",
+            Self::MouseButtons => "マウスボタン",
+            Self::Gamepad => "ゲームパッド",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperationAssignmentTab {
+    Keyboard,
+    RingPad,
+    MouseButtons,
+    MouseGesture,
+}
+
+impl OperationAssignmentTab {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "キー",
+            Self::RingPad => "リング/パッド",
+            Self::MouseButtons => "マウスボタン",
+            Self::MouseGesture => "マウス",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OperationAssignmentTarget {
+    Key(crate::keymap::KeyAction),
+    Chord(crate::keymap::Chord),
+    Ring {
+        context: RingShortcutContext,
+        action: RingActionId,
+    },
+    RingSlot {
+        context: RingShortcutContext,
+        direction: RingDirection,
+    },
+    MouseButton {
+        context: RingShortcutContext,
+        slot: MouseButtonSlot,
+    },
+    MouseGesture {
+        context: RightDragContext,
+        index: usize,
+    },
+}
 
 pub(super) fn operation_keyboard_context_filter_label(
     context: Option<crate::keymap::KeyContext>,
@@ -1131,9 +1198,31 @@ pub(super) fn operation_keyboard_context_filter_matches(
     context == filter
 }
 
+pub(super) fn operation_keyboard_context_filter_for_context(
+    context: crate::keymap::KeyContext,
+) -> Option<crate::keymap::KeyContext> {
+    use crate::keymap::KeyContext;
+    Some(match context {
+        KeyContext::Erase
+        | KeyContext::Conceal
+        | KeyContext::Crop
+        | KeyContext::SnsSplit
+        | KeyContext::Text
+        | KeyContext::LocalAdjust => KeyContext::Erase,
+        context => context,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OperationAssignmentEditor {
+    pub target: OperationAssignmentTarget,
+    pub tab: OperationAssignmentTab,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct OperationMouseGestureRecorder {
-    pub destination: operation_customize::GestureDestination,
+    pub context: RightDragContext,
+    pub action: RingActionId,
     pub replace_index: Option<usize>,
     pub pattern: Vec<MouseGestureDirection>,
     pub points: Vec<egui::Pos2>,
@@ -1478,11 +1567,9 @@ pub fn draw_clipboard_capture_html_settings_snapshot_fixture(
     draw_page(ui, &mut state, false);
 }
 
-/// Derived keyboard data lives only as long as its editing dialog. It is rebuilt when the
-/// revision, which covers direct settings edits/imports, changes.
+/// Derived keyboard data lives only as long as its editing dialog. Equality is checked
+/// on use, including direct settings edits/imports; no mutation-specific invalidation.
 struct CommandKeymapCache {
-    revision: u64,
-    #[cfg(test)]
     source: crate::keymap::KeymapSettings,
     keymap: crate::keymap::Keymap,
     conflicts: Vec<crate::keymap::BindingConflict>,
@@ -1627,18 +1714,34 @@ pub(crate) struct PreferencesState {
     pub startup_folder_path_input: String,
     pub exif_add_tag_input: String,
     command_keymap_cache: Option<Arc<CommandKeymapCache>>,
+    command_overview_cache: Option<pages::CommandRowsCache>,
+    command_list_cache: Option<pages::CommandRowsCache>,
     keyboard_tooltip_cache: Option<pages::KeyboardTooltipCache>,
+    pub command_filter: String,
+    pub command_key_filter: String,
+    pub command_assignment_filter: CommandAssignmentFilter,
+    pub command_selected: Option<crate::keymap::KeyAction>,
+    pub command_edit_loaded_for: Option<crate::keymap::KeyAction>,
+    pub command_chord_inputs: [String; 3],
+    pub command_capture_slot: Option<usize>,
     pub command_edit_error: Option<String>,
     pub command_edit_notice: Option<String>,
+    pub command_editor_source_chord: Option<crate::keymap::Chord>,
     pub operation_tab: OperationCustomizeTab,
-    pub assignment_screens: &'static [crate::keymap::OperationScreenId],
-    pub operation_edit: operation_customize::OperationEdit,
-    pub operation_view: operation_customize::View,
+    pub operation_settings_tab: OperationSettingsTab,
+    pub operation_assignment_editor: Option<OperationAssignmentEditor>,
+    /// コマンド一覧 / キーボード図を絞り込む、利用者が選んだ場所。
+    pub operation_keyboard_context: Option<crate::keymap::KeyContext>,
     /// 開いている割り当て編集セッションだけが使う場所。Key target では action から導出する。
     pub operation_assignment_keyboard_context: Option<crate::keymap::KeyContext>,
     pub operation_keyboard_ctrl: bool,
     pub operation_keyboard_shift: bool,
     pub operation_keyboard_alt: bool,
+    pub operation_ring_context: RingShortcutContext,
+    pub operation_gamepad_context: RingShortcutContext,
+    pub operation_mouse_gesture_context: RightDragContext,
+    pub operation_mouse_gesture_inputs: HashMap<(RightDragContext, usize), String>,
+    pub operation_mouse_gesture_recorder: Option<OperationMouseGestureRecorder>,
     /// EXIF タグ設定で折りたたみ中のグループ。`HashSet` に入っているものが折りたたみ。
     pub exif_collapsed_groups: HashSet<crate::exif_reader::TagGroup>,
     pub duplicate_priority_scroll_y: f32,
@@ -1832,21 +1935,14 @@ fn start_ai_gpu_display(_ctx: &egui::Context) {}
 
 impl PreferencesState {
     fn command_keymap(&mut self) -> Arc<CommandKeymapCache> {
-        if !self.operation_view.cache.in_operation_render {
-            self.refresh_operation_revision();
-        }
-        let revision = self.operation_revision();
         if let Some(cache) = &self.command_keymap_cache
-            && cache.revision == revision
+            && cache.source == self.settings.keymap
         {
             return Arc::clone(cache);
         }
-        let keymap = crate::keymap::Keymap::for_assignment_preview(&self.settings.keymap);
-        let conflicts = keymap.presented_binding_conflicts();
-        self.operation_view.cache.rebuilds[1] += 1;
+        let keymap = crate::keymap::Keymap::from_settings(&self.settings.keymap);
+        let conflicts = keymap.binding_conflicts();
         let cache = Arc::new(CommandKeymapCache {
-            revision,
-            #[cfg(test)]
             source: self.settings.keymap.clone(),
             keymap,
             conflicts,
@@ -2256,18 +2352,33 @@ impl PreferencesState {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             exif_add_tag_input: String::new(),
+            command_filter: String::new(),
+            command_key_filter: String::new(),
+            command_assignment_filter: CommandAssignmentFilter::All,
+            command_selected: None,
             command_keymap_cache: None,
+            command_overview_cache: None,
+            command_list_cache: None,
             keyboard_tooltip_cache: None,
+            command_edit_loaded_for: None,
+            command_chord_inputs: std::array::from_fn(|_| String::new()),
+            command_capture_slot: None,
             command_edit_error: None,
             command_edit_notice: None,
-            operation_tab: OperationCustomizeTab::Commands,
-            assignment_screens: crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
-            operation_edit: Default::default(),
-            operation_view: Default::default(),
+            command_editor_source_chord: None,
+            operation_tab: OperationCustomizeTab::Settings,
+            operation_settings_tab: OperationSettingsTab::Behavior,
+            operation_assignment_editor: None,
+            operation_keyboard_context: None,
             operation_assignment_keyboard_context: None,
             operation_keyboard_ctrl: false,
             operation_keyboard_shift: false,
             operation_keyboard_alt: false,
+            operation_ring_context: RingShortcutContext::Grid,
+            operation_gamepad_context: RingShortcutContext::Grid,
+            operation_mouse_gesture_context: RightDragContext::Grid,
+            operation_mouse_gesture_inputs: HashMap::new(),
+            operation_mouse_gesture_recorder: None,
             exif_collapsed_groups: HashSet::new(),
             duplicate_priority_scroll_y: 0.0,
             exif_scroll_to_added: None,
@@ -3637,42 +3748,6 @@ impl App {
         }
     }
 
-    pub(crate) fn operation_customize_reset_confirm_visible(&self) -> bool {
-        self.operation_customize_state
-            .as_ref()
-            .is_some_and(|s| s.operation_view.reset_confirm)
-    }
-    fn draw_operation_customize_reset_confirm(&mut self, ctx: &egui::Context) {
-        if !self.operation_customize_reset_confirm_visible() {
-            super::modal_backdrop::confirmation_was_open(
-                ctx,
-                egui::Id::unique("operation_customize_reset_confirm"),
-                false,
-            );
-            return;
-        }
-        let result = draw_changes_confirm(
-            ctx,
-            "operation_customize_reset_confirm",
-            "操作の設定をすべて既定に戻しますか。",
-            "",
-            None,
-            "既定に戻す",
-            "やめる",
-            self.dialog_escape_pressed(ctx),
-        );
-        if let Some(accepted) = result {
-            if let Some(state) = self.operation_customize_state.as_mut() {
-                if accepted {
-                    crate::operation_customize_share::OperationCustomizeBundle::defaults()
-                        .apply_to(&mut state.settings);
-                    operation_customize::close_edit(state);
-                }
-                state.operation_view.reset_confirm = false;
-            }
-        }
-    }
-
     fn draw_operation_customize_discard_confirm(&mut self, ctx: &egui::Context) {
         if !self.show_operation_customize_discard_confirm {
             super::modal_backdrop::confirmation_was_open(
@@ -4591,7 +4666,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     #[cfg(test)]
                     footer_state_tests::body_input(ui, state, false);
-                    command_capture_waiting = state.operation_edit.capturing();
+                    command_capture_waiting = state.command_capture_slot.is_some();
                     if state.showing_results {
                         let query = state.search_query.clone();
                         match draw_preference_search_results(ui, &query) {
@@ -4987,16 +5062,11 @@ impl App {
                     .map(|db| db.count())
                     .unwrap_or(0),
             );
-            state.operation_tab = OperationCustomizeTab::Commands;
+            state.operation_tab = OperationCustomizeTab::Settings;
             self.operation_customize_state = Some(Box::new(state));
         }
 
-        let child_blocks_parent = self.show_operation_customize_discard_confirm
-            || self.operation_customize_reset_confirm_visible()
-            || self
-                .operation_customize_state
-                .as_ref()
-                .is_some_and(|s| s.operation_edit.recorder().is_some());
+        let child_blocks_parent = self.show_operation_customize_discard_confirm;
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -5004,21 +5074,10 @@ impl App {
         let keyboard_capture_blocked = child_blocks_parent
             || self.ime_input_active(ctx)
             || self.preferences_transfer_dialog_open();
-        let escape_pressed = self.dialog_escape_pressed(ctx);
-        if escape_pressed
-            && !keyboard_capture_blocked
-            && !self.show_settings_restore
-            && let Some(state) = self.operation_customize_state.as_mut()
-            && !state.operation_edit.capturing()
-            && state.operation_edit.recorder().is_none()
-            && state.operation_edit.take_proposal().is_some()
-        {
-            Self::consume_dialog_key(ctx, egui::Key::Escape);
-        }
         let content_rect = ctx.content_rect();
         let safe_rect = content_rect.shrink2(egui::vec2(24.0, 32.0));
         let safe_size = safe_rect.size().max(egui::vec2(360.0, 300.0));
-        let dialog_size = operation_customize::DIALOG_SIZE.min(safe_size);
+        let dialog_size = egui::vec2(900.0, 640.0).min(safe_size);
         let min_dialog_size = egui::vec2(560.0, 420.0).min(safe_size);
         let dialog_rect = egui::Rect::from_center_size(safe_rect.center(), dialog_size);
 
@@ -5042,16 +5101,63 @@ impl App {
                 }
                 let state = self.operation_customize_state.as_mut().unwrap();
 
-                let intent = operation_customize::contents(ui, state, keyboard_capture_blocked);
+                draw_operation_customize_tabs(ui, state);
+                ui.separator();
+
+                let footer = super::measured_footer::MeasuredFooter::new(ui, |ui| {
+                    draw_operation_customize_footer(ui, state)
+                });
+                let available = ui.available_size();
+                let main_height = footer.body_height_at_least(ui, 140.0);
+                let panel_size = egui::vec2(available.x, main_height);
+                ui.allocate_ui_with_layout(
+                    panel_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_max_size(panel_size);
+                        ui.spacing_mut().scroll = pref_panel_scroll_style();
+                        egui::ScrollArea::vertical()
+                            .scroll_source(egui::scroll_area::ScrollSource {
+                                drag: egui::scroll_area::DragScroll::Always,
+                                ..Default::default()
+                            })
+                            .id_salt("operation_customize_panel")
+                            .scroll_bar_visibility(
+                                egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                            )
+                            .auto_shrink([false, false])
+                            .max_height(main_height)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                #[cfg(test)]
+                                footer_state_tests::body_input(ui, state, true);
+                                draw_operation_customize_page(ui, state, keyboard_capture_blocked);
+                            });
+                        super::measured_footer::MeasuredFooter::record_body_end(ui);
+                    },
+                );
+
+                let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
                 apply |= intent.0;
                 cancel |= intent.1;
-                operation_customize::apply_footer_intent(state, intent.2);
             });
 
         if let Some(started) = dialog_started {
             let dialog_ms = started.elapsed().as_secs_f64() * 1000.0;
             let state = self.operation_customize_state.as_ref().unwrap();
-            let page = format!("{:?}", state.operation_view.input);
+            let page = match state.operation_tab {
+                OperationCustomizeTab::Settings => format!("{:?}", state.operation_settings_tab),
+                OperationCustomizeTab::Commands | OperationCustomizeTab::Keyboard => {
+                    format!("{:?}", state.operation_keyboard_context)
+                }
+                OperationCustomizeTab::RingShortcut => {
+                    format!("{:?}", state.operation_ring_context)
+                }
+                OperationCustomizeTab::MouseGesture => {
+                    format!("{:?}", state.operation_mouse_gesture_context)
+                }
+                OperationCustomizeTab::Gamepad => format!("{:?}", state.operation_gamepad_context),
+            };
             crate::perf::event(
                 "ui",
                 "dialog_frame",
@@ -5068,24 +5174,8 @@ impl App {
         }
 
         if let Some(state) = self.operation_customize_state.as_mut() {
+            draw_operation_assignment_editor_dialog(ctx, state, keyboard_capture_blocked);
             draw_mouse_gesture_recorder_dialog(ctx, state);
-        }
-
-        let share_requested = self
-            .operation_customize_state
-            .as_mut()
-            .is_some_and(|state| std::mem::take(&mut state.operation_view.share_requested));
-        if share_requested
-            && self
-                .operation_customize_state
-                .as_ref()
-                .is_some_and(|s| !s.operation_share_dirty())
-        {
-            self.operation_customize_state = None;
-            self.show_operation_customize = false;
-            self.show_operation_customize_discard_confirm = false;
-            self.open_operation_customize_share_dialog();
-            return;
         }
 
         if child_blocks_parent {
@@ -5107,7 +5197,6 @@ impl App {
 
         if !close_requested_this_frame {
             self.draw_operation_customize_discard_confirm(ctx);
-            self.draw_operation_customize_reset_confirm(ctx);
         }
     }
 
@@ -5168,27 +5257,16 @@ impl App {
 
     fn apply_operation_customize_state(&mut self, state: Box<PreferencesState>) {
         let bundle = self.operation_customize_edited_bundle(&state);
-        self.apply_operation_customize_bundle_with_screens(bundle, state.assignment_screens);
+        self.apply_operation_customize_bundle(bundle);
     }
 
     pub(crate) fn apply_operation_customize_bundle(
         &mut self,
-        bundle: crate::operation_customize_share::OperationCustomizeBundle,
-    ) {
-        self.apply_operation_customize_bundle_with_screens(
-            bundle,
-            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
-        );
-    }
-
-    fn apply_operation_customize_bundle_with_screens(
-        &mut self,
         mut bundle: crate::operation_customize_share::OperationCustomizeBundle,
-        opened: &[crate::keymap::OperationScreenId],
     ) {
         let old_keymap_settings = self.settings.keymap.clone();
         let old_ring_shortcuts = self.settings.ring_shortcuts.clone();
-        bundle.ring_shortcuts.sanitize_with_screens(opened);
+        bundle.ring_shortcuts.sanitize();
         bundle.apply_to(&mut self.settings);
 
         if old_keymap_settings != self.settings.keymap {
@@ -5439,10 +5517,164 @@ impl App {
 // ── ツリー描画 ──────────────────────────────────────────────────
 
 fn draw_operation_customize_tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
-    operation_customize::tabs(ui, state);
+    ui.horizontal_wrapped(|ui| {
+        for &tab in OperationCustomizeTab::all() {
+            if ui
+                .selectable_label(state.operation_tab == tab, tab.label())
+                .clicked()
+            {
+                state.operation_tab = tab;
+                state.command_capture_slot = None;
+                state.command_edit_error = None;
+                state.command_edit_notice = None;
+            }
+        }
+    });
 }
-fn draw_operation_customize_page(ui: &mut egui::Ui, state: &mut PreferencesState, blocked: bool) {
-    operation_customize::draw(ui, state, blocked);
+
+fn draw_operation_customize_page(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keyboard_capture_blocked: bool,
+) {
+    match state.operation_tab {
+        OperationCustomizeTab::Settings => draw_operation_settings_page(ui, state),
+        OperationCustomizeTab::Commands => {
+            draw_operation_context_filter(ui, state);
+            ui.add_space(8.0);
+            page_command_overview(ui, state);
+        }
+        OperationCustomizeTab::RingShortcut => {
+            draw_ring_context_tabs(ui, state);
+            ui.add_space(8.0);
+            let context = state.operation_ring_context;
+            page_ring_shortcut_assignments(ui, state, context);
+        }
+        OperationCustomizeTab::Keyboard => {
+            draw_operation_context_filter(ui, state);
+            ui.add_space(8.0);
+            ui.small("キー割り当てを編集します。一覧の「編集」またはキーボード図の割り当て済みキーを押すと、割り当て編集ダイアログを開きます。");
+            ui.add_space(8.0);
+            page_command_settings(ui, state, keyboard_capture_blocked);
+        }
+        OperationCustomizeTab::MouseGesture => {
+            draw_mouse_gesture_context_tabs(ui, state);
+            ui.add_space(8.0);
+            let context = state.operation_mouse_gesture_context;
+            page_mouse_gesture_bindings(ui, state, context);
+        }
+        OperationCustomizeTab::Gamepad => {
+            draw_gamepad_context_tabs(ui, state);
+            ui.add_space(8.0);
+            let context = state.operation_gamepad_context;
+            page_gamepad_assignments(ui, state, context);
+        }
+    }
+}
+
+fn draw_operation_context_filter(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    use crate::keymap::KeyContext;
+
+    const CONTEXTS: &[Option<KeyContext>] = &[
+        None,
+        Some(KeyContext::Global),
+        Some(KeyContext::Grid),
+        Some(KeyContext::FsCommon),
+        Some(KeyContext::Rating),
+        Some(KeyContext::FsImage),
+        Some(KeyContext::FsVideo),
+        Some(KeyContext::Erase),
+    ];
+
+    ui.horizontal(|ui| {
+        let field_label = ui.label("場所:");
+        let selected = operation_keyboard_context_filter_label(state.operation_keyboard_context);
+        egui::ComboBox::from_id_salt("operation_context_filter")
+            .selected_text(selected)
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for &context in CONTEXTS {
+                    let label = operation_keyboard_context_filter_label(context);
+                    if ui
+                        .selectable_value(&mut state.operation_keyboard_context, context, label)
+                        .clicked()
+                    {
+                        state.command_capture_slot = None;
+                        state.command_edit_error = None;
+                        state.command_edit_notice = None;
+                    }
+                }
+            })
+            .response
+            .labelled_by(field_label.id);
+    });
+}
+
+fn draw_operation_settings_page(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.horizontal(|ui| {
+        for tab in [
+            OperationSettingsTab::Behavior,
+            OperationSettingsTab::RightDrag,
+            OperationSettingsTab::MouseButtons,
+            OperationSettingsTab::Gamepad,
+        ] {
+            if ui
+                .selectable_label(state.operation_settings_tab == tab, tab.label())
+                .clicked()
+            {
+                state.operation_settings_tab = tab;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    match state.operation_settings_tab {
+        OperationSettingsTab::Behavior => page_operation_behavior(ui, state),
+        OperationSettingsTab::RightDrag => page_right_drag_modes(ui, state),
+        OperationSettingsTab::MouseButtons => page_mouse_buttons(ui, state),
+        OperationSettingsTab::Gamepad => page_gamepad_device(ui, state),
+    }
+}
+
+fn draw_ring_context_tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.horizontal_wrapped(|ui| {
+        for &context in RingShortcutContext::all() {
+            if ui
+                .selectable_label(state.operation_ring_context == context, context.label())
+                .clicked()
+            {
+                state.operation_ring_context = context;
+            }
+        }
+    });
+}
+
+fn draw_gamepad_context_tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.horizontal_wrapped(|ui| {
+        for &context in RingShortcutContext::all() {
+            if ui
+                .selectable_label(state.operation_gamepad_context == context, context.label())
+                .clicked()
+            {
+                state.operation_gamepad_context = context;
+            }
+        }
+    });
+}
+
+fn draw_mouse_gesture_context_tabs(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.horizontal_wrapped(|ui| {
+        for &context in RightDragContext::all() {
+            if ui
+                .selectable_label(
+                    state.operation_mouse_gesture_context == context,
+                    context.label(),
+                )
+                .clicked()
+            {
+                state.operation_mouse_gesture_context = context;
+            }
+        }
+    });
 }
 
 fn draw_tree(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -5724,8 +5956,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn section1202_inline_operation_editor_reopens_inside_parent_and_receives_input() {
-        use crate::keymap::KeyAction;
+    fn section1202_operation_edit_reopens_above_parent_and_receives_close() {
         use egui_kittest::kittest::{NodeT, Queryable};
         let mut app = crate::app::setup_app_for_test();
         app.show_operation_customize = true;
@@ -5733,66 +5964,83 @@ mod tests {
             .with_context_setup(crate::ui_fonts::configure_fonts)
             .with_size(egui::vec2(1800.0, 1100.0))
             .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
-        h.run();
-        let action = KeyAction::GridCopyFiles;
+        h.run_steps(6);
         h.state_mut()
             .operation_customize_state
             .as_mut()
             .unwrap()
-            .operation_view
-            .filters
-            .command_filter = crate::keymap::compact_key_action_label(action);
-        h.run();
-        let row = format!(
-            "操作を選ぶ: {} / {}",
-            action.context().description(),
-            crate::keymap::compact_key_action_label(action)
-        );
-        h.query_all_by_label_contains(&row).next().unwrap().click();
-        h.run();
+            .operation_tab = OperationCustomizeTab::Commands;
+        h.run_steps(6);
         let parent = egui::LayerId::new(
             egui::Order::Middle,
             egui::Id::unique("operation_customize_dialog_v2"),
         );
-        let before = serde_json::to_value(
-            &h.state()
-                .operation_customize_state
-                .as_ref()
-                .unwrap()
-                .settings,
-        )
-        .unwrap();
+        let mut child = None;
         for _ in 0..2 {
-            h.get_by_label("キーを追加").scroll_to_me();
-            h.run();
-            let button = h.get_by_label("キーを追加");
-            let id = unsafe {
-                egui::Id::from_high_entropy_bits(
-                    (u128::from(button.accesskit_node().id()) >> 64) as u64,
-                )
-            };
-            assert_eq!(h.ctx.read_response(id).unwrap().layer_id, parent);
-            button.click();
-            h.run();
+            let pos = h
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, "編集")
+                .next()
+                .unwrap()
+                .rect()
+                .center();
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(1);
+            h.input_mut()
+                .events
+                .extend([true, false].map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }));
+            h.run_steps(1);
             assert!(
                 h.state()
                     .operation_customize_state
                     .as_ref()
                     .unwrap()
-                    .operation_edit
-                    .key_open()
+                    .operation_assignment_editor
+                    .is_some()
             );
-            h.get_by_label("キー 1");
-            h.get_by_label("キーを追加").scroll_to_me();
-            h.run();
-            h.get_by_label("キーを追加").click();
-            h.run();
-            let state = h.state().operation_customize_state.as_ref().unwrap();
-            assert!(!state.operation_edit.key_open());
-            assert!(!state.operation_edit.capturing());
-            assert!(h.query_by_label("キー 1").is_none());
-            assert_eq!(serde_json::to_value(&state.settings).unwrap(), before);
-            assert!(h.state().show_operation_customize);
+            let layers: Vec<_> = h.ctx.memory(|m| m.layer_ids().collect());
+            let actual = *layers
+                .iter()
+                .rfind(|l| l.order == egui::Order::Middle && **l != parent)
+                .unwrap();
+            if let Some(child) = child {
+                assert_eq!(actual, child);
+            }
+            child = Some(actual);
+            assert!(
+                layers.iter().position(|l| *l == actual).unwrap()
+                    > layers.iter().position(|l| *l == parent).unwrap()
+            );
+            h.run_steps(6);
+            // Close through the child's real title-bar response, without applying edits.
+            h.get_all_by_label("Close window")
+                .find(|node| {
+                    let id = unsafe {
+                        egui::Id::from_high_entropy_bits(
+                            (u128::from(node.accesskit_node().id()) >> 64) as u64,
+                        )
+                    };
+                    h.ctx
+                        .read_response(id)
+                        .is_some_and(|r| r.layer_id == actual)
+                })
+                .unwrap()
+                .click();
+            h.run_steps(6);
+            assert!(
+                h.state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .operation_assignment_editor
+                    .is_none()
+            );
+            h.ctx.move_to_top(parent);
+            h.run_steps(1);
         }
     }
 
@@ -8737,25 +8985,21 @@ mod tests {
         );
     }
 
-    crate::test_parts::in_parts!(preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work => context_menu_layout_at_unit_scale [default_width minimum_width]);
-    fn context_menu_layout_at_unit_scale(part: usize, parts: usize) {
-        check_preferences_context_menu_layout_at_pixels_per_point(1.0, part, parts);
+    #[test]
+    fn preferences_context_menu_layout_default_and_minimum_width_fit_and_controls_work() {
+        check_preferences_context_menu_layout_at_pixels_per_point(1.0);
     }
 
-    crate::test_parts::in_parts!(preferences_context_menu_layout_fractional_scale_fit_and_controls_work => context_menu_layout_at_fractional_scale [default_width minimum_width]);
-    fn context_menu_layout_at_fractional_scale(part: usize, parts: usize) {
+    #[test]
+    fn preferences_context_menu_layout_fractional_scale_fit_and_controls_work() {
         // A one-row Galley can round taller than the combo at 1.4; the old
         // height comparison then moved even these short inline notes below it.
         // Keep the full scene/width matrix: fractional text rounding affects
         // inline notes, adjacent rows and control alignment through the same path.
-        check_preferences_context_menu_layout_at_pixels_per_point(1.4, part, parts);
+        check_preferences_context_menu_layout_at_pixels_per_point(1.4);
     }
 
-    fn check_preferences_context_menu_layout_at_pixels_per_point(
-        pixels_per_point: f32,
-        part: usize,
-        parts: usize,
-    ) {
+    fn check_preferences_context_menu_layout_at_pixels_per_point(pixels_per_point: f32) {
         use crate::context_menu_model::{
             ContextMenuItemId, ContextMenuLayoutSettings, ContextMenuParentId,
             ContextMenuPreviewItemState, ContextMenuPreviewScenario, ContextMenuSeparatorBefore,
@@ -8789,7 +9033,7 @@ mod tests {
             }
         }
 
-        for width in crate::test_parts::rows_of([720.0, PREFERENCES_MIN_WIDTH], part, parts) {
+        for width in [720.0, PREFERENCES_MIN_WIDTH] {
             // Fix the actual production Window before opening the page. Checking
             // only content against a Window that already grew would miss this bug.
             let mut harness =
@@ -10492,11 +10736,9 @@ mod tests {
                 app,
             );
         harness.run();
-        harness.get_by_label("動きの設定").click();
+        harness.get_by_label("設定").click();
         harness.run();
-        harness
-            .get_by_label("クリックでは送らず、ダブルクリックで閉じる")
-            .scroll_to_me();
+        harness.get_by_label("マウスボタン").click();
         harness.run();
         harness
             .get_by_label("クリックでは送らず、ダブルクリックで閉じる")
@@ -10757,7 +10999,7 @@ mod tests {
                 );
             harness.run();
             if !preferences {
-                harness.get_by_label("動きの設定").click();
+                harness.get_by_label("マウスボタン").click();
                 harness.run();
             }
             let draft = if preferences {
@@ -10810,7 +11052,7 @@ mod tests {
             }
             harness.run();
             if !preferences {
-                harness.get_by_label("動きの設定").click();
+                harness.get_by_label("マウスボタン").click();
                 harness.run();
             }
             let reopened = if preferences {
@@ -15432,30 +15674,8 @@ fn draw_preferences_footer(
     (apply, cancel)
 }
 
-fn draw_operation_customize_footer(
-    ui: &mut egui::Ui,
-    state: &PreferencesState,
-) -> (bool, bool, bool) {
-    let capture_waiting = state.operation_edit.capturing();
-    let message = if capture_waiting {
-        Some("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。".to_owned())
-    } else if let Some(error) = &state.command_edit_error {
-        let losses = error
-            .lines()
-            .filter(|s| s.ends_with("はキーが無くなります"))
-            .count();
-        if losses > 0 {
-            Some(format!("{} 件の操作のキーが無くなります", losses))
-        } else if !state.operation_edit.key_open() {
-            Some("キーの変更について本文の通知を確認してください".to_owned())
-        } else {
-            None
-        }
-    } else if !state.operation_edit.key_open() {
-        state.command_edit_notice.clone()
-    } else {
-        None
-    };
+fn draw_operation_customize_footer(ui: &mut egui::Ui, state: &PreferencesState) -> (bool, bool) {
+    let capture_waiting = state.command_capture_slot.is_some();
     #[cfg(test)]
     if !ui.is_sizing_pass() {
         ui.ctx().data_mut(|data| {
@@ -15467,36 +15687,33 @@ fn draw_operation_customize_footer(
     }
     let mut apply = false;
     let mut cancel = false;
-    let mut reset = false;
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        if operation_customize::apply_button(ui, state).clicked() {
+        if ui.button("  OK  ").clicked() {
             apply = true;
         }
         if ui.button("キャンセル").clicked() {
             cancel = true;
         }
-        reset = ui
-            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reset = operation_customize::footer(ui, state);
-                let size = egui::vec2(ui.available_width().max(0.0), ui.spacing().interact_size.y);
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                if let Some(message) = message.as_deref().filter(|_| rect.width() > 0.0) {
-                    let response = ui.put(rect, egui::Label::new(message).truncate());
-                    crate::ui_helpers::set_accessibility_label_with(&response, || {
-                        message.to_owned()
-                    });
-                    response.on_hover_text(message);
-                }
-                reset
-            })
-            .inner;
+        if capture_waiting {
+            ui.small("キー入力待ち中です。Esc で入力待ちだけをキャンセルできます。");
+        }
     });
-    (apply, cancel, reset)
+    (apply, cancel)
 }
 
 #[cfg(test)]
 #[path = "preferences/footer_state_tests.rs"]
 mod footer_state_tests;
+
+#[cfg(test)]
+impl PreferencesState {
+    pub(crate) fn dialog_stability_command_inventory(
+        &mut self,
+        overview: bool,
+    ) -> (Vec<String>, Vec<String>) {
+        pages::dialog_stability_command_inventory(self, overview)
+    }
+}

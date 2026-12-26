@@ -726,7 +726,7 @@ impl App {
         true
     }
 
-    pub(crate) fn service_sns_split_drag(
+    fn service_sns_split_drag(
         &mut self,
         ctx: &egui::Context,
         front: &crate::ui_fullscreen::FsFrontPointerFrameInput,
@@ -757,7 +757,7 @@ impl App {
         egui::Rect::from_min_size(pos, egui::vec2(PANEL_W, height))
     }
 
-    pub(crate) fn sns_split_rotation_error(&mut self, fs_idx: usize) -> Option<SnsSplitEntryError> {
+    fn sns_split_rotation_error(&mut self, fs_idx: usize) -> Option<SnsSplitEntryError> {
         let rotation = self.get_rotation(fs_idx);
         sns_split_rotation_disabled_reason(rotation, self.fs_free_rotation)
             .map(|_| SnsSplitEntryError::Rotated)

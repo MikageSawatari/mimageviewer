@@ -5229,13 +5229,6 @@ impl App {
         &mut self,
         request: crate::app::collection_grid::CollectionGridRemoveTarget,
     ) {
-        #[cfg(test)]
-        if crate::ui_fullscreen::root_key_effect_probe::record(format!(
-            "collection_remove:{:?}",
-            request.entry_ids
-        )) {
-            return;
-        }
         self.request_collection_grid_remove_with_kind(
             request,
             CollectionRemoveConfirmKind::Selection,

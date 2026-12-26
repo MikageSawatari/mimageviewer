@@ -3987,7 +3987,6 @@ mod ring_guide_tests {
                     let captured = Arc::new(Mutex::new(None));
                     let captured_draw = Arc::clone(&captured);
                     let picker = NativeOverlayRingPicker {
-                        style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
                         title: "ピッカー / 動画の表示と補正と画質設定を確認する見出し".into(),
                         rows: (0..14)
                             .map(|idx| super::super::NativeOverlayRingPickerRow {
@@ -4349,30 +4348,22 @@ fn draw_native_ring_picker_overlay_layout(
                             egui::Color32::TRANSPARENT
                         };
                         ui.painter().rect_filled(row_rect, 5.0, fill);
-                        if picker.style == super::NativeOverlayRingPickerStyle::Gesture {
-                            crate::ui_helpers::gesture_guide_row_text(
-                                ui.painter(),
-                                row_rect,
-                                &row.label,
-                                &row.value,
-                                selected,
-                            );
-                        } else {
-                            ui.painter().text(
-                                egui::pos2(row_rect.left() + 10.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                truncate_overlay_text(&row.label, 16),
-                                egui::FontId::proportional(14.5),
-                                egui::Color32::from_white_alpha(if selected { 245 } else { 205 }),
-                            );
-                            ui.painter().text(
-                                egui::pos2(row_rect.right() - 10.0, row_rect.center().y),
-                                egui::Align2::RIGHT_CENTER,
-                                truncate_overlay_text(&row.value, 32),
-                                egui::FontId::proportional(14.5),
-                                egui::Color32::WHITE,
-                            );
-                        }
+                        let label_pos = egui::pos2(row_rect.min.x + 10.0, row_rect.center().y);
+                        let value_pos = egui::pos2(row_rect.max.x - 10.0, row_rect.center().y);
+                        ui.painter().text(
+                            label_pos,
+                            egui::Align2::LEFT_CENTER,
+                            truncate_overlay_text(&row.label, 16),
+                            egui::FontId::proportional(14.5),
+                            egui::Color32::from_white_alpha(if selected { 245 } else { 205 }),
+                        );
+                        ui.painter().text(
+                            value_pos,
+                            egui::Align2::RIGHT_CENTER,
+                            truncate_overlay_text(&row.value, 32),
+                            egui::FontId::proportional(14.5),
+                            egui::Color32::WHITE,
+                        );
                     }
                     if let (Some(first), Some(last)) = (first_row_rect, last_row_rect) {
                         draw_native_overlay_scrollbar(
@@ -11513,64 +11504,6 @@ mod effects_panel_tests {
                         .any(|cmd| matches!(cmd, NativeOverlayCommand::SetVst3PanelPos { .. }))
                 );
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod picker_row_style_tests {
-    use super::*;
-    #[test]
-    fn native_favorite_name_and_path_keep_the_shipped_character_limits() {
-        let ctx = egui::Context::default();
-        crate::ui_fonts::configure_fonts(&ctx);
-        let label = "長いお気に入りの名前が続いても右側のパスが表示されることを確認します";
-        let value = r"C:\Pictures\favorites\a-very-long-directory-name\image.png";
-        let picker = NativeOverlayRingPicker {
-            style: super::super::NativeOverlayRingPickerStyle::Picker,
-            title: "お気に入り".into(),
-            rows: vec![super::super::NativeOverlayRingPickerRow {
-                label: label.into(),
-                value: value.into(),
-            }],
-            selected_row: Some(0),
-            footer: String::new(),
-            drill: None,
-        };
-        fn texts(shape: &egui::Shape, output: &mut Vec<String>) {
-            match shape {
-                egui::Shape::Text(t) => output.push(t.galley.text().to_owned()),
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        texts(s, output);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for frame in 0..2 {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1093.0, 614.0),
-                    )),
-                    time: Some(frame as f64),
-                    ..Default::default()
-                },
-                |ui| {
-                    draw_native_ring_picker_overlay_layout(ui.ctx(), 1093.0, 614.0, &picker);
-                },
-            );
-            if frame == 1 {
-                let mut painted = Vec::new();
-                for s in &output.shapes {
-                    texts(&s.shape, &mut painted);
-                }
-                assert!(painted.contains(&truncate_overlay_text(label, 16)));
-                assert!(painted.contains(&truncate_overlay_text(value, 32)));
-            }
-            output.drop_without_applying_deltas();
         }
     }
 }

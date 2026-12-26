@@ -508,11 +508,6 @@ impl App {
         self.show_settings_restore = true;
     }
 
-    pub(crate) fn open_operation_customize_share_dialog(&mut self) {
-        self.open_settings_restore_dialog();
-        self.settings_restore_state.tab = SettingsRestoreTab::OperationCustomize;
-    }
-
     pub(crate) fn show_settings_restore_dialog(&mut self, ctx: &egui::Context) {
         if !self.show_settings_restore {
             return;
@@ -3479,7 +3474,7 @@ mod settings_restore_modal_input_tests {
                             .drop_without_applying_deltas();
                     }
                 } else if mode == 2 {
-                    crate::keyboard_input::install_pass_input_ownership_policy(&ctx);
+                    crate::keyboard_input::install_popup_escape_policy(&ctx);
                     // Render a real ComboBox popup before the key pass. The
                     // retained owner must protect the child even before the
                     // ComboBox processes Escape and closes its popup.

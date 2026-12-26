@@ -380,20 +380,6 @@ impl App {
             permit,
             crate::keymap::EditHistoryKey::Action(crate::keymap::KeyAction::UndoLastAction),
         );
-        #[cfg(test)]
-        let undo = undo
-            && !crate::ui_fullscreen::root_key_effect_probe::admission(
-                crate::keymap::KeyAction::UndoLastAction,
-            );
-        self.execute_meta_history_action(ctx, undo, redo);
-    }
-
-    pub(crate) fn execute_meta_history_action(
-        &mut self,
-        ctx: &egui::Context,
-        undo: bool,
-        redo: bool,
-    ) {
         if undo && self.try_undo_book_append(ctx) {
             return;
         }

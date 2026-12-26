@@ -928,9 +928,3 @@ App側のclaim実装はvendor patchに含めず、保存形式・schemaも変更
 TextEdit の新規押下での明示中断と、続く drag 中に中断しない上流の処理を取り込む。
 既存 IME 回帰は「同じ id の再要求は中断なし」と「別 id / 明示中断は親子で隔離」を分け、
 隔離の検査を残す。本体の全要求元の監査と実行結果は実装・検証担当の記録による。
-
-## §1.1212: viewport を指定した現在の focus の readonly 射影（2026-12-24）
-
-`Memory::focused_in(viewport_id)`（`src/memory/mod.rs`）は、既存の viewport 別 `focus` を読むだけの public getter。
-対象の viewport の pass より前にパッド入力を処理する App が、その窓で文字を入力中かを調べるために使う。
-追加の owner map や永続状態は作らず、focus の要求・解除・退役処理には介入しない。退役した viewport では `None` を返す。

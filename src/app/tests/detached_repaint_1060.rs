@@ -142,7 +142,6 @@ fn parked_live_repaint_1060_transitions_notify_once_and_preserve_sibling() {
         let main = install(app, path.clone());
         let parked = install_parked(app, path);
         let main_picker = NativeOverlayRingPicker {
-            style: crate::video::native_presenter::NativeOverlayRingPickerStyle::Picker,
             title: "main".into(),
             rows: vec![],
             selected_row: None,

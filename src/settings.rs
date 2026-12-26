@@ -20541,7 +20541,7 @@ mod tests {
         );
         assert_eq!(
             loaded.ring_shortcuts.mouse_buttons_image.middle,
-            crate::ring_shortcut::RingActionId::OpenDriveC
+            crate::ring_shortcut::RingActionId::None
         );
         assert_eq!(
             loaded.ring_shortcuts.mouse_buttons_video.back,

@@ -1873,7 +1873,6 @@ enum NativeVideoOutputCommand {
     SetRingPickerOverlay {
         overlay: Option<native_presenter::NativeOverlayRingPicker>,
     },
-    OpenShortcutHelp,
     SetRingGuideOverlay {
         overlay: Option<native_presenter::NativeOverlayRingGuide>,
     },
@@ -2730,8 +2729,7 @@ fn native_command_latest_slot(command: &NativeVideoOutputCommand) -> Option<usiz
         NativeVideoOutputCommand::SetVideoCanvasColor { .. } => Some(33),
         NativeVideoOutputCommand::SetTranscriptSnapshot { .. } => Some(34),
         NativeVideoOutputCommand::SetDisplayColorTransform { .. } => Some(35),
-        NativeVideoOutputCommand::OpenShortcutHelp
-        | NativeVideoOutputCommand::ResetSidePanelSession
+        NativeVideoOutputCommand::ResetSidePanelSession
         | NativeVideoOutputCommand::StartAnime4kMeasurement
         | NativeVideoOutputCommand::ShowToast { .. }
         | NativeVideoOutputCommand::SwitchSource { .. }
@@ -2826,27 +2824,6 @@ pub(crate) enum NativeRingOverlayCommandForTest {
 
 #[cfg(all(windows, test))]
 impl NativeUiProbeForTest {
-    pub(crate) fn drain_chrome_snapshots(&self) -> Vec<NativeChromeSnapshot> {
-        self.command_rx
-            .drain()
-            .into_iter()
-            .filter_map(|command| match command {
-                NativeVideoOutputCommand::SetChromeSnapshot { snapshot, .. } => Some(snapshot),
-                _ => None,
-            })
-            .collect()
-    }
-
-    pub(crate) fn drain_assigned_feedback_requests(&self) -> (usize, usize) {
-        self.command_rx
-            .drain()
-            .into_iter()
-            .fold((0, 0), |(help, repaint), command| match command {
-                NativeVideoOutputCommand::OpenShortcutHelp => (help + 1, repaint),
-                NativeVideoOutputCommand::RequestOverlayRender => (help, repaint + 1),
-                _ => (help, repaint),
-            })
-    }
     pub(crate) fn drain_ring_overlay_commands(&self) -> Vec<NativeRingOverlayCommandForTest> {
         self.command_rx
             .drain()
@@ -4349,12 +4326,6 @@ impl NativeVideoOutput {
         }
         *previous = overlay;
         true
-    }
-
-    pub(crate) fn open_shortcut_help(&self) -> bool {
-        self.command_tx
-            .send(NativeVideoOutputCommand::OpenShortcutHelp)
-            .is_ok()
     }
 
     pub(crate) fn set_ring_guide_overlay(
@@ -9414,9 +9385,6 @@ fn run_native_video_output(
                     NativeVideoOutputCommand::SetRingPickerOverlay { overlay } => {
                         cur_ring_picker_overlay = overlay.clone();
                         presenter.set_overlay_ring_picker(overlay);
-                    }
-                    NativeVideoOutputCommand::OpenShortcutHelp => {
-                        presenter.open_overlay_shortcut_help();
                     }
                     NativeVideoOutputCommand::SetRingGuideOverlay { overlay } => {
                         cur_ring_guide_overlay = overlay.clone();
@@ -15987,13 +15955,6 @@ impl VideoPlayer {
         self.native_output
             .as_ref()
             .is_some_and(|output| output.set_ring_picker_overlay(overlay))
-    }
-
-    #[cfg(windows)]
-    pub fn open_native_shortcut_help(&self) -> bool {
-        self.native_output
-            .as_ref()
-            .is_some_and(|output| output.open_shortcut_help())
     }
 
     #[cfg(windows)]

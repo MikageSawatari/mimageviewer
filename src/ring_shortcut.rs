@@ -43,9 +43,9 @@ impl RingShortcutContext {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Grid => crate::keymap::OperationScreenId::Grid.label(),
-            Self::ImageFullscreen => crate::keymap::OperationScreenId::Image.label(),
-            Self::VideoFullscreen => crate::keymap::OperationScreenId::Video.label(),
+            Self::Grid => "グリッド",
+            Self::ImageFullscreen => "画像フルスクリーン",
+            Self::VideoFullscreen => "動画フルスクリーン",
         }
     }
 }
@@ -82,9 +82,9 @@ impl RightDragContext {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Grid => crate::keymap::OperationScreenId::Grid.label(),
-            Self::ImageFullscreen => crate::keymap::OperationScreenId::Image.label(),
-            Self::VideoFullscreen => crate::keymap::OperationScreenId::Video.label(),
+            Self::Grid => "グリッド",
+            Self::ImageFullscreen => "画像フルスクリーン",
+            Self::VideoFullscreen => "動画フルスクリーン",
             Self::EditMode => "編集モード",
         }
     }
@@ -256,7 +256,7 @@ impl<'de> Deserialize<'de> for ViewerShortRightClickAction {
         Ok(Self::from_str(&value).unwrap_or(Self::Unknown(value)))
     }
 }
-pub const MOUSE_GESTURE_MAX_STROKES: usize = 8;
+pub const MOUSE_GESTURE_MAX_STROKES: usize = 4;
 pub const MOUSE_GESTURE_STEP_THRESHOLD_PX: f32 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -761,229 +761,6 @@ pub enum RingActionId {
 }
 
 impl RingActionId {
-    /// 操作一覧と割り当て候補で共用する分類。
-    pub fn assignment_category(&self) -> &'static str {
-        match self {
-            Self::Key(k) => k.assignment_category(),
-            Self::Unknown(_) => "表示",
-            Self::None
-            | Self::PinRepresentativeThumb
-            | Self::GridToggleDetails
-            | Self::GridToggleSnapshotLock
-            | Self::GridToggleCheck
-            | Self::GridSelectAll
-            | Self::GridOpenSelectedAsList
-            | Self::GridColumnCount1
-            | Self::GridColumnCount2
-            | Self::GridColumnCount3
-            | Self::GridColumnCount4
-            | Self::GridColumnCount5
-            | Self::GridColumnCount6
-            | Self::GridColumnCount7
-            | Self::GridColumnCount8
-            | Self::GridColumnCount9
-            | Self::GridColumnCount10
-            | Self::GridColumnCount11
-            | Self::GridColumnCount12
-            | Self::GridColumnCount13
-            | Self::GridColumnCount14
-            | Self::GridColumnCount15
-            | Self::GridColumnCount16
-            | Self::GridColumnCount17
-            | Self::GridColumnCount18
-            | Self::GridColumnCount19
-            | Self::GridColumnCount20
-            | Self::ImageHome
-            | Self::ImageEnd
-            | Self::ImageRotateLeft
-            | Self::ImageRotateRight
-            | Self::ImageCapture
-            | Self::ImageToggleMetadata
-            | Self::ImageSlideshow
-            | Self::ImageZoomMode
-            | Self::ImagePixelGrid
-            | Self::ImageBackgroundCycle
-            | Self::ImageFitModeCycle
-            | Self::ImageComparePin => "表示",
-            Self::ScriptSlot1
-            | Self::ScriptSlot2
-            | Self::ScriptSlot3
-            | Self::ScriptSlot4
-            | Self::ScriptSlot5
-            | Self::ScriptSlot6
-            | Self::ScriptSlot7
-            | Self::ScriptSlot8
-            | Self::ScriptSlot9
-            | Self::ScriptSlot10
-            | Self::ScriptSlot11
-            | Self::ScriptSlot12
-            | Self::ScriptSlot13
-            | Self::ScriptSlot14
-            | Self::ScriptSlot15
-            | Self::ScriptSlot16
-            | Self::ScriptSlot17
-            | Self::ScriptSlot18
-            | Self::ScriptSlot19
-            | Self::ScriptSlot20 => "スクリプト",
-            Self::AddToBook
-            | Self::AddToCollection
-            | Self::OpenCollection1
-            | Self::OpenCollection2
-            | Self::OpenCollection3
-            | Self::OpenCollection4
-            | Self::OpenCollection5
-            | Self::OpenCollection6
-            | Self::OpenCollection7
-            | Self::OpenCollection8
-            | Self::OpenCollection9
-            | Self::OpenCollection10
-            | Self::OpenCollection11
-            | Self::OpenCollection12
-            | Self::OpenCollection13
-            | Self::OpenCollection14
-            | Self::OpenCollection15
-            | Self::OpenCollection16
-            | Self::OpenCollection17
-            | Self::OpenCollection18
-            | Self::OpenCollection19
-            | Self::OpenCollection20
-            | Self::CollectionPrev
-            | Self::CollectionNext
-            | Self::OpenBook1
-            | Self::OpenBook2
-            | Self::OpenBook3
-            | Self::OpenBook4
-            | Self::OpenBook5
-            | Self::OpenBook6
-            | Self::OpenBook7
-            | Self::OpenBook8
-            | Self::OpenBook9
-            | Self::OpenBook10
-            | Self::OpenBook11
-            | Self::OpenBook12
-            | Self::OpenBook13
-            | Self::OpenBook14
-            | Self::OpenBook15
-            | Self::OpenBook16
-            | Self::OpenBook17
-            | Self::OpenBook18
-            | Self::OpenBook19
-            | Self::OpenBook20
-            | Self::BookPrev
-            | Self::BookNext
-            | Self::VideoBookmark => "本とコレクション",
-            Self::ToggleDetachedViewer
-            | Self::ToggleWindowMode
-            | Self::ToggleMaximize
-            | Self::MinimizeWindow
-            | Self::CloseMainWindow
-            | Self::QuitApplication
-            | Self::CloseFullscreen
-            | Self::OpenPreferences
-            | Self::OpenOperationCustomize => "ウィンドウ",
-            Self::ClearRecentFolders
-            | Self::ClearSearchInputHistory
-            | Self::ClearReadingHistory
-            | Self::ClearQuickFolderSlots
-            | Self::CycleFavorite
-            | Self::OpenFavorite1
-            | Self::OpenFavorite2
-            | Self::OpenFavorite3
-            | Self::OpenFavorite4
-            | Self::OpenFavorite5
-            | Self::OpenFavorite6
-            | Self::OpenFavorite7
-            | Self::OpenFavorite8
-            | Self::OpenFavorite9
-            | Self::OpenFavorite10
-            | Self::OpenFavorite11
-            | Self::OpenFavorite12
-            | Self::OpenFavorite13
-            | Self::OpenFavorite14
-            | Self::OpenFavorite15
-            | Self::OpenFavorite16
-            | Self::OpenFavorite17
-            | Self::OpenFavorite18
-            | Self::OpenFavorite19
-            | Self::OpenFavorite20
-            | Self::OpenDriveC
-            | Self::OpenDriveD
-            | Self::OpenDriveE
-            | Self::OpenDriveF
-            | Self::OpenDriveG
-            | Self::OpenDriveH
-            | Self::OpenDriveI
-            | Self::OpenDriveJ
-            | Self::OpenDriveK
-            | Self::OpenDriveL
-            | Self::OpenDriveM
-            | Self::OpenDriveN
-            | Self::OpenDriveO
-            | Self::OpenDriveP
-            | Self::OpenDriveQ
-            | Self::OpenDriveR
-            | Self::OpenDriveS
-            | Self::OpenDriveT
-            | Self::OpenDriveU
-            | Self::OpenDriveV
-            | Self::OpenDriveW
-            | Self::OpenDriveX
-            | Self::OpenDriveY
-            | Self::OpenDriveZ
-            | Self::OpenLocationDriveList
-            | Self::OpenLocationReadingHistory
-            | Self::OpenLocationRating1
-            | Self::OpenLocationRating2
-            | Self::OpenLocationRating3
-            | Self::OpenLocationRating4
-            | Self::OpenLocationRating5
-            | Self::OpenLocationBooksRoot
-            | Self::OpenLocationDesktop
-            | Self::OpenLocationPictures
-            | Self::OpenLocationDownloads
-            | Self::GridHistoryBack
-            | Self::GridHistoryForward
-            | Self::GridParentFolder
-            | Self::GridPhysicalParentFolder
-            | Self::TreeFolderPrev
-            | Self::TreeFolderNext
-            | Self::SiblingFolderPrev
-            | Self::SiblingFolderNext
-            | Self::ImageOpenFolder => "場所",
-            Self::GridOrganizeFiles
-            | Self::CopyFiles
-            | Self::CopyEditedImage
-            | Self::ImageCopyToClipboard
-            | Self::ImageCopyPath
-            | Self::ImageCopyFileName => "ファイル",
-            Self::GridOpenSelectedAsPage
-            | Self::GridScrollTop
-            | Self::GridScrollBottom
-            | Self::GridMoveFirst
-            | Self::GridMoveLast
-            | Self::ImagePageOverview => "移動",
-            Self::ImageSpreadShiftLeft
-            | Self::ImageSpreadShiftRight
-            | Self::ImageSpreadShiftPrev
-            | Self::ImageSpreadShiftNext
-            | Self::ImageSpreadStepPrev
-            | Self::ImageSpreadStepNext => "見開き",
-            Self::VideoCapture
-            | Self::VideoMute
-            | Self::VideoLoop
-            | Self::VideoMarkerPrev
-            | Self::VideoMarkerNext
-            | Self::VideoTileMode
-            | Self::VideoExternalPlayer
-            | Self::VideoSeekBackSmall
-            | Self::VideoSeekForwardSmall
-            | Self::VideoSeekBackMedium
-            | Self::VideoSeekForwardMedium
-            | Self::VideoSeekBackLarge
-            | Self::VideoSeekForwardLarge => "再生",
-        }
-    }
-
     pub fn canonical(
         action: Self,
         screen: crate::keymap::OperationScreenId,
@@ -2092,7 +1869,7 @@ impl RingActionId {
             Self::ClearSearchInputHistory => "検索欄の入力履歴をすべて消去",
             Self::ClearReadingHistory => "閲覧履歴をすべてクリア",
             Self::ClearQuickFolderSlots => "A/B の記憶した場所と一覧位置をクリア",
-            Self::CycleFavorite => "お気に入りを選ぶ",
+            Self::CycleFavorite => "お気に入り巡回",
             Self::CollectionPrev
             | Self::CollectionNext
             | Self::BookPrev
@@ -2273,7 +2050,7 @@ impl RingActionId {
             Self::CopyFiles => "実ファイル/実フォルダをコピー",
             Self::CopyEditedImage => "編集を反映した画像をコピー",
             Self::ImageCopyToClipboard => "画像をクリップボードにコピー",
-            Self::ImageOpenFolder => "このフォルダをエクスプローラで開く",
+            Self::ImageOpenFolder => "フォルダを開く",
             Self::ImageCopyPath => "パスをコピー",
             Self::ImageCopyFileName => "ファイル名をコピー",
             Self::VideoCapture => "キャプチャ保存",
@@ -2628,46 +2405,6 @@ pub fn ring_bindings_for_key_action(
     action: crate::keymap::KeyAction,
 ) -> Vec<(RingShortcutContext, RingActionId)> {
     let mut out = Vec::new();
-    if matches!(
-        action,
-        crate::keymap::KeyAction::GridMinimizeWindow
-            | crate::keymap::KeyAction::FsMinimizeWindow
-            | crate::keymap::KeyAction::GridCloseMainWindow
-            | crate::keymap::KeyAction::GridQuitApplication
-            | crate::keymap::KeyAction::FsQuitApplication
-            | crate::keymap::KeyAction::GridToggleSnapshotLock
-            | crate::keymap::KeyAction::GridScrollTop
-            | crate::keymap::KeyAction::GridScrollBottom
-            | crate::keymap::KeyAction::GridOpenFavoritePicker
-            | crate::keymap::KeyAction::FsOpenFavoritePicker
-            | crate::keymap::KeyAction::FsZoomModeToggle
-    ) {
-        for &context in RingShortcutContext::all() {
-            let screen = match context {
-                RingShortcutContext::Grid => crate::keymap::OperationScreenId::Grid,
-                RingShortcutContext::ImageFullscreen => crate::keymap::OperationScreenId::Image,
-                RingShortcutContext::VideoFullscreen => crate::keymap::OperationScreenId::Video,
-            };
-            if crate::assigned_route::action_screens(action).contains(&screen) {
-                let canonical = crate::assigned_route::canonical(
-                    RingActionId::Key(action),
-                    screen,
-                    crate::assigned_route::AssignmentInput::Ring,
-                );
-                push_ring_binding_if_available(&mut out, context, canonical);
-            }
-        }
-        return out;
-    }
-    if action == crate::keymap::KeyAction::FsOpenFolderInExplorer {
-        push_ring_binding_if_available(
-            &mut out,
-            RingShortcutContext::ImageFullscreen,
-            RingActionId::ImageOpenFolder,
-        );
-        return out;
-    }
-
     if let Some(ring_action) = RingActionId::for_script_slot_key_action(action)
         .or_else(|| RingActionId::for_saved_group_key_action(action))
     {
@@ -3437,10 +3174,6 @@ fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
                         // Screen overrides must not shorten a malformed pattern into a
                         // different binding that shadows a later, valid row. The shipped
                         // common profiles keep their permissive pattern deserializer.
-                        if !row.is_object() {
-                            log::warn!("Invalid assignment: {}.{}", name, field);
-                            continue;
-                        }
                         if row
                             .get("pattern")
                             .and_then(serde_json::Value::as_array)
@@ -3589,11 +3322,6 @@ impl RingShortcutSettings {
             mouse_nav_prompt_done: true,
             ..Self::default()
         }
-    }
-
-    /// The existing erase/conceal secondary-click admission, shared with their help.
-    pub fn edit_secondary_click_allowed(&self) -> bool {
-        self.right_drag_mode(RightDragContext::EditMode) != RightDragMode::MouseGesture
     }
 
     pub fn right_drag_mode(&self, context: RightDragContext) -> RightDragMode {
@@ -4173,17 +3901,8 @@ impl GamepadFavoritePickerTab {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FavoritePickerOwner {
-    MainWindow,
-    Viewer {
-        context: crate::app::ViewerContextId,
-    },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GamepadFavoritePickerState {
-    pub(crate) owner: FavoritePickerOwner,
     pub tab: GamepadFavoritePickerTab,
     pub favorites: GamepadListCursor,
     pub smart_folders: GamepadListCursor,
@@ -4371,14 +4090,12 @@ pub enum MouseFlickOutcome {
 pub(crate) enum RightDragCommand {
     RingShortcut {
         context: RingShortcutContext,
-        origin: crate::assigned_route::AssignmentOrigin,
         action: RingActionId,
         direction: RingDirection,
         source: &'static str,
     },
     MouseGesture {
         context: RightDragContext,
-        origin: crate::assigned_route::AssignmentOrigin,
         action: RingActionId,
         pattern_label: String,
         show_result_toast: bool,
@@ -4429,108 +4146,6 @@ impl RightDragRecognition {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn eight_motion_gestures_roundtrip_and_legacy_four_motion_cleanup_is_local() {
-        let mut settings = RingShortcutSettings::default();
-        settings.mouse_gestures_image.bindings = ["URDL", "ULDRU", "URURUR", "URDLURDL"]
-            .iter()
-            .map(|p| {
-                MouseGestureBinding::new(
-                    parse_mouse_gesture_pattern(p).unwrap(),
-                    RingActionId::CopyFiles,
-                )
-            })
-            .collect();
-        settings
-            .mouse_gestures_image
-            .bindings
-            .push(MouseGestureBinding::new(
-                vec![
-                    MouseGestureDirection::Up,
-                    MouseGestureDirection::Up,
-                    MouseGestureDirection::Right,
-                    MouseGestureDirection::Right,
-                    MouseGestureDirection::Down,
-                    MouseGestureDirection::Down,
-                    MouseGestureDirection::Left,
-                    MouseGestureDirection::Left,
-                ],
-                RingActionId::CopyFiles,
-            ));
-        let json = serde_json::to_string(&settings).unwrap();
-        let restored: RingShortcutSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored, settings);
-        // Frozen shipped contract: compress consecutive directions before applying the four-motion limit.
-        fn old_normalize(
-            pattern: Vec<MouseGestureDirection>,
-        ) -> Option<Vec<MouseGestureDirection>> {
-            let mut out = Vec::new();
-            for direction in pattern {
-                if out.last() == Some(&direction) {
-                    continue;
-                }
-                if out.len() >= 4 {
-                    return None;
-                }
-                out.push(direction);
-            }
-            (!out.is_empty()).then_some(out)
-        }
-        let old_cleanup = |ring: &mut RingShortcutSettings| {
-            ring.mouse_gestures_image.bindings.retain_mut(|b| {
-                if let Some(pattern) = old_normalize(b.pattern.clone()) {
-                    b.pattern = pattern;
-                    true
-                } else {
-                    false
-                }
-            });
-        };
-        let mut old = restored.clone();
-        old_cleanup(&mut old);
-        assert_eq!(old.mouse_gestures_image.bindings.len(), 2);
-        assert_eq!(old.mouse_buttons_grid, restored.mouse_buttons_grid);
-        let mut bundle = crate::operation_customize_share::OperationCustomizeBundle::defaults();
-        bundle.ring_shortcuts = restored;
-        let loaded = crate::operation_customize_share::parse_json(
-            &crate::operation_customize_share::to_json(&bundle).unwrap(),
-        )
-        .unwrap()
-        .bundle;
-        // Current normalization compresses repeated directions; 5..8 distinct motions survive.
-        for code in ["ULDRU", "URURUR", "URDLURDL"] {
-            let pattern = parse_mouse_gesture_pattern(code).unwrap();
-            assert!(
-                loaded
-                    .ring_shortcuts
-                    .mouse_gestures_image
-                    .bindings
-                    .iter()
-                    .any(|b| b.pattern == pattern && b.action == RingActionId::CopyFiles)
-            );
-        }
-        // Only the repeated-direction pattern changes during current normalization.
-        let mut expected_current = bundle.ring_shortcuts.clone();
-        expected_current.mouse_gestures_image.bindings =
-            ["URDL", "ULDRU", "URURUR", "URDLURDL", "URDL"]
-                .iter()
-                .map(|p| {
-                    MouseGestureBinding::new(
-                        parse_mouse_gesture_pattern(p).unwrap(),
-                        RingActionId::CopyFiles,
-                    )
-                })
-                .collect();
-        assert_eq!(loaded.ring_shortcuts, expected_current);
-        let mut old_loaded = loaded.ring_shortcuts.clone();
-        old_cleanup(&mut old_loaded);
-        let mut expected_old = expected_current;
-        expected_old.mouse_gestures_image.bindings = old.mouse_gestures_image.bindings.clone();
-        assert_eq!(old_loaded, expected_old);
-        assert_eq!(old_loaded, old);
-        assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
-    }
 
     #[test]
     fn physical_parent_assignment_is_grid_only_and_roundtrips_without_defaults() {
@@ -4814,8 +4429,7 @@ mod tests {
             parse_mouse_gesture_pattern("URDL"),
             Some(vec![Up, Right, Down, Left])
         );
-        assert_eq!(parse_mouse_gesture_pattern("URDLU").unwrap().len(), 5);
-        assert_eq!(parse_mouse_gesture_pattern("URDLURDLU"), None);
+        assert_eq!(parse_mouse_gesture_pattern("URDLU"), None);
         assert_eq!(format_mouse_gesture_pattern(&[Down, Right]), "↓→");
     }
 
@@ -5376,11 +4990,7 @@ mod tests {
         );
         assert_eq!(settings.mouse_buttons_grid.back, RingActionId::None);
         assert_eq!(settings.mouse_buttons_image.forward, RingActionId::None);
-        // Opening a place is a valid button action in the viewer since every screen opened.
-        assert_eq!(
-            settings.mouse_buttons_image.middle,
-            RingActionId::OpenDriveC
-        );
+        assert_eq!(settings.mouse_buttons_image.middle, RingActionId::None);
         assert_eq!(settings.mouse_buttons_video.back, RingActionId::None);
         assert_eq!(settings.mouse_buttons_video.middle, RingActionId::None);
         assert_eq!(

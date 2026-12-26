@@ -1,7 +1,6 @@
 use super::*;
 
 fn competing_action(close: bool, book: FsBookNavigationRequest) -> FsKeyAction {
-    let app = crate::app::setup_app_for_test();
     FsKeyAction {
         close,
         close_to_page_list: true,
@@ -13,7 +12,7 @@ fn competing_action(close: bool, book: FsBookNavigationRequest) -> FsKeyAction {
             crate::app::StartupListIntent::ExplicitList,
         )),
         jump_to: Some(4),
-        script_slot: Some(app.fullscreen_script_input(3)),
+        script_slot: Some(3),
         music_ctrl_wheel_gate_reached: true,
         ..Default::default()
     }
@@ -47,10 +46,7 @@ fn section1129_handoff_restores_reset_close_and_drops_frame_navigation() {
         assert!(action.book_nav.is_none());
         assert!(action.mouse_nav.is_none());
         assert!(action.jump_to.is_none());
-        assert_eq!(
-            action.script_slot.as_ref().map(|request| request.slot),
-            Some(FsScriptInput::Script(3))
-        );
+        assert_eq!(action.script_slot, Some(3));
         assert!(action.music_ctrl_wheel_gate_reached);
     }
 }
@@ -70,10 +66,7 @@ fn section1129_no_handoff_preserves_all_frame_candidates() {
                 matches!(action.mouse_nav, Some(crate::ui_main::AddressBarNav::Direct(ref path, _)) if path == std::path::Path::new("other-context"))
             );
             assert_eq!(action.jump_to, Some(4));
-            assert_eq!(
-                action.script_slot.as_ref().map(|request| request.slot),
-                Some(FsScriptInput::Script(3))
-            );
+            assert_eq!(action.script_slot, Some(3));
             assert!(action.music_ctrl_wheel_gate_reached);
         }
     }

@@ -3361,80 +3361,51 @@ impl crate::app::App {
             Some(Ok(false)) => {
                 *self.external_tool_operation = ExternalOperation::Preparing(preparing)
             }
-            Some(Ok(true)) => {
-                #[cfg(test)]
-                {
-                    let purpose = match &preparing.purpose {
-                        ExternalPreparationPurpose::ForPicker(kind) => format!("picker:{kind:?}"),
-                        ExternalPreparationPurpose::ForTool(tool) => format!("tool:{}", tool.name),
-                    };
-                    // These are the locators resolved by the production enumerator, not
-                    // a second selection assembled by the test hook.
-                    let targets: Vec<_> = preparing
-                        .locators
-                        .iter()
-                        .map(|locator| match locator {
-                            ExternalTargetLocator::Listed { index, target, .. } => {
-                                (Some(*index), target)
-                            }
-                            ExternalTargetLocator::OutsideList { target } => (None, target),
-                        })
-                        .collect();
-                    if crate::ui_fullscreen::root_key_effect_probe::record(format!(
-                        "external:{purpose}:targets={targets:?}"
-                    )) {
+            Some(Ok(true)) => match preparing.purpose {
+                ExternalPreparationPurpose::ForPicker(target_kind) => {
+                    if self.settings.external_tools.is_empty() {
+                        self.show_feedback_warning("外部ツールが登録されていません".to_string());
                         return;
                     }
+                    *self.external_tool_operation =
+                        ExternalOperation::Picker(ExternalToolPickerRequest {
+                            has_stack: preparing.has_stack,
+                            locators: preparing.locators,
+                            capability: preparing.capability,
+                            owner: preparing.owner,
+                            items_generation: preparing.items_generation,
+                            target_kind,
+                        });
                 }
-                match preparing.purpose {
-                    ExternalPreparationPurpose::ForPicker(target_kind) => {
-                        if self.settings.external_tools.is_empty() {
-                            self.show_feedback_warning(
-                                "外部ツールが登録されていません".to_string(),
+                ExternalPreparationPurpose::ForTool(tool) => {
+                    match evaluate_target_count(
+                        tool.selection,
+                        preparing.requests.len(),
+                        tool.confirmation_threshold,
+                        tool.max_targets,
+                    ) {
+                        Ok(target_count_decision) => {
+                            let operation = ExternalQueuedOperation::Materialize(
+                                ExternalMaterializeOperation {
+                                    tool,
+                                    targets: preparing.requests,
+                                    target_count_decision,
+                                },
                             );
-                            return;
-                        }
-                        *self.external_tool_operation =
-                            ExternalOperation::Picker(ExternalToolPickerRequest {
-                                has_stack: preparing.has_stack,
-                                locators: preparing.locators,
-                                capability: preparing.capability,
-                                owner: preparing.owner,
-                                items_generation: preparing.items_generation,
-                                target_kind,
-                            });
-                    }
-                    ExternalPreparationPurpose::ForTool(tool) => {
-                        match evaluate_target_count(
-                            tool.selection,
-                            preparing.requests.len(),
-                            tool.confirmation_threshold,
-                            tool.max_targets,
-                        ) {
-                            Ok(target_count_decision) => {
-                                let operation = ExternalQueuedOperation::Materialize(
-                                    ExternalMaterializeOperation {
-                                        tool,
-                                        targets: preparing.requests,
-                                        target_count_decision,
-                                    },
-                                );
-                                match launch_confirmation(operation) {
-                                    Ok(operation) => {
-                                        self.start_external_queued_operation(operation)
-                                    }
-                                    Err(confirmation) => {
-                                        *self.external_tool_operation =
-                                            ExternalOperation::Confirmation(confirmation)
-                                    }
+                            match launch_confirmation(operation) {
+                                Ok(operation) => self.start_external_queued_operation(operation),
+                                Err(confirmation) => {
+                                    *self.external_tool_operation =
+                                        ExternalOperation::Confirmation(confirmation)
                                 }
                             }
-                            Err(error) => self
-                                .show_feedback_warning(format!("{}: {error}", tool.display_name())),
+                        }
+                        Err(error) => {
+                            self.show_feedback_warning(format!("{}: {error}", tool.display_name()))
                         }
                     }
                 }
-            }
+            },
             Some(Err(error)) => self.show_feedback_error(error),
             None => self.show_feedback_warning(
                 "対象のウィンドウを閉じたため、外部ツールの準備をキャンセルしました".to_string(),
@@ -7356,19 +7327,6 @@ mod tests {
 
 #[cfg(test)]
 impl crate::app::App {
-    pub(crate) fn finish_assigned_external_preparation_for_test(&mut self) {
-        for _ in 0..100 {
-            if !matches!(
-                *self.external_tool_operation,
-                ExternalOperation::Preparing(_)
-            ) {
-                return;
-            }
-            self.frame_counter += 1;
-            self.advance_external_preparation();
-        }
-        panic!("external preparation did not finish within fixture budget");
-    }
     pub(crate) fn dialog_stability_external(&mut self, ctx: &egui::Context, kind: usize) {
         self.external_tool_modal_viewport = ctx.viewport_id();
         let owner = self.projected_viewer_context_id_for_test();

@@ -11713,17 +11713,6 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_local_adjust_bucket_key(&mut self, ctx: &egui::Context) {
-        if !self.ime_input_active(ctx)
-            && !ctx.egui_wants_keyboard_input()
-            && self.keymap.consume_action(ctx, KeyAction::LaToolBucket)
-        {
-            if let Some(idx) = self.fullscreen_idx {
-                self.apply_local_adjust_key_action(ctx, idx, KeyAction::LaToolBucket);
-            }
-        }
-    }
-
     pub(crate) fn set_local_adjust_mask_tool_from_shortcut(&mut self, tool: LocalAdjustMaskTool) {
         self.apply_local_adjust_mask_switch_cleanup(mask_tool_switch_cleanup(
             self.local_adjust_mask_tool,
@@ -13111,7 +13100,12 @@ impl App {
         if !self.local_adjust_mode {
             return;
         }
-        self.handle_local_adjust_bucket_key(ctx);
+        if !self.ime_input_active(ctx)
+            && !ctx.egui_wants_keyboard_input()
+            && self.keymap.consume_action(ctx, KeyAction::LaToolBucket)
+        {
+            self.set_local_adjust_mask_tool_from_shortcut(LocalAdjustMaskTool::Bucket);
+        }
         if self.local_adjust_add_layer_dialog_open
             || self.local_adjust_change_mask_dialog_open
             || self.local_adjust_effect_picker_dialog_open

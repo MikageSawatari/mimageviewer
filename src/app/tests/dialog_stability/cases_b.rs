@@ -16,15 +16,9 @@ fn case(
     choices: Vec<Choice>,
 ) -> Case {
     Case {
-        exercise: None,
-        watch_parent: false,
-        expect_visible: None,
         declaration_errors: Vec::new(),
         origin: name,
-        opening_group: name,
         screen_exceptions: Vec::new(),
-        row_families: Vec::new(),
-        visible_rows: None,
         combo_displays: Vec::new(),
         execution: None,
         before_frame: None,
@@ -288,7 +282,7 @@ fn smart_open(app: &mut App, _: &egui::Context) {
     // smart_folder_editor.rs:300: copies settings into an editor draft, no folder scan.
     let mut definition = crate::settings::SmartFolderDefinition::new("安定性テスト");
     definition.rules.push(crate::settings::SmartFolderRule::new(
-        display_path("dialog-source"),
+        crate::data_dir::get().join("dialog-source"),
         false,
         Default::default(),
     ));
@@ -300,9 +294,9 @@ fn organize_open(app: &mut App, _: &egui::Context) {
     use crate::ui_dialogs::file_organize::{FileOrganizeRequest, FileOrganizeSelection};
     // file_organize.rs:554: fixed selection avoids the product request/transfer admission paths.
     app.file_organize_request = FileOrganizeRequest::Selecting(Box::new(FileOrganizeSelection {
-        sources: vec![display_path("dialog-source.png")],
+        sources: vec![crate::data_dir::get().join("dialog-source.png")],
         destinations: vec![crate::settings::FileOrganizeDestination::from_path(
-            display_path("dialog-destination"),
+            crate::data_dir::get().join("dialog-destination"),
         )],
         focus: None,
     }));
@@ -312,7 +306,7 @@ fn metadata_open(app: &mut App, _: &egui::Context) {
     // metadata_transfer.rs:dialog_stability_export: no workers, file dialogs, or metadata reads.
     app.metadata_transfer = Some(Box::new(
         crate::ui_dialogs::metadata_transfer::MetadataTransferState::dialog_stability_export(
-            display_path("dialog-source"),
+            crate::data_dir::get().join("dialog-source"),
             &app.settings,
         ),
     ));
@@ -320,7 +314,7 @@ fn metadata_open(app: &mut App, _: &egui::Context) {
 
 fn fav_add_open(app: &mut App, _: &egui::Context) {
     // fav_add.rs:129: direct form state; commit_favorite_add is never called.
-    app.fav_add_target = Some(display_path("dialog-favorite"));
+    app.fav_add_target = Some(crate::data_dir::get().join("dialog-favorite"));
     app.fav_add_name_input = "安定性テスト".into();
     app.fav_add_dialog.open();
 }
@@ -339,12 +333,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
             name: "read-only parallelism page",
-            allow_width: None,
             exercise_choices: false,
             marker: "PDF の同時処理数",
             apply: |app, _| app.open_preferences_page(PreferencesPage::Parallelism),
@@ -354,12 +343,7 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
             name: "return to first page",
-            allow_width: None,
             exercise_choices: false,
             marker: "文字のコントラスト",
             apply: |app, _| app.open_preferences_page(PreferencesPage::General),
@@ -374,14 +358,9 @@ pub(super) fn cases() -> Vec<Case> {
                 Anchor::Widget(Role::Button, "  OK  "),
                 Anchor::Widget(Role::Button, "キャンセル"),
             ],
-            allow_width: None,
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: Some("  OK  "),
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
         },
         Phase {
             condition: Some(preferences_destinations_restored),
@@ -392,14 +371,9 @@ pub(super) fn cases() -> Vec<Case> {
                 Anchor::Widget(Role::Button, "  OK  "),
                 Anchor::Widget(Role::Button, "キャンセル"),
             ],
-            allow_width: None,
             exercise_choices: false,
             idle_frames: 60,
             expect_disabled: None,
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
         },
     ];
 
@@ -588,11 +562,6 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
-            allow_width: None,
             exercise_choices: false,
             name: "synthetic export running",
             marker: "準備中…",
@@ -610,11 +579,6 @@ pub(super) fn cases() -> Vec<Case> {
             condition: None,
             idle_frames: 0,
             expect_disabled: None,
-            input: None,
-            expect_visible: None,
-            scroll_before: None,
-            reveal: Vec::new(),
-            allow_width: None,
             exercise_choices: false,
             name: "synthetic export result",
             marker: "固定のテスト結果",

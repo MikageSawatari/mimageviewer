@@ -706,9 +706,6 @@ fn recognized_command(
     use crate::ring_shortcut::*;
     let command = if gesture {
         RightDragCommand::MouseGesture {
-            origin: crate::assigned_route::AssignmentOrigin::Legacy(
-                crate::assigned_route::screen_for_right_drag(RightDragContext::ImageFullscreen),
-            ),
             context: RightDragContext::ImageFullscreen,
             action,
             pattern_label: "R".into(),
@@ -716,9 +713,6 @@ fn recognized_command(
         }
     } else {
         RightDragCommand::RingShortcut {
-            origin: crate::assigned_route::AssignmentOrigin::Legacy(
-                crate::assigned_route::screen_for_context(RingShortcutContext::ImageFullscreen),
-            ),
             context: RingShortcutContext::ImageFullscreen,
             action,
             direction: RingDirection::Right,

@@ -138,16 +138,6 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn restore_widget_info(&mut self, ctx: &egui::Context) {
-        for widget in self.widgets.iter_mut().chain(&mut self.invisible) {
-            if widget.role == accesskit::Role::GenericContainer {
-                if let Some(info) = ctx.viewport(|v| v.prev_pass.widgets.info(widget.id).cloned()) {
-                    widget.role = info.role;
-                    widget.text = info.label.unwrap_or_default();
-                }
-            }
-        }
-    }
     pub fn capture(ctx: &egui::Context, output: &egui::FullOutput, area: egui::Id) -> Self {
         let layer = ctx
             .viewport(|v| {

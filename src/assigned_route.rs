@@ -3,19 +3,7 @@ use crate::keymap::{KeyAction, KeyTrigger, OperationScreenId as Screen};
 use crate::ring_shortcut::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-/// Screens whose new assignments are offered, stored and run. Every screen ships together.
-pub const NEW_ASSIGNMENT_SCREENS: &[Screen] = &[
-    Screen::Grid,
-    Screen::Image,
-    Screen::Video,
-    Screen::PageOverview,
-    Screen::Erase,
-    Screen::Conceal,
-    Screen::Crop,
-    Screen::SnsSplit,
-    Screen::Text,
-    Screen::LocalAdjust,
-];
+pub const NEW_ASSIGNMENT_SCREENS: &[Screen] = &[];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignmentInput {
     MouseButton,
@@ -56,27 +44,6 @@ pub enum Condition {
     MusicOnly,
 }
 impl Condition {
-    /// Whether this condition works for ordinary still images or video content.
-    pub fn works_for_usual_content(self) -> bool {
-        match self {
-            Self::Always => true,
-            Self::Animation => false,
-            Self::VideoOnly => true,
-            Self::VideoFile => true,
-            Self::MusicOnly => false,
-        }
-    }
-
-    /// Compact UI wording, without nested parentheses.
-    pub fn inline_message(self) -> &'static str {
-        match self {
-            Self::Always => "",
-            Self::Animation => "アニメーション画像のとき",
-            Self::MusicOnly => "音楽のとき。動画では使えません",
-            Self::VideoOnly => "動画のとき。音楽では使えません",
-            Self::VideoFile => "動画ファイルのとき",
-        }
-    }
     pub fn message(self) -> &'static str {
         match self {
             Self::Always => "",
@@ -144,53 +111,6 @@ pub fn screen_for_context(c: RingShortcutContext) -> Screen {
         RingShortcutContext::VideoFullscreen => Screen::Video,
     }
 }
-/// Key execution follows the route table independently of candidate visibility.
-/// Opened location routes use that same table; other legacy IDs keep shipped checks.
-pub(crate) fn runtime_action_allowed(
-    action: &RingActionId,
-    screen: Screen,
-    input: AssignmentInput,
-) -> bool {
-    runtime_action_allowed_with_screens(action, screen, input, NEW_ASSIGNMENT_SCREENS)
-}
-
-pub(crate) fn runtime_action_allowed_with_screens(
-    action: &RingActionId,
-    screen: Screen,
-    input: AssignmentInput,
-    opened: &[Screen],
-) -> bool {
-    if matches!(action, RingActionId::Key(_))
-        || (opened.contains(&screen) && action.is_location_navigation_action())
-    {
-        return assigned_route(action, screen, input, opened)
-            .execution
-            .is_ok_and(|route| route.connection == Connection::Connected);
-    }
-    let context = legacy_context(screen);
-    match input {
-        AssignmentInput::MouseButton => action.is_valid_for_mouse_button_context(context),
-        AssignmentInput::Ring => action.is_valid_for_context(context),
-        AssignmentInput::Gesture => action.is_valid_for_right_drag_context(if screen.is_edit() {
-            RightDragContext::EditMode
-        } else {
-            match context {
-                RingShortcutContext::Grid => RightDragContext::Grid,
-                RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
-                RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
-            }
-        }),
-    }
-}
-pub(crate) fn screen_for_right_drag(context: RightDragContext) -> Screen {
-    match context {
-        RightDragContext::Grid => Screen::Grid,
-        RightDragContext::ImageFullscreen => Screen::Image,
-        RightDragContext::VideoFullscreen => Screen::Video,
-        RightDragContext::EditMode => Screen::Erase,
-    }
-}
-
 fn route_kind(s: Screen) -> RouteKind {
     match s {
         Screen::Grid => RouteKind::Grid,
@@ -416,18 +336,6 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | GridHelpAskManual
         | GridCopyImage
         | GridCopyEditedImage
-        | GridOpenFolderInExplorer
-        | GridJumpToFolder
-        | GridJumpToBookFolder
-        | GridMinimizeWindow
-        | GridCloseMainWindow
-        | GridQuitApplication
-        | GridToggleSnapshotLock
-        | GridScrollTop
-        | GridScrollBottom
-        | GridOpenFavoritePicker
-        | GridCopyEditBundle
-        | GridPasteEditBundle
         | GridRefBoardPlaceImage
         | GridOrganizeFiles
         | GridToggleCheck
@@ -632,9 +540,6 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | FsAddToActiveBook
         | FsAddToCollectionTarget
         | FsCopyEditedImage
-        | FsCopyEditBundle
-        | FsZoomModeToggle
-        | FsPasteEditBundle
         | FsRefBoardPlaceImage
         | FsCopyFiles
         | FsCopyPath
@@ -857,10 +762,6 @@ pub(crate) fn action_screens(action: KeyAction) -> &'static [Screen] {
         | VideoToggleAudioMode
         | VideoNextAudioTrack => &[Screen::Video],
         FsToggleMetadata
-        | FsOpenFolderInExplorer
-        | FsMinimizeWindow
-        | FsQuitApplication
-        | FsOpenFavoritePicker
         | FsBackToList
         | FsDisplayMirrorToggle
         | FsJumpFirst
@@ -953,11 +854,12 @@ pub enum AssignmentScope {
 }
 pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Connection {
     match kind {
-        RouteKind::Legacy => Connection::Connected,
-        RouteKind::LegacyLocation
-            if matches!(screen, Screen::Image | Screen::Video) || screen.is_edit() =>
-        {
-            Connection::Connected
+        RouteKind::Legacy => {
+            if screen.is_added() {
+                Connection::Unconnected
+            } else {
+                Connection::Connected
+            }
         }
         RouteKind::LegacyLocation => {
             if screen.is_edit()
@@ -969,16 +871,16 @@ pub fn connection(screen: Screen, input: AssignmentInput, kind: RouteKind) -> Co
                 Connection::Connected
             }
         }
-        RouteKind::Grid | RouteKind::PageOverview => Connection::Connected,
-        RouteKind::Image if screen == Screen::Image => Connection::Connected,
-        RouteKind::Video if screen == Screen::Video => Connection::Connected,
-        RouteKind::Erase
+        RouteKind::Grid
+        | RouteKind::Image
+        | RouteKind::Video
+        | RouteKind::PageOverview
+        | RouteKind::Erase
         | RouteKind::Conceal
         | RouteKind::Crop
         | RouteKind::SnsSplit
         | RouteKind::Text
-        | RouteKind::LocalAdjust => Connection::Connected,
-        RouteKind::Image | RouteKind::Video => Connection::Unconnected,
+        | RouteKind::LocalAdjust => Connection::Unconnected,
     }
 }
 fn route_for(
@@ -1073,13 +975,7 @@ fn route_for(
         Err(Unavailable::PageOverview)
     } else if screen.is_edit()
         && (action.script_slot_key_action().is_some()
-            || matches!(
-                action,
-                RingActionId::ImagePageOverview
-                    | RingActionId::ImageSlideshow
-                    | RingActionId::ImageZoomMode
-                    | RingActionId::CopyEditedImage
-            )
+            || action == &RingActionId::ImagePageOverview
             || matches!(
                 action,
                 RingActionId::QuitApplication
@@ -1213,17 +1109,6 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         return action;
     };
     let old = match key {
-        KeyAction::GridMinimizeWindow => Some(RingActionId::MinimizeWindow),
-        KeyAction::FsMinimizeWindow => Some(RingActionId::MinimizeWindow),
-        KeyAction::GridCloseMainWindow => Some(RingActionId::CloseMainWindow),
-        KeyAction::GridQuitApplication => Some(RingActionId::QuitApplication),
-        KeyAction::FsQuitApplication => Some(RingActionId::QuitApplication),
-        KeyAction::GridToggleSnapshotLock => Some(RingActionId::GridToggleSnapshotLock),
-        KeyAction::GridScrollTop => Some(RingActionId::GridScrollTop),
-        KeyAction::GridScrollBottom => Some(RingActionId::GridScrollBottom),
-        KeyAction::GridOpenFavoritePicker => Some(RingActionId::CycleFavorite),
-        KeyAction::FsOpenFavoritePicker => Some(RingActionId::CycleFavorite),
-        KeyAction::FsZoomModeToggle => Some(RingActionId::ImageZoomMode),
         KeyAction::GridMoveFirst => Some(RingActionId::GridMoveFirst),
         KeyAction::GridMoveLast => Some(RingActionId::GridMoveLast),
         KeyAction::GridHistoryBack => Some(RingActionId::GridHistoryBack),
@@ -1240,9 +1125,6 @@ pub fn canonical(action: RingActionId, screen: Screen, input: AssignmentInput) -
         KeyAction::FsCopyImage => Some(RingActionId::ImageCopyToClipboard),
         KeyAction::GridCopyEditedImage => Some(RingActionId::CopyEditedImage),
         KeyAction::FsCopyEditedImage => Some(RingActionId::CopyEditedImage),
-        KeyAction::FsOpenFolderInExplorer if screen == Screen::Image => {
-            Some(RingActionId::ImageOpenFolder)
-        }
         KeyAction::GridParentFolder => Some(RingActionId::GridParentFolder),
         KeyAction::GridPhysicalParentFolder => Some(RingActionId::GridPhysicalParentFolder),
         KeyAction::GridTreeFolderPrev => Some(RingActionId::TreeFolderPrev),
@@ -1599,7 +1481,6 @@ pub fn direction_name(d: RingDirection) -> &'static str {
         RingDirection::UpLeft => "up_left",
     }
 }
-#[derive(Clone, Copy)]
 pub enum AssignmentSlot<'a> {
     Button(MouseButtonSlot),
     Gesture(&'a [MouseGestureDirection]),
@@ -1612,19 +1493,6 @@ pub enum AssignmentSource {
     Image,
     EditCommon,
     NoAction,
-}
-/// The field that supplied the action, independent of the mounted execution surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AssignmentOrigin {
-    Legacy(Screen),
-    Own(Screen),
-}
-impl AssignmentOrigin {
-    pub(crate) fn screen(self) -> Screen {
-        match self {
-            Self::Legacy(screen) | Self::Own(screen) => screen,
-        }
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedAssignment {
@@ -1642,7 +1510,13 @@ impl ResolvedAssignment {
             AssignmentSource::Screen => assigned_route(&self.action, screen, input, opened),
             _ => inherited_route(&self.action, screen, input, opened),
         };
-        route.execution.err().map(Unavailable::message)
+        route.execution.err().map(|r| {
+            if self.source == AssignmentSource::Image {
+                format!("画像と同じ ({})", r.message())
+            } else {
+                r.message()
+            }
+        })
     }
 }
 pub fn resolve(
@@ -1886,9 +1760,3 @@ pub fn sanitize_open_assignments(
 }
 #[cfg(test)]
 mod input_assignment_1212;
-
-#[cfg(test)]
-mod input_assignment_a4;
-
-#[cfg(test)]
-mod edit_legacy_audit_tests;

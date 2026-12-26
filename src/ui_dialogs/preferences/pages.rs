@@ -4,16 +4,20 @@ use crate::context_menu_model::{
     ContextMenuPreviewScenario, ContextMenuSeparatorBefore, context_menu_layout_preview,
 };
 #[cfg(test)]
-use crate::keymap::compact_operation_label;
-#[cfg(test)]
 use crate::keymap::compact_operation_label_with_suffixes;
 use crate::keymap::{
-    KeyAction, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, TopMenuId,
+    BindingConflict, BindingConflictKind, Chord, KeyAction, KeyContext, KeyName, KeyTrigger,
+    Keymap, MenuCommandId, MenuCommandOrderSettings, MenuLayoutSettings, ModKind,
+    ReservedBindingKind, TopMenuId, compact_key_action_label, compact_operation_label,
     menu_command_can_be_hidden, menu_command_spec, menu_commands_for_parent,
-    pin_settings_always_on_top_command,
+    parse_chord_for_action, pin_settings_always_on_top_command,
 };
-#[cfg(test)]
 use crate::ring_shortcut::ring_bindings_for_key_action;
+use crate::ring_shortcut::{
+    MouseGestureDirection, RightDragContext, RightDragMode, RingActionId, RingDirection,
+    RingShortcutContext, RingShortcutSettings, ViewerShortRightClickAction,
+    format_mouse_gesture_pattern, mouse_gesture_direction_from_delta,
+};
 use crate::settings::{
     self, AiFeatureMode, AppIconColor, ArchiveFileHandling, CachePolicy, FullscreenFitMode,
     FullscreenHorizontalCursorDirection, FullscreenJumpMode, FullscreenNScrollOrder,
@@ -23,7 +27,8 @@ use crate::settings::{
     TextContrast, UI_FONT_VERTICAL_ADJUST_MAX, UI_FONT_VERTICAL_ADJUST_MIN, UiFontSelection,
     UiTheme,
 };
-use std::collections::BTreeSet;
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashSet};
 
 #[cfg(test)]
 pub(super) use crate::ui_dialogs::ref_board_settings::draw_hotkey_row as draw_ref_board_hotkey_row;
@@ -2706,7 +2711,3239 @@ pub(super) fn page_capture(ui: &mut egui::Ui, state: &mut PreferencesState) {
     });
 }
 
-pub(crate) use super::operation_customize::controls::*;
+pub(super) fn page_operation_behavior(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let settings = &mut state.settings.ring_shortcuts;
+
+    ui.small("右ドラッグ操作中に表示するガイドと、マウスジェスチャ実行後の通知を切り替えます。オフにしても、割り当てたリングショートカットやマウスジェスチャ自体は実行されます。");
+    ui.add_space(8.0);
+    ui.checkbox(
+        &mut settings.mouse_ring_help_visible,
+        "右ドラッグのリングショートカットガイドを表示する",
+    );
+    ui.checkbox(
+        &mut settings.mouse_gesture_help_visible,
+        "マウスジェスチャの登録一覧 / 入力中表示を表示する",
+    );
+    ui.checkbox(
+        &mut settings.mouse_gesture_result_toast_visible,
+        "マウスジェスチャ実行後の通知を表示する",
+    );
+}
+
+pub(super) fn page_right_drag_modes(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    let settings = &mut state.settings.ring_shortcuts;
+
+    ui.label(egui::RichText::new("マウス右ドラッグ").strong());
+    ui.small("右ドラッグの用途を文脈ごとに選びます。画像と動画では、移動しない短い右クリックの動作も個別に選べます。");
+    egui::Grid::new("right_drag_mode_grid")
+        .num_columns(3)
+        .spacing([10.0, 6.0])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("対象").strong());
+            ui.label(egui::RichText::new("右ドラッグ").strong());
+            ui.label(egui::RichText::new("右クリック短押し").strong());
+            ui.end_row();
+            for &context in RightDragContext::all() {
+                ui.label(context.label());
+                right_drag_mode_combo(ui, settings, context);
+                match context {
+                    RightDragContext::ImageFullscreen | RightDragContext::VideoFullscreen => {
+                        viewer_short_right_click_combo(ui, settings, context);
+                    }
+                    RightDragContext::Grid => {
+                        ui.label("右クリックメニュー (固定)");
+                    }
+                    RightDragContext::EditMode => {
+                        ui.label("編集操作を優先 (固定)");
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(8.0);
+    let grid_right_drag_enabled = matches!(
+        settings.right_drag_mode(RightDragContext::Grid),
+        RightDragMode::RingShortcut | RightDragMode::MouseGesture
+    );
+    ui.add_enabled_ui(grid_right_drag_enabled, |ui| {
+        ui.checkbox(
+            &mut settings.select_grid_item_on_right_drag_start,
+            "ファイル上で右ドラッグを始めたとき、そのファイルを選択",
+        );
+    });
+    ui.small("グリッドの空き位置から右ドラッグを始めた場合は、現在の選択を維持します。");
+    ui.small("画像または動画で「何もしない」と右ドラッグの「未使用」を組み合わせると、短い右クリックには反応しません。長押しメニューは維持されます。");
+}
+
+pub(super) fn page_ring_shortcut_assignments(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+) {
+    ui.small("ゲームパッド X リングと、右ドラッグ mode をリングショートカットにした文脈で使う 8 方向スロットです。");
+    ring_shortcut_context_editor(ui, &mut state.settings.ring_shortcuts, context);
+}
+
+/// 設定タブの「ゲームパッド」。**割り当てではなく、デバイスを読むかどうか**を持つ。
+/// 割り当ての編集はトップレベルの「ゲームパッド」タブ
+/// ([`page_gamepad_assignments`]) 側。
+pub(super) fn page_gamepad_device(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.small("ゲームパッドからの操作を受け付けるかどうかを切り替えます。割り当ての編集は上の「ゲームパッド」タブです。");
+    ui.add_space(8.0);
+    ui.checkbox(
+        &mut state.settings.gamepad_enabled,
+        "ゲームパッドの操作を受け付ける",
+    );
+    ui.add_space(4.0);
+    if state.settings.gamepad_enabled {
+        ui.small("オフにすると、接続されていてもボタン・スティックの操作を一切受け付けません。誤って触れてしまう場合に使ってください。");
+        ui.small("マウスジェスチャとリングショートカットのマウス操作は、この設定の対象外です。");
+    } else {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "現在ゲームパッドは無効です。接続していても操作を受け付けません。",
+        );
+    }
+}
+pub(super) fn page_gamepad_assignments(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+) {
+    ui.small("固定ボタンは既定動作で使い、X+方向リングだけ編集できます。");
+    if !state.settings.gamepad_enabled {
+        // 無効のまま割り当てを編集して「効かない」と悩まないように、ここでも言う。
+        ui.add_space(4.0);
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "現在ゲームパッドは無効です (設定 → ゲームパッド)。ここでの割り当ては保存されますが、有効にするまで動きません。",
+        );
+    }
+    ui.add_space(8.0);
+    gamepad_layout_preview(ui, context);
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new("X+方向リング").strong());
+    let preview_profile = state.settings.ring_shortcuts.profile(context).clone();
+    gamepad_ring_preview(ui, state, &preview_profile, context);
+    ui.add_space(8.0);
+    ring_shortcut_context_editor_without_preview(ui, &mut state.settings.ring_shortcuts, context);
+}
+
+pub(super) fn page_mouse_gesture_bindings(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RightDragContext,
+) {
+    ui.label(egui::RichText::new(context.label()).strong());
+    ui.small("右ドラッグ mode をマウスジェスチャにした文脈で使います。同じ方向の連続入力は 1 stroke に圧縮され、最大 4 stroke まで登録できます。");
+    mouse_gesture_context_editor(ui, state, context);
+}
+
+pub(super) fn draw_video_normal_wheel_action_settings(
+    ui: &mut egui::Ui,
+    settings: &mut crate::settings::Settings,
+) {
+    let label = ui.label(egui::RichText::new("動画・音声の通常ホイール").strong());
+    let wheel_action = &mut settings.ring_shortcuts.video_normal_wheel_action;
+    egui::ComboBox::from_id_salt("video_normal_wheel_action")
+        .width(260.0)
+        .selected_text(wheel_action.label())
+        .show_ui(ui, |ui| {
+            for candidate in crate::ring_shortcut::VideoNormalWheelActionId::available() {
+                ui.selectable_value(wheel_action, *candidate, candidate.label());
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    if *wheel_action == crate::ring_shortcut::VideoNormalWheelActionId::Seek {
+        for (label, seconds) in [
+            (
+                "ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_seek_secs,
+            ),
+            (
+                "Alt+ホイール:",
+                &mut settings.ring_shortcuts.video_normal_wheel_alt_seek_secs,
+            ),
+        ] {
+            ui.horizontal(|ui| {
+                let label = ui.label(label);
+                ui.add(
+                    egui::DragValue::new(seconds)
+                        .range(
+                            crate::settings::VIDEO_SEEK_SECONDS_MIN
+                                ..=crate::settings::VIDEO_SEEK_SECONDS_MAX,
+                        )
+                        .clamp_existing_to_range(false)
+                        .suffix(" 秒"),
+                )
+                .labelled_by(label.id);
+            });
+        }
+        ui.small("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
+    }
+    ui.small("端パネル、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。");
+}
+
+pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.label(egui::RichText::new("閲覧中の左クリック").strong());
+    ui.radio_value(
+        &mut state.settings.fullscreen_primary_click,
+        crate::settings::FullscreenPrimaryClickMode::PageTurn,
+        "クリックでページを送る (既定)",
+    );
+    ui.radio_value(
+        &mut state.settings.fullscreen_primary_click,
+        crate::settings::FullscreenPrimaryClickMode::DoubleClickClose,
+        "クリックでは送らず、ダブルクリックで閉じる",
+    );
+    ui.small("画像の閲覧中のマウスの左クリックに適用します。動画・音楽・編集中・360 度表示のクリックと、タッチのタップは変わりません。拡大・移動・回転した表示では、ダブルクリックでまず表示を戻します。動画・音楽のクリックは 環境設定 → 動画 で変えられます。");
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.small("戻る/進むボタンは、リングショートカットと同じ単発アクションから選べます。");
+    ui.small("割り当てはグリッド、画像フルスクリーン、動画フルスクリーンで別々に保存します。");
+    ui.add_space(8.0);
+    draw_video_normal_wheel_action_settings(ui, &mut state.settings);
+
+    ui.add_space(8.0);
+    for &context in RingShortcutContext::all() {
+        mouse_button_context_editor(ui, state, context);
+    }
+}
+
+fn command_filter_controls(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    assignment_filter_hover: Option<&str>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("検索:");
+        ui.label("操作");
+        crate::ime_focus::add_singleline(ui, &mut state.command_filter, None, |edit| {
+            edit.desired_width(220.0).hint_text("操作名 / 説明 / 場所")
+        });
+        ui.label("キー");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.command_key_filter)
+                .desired_width(140.0)
+                .hint_text("例: F11 / Numpad9"),
+        );
+        if ui.button("クリア").clicked() {
+            state.command_filter.clear();
+            state.command_key_filter.clear();
+        }
+        if let Some(hover) = assignment_filter_hover {
+            let mut assigned = state.command_assignment_filter == CommandAssignmentFilter::Assigned;
+            if ui
+                .checkbox(&mut assigned, "割り当てのある操作だけ")
+                .on_hover_text(hover)
+                .changed()
+            {
+                state.command_assignment_filter = if assigned {
+                    CommandAssignmentFilter::Assigned
+                } else {
+                    CommandAssignmentFilter::All
+                };
+            }
+        }
+    });
+}
+
+/// A dialog owns these derived rows. Compare borrowed inputs before cloning a
+/// new snapshot so pointer movement does not copy settings or rebuild labels.
+pub(super) struct CommandRowsCache {
+    input: CommandRowsInput,
+    rows: Arc<Vec<OperationOverviewRow>>,
+    width: Option<CommandAssignmentWidth>,
+}
+
+struct CommandRowsInput {
+    keymap: Arc<CommandKeymapCache>,
+    raw_source: crate::keymap::KeymapSettings,
+    ring: RingShortcutSettings,
+    gamepad_enabled: bool,
+    context: Option<KeyContext>,
+    filter: String,
+    key_filter: String,
+    assignment_filter: CommandAssignmentFilter,
+}
+
+impl CommandRowsInput {
+    fn matches(&self, state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> bool {
+        Arc::ptr_eq(&self.keymap, keymap)
+            && self.raw_source == state.settings.keymap
+            && self.ring == state.settings.ring_shortcuts
+            && self.gamepad_enabled == state.settings.gamepad_enabled
+            && self.context == state.operation_keyboard_context
+            && self.filter == state.command_filter
+            && self.key_filter == state.command_key_filter
+            && self.assignment_filter == state.command_assignment_filter
+    }
+
+    fn new(state: &PreferencesState, keymap: &Arc<CommandKeymapCache>) -> Self {
+        Self {
+            keymap: Arc::clone(keymap),
+            raw_source: state.settings.keymap.clone(),
+            ring: state.settings.ring_shortcuts.clone(),
+            gamepad_enabled: state.settings.gamepad_enabled,
+            context: state.operation_keyboard_context,
+            filter: state.command_filter.clone(),
+            key_filter: state.command_key_filter.clone(),
+            assignment_filter: state.command_assignment_filter,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CommandWidthInput {
+    pixels_per_point: f32,
+    default_font: egui::FontId,
+    monospace_font: egui::FontId,
+    override_text_style: Option<egui::TextStyle>,
+    text_styles: std::collections::BTreeMap<egui::TextStyle, egui::FontId>,
+    definitions: egui::FontDefinitions,
+    options: egui::epaint::text::TextOptions,
+    item_spacing_x: f32,
+    extra_text_line_spacing: f32,
+    valign: egui::Align,
+}
+
+impl CommandWidthInput {
+    fn fonts(ui: &egui::Ui) -> (egui::FontId, egui::FontId) {
+        let style = ui.style();
+        let default = egui::FontSelection::Default.resolve(style);
+        // RichText::monospace sets TextStyle, not FontFamily. Its explicit
+        // style precedes override_text_style, but override_font_id wins both.
+        let monospace = style
+            .override_font_id
+            .clone()
+            .unwrap_or_else(|| egui::TextStyle::Monospace.resolve(style));
+        (default, monospace)
+    }
+
+    fn matches(&self, ui: &egui::Ui) -> bool {
+        let (default_font, monospace_font) = Self::fonts(ui);
+        self.pixels_per_point == ui.ctx().pixels_per_point()
+            && self.default_font == default_font
+            && self.monospace_font == monospace_font
+            && self.override_text_style == ui.style().override_text_style
+            && self.text_styles == ui.style().text_styles
+            && self.item_spacing_x == ui.spacing().item_spacing.x
+            && self.extra_text_line_spacing == ui.spacing().extra_text_line_spacing
+            && self.valign == ui.text_valign()
+            && ui.fonts(|fonts| {
+                self.definitions == *fonts.definitions() && self.options == *fonts.options()
+            })
+    }
+
+    fn new(ui: &egui::Ui) -> Self {
+        let (default_font, monospace_font) = Self::fonts(ui);
+        let (definitions, options) =
+            ui.fonts(|fonts| (fonts.definitions().clone(), *fonts.options()));
+        Self {
+            pixels_per_point: ui.ctx().pixels_per_point(),
+            default_font,
+            monospace_font,
+            override_text_style: ui.style().override_text_style.clone(),
+            text_styles: ui.style().text_styles.clone(),
+            definitions,
+            options,
+            item_spacing_x: ui.spacing().item_spacing.x,
+            extra_text_line_spacing: ui.spacing().extra_text_line_spacing,
+            valign: ui.text_valign(),
+        }
+    }
+}
+
+struct CommandAssignmentWidth {
+    input: CommandWidthInput,
+    value: f32,
+}
+
+fn cached_command_rows(
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+    overview: bool,
+) -> Arc<Vec<OperationOverviewRow>> {
+    let cached = if overview {
+        &state.command_overview_cache
+    } else {
+        &state.command_list_cache
+    };
+    if let Some(cache) = cached
+        && cache.input.matches(state, keymap)
+    {
+        return Arc::clone(&cache.rows);
+    }
+    #[cfg(test)]
+    COMMAND_ROW_BUILDS.with(|count| count.set(count.get() + 1));
+    // Keep the frame's effective keymap/conflicts snapshot, but read the raw
+    // status from live settings, preserving the existing mid-frame reset behavior.
+    let overridden = raw_overridden_actions(&state.settings.keymap);
+    let conflicted = conflicted_actions(&keymap.conflicts);
+    let rows = Arc::new(if overview {
+        command_overview_rows_with_overrides(state, &keymap.keymap, &conflicted, &overridden)
+    } else {
+        command_list_rows(state, &keymap.keymap, &conflicted, &overridden)
+    });
+    let cache = CommandRowsCache {
+        input: CommandRowsInput::new(state, keymap),
+        rows: Arc::clone(&rows),
+        width: None,
+    };
+    *if overview {
+        &mut state.command_overview_cache
+    } else {
+        &mut state.command_list_cache
+    } = Some(cache);
+    rows
+}
+
+fn cached_command_width(ui: &egui::Ui, state: &mut PreferencesState, overview: bool) -> f32 {
+    let cache = (if overview {
+        &mut state.command_overview_cache
+    } else {
+        &mut state.command_list_cache
+    })
+    .as_mut()
+    .expect("rows prepared before width");
+    if let Some(width) = &cache.width
+        && width.input.matches(ui)
+    {
+        return width.value;
+    }
+    #[cfg(test)]
+    COMMAND_WIDTH_BUILDS.with(|count| count.set(count.get() + 1));
+    let value = cache
+        .rows
+        .iter()
+        .map(|row| {
+            if overview {
+                assignment_summary_width(ui, &row.assignments)
+            } else {
+                assignment_values_width(ui, &row.assignments[0].1)
+            }
+        })
+        .fold(0.0_f32, f32::max);
+    cache.width = Some(CommandAssignmentWidth {
+        input: CommandWidthInput::new(ui),
+        value,
+    });
+    value
+}
+
+pub(super) fn page_command_overview(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.small("現在のキーボード、右ドラッグ、マウスボタン、ゲームパッド X リングの割り当てをまとめて確認します。左端の「編集」で割り当て編集ダイアログを開きます。");
+    ui.add_space(8.0);
+
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_keymap_conflicts");
+    let keymap = state.command_keymap();
+    let conflicts = &keymap.conflicts;
+    #[cfg(test)]
+    drop(phase_timer);
+    command_conflict_summary(ui, state, &conflicts);
+
+    ui.add_space(8.0);
+    command_filter_controls(
+        ui,
+        state,
+        Some(
+            "キー・右ドラッグ・マウス・ゲームパッドのどれかに割り当てがある操作だけを表示します。既定の割り当ても含みます。",
+        ),
+    );
+
+    ui.add_space(12.0);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_rows");
+    let rows = cached_command_rows(state, &keymap, true);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_width");
+    let assignment_width = cached_command_width(ui, state, true);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("overview_grid");
+    egui::Grid::new("operation_command_overview_actions")
+        .num_columns(5)
+        .spacing([10.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("編集");
+            ui.strong("操作");
+            ui.strong("場所");
+            ui.strong("割り当て");
+            ui.strong("状態");
+            ui.end_row();
+
+            for row in rows.iter() {
+                if ui.small_button("編集").clicked() {
+                    match &row.target {
+                        OperationOverviewTarget::Key(action) => {
+                            open_operation_assignment_editor(
+                                state,
+                                OperationAssignmentTarget::Key(*action),
+                                OperationAssignmentTab::Keyboard,
+                            );
+                        }
+                        OperationOverviewTarget::Ring { context, action } => {
+                            open_operation_assignment_editor(
+                                state,
+                                OperationAssignmentTarget::Ring {
+                                    context: *context,
+                                    action: action.clone(),
+                                },
+                                OperationAssignmentTab::RingPad,
+                            );
+                        }
+                    }
+                }
+                command_row_tooltip(ui.label(&row.label), row.hover);
+                ui.label(&row.context);
+                assignment_summary_with_measured_width(ui, &row.assignments, assignment_width);
+                if row.status.is_empty() {
+                    ui.label(egui::RichText::new("既定").weak());
+                } else {
+                    let color = if row.conflicted {
+                        egui::Color32::from_rgb(220, 120, 80)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.label(egui::RichText::new(&row.status).color(color));
+                }
+                ui.end_row();
+            }
+        });
+    #[cfg(test)]
+    drop(phase_timer);
+    ui.small("未設定のリング / マウス操作を追加するときは、上部の各タブまたは編集ダイアログから割り当ててください。");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum OperationOverviewTarget {
+    Key(KeyAction),
+    Ring {
+        context: RingShortcutContext,
+        action: RingActionId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OperationOverviewRow {
+    label: String,
+    context: String,
+    assignments: Vec<(&'static str, Vec<String>)>,
+    status: String,
+    conflicted: bool,
+    hover: &'static str,
+    target: OperationOverviewTarget,
+}
+
+fn assignments_have_values(groups: &[(&str, Vec<String>)]) -> bool {
+    groups.iter().any(|(_, values)| !values.is_empty())
+}
+
+fn command_row_matches_assignment_filter(
+    row: &OperationOverviewRow,
+    filter: CommandAssignmentFilter,
+) -> bool {
+    match filter {
+        CommandAssignmentFilter::All => true,
+        CommandAssignmentFilter::Assigned => assignments_have_values(&row.assignments),
+    }
+}
+
+#[cfg(test)]
+fn command_overview_rows(
+    state: &PreferencesState,
+    keymap: &Keymap,
+    conflicted: &HashSet<KeyAction>,
+) -> Vec<OperationOverviewRow> {
+    // Reference status path used before caching; keep parity coverage against
+    // override_chord_labels rather than deriving its answer from the new set.
+    let overridden = KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| {
+            state
+                .settings
+                .keymap
+                .override_chord_labels(*action)
+                .is_some()
+        })
+        .collect();
+    command_overview_rows_with_overrides(state, keymap, conflicted, &overridden)
+}
+
+fn command_overview_rows_with_overrides(
+    state: &PreferencesState,
+    keymap: &Keymap,
+    conflicted: &HashSet<KeyAction>,
+    overridden_actions: &HashSet<KeyAction>,
+) -> Vec<OperationOverviewRow> {
+    let mut rows = Vec::new();
+    for &action in KeyAction::all()
+        .iter()
+        .filter(|action| action.is_user_facing())
+    {
+        let ring_bindings = ring_bindings_for_key_action(action);
+        let matches_key_context = operation_keyboard_context_filter_matches(
+            state.operation_keyboard_context,
+            action.context(),
+        );
+        let matches_ring_context = ring_bindings.iter().any(|(context, _)| {
+            ring_context_matches_key_context(*context, state.operation_keyboard_context)
+        });
+        if !matches_key_context && !matches_ring_context {
+            continue;
+        }
+        let overridden = overridden_actions.contains(&action);
+        let key_labels = keymap.chord_labels(action);
+        if !command_action_matches_filter(action, state.command_filter.trim())
+            || !command_key_labels_match_filter(&key_labels, state.command_key_filter.trim())
+        {
+            continue;
+        }
+        let is_conflicted = conflicted.contains(&action);
+        let mut status = Vec::new();
+        if overridden {
+            status.push("上書き");
+        }
+        if is_conflicted {
+            status.push("競合");
+        }
+        let mut assignments = vec![("キー", key_labels)];
+        if !ring_bindings.is_empty() {
+            let multi_context = ring_bindings.len() > 1;
+            let mut ring = Vec::new();
+            let mut mouse = Vec::new();
+            let mut pad = Vec::new();
+            for (context, ring_action) in ring_bindings {
+                let ring_for_context =
+                    ring_assignment_labels(&state.settings.ring_shortcuts, context, &ring_action);
+                ring.extend(contextual_assignment_labels(
+                    ring_for_context,
+                    context,
+                    multi_context,
+                ));
+                mouse.extend(contextual_assignment_labels(
+                    mouse_assignment_labels(&state.settings.ring_shortcuts, context, &ring_action),
+                    context,
+                    multi_context,
+                ));
+                let pad_for_context = gamepad_ring_assignment_labels(
+                    &state.settings.ring_shortcuts,
+                    state.settings.gamepad_enabled,
+                    context,
+                    &ring_action,
+                );
+                pad.extend(contextual_assignment_labels(
+                    pad_for_context,
+                    context,
+                    multi_context,
+                ));
+            }
+            if !ring.is_empty() || !mouse.is_empty() || !pad.is_empty() {
+                assignments.extend([("リング", ring), ("マウス", mouse), ("パッド", pad)]);
+                status.push("設定あり");
+            }
+        }
+        rows.push(OperationOverviewRow {
+            label: compact_key_action_label(action),
+            context: key_action_context_label(action).to_owned(),
+            assignments,
+            status: status.join(" / "),
+            conflicted: is_conflicted,
+            hover: key_action_detail_label(action),
+            target: OperationOverviewTarget::Key(action),
+        });
+    }
+
+    for &context in RingShortcutContext::all() {
+        if !ring_context_matches_key_context(context, state.operation_keyboard_context) {
+            continue;
+        }
+        for action in RingActionId::available_for_context(context)
+            .into_iter()
+            .filter(|action| *action != RingActionId::None)
+        {
+            if ring_action_has_key_action(context, &action) {
+                continue;
+            }
+            if !state.command_key_filter.trim().is_empty() {
+                continue;
+            }
+            let label = compact_operation_label(action.label_for_context(context));
+            let hover = ring_action_detail_label(&action, context);
+            if !operation_text_matches_filter(
+                &label,
+                &hover,
+                context.label(),
+                state.command_filter.trim(),
+            ) {
+                continue;
+            }
+            let ring = ring_assignment_labels(&state.settings.ring_shortcuts, context, &action);
+            let mouse = mouse_assignment_labels(&state.settings.ring_shortcuts, context, &action);
+            let pad = gamepad_ring_assignment_labels(
+                &state.settings.ring_shortcuts,
+                state.settings.gamepad_enabled,
+                context,
+                &action,
+            );
+            let has_assignment = !ring.is_empty() || !mouse.is_empty() || !pad.is_empty();
+            rows.push(OperationOverviewRow {
+                label,
+                context: context.label().to_owned(),
+                assignments: vec![("リング", ring), ("マウス", mouse), ("パッド", pad)],
+                status: if has_assignment {
+                    "設定あり".to_owned()
+                } else {
+                    "未設定".to_owned()
+                },
+                conflicted: false,
+                hover,
+                target: OperationOverviewTarget::Ring { context, action },
+            });
+        }
+    }
+
+    rows.retain(|row| command_row_matches_assignment_filter(row, state.command_assignment_filter));
+    rows.sort_by(|a, b| {
+        a.context
+            .cmp(&b.context)
+            .then_with(|| natural_operation_label_cmp(&a.label, &b.label))
+            .then_with(|| a.hover.cmp(&b.hover))
+    });
+    rows
+}
+
+fn ring_context_matches_key_context(
+    context: RingShortcutContext,
+    filter: Option<crate::keymap::KeyContext>,
+) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    match (context, filter) {
+        (RingShortcutContext::Grid, crate::keymap::KeyContext::Grid) => true,
+        (RingShortcutContext::ImageFullscreen, crate::keymap::KeyContext::FsImage) => true,
+        (RingShortcutContext::VideoFullscreen, crate::keymap::KeyContext::FsVideo) => true,
+        _ => false,
+    }
+}
+
+fn natural_operation_label_cmp(a: &str, b: &str) -> Ordering {
+    crate::ui_helpers::natural_sort_key(a)
+        .cmp(&crate::ui_helpers::natural_sort_key(b))
+        .then_with(|| a.cmp(b))
+}
+
+fn key_action_context_label(action: KeyAction) -> &'static str {
+    action.context().description()
+}
+
+/// Use the actual context, including individual edit modes, when no place column is present.
+fn contextual_key_action_label(action: KeyAction) -> String {
+    format!(
+        "{} ({})",
+        compact_key_action_label(action),
+        key_action_context_label(action)
+    )
+}
+
+fn chord_assignment_candidate_label(
+    action: KeyAction,
+    context_filter: Option<KeyContext>,
+) -> String {
+    // The edit-mode filter groups several contexts, just like "all" does.
+    if context_filter.is_none_or(|context| {
+        operation_keyboard_context_filter_for_context(context) == Some(KeyContext::Erase)
+    }) {
+        contextual_key_action_label(action)
+    } else {
+        compact_key_action_label(action)
+    }
+}
+
+fn key_action_detail_label(action: KeyAction) -> &'static str {
+    match action {
+        KeyAction::FsPageOverviewToggle => {
+            "ページ一覧の表示切替。もう一度実行すると一覧を閉じ、元のページ表示に戻ります。"
+        }
+        _ => action.description(),
+    }
+}
+
+fn ring_action_detail_label(action: &RingActionId, context: RingShortcutContext) -> &'static str {
+    if let Some(key_action) = action
+        .script_slot_key_action()
+        .or_else(|| action.saved_group_key_action())
+    {
+        return key_action_detail_label(key_action);
+    }
+    match action {
+        RingActionId::ImagePageOverview => key_action_detail_label(KeyAction::FsPageOverviewToggle),
+        RingActionId::GridSelectAll => "表示中のチェック可能な項目をすべてチェックする",
+        RingActionId::ImageSpreadShiftLeft => {
+            "見開きを画面左方向へ1ページずらす。右→左の見開きでは前/次の意味を反転します"
+        }
+        RingActionId::ImageSpreadShiftRight => {
+            "見開きを画面右方向へ1ページずらす。右→左の見開きでは前/次の意味を反転します"
+        }
+        RingActionId::ImageSpreadShiftPrev => {
+            "見開きを前のページ方向へ1ページずらす。右→左の見開きでも前/次の意味を反転しません"
+        }
+        RingActionId::ImageSpreadShiftNext => {
+            "見開きを次のページ方向へ1ページずらす。右→左の見開きでも前/次の意味を反転しません"
+        }
+        RingActionId::ImageZoomMode => {
+            "全画面ズームモードを切り替えます。Zキー長押し時の照準表示はスキップし、現在のカーソル位置でズーム状態へ入ります"
+        }
+        RingActionId::MinimizeWindow => "現在操作中のウィンドウを最小化する",
+        RingActionId::CloseMainWindow => {
+            "メインウィンドウの［×］と同じ動作。タスクトレイ常駐が有効ならトレイへ格納します"
+        }
+        RingActionId::QuitApplication => {
+            "タスクトレイ常駐設定にかかわらず、保存処理を行ってアプリを終了します"
+        }
+        RingActionId::GridScrollTop => "選択とチェックを変えず、一覧だけを先頭までスクロールします",
+        RingActionId::GridScrollBottom => {
+            "選択とチェックを変えず、一覧だけを末尾までスクロールします"
+        }
+        RingActionId::GridMoveFirst => "Homeキーと同じく、選択を一覧の先頭項目へ移動して表示します",
+        RingActionId::GridMoveLast => "Endキーと同じく、選択を一覧の末尾項目へ移動して表示します",
+        _ => action.label_for_context(context),
+    }
+}
+
+fn ring_binding_for_key_action(action: KeyAction) -> Option<(RingShortcutContext, RingActionId)> {
+    ring_bindings_for_key_action(action).into_iter().next()
+}
+
+fn ring_action_has_key_action(context: RingShortcutContext, action: &RingActionId) -> bool {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| action.is_user_facing())
+        .flat_map(ring_bindings_for_key_action)
+        .any(|(binding_context, binding_action)| {
+            binding_context == context && binding_action == *action
+        })
+}
+
+fn contextual_assignment_labels(
+    labels: Vec<String>,
+    context: RingShortcutContext,
+    include_context: bool,
+) -> Vec<String> {
+    if include_context {
+        labels
+            .into_iter()
+            .map(|label| format!("{}: {label}", context.label()))
+            .collect()
+    } else {
+        labels
+    }
+}
+
+fn assignment_text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text.into()
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::FontSelection::Default,
+        )
+        .size()
+        .x
+}
+
+fn assignment_values_width(ui: &egui::Ui, values: &[String]) -> f32 {
+    values
+        .iter()
+        .map(|value| assignment_text_width(ui, egui::RichText::new(value).monospace()))
+        .fold(0.0_f32, f32::max)
+}
+
+fn assignment_summary_width(ui: &egui::Ui, groups: &[(&str, Vec<String>)]) -> f32 {
+    groups
+        .iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(label, values)| {
+            assignment_text_width(ui, format!("{label}:"))
+                + ui.spacing().item_spacing.x
+                + assignment_values_width(ui, values)
+        })
+        .fold(0.0_f32, f32::max)
+}
+
+fn assignment_summary(ui: &mut egui::Ui, groups: &[(&str, Vec<String>)], column_width: f32) {
+    assignment_summary_with_measured_width(
+        ui,
+        groups,
+        column_width.max(assignment_summary_width(ui, groups)),
+    );
+}
+
+fn assignment_summary_with_measured_width(
+    ui: &mut egui::Ui,
+    groups: &[(&str, Vec<String>)],
+    column_width: f32,
+) {
+    if !assignments_have_values(groups) {
+        ui.label(egui::RichText::new("なし").weak());
+        return;
+    }
+
+    ui.vertical(|ui| {
+        ui.set_min_width(column_width);
+        for (label, values) in groups {
+            for value in values {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(format!("{label}:")).weak()).extend(),
+                    );
+                    ui.add(egui::Label::new(egui::RichText::new(value).monospace()).extend());
+                });
+            }
+        }
+    });
+}
+
+pub(super) fn page_command_settings(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    _keyboard_capture_blocked: bool,
+) {
+    ui.small("キーボード操作の割り当てを編集します。競合や予約キーへの割り当ては警告として表示しますが、保存は禁止しません。");
+    ui.small("Esc / 修飾なし矢印 / サムネイル一覧の Shift+矢印は解除できない固定操作です。競合をなくすには、割り当てた側を変更または解除してください。");
+    ui.add_space(8.0);
+
+    let cache = state.command_keymap();
+    let conflicts = &cache.conflicts;
+    command_conflict_summary(ui, state, &conflicts);
+
+    ui.add_space(10.0);
+    command_filter_controls(
+        ui,
+        state,
+        Some("キーの割り当てがある操作だけを表示します。既定の割り当ても含みます。"),
+    );
+    ui.horizontal(|ui| {
+        if ui.button("すべて既定に戻す").clicked() {
+            state.settings.keymap.overrides.clear();
+            state.command_edit_loaded_for = None;
+            state.command_capture_slot = None;
+            state.command_edit_error = None;
+            state.command_edit_notice = None;
+        }
+    });
+
+    ui.add_space(8.0);
+    keyboard_chord_picker(ui, state, &cache);
+
+    ui.add_space(8.0);
+    command_list(ui, state, &cache);
+}
+
+pub(super) fn draw_operation_assignment_editor_dialog(
+    ctx: &egui::Context,
+    state: &mut PreferencesState,
+    keyboard_capture_blocked: bool,
+) {
+    let Some(editor) = state.operation_assignment_editor.clone() else {
+        return;
+    };
+
+    let mut open = true;
+    let title = operation_assignment_editor_title(&editor.target);
+    let safe_rect = ctx.content_rect().shrink2(egui::vec2(32.0, 48.0));
+    let safe_size = safe_rect.size().max(egui::vec2(360.0, 280.0));
+    let default_size = egui::vec2(680.0, 620.0).min(safe_size);
+    let min_size = egui::vec2(520.0, 360.0).min(safe_size);
+    egui::Window::new(title)
+        .drag_area(egui::WindowDrag::Anywhere)
+        .open(&mut open)
+        .resizable(true)
+        .collapsible(false)
+        .default_size(default_size)
+        .min_size(min_size)
+        .max_size(safe_size)
+        .constrain_to(safe_rect)
+        .show(ctx, |ui| {
+            operation_assignment_editor_header(ui, &editor.target);
+            ui.add_space(6.0);
+            operation_assignment_editor_tabs(ui, state, &editor);
+            ui.separator();
+            ui.add_space(6.0);
+
+            let chord_keyboard_editor = matches!(
+                (&editor.target, editor.tab),
+                (
+                    OperationAssignmentTarget::Chord(_),
+                    OperationAssignmentTab::Keyboard
+                )
+            );
+            if chord_keyboard_editor {
+                draw_operation_assignment_editor_body(ui, state, &editor, keyboard_capture_blocked);
+            } else {
+                let available_h = ui.available_height().max(120.0);
+                egui::ScrollArea::vertical()
+                    .scroll_source(egui::scroll_area::ScrollSource {
+                        drag: egui::scroll_area::DragScroll::Always,
+                        ..Default::default()
+                    })
+                    .id_salt("operation_assignment_editor_body")
+                    .max_height(available_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        draw_operation_assignment_editor_body(
+                            ui,
+                            state,
+                            &editor,
+                            keyboard_capture_blocked,
+                        );
+                    });
+            }
+        });
+
+    if !open {
+        state.operation_assignment_editor = None;
+        state.command_editor_source_chord = None;
+        state.command_capture_slot = None;
+    }
+}
+
+pub(super) fn draw_mouse_gesture_recorder_dialog(
+    ctx: &egui::Context,
+    state: &mut PreferencesState,
+) {
+    let Some(mut recorder) = state.operation_mouse_gesture_recorder.clone() else {
+        return;
+    };
+
+    let mut open = true;
+    let mut add_pattern = false;
+    let mut close_requested = false;
+    let title = if recorder.replace_index.is_some() {
+        format!("マウスジェスチャ再記録: {}", recorder.context.label())
+    } else {
+        format!("マウスジェスチャ追加: {}", recorder.context.label())
+    };
+    egui::Window::new(title).drag_area(egui::WindowDrag::Anywhere)
+        .open(&mut open)
+        .resizable(true)
+        .movable(false)
+        .collapsible(false)
+        .default_size([460.0, 360.0])
+        .min_width(420.0)
+        .show(ctx, |ui| {
+            ui.small("下の枠内で右ボタンを押しながらマウスを動かして、ジェスチャを記録します。上下左右の最大 4 stroke まで登録できます。");
+            ui.add_space(8.0);
+
+            let desired = egui::vec2(ui.available_width().max(320.0), 190.0);
+            let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
+            ui.painter()
+                .rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+            ui.painter().rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "右ドラッグで記録",
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().weak_text_color(),
+            );
+
+            let secondary_down =
+                ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
+            let pointer_pos = ui.input(|i| i.pointer.interact_pos());
+            if secondary_down
+                && response.hovered()
+                && !recorder.recording
+                && let Some(pos) = pointer_pos
+            {
+                recorder.recording = true;
+                recorder.pattern.clear();
+                recorder.points.clear();
+                recorder.points.push(pos);
+                recorder.error = None;
+            }
+            if recorder.recording {
+                if secondary_down {
+                    if let Some(pos) = pointer_pos {
+                        update_mouse_gesture_recording(&mut recorder, pos);
+                    }
+                    ctx.request_repaint();
+                } else {
+                    recorder.recording = false;
+                    if recorder.pattern.is_empty() {
+                        recorder.error = Some("ジェスチャが短すぎます。もう一度右ドラッグしてください。".to_owned());
+                    }
+                }
+            }
+
+            if recorder.points.len() >= 2 {
+                for pair in recorder.points.windows(2) {
+                    ui.painter().line_segment(
+                        [pair[0], pair[1]],
+                        egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                    );
+                }
+            }
+
+            ui.add_space(8.0);
+            let pattern_label = if recorder.pattern.is_empty() {
+                "未記録".to_owned()
+            } else {
+                format_mouse_gesture_pattern(&recorder.pattern)
+            };
+            ui.horizontal(|ui| {
+                ui.label("記録:");
+                ui.monospace(pattern_label);
+            });
+            if let Some(error) = &recorder.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            if let Some(conflict) = mouse_gesture_duplicate_label(
+                &state.settings.ring_shortcuts,
+                recorder.context,
+                &recorder.pattern,
+            )
+            {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    format!("同じジェスチャが既にあります: {conflict}"),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let action_label = if recorder.replace_index.is_some() {
+                    "更新"
+                } else {
+                    "追加"
+                };
+                if ui
+                    .add_enabled(!recorder.pattern.is_empty(), egui::Button::new(action_label))
+                    .clicked()
+                {
+                    add_pattern = true;
+                }
+                if ui.button("やり直し").clicked() {
+                    recorder.pattern.clear();
+                    recorder.points.clear();
+                    recorder.recording = false;
+                    recorder.error = None;
+                }
+                if ui.button("閉じる").clicked() {
+                    close_requested = true;
+                }
+            });
+        });
+
+    if add_pattern && !recorder.pattern.is_empty() {
+        let profile = state
+            .settings
+            .ring_shortcuts
+            .mouse_gesture_profile_mut(recorder.context);
+        let binding = crate::ring_shortcut::MouseGestureBinding::new(
+            recorder.pattern.clone(),
+            recorder.action.clone(),
+        );
+        let idx = if let Some(idx) = recorder.replace_index {
+            if let Some(slot) = profile.bindings.get_mut(idx) {
+                *slot = binding;
+                idx
+            } else {
+                profile.bindings.push(binding);
+                profile.bindings.len() - 1
+            }
+        } else {
+            profile.bindings.push(binding);
+            profile.bindings.len() - 1
+        };
+        state.operation_mouse_gesture_inputs.insert(
+            (recorder.context, idx),
+            format_mouse_gesture_pattern(&recorder.pattern),
+        );
+        state.operation_mouse_gesture_context = recorder.context;
+        state.operation_mouse_gesture_recorder = None;
+    } else if open && !close_requested {
+        state.operation_mouse_gesture_recorder = Some(recorder);
+    } else {
+        state.operation_mouse_gesture_recorder = None;
+    }
+}
+
+fn update_mouse_gesture_recording(recorder: &mut OperationMouseGestureRecorder, pos: egui::Pos2) {
+    let Some(&last) = recorder.points.last() else {
+        recorder.points.push(pos);
+        return;
+    };
+    let delta = pos - last;
+    let Some(direction) = mouse_gesture_direction_from_delta(delta) else {
+        return;
+    };
+    if recorder.pattern.last().copied() != Some(direction) {
+        if recorder.pattern.len() >= crate::ring_shortcut::MOUSE_GESTURE_MAX_STROKES {
+            recorder.error = Some("最大 4 stroke までです。".to_owned());
+        } else {
+            recorder.pattern.push(direction);
+            recorder.error = None;
+        }
+    }
+    recorder.points.push(pos);
+}
+
+fn mouse_gesture_duplicate_label(
+    settings: &RingShortcutSettings,
+    context: RightDragContext,
+    pattern: &[MouseGestureDirection],
+) -> Option<String> {
+    if pattern.is_empty() {
+        return None;
+    }
+    let profile = settings.mouse_gesture_profile(context);
+    profile
+        .bindings
+        .iter()
+        .find(|binding| binding.pattern == pattern)
+        .map(|binding| {
+            binding
+                .action
+                .label_for_context(context.gesture_action_context())
+                .to_owned()
+        })
+}
+
+fn operation_assignment_editor_title(target: &OperationAssignmentTarget) -> String {
+    match target {
+        OperationAssignmentTarget::Key(action) => {
+            format!("操作割り当て編集: {}", compact_key_action_label(*action))
+        }
+        OperationAssignmentTarget::Chord(chord) => {
+            format!("キーから割り当て: {}", chord.display_name())
+        }
+        OperationAssignmentTarget::Ring { context, action } => {
+            format!(
+                "操作割り当て編集: {} / {}",
+                context.label(),
+                action.label_for_context(*context)
+            )
+        }
+        OperationAssignmentTarget::RingSlot { context, direction } => {
+            format!(
+                "ゲームパッド X+{} 割り当て: {}",
+                direction_short_label(*direction),
+                context.label()
+            )
+        }
+        OperationAssignmentTarget::MouseButton { context, slot } => {
+            format!("マウス{}割り当て: {}", slot.label(), context.label())
+        }
+        OperationAssignmentTarget::MouseGesture { context, index } => {
+            format!("マウスジェスチャ編集: {} / #{}", context.label(), index + 1)
+        }
+    }
+}
+
+fn operation_assignment_editor_header(ui: &mut egui::Ui, target: &OperationAssignmentTarget) {
+    match target {
+        OperationAssignmentTarget::Key(action) => {
+            ui.label(egui::RichText::new(compact_key_action_label(*action)).strong());
+            ui.small(key_action_detail_label(*action));
+            if let Some((context, ring_action)) = ring_binding_for_key_action(*action) {
+                ui.small(format!(
+                    "この操作は {} のリング / マウス / パッドにも割り当てられます: {}",
+                    context.label(),
+                    ring_action.label_for_context(context)
+                ));
+            }
+        }
+        OperationAssignmentTarget::Chord(chord) => {
+            ui.label(
+                egui::RichText::new(format!("キー: {}", chord.display_name()))
+                    .strong()
+                    .size(14.0),
+            );
+            ui.small(
+                "場所ごとの割り当て状態を確認し、割り当てたい場所を選んでから操作を選びます。",
+            );
+        }
+        OperationAssignmentTarget::Ring { context, action } => {
+            ui.label(egui::RichText::new(action.label_for_context(*context)).strong());
+            ui.small(ring_action_detail_label(action, *context));
+        }
+        OperationAssignmentTarget::RingSlot { context, direction } => {
+            ui.label(
+                egui::RichText::new(format!("{} / X+{}", context.label(), direction.label()))
+                    .strong(),
+            );
+            ui.small("この方向に実行するリングショートカットを選びます。");
+        }
+        OperationAssignmentTarget::MouseButton { context, slot } => {
+            ui.label(
+                egui::RichText::new(format!("{} / {}", context.label(), slot.label())).strong(),
+            );
+            ui.small("物理ボタン単体に実行する一発アクションを選びます。");
+        }
+        OperationAssignmentTarget::MouseGesture { context, index } => {
+            ui.label(
+                egui::RichText::new(format!("{} / ジェスチャ #{}", context.label(), index + 1))
+                    .strong(),
+            );
+            ui.small("このジェスチャの実行アクション、再記録、削除を行います。");
+        }
+    }
+}
+
+fn operation_assignment_editor_tabs(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    editor: &OperationAssignmentEditor,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for tab in [
+            OperationAssignmentTab::Keyboard,
+            OperationAssignmentTab::RingPad,
+            OperationAssignmentTab::MouseButtons,
+            OperationAssignmentTab::MouseGesture,
+        ] {
+            let enabled = operation_assignment_tab_enabled(&editor.target, tab);
+            let selected = editor.tab == tab;
+            if ui
+                .add_enabled(enabled, egui::Button::selectable(selected, tab.label()))
+                .clicked()
+                && let Some(current) = state.operation_assignment_editor.as_mut()
+            {
+                current.tab = tab;
+            }
+        }
+    });
+}
+
+fn operation_assignment_tab_enabled(
+    target: &OperationAssignmentTarget,
+    tab: OperationAssignmentTab,
+) -> bool {
+    match target {
+        OperationAssignmentTarget::Key(action) => match tab {
+            OperationAssignmentTab::Keyboard => true,
+            OperationAssignmentTab::MouseButtons => ring_binding_for_key_action(*action)
+                .is_some_and(|(context, action)| {
+                    action.is_available_for_mouse_button_assignment(context)
+                }),
+            OperationAssignmentTab::RingPad | OperationAssignmentTab::MouseGesture => {
+                ring_binding_for_key_action(*action).is_some()
+            }
+        },
+        OperationAssignmentTarget::Chord(_) => tab == OperationAssignmentTab::Keyboard,
+        OperationAssignmentTarget::Ring { context, action } => match tab {
+            OperationAssignmentTab::Keyboard => false,
+            OperationAssignmentTab::MouseButtons => {
+                action.is_available_for_mouse_button_assignment(*context)
+            }
+            OperationAssignmentTab::RingPad | OperationAssignmentTab::MouseGesture => true,
+        },
+        OperationAssignmentTarget::RingSlot { .. } => tab != OperationAssignmentTab::Keyboard,
+        OperationAssignmentTarget::MouseButton { .. } => {
+            tab == OperationAssignmentTab::MouseButtons
+        }
+        OperationAssignmentTarget::MouseGesture { .. } => {
+            tab == OperationAssignmentTab::MouseGesture
+        }
+    }
+}
+
+fn draw_operation_assignment_editor_body(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    editor: &OperationAssignmentEditor,
+    keyboard_capture_blocked: bool,
+) {
+    match (&editor.target, editor.tab) {
+        (OperationAssignmentTarget::Key(action), OperationAssignmentTab::Keyboard) => {
+            let cache = state.command_keymap();
+            let keymap = &cache.keymap;
+            let conflicts = &cache.conflicts;
+            command_editor_for_action(
+                ui,
+                state,
+                &keymap,
+                &conflicts,
+                keyboard_capture_blocked,
+                *action,
+            );
+        }
+        (OperationAssignmentTarget::Key(action), OperationAssignmentTab::RingPad) => {
+            if let Some((context, ring_action)) = ring_binding_for_key_action(*action) {
+                state.operation_ring_context = context;
+                ring_action_slot_editor(ui, state, context, ring_action);
+            }
+        }
+        (OperationAssignmentTarget::Key(action), OperationAssignmentTab::MouseButtons) => {
+            if let Some((context, ring_action)) = ring_binding_for_key_action(*action) {
+                ring_action_mouse_button_editor(ui, state, context, ring_action);
+            }
+        }
+        (OperationAssignmentTarget::Key(action), OperationAssignmentTab::MouseGesture) => {
+            if let Some((context, ring_action)) = ring_binding_for_key_action(*action) {
+                let right_drag_context = right_drag_context_for_ring_context(context);
+                state.operation_mouse_gesture_context = right_drag_context;
+                ring_action_mouse_gesture_editor(ui, state, right_drag_context, ring_action);
+            }
+        }
+        (OperationAssignmentTarget::Chord(chord), OperationAssignmentTab::Keyboard) => {
+            let cache = state.command_keymap();
+            command_editor_source_chord_section(ui, state, &cache.keymap, *chord);
+        }
+        (OperationAssignmentTarget::Ring { context, action }, OperationAssignmentTab::RingPad) => {
+            state.operation_ring_context = *context;
+            ring_action_slot_editor(ui, state, *context, action.clone());
+        }
+        (
+            OperationAssignmentTarget::RingSlot { context, direction },
+            OperationAssignmentTab::RingPad,
+        ) => {
+            state.operation_ring_context = *context;
+            ring_slot_assignment_editor(ui, state, *context, *direction);
+        }
+        (
+            OperationAssignmentTarget::MouseButton { context, slot },
+            OperationAssignmentTab::MouseButtons,
+        ) => {
+            mouse_button_assignment_editor(ui, state, *context, *slot);
+        }
+        (
+            OperationAssignmentTarget::MouseGesture { context, index },
+            OperationAssignmentTab::MouseGesture,
+        ) => {
+            state.operation_mouse_gesture_context = *context;
+            mouse_gesture_assignment_editor(ui, state, *context, *index);
+        }
+        (
+            OperationAssignmentTarget::Ring { context, action },
+            OperationAssignmentTab::MouseButtons,
+        ) => {
+            ring_action_mouse_button_editor(ui, state, *context, action.clone());
+        }
+        (
+            OperationAssignmentTarget::RingSlot { context, .. },
+            OperationAssignmentTab::MouseButtons,
+        ) => {
+            mouse_button_context_editor(ui, state, *context);
+        }
+        (
+            OperationAssignmentTarget::Ring { context, action },
+            OperationAssignmentTab::MouseGesture,
+        ) => {
+            let right_drag_context = right_drag_context_for_ring_context(*context);
+            state.operation_mouse_gesture_context = right_drag_context;
+            ring_action_mouse_gesture_editor(ui, state, right_drag_context, action.clone());
+        }
+        (
+            OperationAssignmentTarget::RingSlot { context, .. },
+            OperationAssignmentTab::MouseGesture,
+        ) => {
+            let right_drag_context = right_drag_context_for_ring_context(*context);
+            state.operation_mouse_gesture_context = right_drag_context;
+            page_mouse_gesture_bindings(ui, state, right_drag_context);
+        }
+        _ => {
+            ui.small("この操作ではこの割り当て種別を編集できません。");
+        }
+    }
+}
+
+fn draw_command_context_assignment(
+    ui: &mut egui::Ui,
+    action: KeyAction,
+) -> egui::InnerResponse<egui::Response> {
+    crate::ui_helpers::indented_wrapped(ui, 12.0, |ui| {
+        ui.label(format!(
+            "{}: {}",
+            key_action_context_label(action),
+            compact_key_action_label(action)
+        ))
+        .on_hover_text(action.description())
+    })
+}
+
+fn command_editor_source_chord_section(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Keymap,
+    chord: Chord,
+) {
+    let chord_label = chord.display_name();
+    ui.label(
+        egui::RichText::new(format!("キー: {chord_label}"))
+            .strong()
+            .size(14.0),
+    );
+    ui.small("場所ごとの現在の割り当てです。割り当てたい場所を選ぶと、下に候補が表示されます。");
+
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label("場所:");
+            let selected = operation_keyboard_context_filter_label(
+                state.operation_assignment_keyboard_context,
+            );
+            egui::ComboBox::from_id_salt((
+                "command_editor_source_chord_context",
+                chord_label.clone(),
+            ))
+            .selected_text(selected)
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for context in key_assignment_context_filters() {
+                    let label = operation_keyboard_context_filter_label(context);
+                    ui.selectable_value(
+                        &mut state.operation_assignment_keyboard_context,
+                        context,
+                        label,
+                    );
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        });
+
+        let matches = actions_for_chord(keymap, chord, state.operation_assignment_keyboard_context);
+        if matches.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("現在の割り当て:");
+                ui.label(egui::RichText::new("割り当てなし").weak());
+            });
+        } else if state.operation_assignment_keyboard_context.is_none() {
+            // 場所「すべて」: 場所ごとに 1 行ずつ改行して表示する (横に連結すると複数割り当て時に
+            // 読みにくい、実機 FB)。各行は「場所: 操作」で、場所名ぶん軽くインデントする。
+            ui.label("現在の割り当て:");
+            for action in matches {
+                draw_command_context_assignment(ui, action);
+            }
+        } else {
+            // 特定の場所では横並び。複数文脈を含む編集モードは候補と同じ場所名を添える。
+            ui.horizontal_wrapped(|ui| {
+                ui.label("現在の割り当て:");
+                for action in matches {
+                    ui.label(chord_assignment_candidate_label(
+                        action,
+                        state.operation_assignment_keyboard_context,
+                    ))
+                    .on_hover_text(action.description());
+                }
+            });
+        }
+    });
+
+    ui.add_space(8.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        let heading = match state.operation_assignment_keyboard_context {
+            Some(context) => format!(
+                "{} に割り当てる操作を選ぶ",
+                operation_keyboard_context_filter_label(Some(context))
+            ),
+            None => "割り当てる操作を選ぶ".to_string(),
+        };
+        ui.label(egui::RichText::new(heading).strong());
+        ui.add_space(4.0);
+        command_filter_controls(ui, state, None);
+        ui.add_space(4.0);
+        let filter = state.command_filter.trim().to_string();
+        let key_filter = state.command_key_filter.trim().to_string();
+        let candidate_height = ui.available_height().max(180.0);
+        egui::ScrollArea::vertical().scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Always, ..Default::default() })
+            .id_salt(("command_editor_chord_assign_list", chord_label))
+            .max_height(candidate_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new(("command_editor_chord_assign_grid", chord.display_name()))
+                    .num_columns(4)
+                    .spacing([8.0, 3.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.strong("割り当て");
+                        ui.strong("操作");
+                        ui.strong("現在のキー");
+                        ui.strong("状態");
+                        ui.end_row();
+
+                        for &action in KeyAction::all()
+                            .iter()
+                            .filter(|action| action.is_user_facing())
+                        {
+                            if !operation_keyboard_context_filter_matches(
+                                state.operation_assignment_keyboard_context,
+                                action.context(),
+                            ) {
+                                continue;
+                            }
+                            let labels = keymap.chord_labels(action);
+                            if !command_action_matches_filter(action, &filter)
+                                || !command_key_labels_match_filter(&labels, &key_filter)
+                            {
+                                continue;
+                            }
+                            if ui.small_button("割り当て").clicked() {
+                                assign_chord_to_action_editor(state, keymap, action, chord);
+                            }
+                            ui.label(chord_assignment_candidate_label(
+                                action,
+                                state.operation_assignment_keyboard_context,
+                            ))
+                                .on_hover_text(action.description());
+                            assignment_values(ui, &labels, 0.0);
+                            ui.label(chord_assignment_candidate_status(keymap, action, chord))
+                                .on_hover_text(
+                                    "空きあり: 未使用のキー欄へ自動入力します。\n置換が必要: 編集ダイアログで置き換える行を選びます。",
+                                );
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
+}
+
+fn key_assignment_context_filters() -> [Option<KeyContext>; 9] {
+    [
+        None,
+        Some(KeyContext::Global),
+        Some(KeyContext::Grid),
+        Some(KeyContext::FsCommon),
+        Some(KeyContext::FsPageOverview),
+        Some(KeyContext::Rating),
+        Some(KeyContext::FsImage),
+        Some(KeyContext::FsVideo),
+        Some(KeyContext::Erase),
+    ]
+}
+
+fn assign_chord_to_action_editor(
+    state: &mut PreferencesState,
+    keymap: &Keymap,
+    action: KeyAction,
+    chord: Chord,
+) {
+    open_command_editor_dialog(state, action, Some(chord));
+    ensure_command_editor_loaded(state, keymap, action);
+    let label = chord.display_name();
+    if let Some(slot) = state
+        .command_chord_inputs
+        .iter()
+        .position(|input| command_input_matches_chord(action, input, chord))
+    {
+        state.command_edit_notice = Some(format!(
+            "{label} はすでにキー {} に入っています。必要なら「適用して閉じる」で保存します。",
+            slot + 1
+        ));
+        state.command_edit_error = None;
+        return;
+    }
+    let Some(slot) = state
+        .command_chord_inputs
+        .iter()
+        .position(|input| input.trim().is_empty())
+    else {
+        state.command_edit_notice = Some(format!(
+            "空きキー欄がありません。置き換えたい行の「このキーに置換」を押すと {label} に差し替えます。"
+        ));
+        state.command_edit_error = None;
+        return;
+    };
+    state.command_chord_inputs[slot] = label;
+    state.command_edit_notice = Some(format!(
+        "キー {} に {} を入れました。「適用して閉じる」で保存します。",
+        slot + 1,
+        state.command_chord_inputs[slot]
+    ));
+    state.command_edit_error = None;
+}
+
+fn operation_assignment_editor_context(
+    target: &OperationAssignmentTarget,
+) -> Option<RingShortcutContext> {
+    match target {
+        OperationAssignmentTarget::Ring { context, .. }
+        | OperationAssignmentTarget::RingSlot { context, .. } => Some(*context),
+        OperationAssignmentTarget::MouseButton { context, .. } => Some(*context),
+        OperationAssignmentTarget::MouseGesture { context, .. } => {
+            Some(context.gesture_action_context())
+        }
+        OperationAssignmentTarget::Key(_) | OperationAssignmentTarget::Chord(_) => None,
+    }
+}
+
+fn open_operation_assignment_editor(
+    state: &mut PreferencesState,
+    target: OperationAssignmentTarget,
+    tab: OperationAssignmentTab,
+) {
+    // 一覧 filter は利用者の選択として保持する。編集側はセッション固有の値を持ち、
+    // Key target では対象 action から導出するため、編集を開いても一覧 filter は変えない。
+    state.operation_assignment_keyboard_context = match &target {
+        OperationAssignmentTarget::Key(action) => Some(action.context()),
+        OperationAssignmentTarget::Chord(_) => state.operation_keyboard_context,
+        _ => None,
+    };
+    if let OperationAssignmentTarget::Chord(chord) = &target {
+        state.command_editor_source_chord = Some(*chord);
+    }
+    if let Some(context) = operation_assignment_editor_context(&target) {
+        state.operation_ring_context = context;
+        state.operation_mouse_gesture_context = right_drag_context_for_ring_context(context);
+    }
+    if let OperationAssignmentTarget::MouseGesture { context, .. } = &target {
+        state.operation_mouse_gesture_context = *context;
+    }
+    state.operation_assignment_editor = Some(OperationAssignmentEditor { target, tab });
+}
+
+fn close_assignment_editors(state: &mut PreferencesState) {
+    state.operation_assignment_editor = None;
+    state.operation_assignment_keyboard_context = None;
+    state.command_editor_source_chord = None;
+    state.command_capture_slot = None;
+    state.command_edit_notice = None;
+}
+
+fn keyboard_chord_picker(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+) {
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("キーボード図").strong());
+            ui.checkbox(&mut state.operation_keyboard_ctrl, "Ctrl");
+            ui.checkbox(&mut state.operation_keyboard_shift, "Shift");
+            ui.checkbox(&mut state.operation_keyboard_alt, "Alt");
+            ui.small(
+                "ホバーで割り当て状況を表示。クリックすると選択中コマンドの空きキー欄へ入ります。",
+            );
+        });
+        ui.add_space(6.0);
+
+        ui.vertical(|ui| {
+            ui.small("メインキー");
+            let rows = keyboard_picker_main_rows();
+            draw_keyboard_picker_rows(ui, state, keymap, &rows);
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.small("ナビゲーション");
+                    let rows = keyboard_picker_navigation_rows();
+                    draw_keyboard_picker_rows(ui, state, keymap, &rows);
+                });
+                ui.add_space(18.0);
+                ui.vertical(|ui| {
+                    ui.small("テンキー");
+                    let rows = keyboard_picker_numpad_rows();
+                    draw_keyboard_picker_rows(ui, state, keymap, &rows);
+                });
+            });
+        });
+    });
+}
+
+fn draw_keyboard_picker_rows(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+    rows: &[&'static [KeyboardPickerCell]],
+) {
+    for row in rows {
+        ui.horizontal(|ui| {
+            for &cell in *row {
+                match cell {
+                    KeyboardPickerCell::Key(key, label) => {
+                        let chord = Chord::new(
+                            state.operation_keyboard_ctrl,
+                            state.operation_keyboard_shift,
+                            state.operation_keyboard_alt,
+                            key,
+                        );
+                        let label = label.unwrap_or_else(|| key.display_name());
+                        let width = keyboard_picker_cell_width(label, key);
+                        let response =
+                            ui.add_sized([width, 24.0], egui::Button::new(label).small());
+                        let clicked = response.clicked();
+                        keyboard_picker_tooltip(response, || {
+                            cached_keyboard_chord_tooltip(state, keymap, chord)
+                        });
+                        if clicked {
+                            assign_keyboard_picker_chord(state, &keymap.keymap, chord);
+                        }
+                    }
+                    KeyboardPickerCell::Disabled(label) => {
+                        let width = keyboard_picker_label_width(label);
+                        ui.add_enabled_ui(false, |ui| {
+                            ui.add_sized([width, 24.0], egui::Button::new(label).small())
+                        })
+                        .inner
+                        .on_hover_text("現在は割り当て対象外です。");
+                    }
+                    KeyboardPickerCell::KeyIndent(label) => {
+                        // The substituted key's width plus the gap that would follow it. add_space
+                        // only advances the cursor, and the key after it is treated as the row's
+                        // first item, so it gets no leading item_spacing - which left A short of
+                        // Q by exactly one gap when this was the width alone.
+                        ui.add_space(
+                            keyboard_picker_label_width(label) + ui.spacing().item_spacing.x,
+                        );
+                    }
+                    KeyboardPickerCell::Spacer(width) => {
+                        ui.add_space(width);
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum KeyboardPickerCell {
+    Key(KeyName, Option<&'static str>),
+    Disabled(&'static str),
+    /// Assignable key rows use this when the key occupying the same leading column is omitted.
+    /// The renderer derives the indent from the same label-width table as a real key, so changing
+    /// standard key widths cannot leave the rows out of alignment.
+    KeyIndent(&'static str),
+    Spacer(f32),
+}
+
+fn keyboard_picker_main_rows() -> [&'static [KeyboardPickerCell]; 6] {
+    use KeyboardPickerCell::{Key, KeyIndent};
+    const EXTENDED_FUNCTION: &[KeyboardPickerCell] = &[
+        Key(KeyName::F13, None),
+        Key(KeyName::F14, None),
+        Key(KeyName::F15, None),
+        Key(KeyName::F16, None),
+        Key(KeyName::F17, None),
+        Key(KeyName::F18, None),
+        Key(KeyName::F19, None),
+        Key(KeyName::F20, None),
+        Key(KeyName::F21, None),
+        Key(KeyName::F22, None),
+        Key(KeyName::F23, None),
+        Key(KeyName::F24, None),
+    ];
+    const FUNCTION: &[KeyboardPickerCell] = &[
+        Key(KeyName::F1, None),
+        Key(KeyName::F2, None),
+        Key(KeyName::F3, None),
+        Key(KeyName::F4, None),
+        Key(KeyName::F5, None),
+        Key(KeyName::F6, None),
+        Key(KeyName::F7, None),
+        Key(KeyName::F8, None),
+        Key(KeyName::F9, None),
+        Key(KeyName::F10, None),
+        Key(KeyName::F11, None),
+        Key(KeyName::F12, None),
+    ];
+    const NUMBER: &[KeyboardPickerCell] = &[
+        Key(KeyName::Esc, None),
+        Key(KeyName::Num1, None),
+        Key(KeyName::Num2, None),
+        Key(KeyName::Num3, None),
+        Key(KeyName::Num4, None),
+        Key(KeyName::Num5, None),
+        Key(KeyName::Num6, None),
+        Key(KeyName::Num7, None),
+        Key(KeyName::Num8, None),
+        Key(KeyName::Num9, None),
+        Key(KeyName::Num0, None),
+        Key(KeyName::Minus, None),
+        Key(KeyName::JisCaret, Some("^")),
+        Key(KeyName::IntlYen, Some("￥")),
+        Key(KeyName::Backspace, None),
+    ];
+    const QWERTY: &[KeyboardPickerCell] = &[
+        Key(KeyName::Tab, None),
+        Key(KeyName::Q, None),
+        Key(KeyName::W, None),
+        Key(KeyName::E, None),
+        Key(KeyName::R, None),
+        Key(KeyName::T, None),
+        Key(KeyName::Y, None),
+        Key(KeyName::U, None),
+        Key(KeyName::I, None),
+        Key(KeyName::O, None),
+        Key(KeyName::P, None),
+        Key(KeyName::JisAt, Some("@")),
+        Key(KeyName::OpenBracket, None),
+    ];
+    // The rows below stand in for CapsLock and Shift, which are not assignable and so are not
+    // drawn. Align them with Q by substituting the width of the real Tab cell. `add_space` does
+    // not add item spacing; the following key supplies the same spacing as Q after the real Tab.
+    const HOME: &[KeyboardPickerCell] = &[
+        KeyIndent("Tab"),
+        Key(KeyName::A, None),
+        Key(KeyName::S, None),
+        Key(KeyName::D, None),
+        Key(KeyName::F, None),
+        Key(KeyName::G, None),
+        Key(KeyName::H, None),
+        Key(KeyName::J, None),
+        Key(KeyName::K, None),
+        Key(KeyName::L, None),
+        Key(KeyName::Semicolon, None),
+        Key(KeyName::Colon, None),
+        Key(KeyName::CloseBracket, None),
+        Key(KeyName::Enter, None),
+    ];
+    const BOTTOM: &[KeyboardPickerCell] = &[
+        KeyIndent("Tab"),
+        Key(KeyName::Z, None),
+        Key(KeyName::X, None),
+        Key(KeyName::C, None),
+        Key(KeyName::V, None),
+        Key(KeyName::B, None),
+        Key(KeyName::N, None),
+        Key(KeyName::M, None),
+        Key(KeyName::Comma, None),
+        Key(KeyName::Period, None),
+        Key(KeyName::Slash, None),
+        Key(KeyName::IntlRo, Some("＼")),
+        Key(KeyName::Space, None),
+    ];
+    [EXTENDED_FUNCTION, FUNCTION, NUMBER, QWERTY, HOME, BOTTOM]
+}
+
+fn keyboard_picker_navigation_rows() -> [&'static [KeyboardPickerCell]; 2] {
+    use KeyboardPickerCell::{Disabled, Key, Spacer};
+    const NAV_TOP: &[KeyboardPickerCell] = &[
+        Disabled("Insert"),
+        Key(KeyName::Home, None),
+        Key(KeyName::PageUp, None),
+        Spacer(48.0),
+        Spacer(48.0),
+        Key(KeyName::Up, None),
+    ];
+    const NAV_BOTTOM: &[KeyboardPickerCell] = &[
+        Key(KeyName::Delete, None),
+        Key(KeyName::End, None),
+        Key(KeyName::PageDown, None),
+        Spacer(48.0),
+        Key(KeyName::Left, None),
+        Key(KeyName::Down, None),
+        Key(KeyName::Right, None),
+    ];
+    [NAV_TOP, NAV_BOTTOM]
+}
+
+fn keyboard_picker_numpad_rows() -> [&'static [KeyboardPickerCell]; 5] {
+    use KeyboardPickerCell::{Disabled, Key, Spacer};
+    const NUMPAD_TOP: &[KeyboardPickerCell] = &[
+        Disabled("NumLock"),
+        Key(KeyName::NumpadDivide, Some("Num/")),
+        Key(KeyName::NumpadMultiply, Some("Num*")),
+        Key(KeyName::NumpadSubtract, Some("Num-")),
+    ];
+    const NUMPAD_789: &[KeyboardPickerCell] = &[
+        Key(KeyName::Numpad7, Some("Num7")),
+        Key(KeyName::Numpad8, Some("Num8")),
+        Key(KeyName::Numpad9, Some("Num9")),
+        Key(KeyName::NumpadAdd, Some("Num+")),
+    ];
+    const NUMPAD_456: &[KeyboardPickerCell] = &[
+        Key(KeyName::Numpad4, Some("Num4")),
+        Key(KeyName::Numpad5, Some("Num5")),
+        Key(KeyName::Numpad6, Some("Num6")),
+        Key(KeyName::NumpadEnter, Some("Enter")),
+    ];
+    const NUMPAD_123: &[KeyboardPickerCell] = &[
+        Key(KeyName::Numpad1, Some("Num1")),
+        Key(KeyName::Numpad2, Some("Num2")),
+        Key(KeyName::Numpad3, Some("Num3")),
+        Spacer(62.0),
+    ];
+    const NUMPAD_0: &[KeyboardPickerCell] = &[
+        Key(KeyName::Numpad0, Some("Num0")),
+        Key(KeyName::NumpadDecimal, Some("Num.")),
+        Spacer(44.0),
+        Spacer(62.0),
+    ];
+    [NUMPAD_TOP, NUMPAD_789, NUMPAD_456, NUMPAD_123, NUMPAD_0]
+}
+
+fn keyboard_picker_cell_width(label: &str, key: KeyName) -> f32 {
+    match key {
+        KeyName::Backspace => 76.0,
+        KeyName::Enter => 68.0,
+        KeyName::NumpadEnter => 62.0,
+        KeyName::Space => 132.0,
+        KeyName::PageUp | KeyName::PageDown => 62.0,
+        _ => keyboard_picker_label_width(label),
+    }
+}
+
+fn keyboard_picker_label_width(label: &str) -> f32 {
+    match label {
+        "Insert" | "Delete" | "PageUp" | "PageDown" | "NumLock" => 62.0,
+        _ => 44.0,
+    }
+}
+
+fn keyboard_picker_tooltip<T: Into<egui::WidgetText>>(
+    response: egui::Response,
+    text: impl FnOnce() -> T,
+) -> egui::Response {
+    // on_hover_text also supplies AccessKit descriptions, even before hover.
+    if response.ctx.has_accesskit_node(response.id) {
+        response.on_hover_text(text())
+    } else {
+        response.on_hover_ui(|ui| {
+            // Match egui::Response::on_hover_text's width and Label exactly.
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(text()));
+        })
+    }
+}
+
+fn command_row_tooltip(response: egui::Response, text: &'static str) -> egui::Response {
+    keyboard_picker_tooltip(response, || {
+        #[cfg(test)]
+        COMMAND_ROW_TOOLTIP_BUILDS.with(|count| count.set(count.get() + 1));
+        text
+    })
+}
+
+pub(super) struct KeyboardTooltipCache {
+    keymap: Arc<CommandKeymapCache>,
+    context: Option<KeyContext>,
+    modifiers: [bool; 3],
+    text: std::collections::HashMap<Chord, egui::WidgetText>,
+}
+
+fn cached_keyboard_chord_tooltip(
+    state: &mut PreferencesState,
+    keymap: &Arc<CommandKeymapCache>,
+    chord: Chord,
+) -> egui::WidgetText {
+    let modifiers = [
+        state.operation_keyboard_ctrl,
+        state.operation_keyboard_shift,
+        state.operation_keyboard_alt,
+    ];
+    let context = state.operation_keyboard_context;
+    if state.keyboard_tooltip_cache.as_ref().is_none_or(|cache| {
+        !Arc::ptr_eq(&cache.keymap, keymap)
+            || cache.context != context
+            || cache.modifiers != modifiers
+    }) {
+        state.keyboard_tooltip_cache = Some(KeyboardTooltipCache {
+            keymap: Arc::clone(keymap),
+            context,
+            modifiers,
+            text: Default::default(),
+        });
+    }
+    state
+        .keyboard_tooltip_cache
+        .as_mut()
+        .unwrap()
+        .text
+        .entry(chord)
+        .or_insert_with(|| {
+            // Arc-backed RichText lets AccessKit and hover share the same text.
+            // Match WidgetText::Text's default Label format, including its deferred
+            // placeholder color rather than capturing a local style color here.
+            egui::RichText::new(keyboard_chord_tooltip(&keymap.keymap, chord, context))
+                .color(egui::Color32::PLACEHOLDER)
+                .into()
+        })
+        .clone()
+}
+
+#[cfg(test)]
+thread_local! {
+    static KEYBOARD_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_WIDTH_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMAND_ROW_TOOLTIP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn keyboard_chord_tooltip(
+    keymap: &Keymap,
+    chord: Chord,
+    context_filter: Option<crate::keymap::KeyContext>,
+) -> String {
+    #[cfg(test)]
+    KEYBOARD_TOOLTIP_BUILDS.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    let _phase_timer = hover_measurement::timer("key_tooltip_text");
+    let mut lines = vec![chord.display_name()];
+    let mut matches = Vec::new();
+    for &action in KeyAction::all()
+        .iter()
+        .filter(|action| action.is_user_facing())
+    {
+        if !operation_keyboard_context_filter_matches(context_filter, action.context()) {
+            continue;
+        }
+        if keymap.effective_chords(action).contains(&chord) {
+            matches.push(format!(
+                "{} / {}",
+                key_action_context_label(action),
+                action.description()
+            ));
+        }
+    }
+    if matches.is_empty() {
+        lines.push("割り当てなし".to_string());
+    } else {
+        lines.extend(matches);
+    }
+    lines.join("\n")
+}
+
+/// Standalone phase timings deliberately kept out of production draw paths.
+/// These call the same functions once per frame, but are not additive timings
+/// of the complete dialog (they use a separate, warmed egui context/layout).
+#[cfg(test)]
+pub(super) mod hover_measurement {
+    use super::*;
+    use serde_json::json;
+    use std::time::Instant;
+
+    thread_local! {
+        static PHASES: std::cell::RefCell<Option<std::collections::BTreeMap<&'static str, f64>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) struct Timer(&'static str, Option<Instant>);
+    pub(super) fn timer(name: &'static str) -> Timer {
+        Timer(
+            name,
+            PHASES.with(|p| p.borrow().is_some()).then(Instant::now),
+        )
+    }
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            if let Some(start) = self.1 {
+                PHASES.with(|p| {
+                    if let Some(phases) = p.borrow_mut().as_mut() {
+                        *phases.entry(self.0).or_default() +=
+                            start.elapsed().as_secs_f64() * 1000.0;
+                    }
+                });
+            }
+        }
+    }
+
+    pub(in super::super) fn phase_breakdown(
+        state: &mut PreferencesState,
+        warmup: usize,
+        measured: usize,
+        commands: bool,
+        accesskit: bool,
+    ) -> serde_json::Value {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        if accesskit {
+            ctx.enable_accesskit();
+        }
+        let mut samples = Vec::new();
+        for frame in 0..warmup + measured {
+            PHASES.with(|p| *p.borrow_mut() = Some(Default::default()));
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 640.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let _page_timer = timer("page_total");
+                            if commands {
+                                page_command_overview(ui, state);
+                            } else {
+                                let start = timer("keyboard_keymap_cache");
+                                let cache = state.command_keymap();
+                                drop(start);
+                                let start = timer("keyboard_picker");
+                                keyboard_chord_picker(ui, state, &cache);
+                                drop(start);
+                                command_list(ui, state, &cache);
+                            }
+                        });
+                    });
+                },
+            );
+            let phases = PHASES.with(|p| p.borrow_mut().take().unwrap());
+            if frame >= warmup {
+                assert_eq!(output.platform_output.num_completed_passes, 1);
+                samples.push(phases);
+            }
+            output.drop_without_applying_deltas();
+        }
+        let mut phases = serde_json::Map::new();
+        for name in [
+            "page_total",
+            "overview_keymap_conflicts",
+            "overview_rows",
+            "overview_width",
+            "overview_grid",
+            "keyboard_keymap_cache",
+            "keyboard_picker",
+            "list_rows",
+            "list_width",
+            "list_grid",
+            "key_tooltip_text",
+        ] {
+            if samples.iter().any(|s| s.contains_key(name)) {
+                phases.insert(
+                    name.into(),
+                    super::super::hover_perf::summary(
+                        samples.iter().map(|s| s.get(name).copied().unwrap_or(0.0)),
+                    ),
+                );
+            }
+        }
+        json!({"case": format!("{}_phases_{}_ak{}", if commands {"C"} else {"K"}, if state.settings.keymap.overrides.is_empty() {"default"} else {"20_overrides"}, accesskit),
+            "kind": "standalone_instrumented_production_page_not_additive_to_dialog", "phase_ms": phases, "measured_frames": measured,
+            "note": "Rows/width include cache lookups; Grid includes row layout and tooltip registration. page_total is the same Context's page interval, added after the before measurement only for after residual shares. key_tooltip_text is nested within keyboard_picker. Missing means no construction in steady frames."})
+    }
+
+    pub(in super::super) fn breakdown(
+        state: &mut PreferencesState,
+        warmup: usize,
+        measured: usize,
+    ) -> serde_json::Value {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let mut timings: Vec<[f64; 3]> = Vec::new();
+        for frame in 0..warmup + measured {
+            let mut times = [0.0; 3];
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 640.0),
+                    )),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |root_ui| {
+                    egui::CentralPanel::default().show(root_ui, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            let start = Instant::now();
+                            let cache = state.command_keymap();
+                            times[0] = start.elapsed().as_secs_f64() * 1000.0;
+                            let start = Instant::now();
+                            keyboard_chord_picker(ui, state, &cache);
+                            times[1] = start.elapsed().as_secs_f64() * 1000.0;
+                            let start = Instant::now();
+                            command_list(ui, state, &cache);
+                            times[2] = start.elapsed().as_secs_f64() * 1000.0;
+                        });
+                    });
+                },
+            );
+            if frame >= warmup {
+                assert_eq!(output.platform_output.num_completed_passes, 1);
+                timings.push(times);
+            }
+            output.drop_without_applying_deltas();
+        }
+        let mut phases = serde_json::Map::new();
+        for (index, name) in [
+            "keymap_and_conflicts_cache",
+            "keyboard_chord_picker",
+            "command_list",
+        ]
+        .iter()
+        .enumerate()
+        {
+            phases.insert(
+                (*name).into(),
+                super::super::hover_perf::summary(timings.iter().map(|t| t[index])),
+            );
+        }
+        let key_count = keyboard_picker_main_rows()
+            .into_iter()
+            .chain(keyboard_picker_navigation_rows())
+            .chain(keyboard_picker_numpad_rows())
+            .flat_map(|row| row.iter())
+            .filter(|cell| matches!(cell, KeyboardPickerCell::Key(..)))
+            .count();
+        let filtered_actions = KeyAction::all()
+            .iter()
+            .filter(|a| {
+                a.is_user_facing()
+                    && operation_keyboard_context_filter_matches(
+                        state.operation_keyboard_context,
+                        a.context(),
+                    )
+            })
+            .count();
+        assert!(state.command_filter.is_empty() && state.command_key_filter.is_empty());
+        json!({"case": if state.settings.keymap.overrides.is_empty() {"K_breakdown_default"} else {"K_breakdown_20_overrides"},
+            "kind": "standalone_same_functions_not_additive_to_dialog", "measured_frames": measured,
+            "count_note": "steady unchanged settings and warmed rows/width caches, AccessKit off, no hovered key in this standalone layout; calls, not heap allocations; first construction is outside measured frames",
+            "phase_ms": phases, "effective_chords_calls_per_page_frame_calculated": {
+                "assignable_keys": key_count,
+                "filtered_user_facing_actions": filtered_actions,
+                "from_settings_conflict_scan": 0,
+                "second_conflict_scan": 0,
+                "keyboard_tooltip_eager_scans": 0,
+                "command_list_chord_labels": 0, "total": 0}})
+    }
+}
+
+fn assign_keyboard_picker_chord(state: &mut PreferencesState, keymap: &Keymap, chord: Chord) {
+    let matches = actions_for_chord(keymap, chord, state.operation_keyboard_context);
+    state.command_editor_source_chord = Some(chord);
+    state.command_selected = None;
+    state.command_edit_loaded_for = None;
+    state.command_capture_slot = None;
+    state.command_edit_error = None;
+    state.command_edit_notice = None;
+    open_operation_assignment_editor(
+        state,
+        OperationAssignmentTarget::Chord(chord),
+        OperationAssignmentTab::Keyboard,
+    );
+    state.command_edit_error = if matches.is_empty() {
+        Some("このキーに割り当てるコマンドを下の一覧から選んでください。".to_string())
+    } else {
+        None
+    };
+}
+
+fn actions_for_chord(
+    keymap: &Keymap,
+    chord: Chord,
+    context_filter: Option<crate::keymap::KeyContext>,
+) -> Vec<KeyAction> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| action.is_user_facing())
+        .filter(|action| {
+            operation_keyboard_context_filter_matches(context_filter, action.context())
+                && keymap.effective_chords(*action).contains(&chord)
+        })
+        .collect()
+}
+
+fn open_command_editor_dialog(
+    state: &mut PreferencesState,
+    action: KeyAction,
+    source_chord: Option<Chord>,
+) {
+    state.command_editor_source_chord = source_chord;
+    open_operation_assignment_editor(
+        state,
+        OperationAssignmentTarget::Key(action),
+        OperationAssignmentTab::Keyboard,
+    );
+}
+
+fn push_unique_label(labels: &mut Vec<String>, label: String) {
+    if !labels.contains(&label) {
+        labels.push(label);
+    }
+}
+
+fn right_drag_context_for_ring_context(context: RingShortcutContext) -> RightDragContext {
+    match context {
+        RingShortcutContext::Grid => RightDragContext::Grid,
+        RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
+        RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
+    }
+}
+
+fn ring_assignment_labels(
+    settings: &RingShortcutSettings,
+    context: RingShortcutContext,
+    action: &RingActionId,
+) -> Vec<String> {
+    let right_drag_context = right_drag_context_for_ring_context(context);
+    if settings.right_drag_mode(right_drag_context) != RightDragMode::RingShortcut {
+        return Vec::new();
+    }
+    settings
+        .profile(context)
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| {
+            (slot == action).then(|| {
+                RingDirection::all()
+                    .get(idx)
+                    .map(|direction| format!("右ドラッグ {}", direction.label()))
+            })?
+        })
+        .collect()
+}
+
+fn gamepad_ring_assignment_labels(
+    settings: &RingShortcutSettings,
+    gamepad_enabled: bool,
+    context: RingShortcutContext,
+    action: &RingActionId,
+) -> Vec<String> {
+    if !gamepad_enabled {
+        return Vec::new();
+    }
+    settings
+        .profile(context)
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| {
+            (slot == action).then(|| {
+                RingDirection::all()
+                    .get(idx)
+                    .map(|direction| format!("X+{}", direction.label()))
+            })?
+        })
+        .collect()
+}
+
+fn mouse_assignment_labels(
+    settings: &RingShortcutSettings,
+    context: RingShortcutContext,
+    action: &RingActionId,
+) -> Vec<String> {
+    let mut labels = Vec::new();
+    let buttons = settings.mouse_button_profile(context);
+    if action.is_available_for_mouse_button_assignment(context) {
+        if buttons.back == *action {
+            push_unique_label(&mut labels, "戻るボタン".to_string());
+        }
+        if buttons.forward == *action {
+            push_unique_label(&mut labels, "進むボタン".to_string());
+        }
+        if buttons.middle == *action {
+            push_unique_label(&mut labels, "ホイールクリック".to_string());
+        }
+    }
+
+    for &right_drag_context in RightDragContext::all() {
+        if right_drag_context.gesture_action_context() != context
+            || settings.right_drag_mode(right_drag_context) != RightDragMode::MouseGesture
+        {
+            continue;
+        }
+        let profile = settings.mouse_gesture_profile(right_drag_context);
+        for binding in &profile.bindings {
+            if binding.action == *action {
+                push_unique_label(
+                    &mut labels,
+                    format!(
+                        "{} {}",
+                        right_drag_context.label(),
+                        format_mouse_gesture_pattern(&binding.pattern)
+                    ),
+                );
+            }
+        }
+    }
+    labels
+}
+
+fn effective_mouse_button_action(
+    action: &RingActionId,
+    context: RingShortcutContext,
+) -> RingActionId {
+    if action.is_available_for_mouse_button_assignment(context) {
+        action.clone()
+    } else {
+        RingActionId::None
+    }
+}
+
+fn command_conflict_summary(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    conflicts: &[BindingConflict],
+) {
+    if conflicts.is_empty() {
+        ui.label(
+            egui::RichText::new("競合している割り当てはありません。")
+                .size(11.0)
+                .weak(),
+        );
+        return;
+    }
+
+    ui.group(|ui| {
+        ui.label(
+            egui::RichText::new(format!("競合している割り当て: {} 件", conflicts.len()))
+                .strong()
+                .color(ui.visuals().warn_fg_color),
+        );
+        ui.small("上から処理される側が優先される場合があります。必要に応じて片方を別キーに変更するか、割り当てを解除してください。");
+
+        egui::Grid::new("command_conflicts")
+            .num_columns(4)
+            .spacing([8.0, 3.0])
+            .striped(true)
+            .show(ui, |ui| {
+                ui.strong("キー");
+                ui.strong("種類");
+                ui.strong("操作");
+                ui.strong("相手");
+                ui.end_row();
+
+                for conflict in conflicts {
+                    ui.monospace(conflict.chord.display_name());
+                    ui.label(binding_conflict_kind_label(conflict.kind))
+                        .on_hover_text(binding_conflict_kind_help(conflict.kind));
+                    if ui
+                        .button(contextual_key_action_label(conflict.action))
+                        .on_hover_text(conflict.action.description())
+                        .clicked()
+                    {
+                        open_command_editor_dialog(state, conflict.action, Some(conflict.chord));
+                    }
+                    if let Some(other) = conflict.other_action {
+                        if ui
+                            .button(contextual_key_action_label(other))
+                            .on_hover_text(other.description())
+                            .clicked()
+                        {
+                            open_command_editor_dialog(state, other, Some(conflict.chord));
+                        }
+                    } else {
+                        ui.label(
+                            conflict
+                                .reserved_kind
+                                .map_or("固定キー", ReservedBindingKind::label),
+                        );
+                    }
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+fn raw_overridden_actions(settings: &crate::keymap::KeymapSettings) -> HashSet<KeyAction> {
+    // Match override_chord_labels(...).is_some(), including invalid/empty chords
+    // and aliases/duplicates, rather than the parsed effective Keymap overrides.
+    settings
+        .overrides
+        .iter()
+        .filter_map(|binding| KeyAction::parse_ini_name(&binding.action))
+        .collect()
+}
+
+fn command_list(ui: &mut egui::Ui, state: &mut PreferencesState, keymap: &Arc<CommandKeymapCache>) {
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("list_rows");
+    let rows = cached_command_rows(state, keymap, false);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let phase_timer = hover_measurement::timer("list_width");
+    let key_column_width = cached_command_width(ui, state, false);
+    #[cfg(test)]
+    drop(phase_timer);
+    #[cfg(test)]
+    let _grid_timer = hover_measurement::timer("list_grid");
+    ui.label(egui::RichText::new("コマンド一覧").strong());
+
+    egui::Grid::new("command_settings_actions")
+        .num_columns(5)
+        .spacing([8.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("編集");
+            ui.strong("操作");
+            ui.strong("キー");
+            ui.strong("場所");
+            ui.strong("状態");
+            ui.end_row();
+
+            for row in rows.iter() {
+                let OperationOverviewTarget::Key(action) = &row.target else {
+                    unreachable!()
+                };
+                let action = *action;
+                let selected = state.command_selected == Some(action);
+                if ui
+                    .selectable_label(selected, if selected { "選択中" } else { "編集" })
+                    .clicked()
+                {
+                    open_command_editor_dialog(state, action, None);
+                }
+
+                command_row_tooltip(ui.label(&row.label), row.hover);
+
+                assignment_values_with_measured_width(ui, &row.assignments[0].1, key_column_width);
+
+                ui.label(&row.context);
+
+                if row.status.is_empty() {
+                    ui.label(egui::RichText::new("既定").weak());
+                } else {
+                    let color = if row.conflicted {
+                        egui::Color32::from_rgb(220, 120, 80)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.label(egui::RichText::new(&row.status).color(color));
+                }
+                ui.end_row();
+            }
+        });
+}
+
+fn command_list_rows(
+    state: &PreferencesState,
+    keymap: &Keymap,
+    conflicted: &HashSet<KeyAction>,
+    overridden: &HashSet<KeyAction>,
+) -> Vec<OperationOverviewRow> {
+    KeyAction::all()
+        .iter()
+        .copied()
+        .filter(|action| {
+            action.is_user_facing()
+                && operation_keyboard_context_filter_matches(
+                    state.operation_keyboard_context,
+                    action.context(),
+                )
+                && command_action_matches_filter(*action, state.command_filter.trim())
+        })
+        .map(|action| (action, keymap.chord_labels(action)))
+        .filter(|(_, labels)| {
+            command_key_labels_match_filter(labels, state.command_key_filter.trim())
+        })
+        .map(|(action, labels)| {
+            let mut status = Vec::new();
+            if overridden.contains(&action) {
+                status.push("上書き");
+            }
+            let is_conflicted = conflicted.contains(&action);
+            if is_conflicted {
+                status.push("競合");
+            }
+            OperationOverviewRow {
+                label: compact_key_action_label(action),
+                context: key_action_context_label(action).to_owned(),
+                assignments: vec![("キー", labels)],
+                status: status.join(" / "),
+                conflicted: is_conflicted,
+                hover: action.description(),
+                target: OperationOverviewTarget::Key(action),
+            }
+        })
+        .filter(|row| command_row_matches_assignment_filter(row, state.command_assignment_filter))
+        .collect()
+}
+
+fn command_editor_for_action(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    keymap: &Keymap,
+    conflicts: &[BindingConflict],
+    keyboard_capture_blocked: bool,
+    action: KeyAction,
+) {
+    ui.label(egui::RichText::new("割り当て編集").strong());
+    ensure_command_editor_loaded(state, keymap, action);
+    if let Some(slot) = state.command_capture_slot
+        && let Some(result) = poll_command_chord_capture(ui.ctx(), action, keyboard_capture_blocked)
+    {
+        match result {
+            Ok(label) if slot < state.command_chord_inputs.len() => {
+                state.command_chord_inputs[slot] = label;
+                state.command_edit_error = None;
+                state.command_edit_notice = Some(format!(
+                    "キー {} に {} を入力しました。「適用して閉じる」で保存します。",
+                    slot + 1,
+                    state.command_chord_inputs[slot]
+                ));
+            }
+            Ok(_) => {}
+            Err(message) => {
+                state.command_edit_error = Some(message);
+                state.command_edit_notice = None;
+            }
+        }
+        state.command_capture_slot = None;
+    }
+
+    let title = compact_key_action_label(action);
+    ui.label(egui::RichText::new(&title).strong());
+    if title != action.description() {
+        ui.label(action.description());
+    }
+    ui.small(format!(
+        "{} / {}",
+        key_action_context_label(action),
+        key_trigger_label(action.trigger())
+    ));
+
+    let effective_labels = keymap.chord_labels(action);
+    ui.small("現在有効なキー:");
+    assignment_summary(ui, &[("キー", effective_labels)], 0.0);
+
+    let assignment_state = match state.settings.keymap.override_chord_labels(action) {
+        Some(labels) if labels.is_empty() => "状態: キー割り当て解除を保存済み",
+        Some(_) => "状態: 上書き設定を使用中",
+        None => "状態: 既定キーを使用中",
+    };
+    ui.small(assignment_state);
+    if let Some(source_chord) = state.command_editor_source_chord {
+        ui.small(format!(
+            "選択中のキー: {}。空欄に追加するか、任意の行をこのキーに置換できます。",
+            source_chord.display_name()
+        ));
+    }
+
+    ui.add_space(8.0);
+    let modifier_hold = action.trigger() == KeyTrigger::ModifierHold;
+    if modifier_hold {
+        modifier_hold_command_editor(ui, state);
+    } else {
+        let preview_conflicts = preview_command_editor_conflicts(state, action, conflicts);
+        for idx in 0..state.command_chord_inputs.len() {
+            ui.horizontal(|ui| {
+                let key_label = ui.add_sized(
+                    [48.0, ui.spacing().interact_size.y],
+                    egui::Label::new(format!("キー {}", idx + 1)),
+                );
+                {
+                    let input = &mut state.command_chord_inputs[idx];
+                    ui.add_sized(
+                        [command_chord_input_width(), ui.spacing().interact_size.y],
+                        egui::TextEdit::singleline(input).hint_text(if idx == 0 {
+                            "例: Ctrl+F / F13 / none"
+                        } else {
+                            ""
+                        }),
+                    )
+                    .labelled_by(key_label.id);
+                }
+                let capture_active = state.command_capture_slot == Some(idx);
+                let capture_label = if capture_active {
+                    "入力待ち..."
+                } else {
+                    "押して入力"
+                };
+                if ui
+                    .add(egui::Button::new(capture_label).small())
+                    .on_hover_text("次に押したキーをこの欄へ入れます。Esc でキャンセルします")
+                    .clicked()
+                {
+                    state.command_capture_slot = Some(idx);
+                    state.command_edit_error = None;
+                    state.command_edit_notice = None;
+                }
+                if ui
+                    .add(egui::Button::new("解除").small())
+                    .on_hover_text("この行のキー割り当てだけを解除します")
+                    .clicked()
+                {
+                    state.command_chord_inputs[idx].clear();
+                    if state.command_capture_slot == Some(idx) {
+                        state.command_capture_slot = None;
+                    }
+                    state.command_edit_error = None;
+                    state.command_edit_notice =
+                        Some(format!("キー {} の割り当てを解除しました。", idx + 1));
+                }
+                if let Some(source_chord) = state.command_editor_source_chord {
+                    let source_label = source_chord.display_name();
+                    let already_this_row = command_input_matches_chord(
+                        action,
+                        state.command_chord_inputs[idx].as_str(),
+                        source_chord,
+                    );
+                    if already_this_row {
+                        ui.label(egui::RichText::new("選択中").weak());
+                    } else if ui
+                        .add(egui::Button::new("このキーに置換").small())
+                        .on_hover_text(format!(
+                            "キー {} を {} に置き換えます",
+                            idx + 1,
+                            source_label
+                        ))
+                        .clicked()
+                    {
+                        state.command_chord_inputs[idx] = source_label;
+                        state.command_capture_slot = None;
+                        state.command_edit_error = None;
+                        state.command_edit_notice = Some(format!(
+                            "キー {} を {} に置き換えました。「適用して閉じる」で保存します。",
+                            idx + 1,
+                            state.command_chord_inputs[idx]
+                        ));
+                    }
+                }
+            });
+            if let Some(label) = command_slot_conflict_label(
+                &preview_conflicts,
+                action,
+                state.command_chord_inputs[idx].as_str(),
+            ) {
+                ui.horizontal(|ui| {
+                    ui.add_space(56.0);
+                    ui.colored_label(egui::Color32::from_rgb(220, 150, 80), label)
+                        .on_hover_text("このキーを同時に使う可能性がある操作があります。必要に応じて片方を変更するか解除してください。");
+                });
+            }
+        }
+        ui.small("空欄または none の行は保存時に割り当てから外れます。すべて空欄にすると、この操作のキー割り当ては解除されます。");
+    }
+
+    if let Some(error) = &state.command_edit_error {
+        ui.colored_label(egui::Color32::from_rgb(220, 90, 80), error);
+    }
+    if let Some(notice) = &state.command_edit_notice {
+        ui.colored_label(egui::Color32::from_rgb(80, 130, 180), notice);
+    }
+
+    ui.horizontal(|ui| {
+        if ui.button("適用して閉じる").clicked() {
+            apply_command_editor(state, action);
+            if state.command_edit_error.is_none() {
+                close_assignment_editors(state);
+            }
+        }
+        if ui.button("既定に戻す").clicked() {
+            state.settings.keymap.remove_override(action);
+            state.command_edit_loaded_for = None;
+            state.command_capture_slot = None;
+            state.command_edit_error = None;
+            close_assignment_editors(state);
+        }
+        if ui.button("閉じる").clicked() {
+            close_assignment_editors(state);
+        }
+    });
+
+    let related: Vec<BindingConflict> = conflicts
+        .iter()
+        .copied()
+        .filter(|conflict| conflict.action == action || conflict.other_action == Some(action))
+        .collect();
+    if !related.is_empty() {
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("このコマンドの競合")
+                .strong()
+                .color(ui.visuals().warn_fg_color),
+        );
+        for conflict in related {
+            ui.horizontal(|ui| {
+                ui.monospace(conflict.chord.display_name());
+                ui.label(binding_conflict_kind_label(conflict.kind))
+                    .on_hover_text(binding_conflict_kind_help(conflict.kind));
+                let other = if conflict.action == action {
+                    conflict.other_action
+                } else {
+                    Some(conflict.action)
+                };
+                if let Some(other) = other {
+                    if ui
+                        .button(contextual_key_action_label(other))
+                        .on_hover_text(other.description())
+                        .clicked()
+                    {
+                        select_command_action(state, other);
+                    }
+                } else if let Some(kind) = conflict.reserved_kind {
+                    ui.label(kind.label());
+                }
+            });
+        }
+    }
+}
+
+fn command_chord_input_width() -> f32 {
+    300.0
+}
+
+fn chord_assignment_candidate_status(keymap: &Keymap, action: KeyAction, chord: Chord) -> String {
+    if keymap.effective_chords(action).contains(&chord) {
+        return "割り当て済み".to_string();
+    }
+    let labels = keymap.chord_labels(action);
+    if labels.len() >= 3 {
+        "置換が必要".to_string()
+    } else {
+        "空きあり".to_string()
+    }
+}
+
+fn command_input_matches_chord(action: KeyAction, input: &str, chord: Chord) -> bool {
+    parse_chord_for_action(action, input.trim())
+        .ok()
+        .flatten()
+        .is_some_and(|parsed| parsed == chord)
+}
+
+fn preview_command_editor_conflicts(
+    state: &PreferencesState,
+    action: KeyAction,
+    fallback: &[BindingConflict],
+) -> Vec<BindingConflict> {
+    let Ok(chords) = parse_command_chord_inputs_for_editor(action, &state.command_chord_inputs)
+    else {
+        return fallback.to_vec();
+    };
+    let mut settings = state.settings.keymap.clone();
+    if chords.is_empty() {
+        settings.disable_action(action);
+    } else {
+        settings.set_override_chords(action, chords);
+    }
+    Keymap::from_settings(&settings).binding_conflicts()
+}
+
+fn command_slot_conflict_label(
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+    input: &str,
+) -> Option<String> {
+    let chord = parse_chord_for_action(action, input.trim())
+        .ok()
+        .flatten()?;
+    let mut peers = Vec::new();
+    for conflict in conflicts
+        .iter()
+        .filter(|conflict| conflict.chord == chord)
+        .filter(|conflict| conflict.action == action || conflict.other_action == Some(action))
+    {
+        let peer = if conflict.action == action {
+            conflict
+                .other_action
+                .map(contextual_key_action_label)
+                .or_else(|| conflict.reserved_kind.map(|kind| kind.label().to_string()))
+        } else {
+            Some(contextual_key_action_label(conflict.action))
+        };
+        if let Some(peer) = peer
+            && !peers.contains(&peer)
+        {
+            peers.push(peer);
+        }
+    }
+    if peers.is_empty() {
+        None
+    } else {
+        Some(format!("「{}」と競合", peers.join("、")))
+    }
+}
+
+fn modifier_hold_command_editor(ui: &mut egui::Ui, state: &mut PreferencesState) {
+    ui.label("長押しに使う修飾キー:");
+    ui.horizontal_wrapped(|ui| {
+        for &kind in ModKind::all() {
+            let label = kind.display_name();
+            let selected = modifier_hold_editor_choice(&state.command_chord_inputs) == Some(kind);
+            if ui.selectable_label(selected, label).clicked() {
+                set_single_command_chord_input(state, kind.settings_name());
+            }
+        }
+        let disabled = modifier_hold_editor_choice(&state.command_chord_inputs).is_none();
+        if ui.selectable_label(disabled, "割り当て解除").clicked() {
+            state.command_chord_inputs = std::array::from_fn(|_| String::new());
+            state.command_capture_slot = None;
+            state.command_edit_error = None;
+        }
+    });
+    ui.small("左右不問または右側限定の修飾キー、もしくは割り当て解除を選んでから「適用して閉じる」を押します。");
+}
+
+fn modifier_hold_editor_choice(inputs: &[String; 3]) -> Option<ModKind> {
+    let mut labels = inputs.iter().map(|s| s.trim()).filter(|s| !s.is_empty());
+    let first = labels.next()?;
+    if labels.next().is_some() || first.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    ModKind::parse(first)
+}
+
+fn set_single_command_chord_input(state: &mut PreferencesState, label: &str) {
+    state.command_chord_inputs = std::array::from_fn(|idx| {
+        if idx == 0 {
+            label.to_string()
+        } else {
+            String::new()
+        }
+    });
+    state.command_capture_slot = None;
+    state.command_edit_error = None;
+}
+
+fn assignment_values(ui: &mut egui::Ui, values: &[String], column_width: f32) {
+    assignment_values_with_measured_width(
+        ui,
+        values,
+        column_width.max(assignment_values_width(ui, values)),
+    );
+}
+
+/// The command list already measured every row to obtain the shared column width.
+fn assignment_values_with_measured_width(ui: &mut egui::Ui, values: &[String], column_width: f32) {
+    if values.is_empty() {
+        ui.label(egui::RichText::new("未設定").weak());
+    } else {
+        ui.vertical(|ui| {
+            // A chord is one unit; only separate bindings start a new line.
+            // Reserve its measured font width before Grid lays out later columns.
+            ui.set_min_width(column_width);
+            for value in values {
+                ui.add(egui::Label::new(egui::RichText::new(value).monospace()).extend());
+            }
+        });
+    }
+}
+
+fn select_command_action(state: &mut PreferencesState, action: KeyAction) {
+    state.command_selected = Some(action);
+    state.command_edit_loaded_for = None;
+    state.command_capture_slot = None;
+    state.command_edit_error = None;
+    state.command_edit_notice = None;
+}
+
+fn ensure_command_editor_loaded(state: &mut PreferencesState, keymap: &Keymap, action: KeyAction) {
+    if state.command_edit_loaded_for == Some(action) {
+        return;
+    }
+    let labels = state
+        .settings
+        .keymap
+        .override_chord_labels(action)
+        .unwrap_or_else(|| keymap.chord_labels(action));
+    state.command_chord_inputs =
+        std::array::from_fn(|idx| labels.get(idx).cloned().unwrap_or_default());
+    state.command_edit_loaded_for = Some(action);
+    state.command_capture_slot = None;
+    state.command_edit_error = None;
+    state.command_edit_notice = None;
+}
+
+fn apply_command_editor(state: &mut PreferencesState, action: KeyAction) {
+    let deduped = match parse_command_chord_inputs_for_editor(action, &state.command_chord_inputs) {
+        Ok(chords) => chords,
+        Err(message) => {
+            state.command_edit_error = Some(message);
+            return;
+        }
+    };
+    if deduped.is_empty() {
+        state.settings.keymap.disable_action(action);
+    } else {
+        state.settings.keymap.set_override_chords(action, deduped);
+    }
+    state.command_edit_loaded_for = None;
+    state.command_capture_slot = None;
+    state.command_edit_error = None;
+    state.command_edit_notice = Some("キー割り当てを保存しました。".to_string());
+}
+
+fn parse_command_chord_inputs_for_editor(
+    action: KeyAction,
+    inputs: &[String; 3],
+) -> Result<Vec<Chord>, String> {
+    let mut deduped = Vec::new();
+    for input in inputs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    {
+        match parse_chord_for_action(action, &input) {
+            Ok(Some(chord)) => {
+                if !deduped.contains(&chord) {
+                    deduped.push(chord);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return Err(format!("{input}: {err}"));
+            }
+        }
+    }
+    Ok(deduped.into_iter().take(3).collect())
+}
+
+fn poll_command_chord_capture(
+    ctx: &egui::Context,
+    action: KeyAction,
+    keyboard_capture_blocked: bool,
+) -> Option<Result<String, String>> {
+    if keyboard_capture_blocked {
+        return None;
+    }
+    #[cfg(windows)]
+    if crate::key_input::is_frame_active(ctx.viewport_id()) {
+        let mut result = None;
+        crate::key_input::consume_key_down(ctx.viewport_id(), false, |edge| {
+            if is_win32_modifier_key(edge.virtual_key) {
+                return false;
+            }
+            let Some(name) = KeyName::from_win32(edge.virtual_key, edge.scan_code, edge.extended)
+            else {
+                result = Some(Err(format!(
+                    "このキーは割り当て対象外です: VK=0x{:02X}, scan=0x{:02X}",
+                    edge.virtual_key, edge.scan_code
+                )));
+                return true;
+            };
+            if name == KeyName::Esc {
+                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                return true;
+            }
+            let chord = Chord::new(edge.ctrl, edge.shift, edge.alt, name);
+            let label = chord.display_name();
+            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            true
+        });
+        return result;
+    }
+    ctx.input_mut(|i| {
+        let mut result = None;
+        i.events.retain(|event| {
+            if result.is_some() {
+                return true;
+            }
+            let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !*pressed || *repeat {
+                return true;
+            }
+            if *key == egui::Key::Escape {
+                result = Some(Err("キー入力待ちをキャンセルしました。".to_string()));
+                return false;
+            }
+            let Some(name) = KeyName::from_egui(*key) else {
+                result = Some(Err(format!("このキーは割り当て対象外です: {key:?}")));
+                return false;
+            };
+            let chord = Chord::new(modifiers.ctrl, modifiers.shift, modifiers.alt, name);
+            let label = chord.display_name();
+            result = Some(parse_chord_for_action(action, &label).map(|_| label));
+            false
+        });
+        result
+    })
+}
+
+#[cfg(windows)]
+fn is_win32_modifier_key(virtual_key: u32) -> bool {
+    matches!(virtual_key, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5)
+}
+
+fn command_action_matches_filter(action: KeyAction, filter: &str) -> bool {
+    operation_text_matches_filter(
+        &compact_key_action_label(action),
+        key_action_detail_label(action),
+        key_action_context_label(action),
+        filter,
+    ) || operation_text_matches_filter(
+        "",
+        "",
+        operation_keyboard_context_filter_label(operation_keyboard_context_filter_for_context(
+            action.context(),
+        )),
+        filter,
+    )
+}
+
+fn operation_text_matches_filter(
+    label: &str,
+    description: &str,
+    context: &str,
+    filter: &str,
+) -> bool {
+    let filter = filter.trim().to_ascii_lowercase();
+    if filter.is_empty() {
+        return true;
+    }
+    label.to_ascii_lowercase().contains(&filter)
+        || description.to_ascii_lowercase().contains(&filter)
+        || context.to_ascii_lowercase().contains(&filter)
+}
+
+fn command_key_labels_match_filter(labels: &[String], filter: &str) -> bool {
+    let filter = filter.trim().to_ascii_lowercase();
+    if filter.is_empty() {
+        return true;
+    }
+    labels
+        .iter()
+        .any(|label| label.to_ascii_lowercase().contains(&filter))
+}
+
+fn conflicted_actions(conflicts: &[BindingConflict]) -> HashSet<KeyAction> {
+    let mut actions = HashSet::new();
+    for conflict in conflicts {
+        actions.insert(conflict.action);
+        if let Some(other) = conflict.other_action {
+            actions.insert(other);
+        }
+    }
+    actions
+}
+
+fn binding_conflict_kind_label(kind: BindingConflictKind) -> &'static str {
+    match kind {
+        BindingConflictKind::Hard => "同じ文脈",
+        BindingConflictKind::ActiveOverlap => "同時有効",
+        BindingConflictKind::TriggerMismatch => "種類違い",
+        BindingConflictKind::Reserved => "固定キー",
+    }
+}
+
+fn binding_conflict_kind_help(kind: BindingConflictKind) -> &'static str {
+    match kind {
+        BindingConflictKind::Hard => {
+            "同じ文脈の操作に同じキーが割り当てられています。同時には使い分けできないため、処理順で先に判定された操作が優先されます。"
+        }
+        BindingConflictKind::ActiveOverlap => {
+            "別の文脈の操作ですが、同じ画面で同時に有効になる可能性があります。必要に応じて片方を別キーに変更してください。"
+        }
+        BindingConflictKind::TriggerMismatch => {
+            "同じキーが、押下・長押し・修飾キー長押しなど別の種類の入力に割り当てられています。意図しない反応になる場合があります。"
+        }
+        BindingConflictKind::Reserved => {
+            "解除できない固定操作と同じキーへの割り当てです。競合をなくすには、割り当てた側を変更または解除してください。競合したまま使う場合、どちらが動くかは処理順で決まり、画面によって異なります。"
+        }
+    }
+}
+
+fn key_trigger_label(trigger: KeyTrigger) -> &'static str {
+    match trigger {
+        KeyTrigger::Press => "押下",
+        KeyTrigger::ModifierHold => "修飾キー長押し",
+        KeyTrigger::KeyHold => "キー長押し",
+    }
+}
 
 pub(super) fn page_menu_layout(ui: &mut egui::Ui, state: &mut PreferencesState) {
     anchored(ui, state, "menu/layout", |ui, state| {
@@ -3598,6 +6835,1078 @@ fn write_menu_layout_hidden(layout: &mut MenuLayoutSettings, hidden: &BTreeSet<M
         .filter(|id| hidden.contains(id))
         .map(|id| id.stable_name().to_string())
         .collect();
+}
+
+fn right_drag_mode_combo(
+    ui: &mut egui::Ui,
+    settings: &mut RingShortcutSettings,
+    context: RightDragContext,
+) {
+    let mut mode = settings.right_drag_mode(context);
+    if context.ring_context().is_none() && mode == RightDragMode::RingShortcut {
+        mode = RightDragMode::Disabled;
+    }
+    let response = egui::ComboBox::from_id_salt(("right_drag_mode", context))
+        .width(220.0)
+        .selected_text(mode.label())
+        .show_ui(ui, |ui| {
+            ui.selectable_value(
+                &mut mode,
+                RightDragMode::Disabled,
+                RightDragMode::Disabled.label(),
+            );
+            if context.ring_context().is_some() {
+                ui.selectable_value(
+                    &mut mode,
+                    RightDragMode::RingShortcut,
+                    RightDragMode::RingShortcut.label(),
+                );
+            } else {
+                ui.add_enabled(false, egui::Label::new(RightDragMode::RingShortcut.label()))
+                    .on_hover_text(
+                        "編集モードのリング割り当ては未対応です。ジェスチャを使ってください。",
+                    );
+            }
+            ui.selectable_value(
+                &mut mode,
+                RightDragMode::MouseGesture,
+                RightDragMode::MouseGesture.label(),
+            );
+        })
+        .response;
+    crate::ui_helpers::set_accessibility_label_with(&response, || {
+        format!("{} / 右ドラッグ", context.label())
+    });
+    settings.set_right_drag_mode(context, mode);
+}
+
+fn viewer_short_right_click_combo(
+    ui: &mut egui::Ui,
+    settings: &mut RingShortcutSettings,
+    context: RightDragContext,
+) {
+    let Some(mut action) = settings.viewer_short_right_click_action(context) else {
+        return;
+    };
+    let response = egui::ComboBox::from_id_salt(("viewer_short_right_click", context))
+        .width(230.0)
+        .selected_text(action.label())
+        .show_ui(ui, |ui| {
+            for candidate in [
+                ViewerShortRightClickAction::CloseFullscreen,
+                ViewerShortRightClickAction::None,
+                ViewerShortRightClickAction::ContextMenu,
+            ] {
+                let label = candidate.label();
+                ui.selectable_value(&mut action, candidate, label);
+            }
+        })
+        .response;
+    crate::ui_helpers::set_accessibility_label_with(&response, || {
+        format!("{} / 右クリック短押し", context.label())
+    });
+    settings.set_viewer_short_right_click_action(context, action);
+}
+fn mouse_button_context_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+) {
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(context.label()).strong());
+        if ui.button("既定に戻す").clicked() {
+            state
+                .settings
+                .ring_shortcuts
+                .reset_mouse_button_profile(context);
+        }
+    });
+
+    state
+        .settings
+        .ring_shortcuts
+        .mouse_button_profile_mut(context)
+        .sanitize(context);
+    egui::Grid::new(("mouse_button_bindings", context))
+        .num_columns(3)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            mouse_button_row(ui, state, context, MouseButtonSlot::Back);
+            mouse_button_row(ui, state, context, MouseButtonSlot::Forward);
+            mouse_button_row(ui, state, context, MouseButtonSlot::Middle);
+        });
+}
+
+fn mouse_button_row(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+    slot: MouseButtonSlot,
+) {
+    let action = state
+        .settings
+        .ring_shortcuts
+        .mouse_button_profile(context)
+        .action(slot);
+    if ui.small_button("編集").clicked() {
+        open_operation_assignment_editor(
+            state,
+            OperationAssignmentTarget::MouseButton { context, slot },
+            OperationAssignmentTab::MouseButtons,
+        );
+    }
+    ui.label(slot.label());
+    let effective = effective_mouse_button_action(&action, context);
+    ui.label(effective.label_for_context(context))
+        .on_hover_text(ring_action_detail_label(&effective, context));
+    ui.end_row();
+}
+
+fn mouse_button_assignment_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+    slot: MouseButtonSlot,
+) {
+    let mut close_requested = false;
+    ui.group(|ui| {
+        let assignment_label = ui
+            .label(egui::RichText::new(format!("{} / {}", context.label(), slot.label())).strong());
+        ui.small("なしを選ぶとこのボタン単体では何もしません。");
+        ui.add_space(6.0);
+
+        let available = RingActionId::available_for_mouse_button_context(context);
+        let profile = state
+            .settings
+            .ring_shortcuts
+            .mouse_button_profile_mut(context);
+        profile.sanitize(context);
+        let value = match slot {
+            MouseButtonSlot::Back => &mut profile.back,
+            MouseButtonSlot::Forward => &mut profile.forward,
+            MouseButtonSlot::Middle => &mut profile.middle,
+        };
+        let selected_text = effective_mouse_button_action(value, context)
+            .label_for_context(context)
+            .to_owned();
+        egui::ComboBox::from_id_salt(("mouse_button_assignment_editor", context, slot))
+            .width(300.0)
+            .selected_text(selected_text)
+            .show_ui(ui, |ui| {
+                for action in &available {
+                    ui.selectable_value(value, action.clone(), action.label_for_context(context))
+                        .on_hover_text(ring_action_detail_label(action, context));
+                }
+            })
+            .response
+            .labelled_by(assignment_label.id);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("割り当て解除").clicked() {
+                *value = RingActionId::None;
+            }
+            if ui.button("閉じる").clicked() {
+                close_requested = true;
+            }
+        });
+    });
+    if close_requested {
+        close_assignment_editors(state);
+    }
+}
+
+fn mouse_gesture_context_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RightDragContext,
+) {
+    let mut open_recorder = false;
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(context.label()).strong());
+        if ui.button("ジェスチャを追加").clicked() {
+            open_recorder = true;
+        }
+        if ui.button("既定に戻す").clicked() {
+            state
+                .settings
+                .ring_shortcuts
+                .reset_mouse_gesture_profile(context);
+            state
+                .operation_mouse_gesture_inputs
+                .retain(|(ctx, _), _| *ctx != context);
+        }
+    });
+
+    let action_context = context.gesture_action_context();
+    let rows = {
+        let profile = state
+            .settings
+            .ring_shortcuts
+            .mouse_gesture_profile_mut(context);
+        profile.sanitize(context);
+        profile.bindings.clone()
+    };
+    state
+        .operation_mouse_gesture_inputs
+        .retain(|(ctx, idx), _| *ctx != context || *idx < rows.len());
+
+    egui::Grid::new(("mouse_gesture_bindings", context))
+        .num_columns(4)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new("編集").strong());
+            ui.label(egui::RichText::new("ジェスチャ").strong());
+            ui.label(egui::RichText::new("操作").strong());
+            ui.label("");
+            ui.end_row();
+
+            for (idx, binding) in rows.iter().enumerate() {
+                if ui.small_button("編集").clicked() {
+                    open_operation_assignment_editor(
+                        state,
+                        OperationAssignmentTarget::MouseGesture {
+                            context,
+                            index: idx,
+                        },
+                        OperationAssignmentTab::MouseGesture,
+                    );
+                }
+                ui.monospace(format_mouse_gesture_pattern(&binding.pattern));
+                ui.label(binding.action.label_for_context(action_context))
+                    .on_hover_text(ring_action_detail_label(&binding.action, action_context));
+                ui.label(egui::RichText::new("再記録は編集から").size(11.0).weak());
+                ui.end_row();
+            }
+        });
+
+    let profile = state.settings.ring_shortcuts.mouse_gesture_profile(context);
+    let mut seen = BTreeSet::new();
+    let mut duplicates = Vec::new();
+    for binding in &profile.bindings {
+        let label = format_mouse_gesture_pattern(&binding.pattern);
+        if !seen.insert(label.clone()) {
+            duplicates.push(label);
+        }
+    }
+    if !duplicates.is_empty() {
+        duplicates.sort();
+        duplicates.dedup();
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("同じジェスチャが重複しています: {}", duplicates.join(" / ")),
+        );
+    }
+    if profile.bindings.is_empty() {
+        ui.small("登録済みジェスチャはありません。右ドラッグ mode をマウスジェスチャにしても、この文脈では何も実行しません。");
+    }
+
+    if open_recorder {
+        let action = RingActionId::available_for_right_drag_context(context)
+            .into_iter()
+            .find(|action| *action != RingActionId::None)
+            .unwrap_or(RingActionId::None);
+        state.operation_mouse_gesture_recorder = Some(OperationMouseGestureRecorder {
+            context,
+            action,
+            replace_index: None,
+            pattern: Vec::new(),
+            points: Vec::new(),
+            recording: false,
+            error: None,
+        });
+    }
+}
+
+fn mouse_gesture_assignment_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RightDragContext,
+    index: usize,
+) {
+    let action_context = context.gesture_action_context();
+    let Some(binding) = state
+        .settings
+        .ring_shortcuts
+        .mouse_gesture_profile(context)
+        .bindings
+        .get(index)
+        .cloned()
+    else {
+        ui.small("このジェスチャは削除済みです。");
+        if ui.button("閉じる").clicked() {
+            close_assignment_editors(state);
+        }
+        return;
+    };
+
+    let mut action = binding.action.clone();
+    let mut close_requested = false;
+    let mut delete_requested = false;
+    let mut rerecord_requested = false;
+    ui.group(|ui| {
+        let assignment_label = ui.label(
+            egui::RichText::new(format!(
+                "{} / {}",
+                context.label(),
+                format_mouse_gesture_pattern(&binding.pattern)
+            ))
+            .strong(),
+        );
+        ui.small("操作を変更するか、実際の右ドラッグでジェスチャを再記録します。");
+        ui.add_space(6.0);
+
+        egui::ComboBox::from_id_salt(("mouse_gesture_assignment_editor", context, index))
+            .width(300.0)
+            .selected_text(action.label_for_context(action_context))
+            .show_ui(ui, |ui| {
+                for candidate in RingActionId::available_for_right_drag_context(context) {
+                    ui.selectable_value(
+                        &mut action,
+                        candidate.clone(),
+                        candidate.label_for_context(action_context),
+                    )
+                    .on_hover_text(ring_action_detail_label(&candidate, action_context));
+                }
+            })
+            .response
+            .labelled_by(assignment_label.id);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("再記録").clicked() {
+                rerecord_requested = true;
+            }
+            if ui.button("削除").clicked() {
+                delete_requested = true;
+            }
+            if ui.button("閉じる").clicked() {
+                close_requested = true;
+            }
+        });
+    });
+
+    if action != binding.action
+        && let Some(slot) = state
+            .settings
+            .ring_shortcuts
+            .mouse_gesture_profile_mut(context)
+            .bindings
+            .get_mut(index)
+    {
+        slot.action = action.clone();
+    }
+    if rerecord_requested {
+        state.operation_mouse_gesture_recorder = Some(OperationMouseGestureRecorder {
+            context,
+            action: action.clone(),
+            replace_index: Some(index),
+            pattern: Vec::new(),
+            points: Vec::new(),
+            recording: false,
+            error: None,
+        });
+    }
+    if delete_requested {
+        if index
+            < state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile(context)
+                .bindings
+                .len()
+        {
+            state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(context)
+                .bindings
+                .remove(index);
+        }
+        state
+            .operation_mouse_gesture_inputs
+            .retain(|(ctx, _), _| *ctx != context);
+        close_assignment_editors(state);
+    } else if close_requested {
+        close_assignment_editors(state);
+    }
+}
+
+fn ring_action_slot_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+    action: RingActionId,
+) {
+    ui.label(egui::RichText::new("リング / X+方向").strong());
+    ui.small("チェックした方向にこの操作を割り当てます。既に別の操作が入っている方向をチェックすると置き換えます。");
+    ui.add_space(6.0);
+
+    let profile = state.settings.ring_shortcuts.profile_mut(context);
+    profile.sanitize(context);
+    egui::Grid::new(("ring_action_slot_editor", context, action.as_str()))
+        .num_columns(4)
+        .spacing([8.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for &direction in RingDirection::all() {
+                let idx = direction.slot_index();
+                let current = profile
+                    .slots
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or(RingActionId::None);
+                let mut checked = current == action;
+                if ui.checkbox(&mut checked, direction.label()).changed() {
+                    profile.slots[idx] = if checked {
+                        action.clone()
+                    } else {
+                        RingActionId::None
+                    };
+                }
+                ui.label(current.label_for_context(context))
+                    .on_hover_text(current.as_str());
+                if idx % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+}
+
+fn ring_action_mouse_button_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+    action: RingActionId,
+) {
+    ui.label(egui::RichText::new("マウスボタン").strong());
+    ui.small(
+        "物理ボタンへこの操作を割り当てます。チェックを外すと、そのボタンは未割り当てになります。",
+    );
+    ui.add_space(6.0);
+
+    if !action.is_available_for_mouse_button_assignment(context) {
+        ui.small("この操作はこの画面のマウスボタンには割り当てられません。");
+        return;
+    }
+
+    let profile = state
+        .settings
+        .ring_shortcuts
+        .mouse_button_profile_mut(context);
+    let mut back = profile.back == action;
+    if ui.checkbox(&mut back, "戻るボタン").changed() {
+        profile.back = if back {
+            action.clone()
+        } else {
+            RingActionId::None
+        };
+    }
+    let mut forward = profile.forward == action;
+    if ui.checkbox(&mut forward, "進むボタン").changed() {
+        profile.forward = if forward {
+            action.clone()
+        } else {
+            RingActionId::None
+        };
+    }
+    let mut middle = profile.middle == action;
+    if ui.checkbox(&mut middle, "ホイールクリック").changed() {
+        profile.middle = if middle { action } else { RingActionId::None };
+    }
+}
+
+fn ring_action_mouse_gesture_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RightDragContext,
+    action: RingActionId,
+) {
+    ui.label(egui::RichText::new("マウスジェスチャ").strong());
+    ui.small(
+        "この操作へ登録済みのジェスチャだけを表示します。追加は実際に右ドラッグして記録します。",
+    );
+    ui.add_space(6.0);
+
+    if ui.button("ジェスチャを追加").clicked() {
+        state.operation_mouse_gesture_recorder = Some(OperationMouseGestureRecorder {
+            context,
+            action: action.clone(),
+            replace_index: None,
+            pattern: Vec::new(),
+            points: Vec::new(),
+            recording: false,
+            error: None,
+        });
+    }
+
+    let profile = state
+        .settings
+        .ring_shortcuts
+        .mouse_gesture_profile_mut(context);
+    profile.sanitize(context);
+    let mut remove_idx = None;
+    egui::Grid::new(("ring_action_mouse_gesture_editor", context, action.as_str()))
+        .num_columns(3)
+        .spacing([8.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("ジェスチャ");
+            ui.strong("操作");
+            ui.label("");
+            ui.end_row();
+            for (idx, binding) in profile.bindings.iter().enumerate() {
+                if binding.action != action {
+                    continue;
+                }
+                ui.monospace(format_mouse_gesture_pattern(&binding.pattern));
+                ui.label(
+                    binding
+                        .action
+                        .label_for_context(context.gesture_action_context()),
+                );
+                if ui.small_button("削除").clicked() {
+                    remove_idx = Some(idx);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(idx) = remove_idx {
+        profile.bindings.remove(idx);
+        state
+            .operation_mouse_gesture_inputs
+            .retain(|(ctx, _), _| *ctx != context);
+    }
+    if !profile
+        .bindings
+        .iter()
+        .any(|binding| binding.action == action)
+    {
+        ui.small("この操作へ登録済みのジェスチャはありません。");
+    }
+}
+
+fn ring_slot_assignment_editor(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    context: RingShortcutContext,
+    direction: RingDirection,
+) {
+    let mut close_requested = false;
+    ui.group(|ui| {
+        let assignment_label = ui.label(
+            egui::RichText::new(format!("X+{} / {}", direction.label(), context.label()))
+                .strong(),
+        );
+        ui.small("この方向に割り当てる操作を選びます。右ドラッグをリングショートカットにしている文脈では、同じ方向の右ドラッグにも使われます。");
+        ui.add_space(6.0);
+
+        let available = RingActionId::available_for_context(context);
+        let profile = state.settings.ring_shortcuts.profile_mut(context);
+        profile.sanitize(context);
+        let idx = direction.slot_index();
+        egui::ComboBox::from_id_salt(("ring_slot_assignment_editor", context, direction))
+            .width(280.0)
+            .selected_text(profile.slots[idx].label_for_context(context))
+            .show_ui(ui, |ui| {
+                for action in &available {
+                    ui.selectable_value(
+                        &mut profile.slots[idx],
+                        action.clone(),
+                        action.label_for_context(context),
+                    )
+                    .on_hover_text(ring_action_detail_label(action, context));
+                }
+            }).response.labelled_by(assignment_label.id);
+        ui.add_space(8.0);
+        if ui.button("閉じる").clicked() {
+            close_requested = true;
+        }
+    });
+    if close_requested {
+        close_assignment_editors(state);
+    }
+}
+
+fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutContext) {
+    ui.group(|ui| {
+        ui.label(egui::RichText::new("ゲームパッド固定ボタン").strong());
+        ui.small("固定ボタンは既定動作で使い、下の X+方向リングだけ編集できます。");
+        ui.add_space(4.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                gamepad_fixed_button_label(
+                    ui,
+                    "LT",
+                    gamepad_left_trigger_label(context),
+                    gamepad_trigger_tooltip(context, false),
+                );
+                gamepad_fixed_button_label(
+                    ui,
+                    "LB",
+                    "前フォルダ",
+                    "前のフォルダへ移動します。",
+                );
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("方向 / 左スティック").strong().size(11.0));
+                gamepad_dpad_preview(ui, context);
+            });
+
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    gamepad_fixed_button_label(
+                        ui,
+                        "Select",
+                        gamepad_select_label(context),
+                        gamepad_select_tooltip(context),
+                    );
+                    gamepad_fixed_button_label(
+                        ui,
+                        "Start",
+                        "お気に入り",
+                        "お気に入りの移動パネルを開きます。",
+                    );
+                });
+                ui.add_space(8.0);
+                ui.add_sized(
+                    [204.0, 88.0],
+                    egui::Label::new(
+                        egui::RichText::new("X 単体\nピッカーパネル\n\nX+方向は下のリング設定")
+                            .size(11.0),
+                    )
+                    .wrap()
+                    .selectable(false),
+                )
+                .on_hover_text("X を方向入力なしで離すとピッカーパネルを開きます。X+方向リングは下の 8 方向スロットで編集します。");
+            });
+
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                gamepad_fixed_button_label(
+                    ui,
+                    "RT",
+                    gamepad_right_trigger_label(context),
+                    gamepad_trigger_tooltip(context, true),
+                );
+                gamepad_fixed_button_label(
+                    ui,
+                    "RB",
+                    "次フォルダ",
+                    "次のフォルダへ移動します。",
+                );
+                ui.add_space(4.0);
+                egui::Grid::new(("gamepad_face_buttons", context))
+                    .num_columns(3)
+                    .spacing([4.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("");
+                        gamepad_fixed_button_label(
+                            ui,
+                            "Y",
+                            gamepad_y_label(context),
+                            gamepad_y_tooltip(context),
+                        );
+                        ui.end_row();
+                        gamepad_fixed_button_label(
+                            ui,
+                            "X",
+                            "ピッカー",
+                            "X 単体でピッカーパネルを開きます。X を押しながら方向入力すると、下の X+方向リングを実行します。",
+                        );
+                        gamepad_fixed_button_label(
+                            ui,
+                            "B",
+                            gamepad_b_label(context),
+                            gamepad_b_tooltip(context),
+                        );
+                        gamepad_fixed_button_label(
+                            ui,
+                            "A",
+                            gamepad_a_label(context),
+                            gamepad_a_tooltip(context),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(4.0);
+                gamepad_button_label(
+                    ui,
+                    "右スティック",
+                    "ズーム",
+                    gamepad_right_stick_tooltip(context),
+                );
+            });
+        });
+    });
+}
+
+fn gamepad_fixed_button_label(ui: &mut egui::Ui, button: &str, default_label: &str, tooltip: &str) {
+    let hover = format!("{tooltip}\n\n既定: {default_label}");
+    gamepad_button_label(ui, button, default_label, &hover);
+}
+
+fn gamepad_button_label(ui: &mut egui::Ui, button: &str, label: &str, tooltip: &str) {
+    let text = format!("{button}\n{label}");
+    ui.add_sized(
+        [84.0, 40.0],
+        egui::Label::new(egui::RichText::new(text).size(11.0))
+            .wrap()
+            .selectable(false),
+    )
+    .on_hover_text(tooltip);
+}
+
+fn gamepad_dpad_preview(ui: &mut egui::Ui, context: RingShortcutContext) {
+    egui::Grid::new(("gamepad_dpad_preview", context))
+        .num_columns(3)
+        .spacing([4.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("");
+            gamepad_button_label(ui, "↑", "上", gamepad_direction_tooltip(context, "上"));
+            ui.end_row();
+            gamepad_button_label(ui, "←", "左", gamepad_direction_tooltip(context, "左"));
+            ui.label(egui::RichText::new("移動").size(11.0).weak());
+            gamepad_button_label(ui, "→", "右", gamepad_direction_tooltip(context, "右"));
+            ui.end_row();
+            ui.label("");
+            gamepad_button_label(ui, "↓", "下", gamepad_direction_tooltip(context, "下"));
+            ui.end_row();
+        });
+}
+
+fn gamepad_ring_preview(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    profile: &crate::ring_shortcut::RingShortcutProfile,
+    context: RingShortcutContext,
+) {
+    egui::Grid::new(("gamepad_ring_preview", context))
+        .num_columns(3)
+        .spacing([4.0, 4.0])
+        .show(ui, |ui| {
+            const CELLS: [Option<RingDirection>; 9] = [
+                Some(RingDirection::UpLeft),
+                Some(RingDirection::Up),
+                Some(RingDirection::UpRight),
+                Some(RingDirection::Left),
+                None,
+                Some(RingDirection::Right),
+                Some(RingDirection::DownLeft),
+                Some(RingDirection::Down),
+                Some(RingDirection::DownRight),
+            ];
+            for (idx, cell) in CELLS.iter().enumerate() {
+                match cell {
+                    Some(direction) => {
+                        let action = profile
+                            .slots
+                            .get(direction.slot_index())
+                            .unwrap_or(&RingActionId::None);
+                        let label = action.label_for_context(context);
+                        let text = format!("X+{}\n{}", direction_short_label(*direction), label);
+                        if ui
+                            .add_sized(
+                                [104.0, 42.0],
+                                egui::Button::new(egui::RichText::new(text).size(11.0)).wrap(),
+                            )
+                            .on_hover_text(format!(
+                                "{}\n{}",
+                                direction.label(),
+                                ring_action_detail_label(action, context)
+                            ))
+                            .clicked()
+                        {
+                            open_operation_assignment_editor(
+                                state,
+                                OperationAssignmentTarget::RingSlot {
+                                    context,
+                                    direction: *direction,
+                                },
+                                OperationAssignmentTab::RingPad,
+                            );
+                        }
+                    }
+                    None => {
+                        ui.add_sized(
+                            [104.0, 42.0],
+                            egui::Label::new(egui::RichText::new("X 単体\nピッカー").size(11.0))
+                                .wrap()
+                                .selectable(false),
+                        )
+                        .on_hover_text("X を方向入力なしで離すとピッカーパネルを開きます。");
+                    }
+                }
+                if (idx + 1) % 3 == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+}
+
+fn direction_short_label(direction: RingDirection) -> &'static str {
+    match direction {
+        RingDirection::Up => "↑",
+        RingDirection::UpRight => "↗",
+        RingDirection::Right => "→",
+        RingDirection::DownRight => "↘",
+        RingDirection::Down => "↓",
+        RingDirection::DownLeft => "↙",
+        RingDirection::Left => "←",
+        RingDirection::UpLeft => "↖",
+    }
+}
+
+fn gamepad_direction_tooltip(context: RingShortcutContext, direction: &str) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => {
+            "サムネイル一覧ではカーソルを移動します。X を押しながら入力すると X+方向リングになります。"
+        }
+        RingShortcutContext::ImageFullscreen => {
+            "画像フルスクリーンでは前後移動や連続読書スクロールに使います。X を押しながら入力すると X+方向リングになります。"
+        }
+        RingShortcutContext::VideoFullscreen => match direction {
+            "左" | "右" => {
+                "動画フルスクリーンではシークに使います。X を押しながら入力すると X+方向リングになります。"
+            }
+            _ => {
+                "動画フルスクリーンでは前後ファイル移動に使います。X を押しながら入力すると X+方向リングになります。"
+            }
+        },
+    }
+}
+
+fn gamepad_left_trigger_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "スクロール",
+        RingShortcutContext::ImageFullscreen => "ズームアウト",
+        RingShortcutContext::VideoFullscreen => "左シーク",
+    }
+}
+
+fn gamepad_right_trigger_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "スクロール",
+        RingShortcutContext::ImageFullscreen => "ズームイン",
+        RingShortcutContext::VideoFullscreen => "右シーク",
+    }
+}
+
+fn gamepad_trigger_tooltip(context: RingShortcutContext, right: bool) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "サムネイル一覧ではスクロールに使います。",
+        RingShortcutContext::ImageFullscreen => "画像フルスクリーンではズームに使います。",
+        RingShortcutContext::VideoFullscreen if right => {
+            "動画フルスクリーンでは右方向シークに使います。"
+        }
+        RingShortcutContext::VideoFullscreen => "動画フルスクリーンでは左方向シークに使います。",
+    }
+}
+
+fn gamepad_select_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "場所パネル",
+        RingShortcutContext::ImageFullscreen => "見開き切替",
+        RingShortcutContext::VideoFullscreen => "マーカー移動",
+    }
+}
+
+fn gamepad_select_tooltip(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "場所移動パネルを開きます。",
+        RingShortcutContext::ImageFullscreen => "見開き表示を切り替えます。",
+        RingShortcutContext::VideoFullscreen => "ブックマーク / チャプターの移動パネルを開きます。",
+    }
+}
+
+fn gamepad_y_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "フォルダツリー",
+        RingShortcutContext::ImageFullscreen => "補助操作",
+        RingShortcutContext::VideoFullscreen => "タイルモード",
+    }
+}
+
+fn gamepad_y_tooltip(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => {
+            "フォルダツリーを表示 / 非表示にします。Y+方向でツリー操作もできます。"
+        }
+        RingShortcutContext::ImageFullscreen => {
+            "Y+上下で先頭 / 末尾へ移動、Y+左右で見開きの左右位置を調整します。"
+        }
+        RingShortcutContext::VideoFullscreen => {
+            "動画ではタイルモードを切り替えます。Y+左右で前後マーカー移動、Y+上下で通常の上下操作を行います。"
+        }
+    }
+}
+
+fn gamepad_a_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "決定 / 開く",
+        RingShortcutContext::ImageFullscreen => "次の画像",
+        RingShortcutContext::VideoFullscreen => "再生 / 一時停止",
+    }
+}
+
+fn gamepad_a_tooltip(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "選択中の項目を開きます。",
+        RingShortcutContext::ImageFullscreen => "次の画像へ移動します。",
+        RingShortcutContext::VideoFullscreen => {
+            "再生 / 一時停止または決定操作として Enter 相当を送ります。"
+        }
+    }
+}
+
+fn gamepad_b_label(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "戻る",
+        RingShortcutContext::ImageFullscreen => "閉じる",
+        RingShortcutContext::VideoFullscreen => "閉じる",
+    }
+}
+
+fn gamepad_b_tooltip(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "親フォルダへ戻ります。",
+        RingShortcutContext::ImageFullscreen => "フルスクリーンを閉じます。",
+        RingShortcutContext::VideoFullscreen => "動画フルスクリーンを閉じます。",
+    }
+}
+
+fn gamepad_right_stick_tooltip(context: RingShortcutContext) -> &'static str {
+    match context {
+        RingShortcutContext::Grid => "サムネイル一覧では未使用です。",
+        RingShortcutContext::ImageFullscreen => "画像フルスクリーンではズームに使います。",
+        RingShortcutContext::VideoFullscreen => "動画フルスクリーンでは未使用です。",
+    }
+}
+
+fn ring_shortcut_context_editor(
+    ui: &mut egui::Ui,
+    settings: &mut RingShortcutSettings,
+    context: RingShortcutContext,
+) {
+    ring_shortcut_context_editor_impl(ui, settings, context, true);
+}
+
+fn ring_shortcut_context_editor_without_preview(
+    ui: &mut egui::Ui,
+    settings: &mut RingShortcutSettings,
+    context: RingShortcutContext,
+) {
+    ring_shortcut_context_editor_impl(ui, settings, context, false);
+}
+
+fn ring_shortcut_context_editor_impl(
+    ui: &mut egui::Ui,
+    settings: &mut RingShortcutSettings,
+    context: RingShortcutContext,
+    show_preview: bool,
+) {
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(context.label()).strong());
+        if ui.button("既定に戻す").clicked() {
+            settings.reset_profile(context);
+        }
+    });
+
+    let available = RingActionId::available_for_context(context);
+    ui.horizontal_top(|ui| {
+        {
+            let profile = settings.profile_mut(context);
+            profile.sanitize(context);
+            egui::Grid::new(("ring_shortcut_slots", context))
+                .num_columns(2)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    for &direction in RingDirection::all() {
+                        let idx = direction.slot_index();
+                        let label = ui.label(direction.label());
+                        let selected = profile.slots[idx].label_for_context(context);
+                        egui::ComboBox::from_id_salt(("ring_shortcut_slot", context, direction))
+                            .width(190.0)
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                for action in &available {
+                                    ui.selectable_value(
+                                        &mut profile.slots[idx],
+                                        action.clone(),
+                                        action.label_for_context(context),
+                                    );
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                        ui.end_row();
+                    }
+                });
+        }
+
+        if show_preview {
+            ui.add_space(16.0);
+            let preview_profile = settings.profile(context).clone();
+            ring_shortcut_preview(ui, &preview_profile, context);
+        }
+    });
+}
+
+fn ring_shortcut_preview(
+    ui: &mut egui::Ui,
+    profile: &crate::ring_shortcut::RingShortcutProfile,
+    context: RingShortcutContext,
+) {
+    ui.vertical(|ui| {
+        ui.label(egui::RichText::new("プレビュー").strong());
+        egui::Grid::new(("ring_shortcut_preview", context))
+            .num_columns(3)
+            .spacing([4.0, 4.0])
+            .show(ui, |ui| {
+                const CELLS: [Option<RingDirection>; 9] = [
+                    Some(RingDirection::UpLeft),
+                    Some(RingDirection::Up),
+                    Some(RingDirection::UpRight),
+                    Some(RingDirection::Left),
+                    None,
+                    Some(RingDirection::Right),
+                    Some(RingDirection::DownLeft),
+                    Some(RingDirection::Down),
+                    Some(RingDirection::DownRight),
+                ];
+
+                for (i, cell) in CELLS.iter().enumerate() {
+                    match cell {
+                        Some(direction) => {
+                            let idx = direction.slot_index();
+                            let action = profile
+                                .slots
+                                .get(idx)
+                                .unwrap_or(&RingActionId::None)
+                                .label_for_context(context);
+                            let text = format!("{}\n{}", direction.label(), action);
+                            ui.add_sized(
+                                [96.0, 42.0],
+                                egui::Label::new(egui::RichText::new(text).size(11.0)).wrap(),
+                            );
+                        }
+                        None => {
+                            ui.add_sized(
+                                [96.0, 42.0],
+                                egui::Label::new(egui::RichText::new("中央\n取消").size(11.0))
+                                    .wrap(),
+                            );
+                        }
+                    }
+                    if (i + 1) % 3 == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+    });
 }
 
 pub(super) fn page_book(ui: &mut egui::Ui, state: &mut PreferencesState) {
@@ -10991,19 +15300,61 @@ mod ai_size_limit_preferences_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn command_assignment_1095_all_context_long_label_wraps_inside_inset() {
+        let action = *KeyAction::all()
+            .iter()
+            .filter(|action| action.is_user_facing())
+            .max_by_key(|&&action| compact_key_action_label(action).chars().count())
+            .unwrap();
+        for width in [120.0, 160.0] {
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(width, 400.0))
+                .build_ui_state(
+                    move |ui, state: &mut (egui::Rect, egui::Rect, egui::Rect)| {
+                        state.0 = ui.available_rect_before_wrap();
+                        // The exact renderer used by place "all"; omit the
+                        // independent key picker and assignment-candidate list.
+                        state.1 = super::draw_command_context_assignment(ui, action)
+                            .inner
+                            .rect;
+                        assert!(state.1.height() > ui.spacing().interact_size.y);
+                        state.2 = ui.label("after").rect;
+                    },
+                    (
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                        egui::Rect::NOTHING,
+                    ),
+                );
+            harness.run();
+            let (parent, label, after) = *harness.state();
+            assert!((label.left() - parent.left() - 12.0).abs() <= 0.5);
+            assert!(label.right() <= parent.right() + 0.5);
+            assert!(after.top() > label.bottom());
+        }
+    }
 
     use super::{
-        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, PreferencesState, apply_command_editor,
-        bake_stage_rows, close_assignment_editors, compact_operation_label,
-        compact_operation_label_with_suffixes, external_tool_batch_behavior_note,
+        AI_SIZE_LIMIT_OPTIONS, KeyboardPickerCell, OperationAssignmentTab,
+        OperationAssignmentTarget, PreferencesState, apply_command_editor, bake_stage_rows,
+        close_assignment_editors, command_action_matches_filter, command_key_labels_match_filter,
+        compact_key_action_label, compact_operation_label, compact_operation_label_with_suffixes,
+        effective_mouse_button_action, external_tool_batch_behavior_note,
         external_tool_key_slot_label, keyboard_picker_cell_width, keyboard_picker_label_width,
-        keyboard_picker_main_rows, modifier_hold_editor_choice, ring_bindings_for_key_action,
+        keyboard_picker_main_rows, modifier_hold_editor_choice, mouse_assignment_labels,
+        natural_operation_label_cmp, open_operation_assignment_editor,
+        operation_assignment_tab_enabled, ring_bindings_for_key_action,
     };
     use crate::app::MAX_TEXTURE_DIM;
     use crate::keymap::{Chord, KeyAction, KeyContext, KeyName, ModKind};
-    use crate::ring_shortcut::{RightDragMode, RingActionId, RingShortcutContext};
-    use crate::ui_dialogs::preferences::operation_customize;
+    use crate::ring_shortcut::{
+        MouseGestureBinding, MouseGestureDirection, RightDragContext, RightDragMode, RingActionId,
+        RingShortcutContext, RingShortcutSettings,
+    };
     use eframe::egui;
+    use std::{collections::HashSet, sync::Arc};
 
     #[test]
     fn specified_scale_editor_off_on_restores_pixel_and_percent_values() {
@@ -11446,6 +15797,30 @@ mod tests {
     }
 
     #[test]
+    fn operation_labels_sort_numbers_naturally() {
+        let mut labels = vec![
+            "サムネイル列数を20列に",
+            "サムネイル列数を11列に",
+            "サムネイル列数を10列に",
+            "サムネイル列数を1列に",
+            "サムネイル列数を2列に",
+            "サムネイル列数を9列に",
+        ];
+        labels.sort_by(|a, b| natural_operation_label_cmp(a, b));
+        assert_eq!(
+            labels,
+            vec![
+                "サムネイル列数を1列に",
+                "サムネイル列数を2列に",
+                "サムネイル列数を9列に",
+                "サムネイル列数を10列に",
+                "サムネイル列数を11列に",
+                "サムネイル列数を20列に",
+            ]
+        );
+    }
+
+    #[test]
     fn sequential_switch_compaction_changes_only_the_two_broken_labels() {
         const LEGACY_SUFFIXES: &[&str] = &[
             "を切り替える",
@@ -11496,17 +15871,121 @@ mod tests {
     }
 
     #[test]
+    fn source_chord_candidates_match_shared_operation_and_key_filters() {
+        let action = KeyAction::GridToggleStackMode;
+        let key_labels = vec!["F11".to_string(), "Ctrl+Alt+Numpad9".to_string()];
+
+        assert!(command_action_matches_filter(action, "スタック"));
+        assert!(!command_action_matches_filter(action, "動画のミュート"));
+        assert!(command_key_labels_match_filter(&key_labels, "f11"));
+        assert!(command_key_labels_match_filter(&key_labels, "numpad9"));
+        assert!(!command_key_labels_match_filter(&key_labels, "F12"));
+    }
+
+    #[test]
+    fn script_939_source_chord_candidates_identify_all_slot_contexts_and_select_exact_action() {
+        let keymap = crate::keymap::Keymap::default();
+        let mut state = zoom_key_editor_state();
+        let chord = Chord::key(crate::keymap::KeyName::F16);
+        for number in 1..=20 {
+            let mut labels = HashSet::new();
+            for (prefix, place) in [
+                ("ScriptSlot", "全体共通"),
+                ("GridScriptSlot", "サムネイル一覧"),
+                ("FsImageScriptSlot", "画像フルスクリーン"),
+                ("FsVideoScriptSlot", "動画フルスクリーン"),
+            ] {
+                let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+                let label = super::chord_assignment_candidate_label(action, None);
+                assert_eq!(label, format!("スクリプト操作 {number} ({place})"));
+                assert!(labels.insert(label));
+                assert_eq!(
+                    super::chord_assignment_candidate_label(action, Some(action.context())),
+                    format!("スクリプト操作 {number}")
+                );
+                super::assign_chord_to_action_editor(&mut state, &keymap, action, chord);
+                assert_eq!(
+                    state.operation_assignment_editor.as_ref().unwrap().target,
+                    OperationAssignmentTarget::Key(action)
+                );
+                assert_eq!(state.command_edit_loaded_for, Some(action));
+                assert!(
+                    state
+                        .command_chord_inputs
+                        .iter()
+                        .any(|input| input == "F16")
+                );
+            }
+            assert_eq!(labels.len(), 4);
+        }
+    }
+
+    #[test]
+    fn script_939_edit_candidates_lists_and_keyboard_tooltips_keep_each_actual_context() {
+        let actions = [
+            KeyAction::FsScrubZoomHold,
+            KeyAction::EraseScrubZoomHold,
+            KeyAction::ConcealScrubZoomHold,
+            KeyAction::CropScrubZoomHold,
+            KeyAction::TextScrubZoomHold,
+            KeyAction::LaScrubZoomHold,
+        ];
+        let mut state = zoom_key_editor_state();
+        state.operation_keyboard_context = None;
+        state.command_filter.clear();
+        state.command_key_filter.clear();
+        let keymap = crate::keymap::Keymap::default();
+        let overview = super::command_overview_rows(&state, &keymap, &Default::default());
+        let list =
+            super::command_list_rows(&state, &keymap, &Default::default(), &Default::default());
+        let tooltip = super::keyboard_chord_tooltip(
+            &keymap,
+            Chord::ctrl(crate::keymap::KeyName::Space),
+            None,
+        );
+        let mut labels = HashSet::new();
+        for action in actions {
+            let label = super::chord_assignment_candidate_label(action, None);
+            assert!(label.contains(action.context().description()));
+            assert!(labels.insert(label.clone()));
+            for rows in [&overview, &list] {
+                let row = rows
+                    .iter()
+                    .find(|row| row.target == super::OperationOverviewTarget::Key(action))
+                    .unwrap();
+                assert_eq!(row.context, action.context().description());
+            }
+            assert!(tooltip.contains(action.context().description()));
+            assert!(super::command_action_matches_filter(
+                action,
+                action.context().description()
+            ));
+            if action != KeyAction::FsScrubZoomHold {
+                assert_eq!(
+                    super::chord_assignment_candidate_label(
+                        action,
+                        Some(crate::keymap::KeyContext::Erase)
+                    ),
+                    label
+                );
+                assert!(super::command_action_matches_filter(action, "編集モード"));
+            }
+        }
+        assert_eq!(labels.len(), 6);
+    }
+
+    #[test]
     fn script_939_conflict_labels_preserve_same_named_peers_from_every_screen() {
         let keymap = crate::keymap::Keymap::from_ini_str(
             "[Global]\nScriptSlot1 = F16\n[Grid]\nGridScriptSlot1 = F16\n[FsImage]\nFsImageScriptSlot1 = F16\n[FsVideo]\nFsVideoScriptSlot1 = F16\n",
         );
-        let conflicts = keymap.presented_binding_conflicts();
+        let conflicts = keymap.binding_conflicts();
         let label =
             super::command_slot_conflict_label(&conflicts, KeyAction::ScriptSlot1, "F16").unwrap();
         for (action, place) in [
-            (KeyAction::GridScriptSlot1, "一覧"),
-            (KeyAction::FsImageScriptSlot1, "画像"),
-            (KeyAction::FsVideoScriptSlot1, "動画・音声"),
+            (KeyAction::GridScriptSlot1, "サムネイル一覧"),
+            (KeyAction::FsImageScriptSlot1, "画像フルスクリーン"),
+            (KeyAction::FsVideoScriptSlot1, "動画フルスクリーン"),
         ] {
             let expected = format!("スクリプト操作 1 ({place})");
             assert_eq!(super::contextual_key_action_label(action), expected);
@@ -11514,6 +15993,288 @@ mod tests {
             let reverse = super::command_slot_conflict_label(&conflicts, action, "F16").unwrap();
             assert_eq!(reverse, "「スクリプト操作 1 (全体共通)」と競合");
         }
+    }
+
+    #[test]
+    fn script_939_screen_slots_use_scoped_key_rows_and_preserve_global_ring_rows() {
+        let mut state = zoom_key_editor_state();
+        state.command_filter = "スクリプト操作".into();
+        state.command_key_filter.clear();
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = RingActionId::ScriptSlot1;
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let keymap = crate::keymap::Keymap::default();
+        for (context, prefix) in [
+            (crate::keymap::KeyContext::Grid, "GridScriptSlot"),
+            (crate::keymap::KeyContext::FsImage, "FsImageScriptSlot"),
+            (crate::keymap::KeyContext::FsVideo, "FsVideoScriptSlot"),
+        ] {
+            state.operation_keyboard_context = Some(context);
+            let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+            for number in 1..=20 {
+                let action = KeyAction::from_ini_name(&format!("{prefix}{number}")).unwrap();
+                let matching: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row.target == super::OperationOverviewTarget::Key(action))
+                    .collect();
+                assert_eq!(matching.len(), 1);
+                assert_eq!(matching[0].label, format!("スクリプト操作 {number}"));
+                assert_eq!(
+                    matching[0].assignments,
+                    vec![("キー", Vec::<String>::new())]
+                );
+            }
+            for row in &rows {
+                if let super::OperationOverviewTarget::Key(action) = row.target {
+                    assert!(
+                        action.context() == context
+                            || action.context() == crate::keymap::KeyContext::Global
+                    );
+                }
+            }
+            let global = rows
+                .iter()
+                .find(|row| {
+                    row.target == super::OperationOverviewTarget::Key(KeyAction::ScriptSlot1)
+                })
+                .unwrap();
+            assert!(
+                global
+                    .assignments
+                    .iter()
+                    .any(|(kind, labels)| *kind == "リング" && labels.len() == 3)
+            );
+        }
+    }
+
+    #[test]
+    fn script_slot_ring_assignments_share_global_key_rows_and_descriptions() {
+        let mut state = zoom_key_editor_state();
+        let keymap = crate::keymap::Keymap::default();
+        let actions: Vec<_> = RingActionId::available_for_context(RingShortcutContext::Grid)
+            .into_iter()
+            .filter(|action| action.script_slot_key_action().is_some())
+            .collect();
+        assert_eq!(actions.len(), 20);
+        for ring in actions {
+            let key = ring.script_slot_key_action().unwrap();
+            let bindings = ring_bindings_for_key_action(key);
+            assert_eq!(bindings.len(), 3);
+            assert_eq!(compact_key_action_label(key), key.description());
+            for &context in RingShortcutContext::all() {
+                assert!(bindings.contains(&(context, ring.clone())));
+                assert!(super::ring_action_has_key_action(context, &ring));
+                assert_eq!(
+                    super::ring_action_detail_label(&ring, context),
+                    super::key_action_detail_label(key)
+                );
+            }
+        }
+        let ring = RingActionId::ScriptSlot1;
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = ring.clone();
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+        let row = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.target,
+                    super::OperationOverviewTarget::Key(KeyAction::ScriptSlot1)
+                )
+            })
+            .unwrap();
+        for category in ["リング", "パッド"] {
+            let labels = &row
+                .assignments
+                .iter()
+                .find(|(name, _)| *name == category)
+                .unwrap()
+                .1;
+            assert_eq!(labels.len(), 3, "{category}: {labels:?}");
+        }
+        assert!(!rows.iter().any(|row| matches!(
+            &row.target,
+            super::OperationOverviewTarget::Ring { action, .. } if *action == ring
+        )));
+    }
+
+    #[test]
+    fn saved_group_ring_assignments_share_key_rows_and_descriptions() {
+        let mut state = zoom_key_editor_state();
+        let keymap = crate::keymap::Keymap::default();
+        let actions: Vec<_> = RingActionId::available_for_context(RingShortcutContext::Grid)
+            .into_iter()
+            .filter(|action| action.saved_group_key_action().is_some())
+            .collect();
+        assert_eq!(actions.len(), 44);
+        for ring in actions {
+            let key = ring.saved_group_key_action().unwrap();
+            let bindings = ring_bindings_for_key_action(key);
+            assert_eq!(bindings.len(), 3);
+            for &context in RingShortcutContext::all() {
+                assert!(bindings.contains(&(context, ring.clone())));
+                assert!(super::ring_action_has_key_action(context, &ring));
+                assert_eq!(ring.label_for_context(context), key.description());
+                assert_eq!(
+                    super::ring_action_detail_label(&ring, context),
+                    super::key_action_detail_label(key),
+                );
+            }
+        }
+        let ring = RingActionId::OpenCollection1;
+        for &context in RingShortcutContext::all() {
+            state.settings.ring_shortcuts.profile_mut(context).slots[0] = ring.clone();
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                super::right_drag_context_for_ring_context(context),
+                crate::ring_shortcut::RightDragMode::RingShortcut,
+            );
+        }
+        let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+        let row = rows
+            .iter()
+            .find(|row| {
+                matches!(
+                    row.target,
+                    super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1)
+                )
+            })
+            .unwrap();
+        for category in ["リング", "パッド"] {
+            let labels = &row
+                .assignments
+                .iter()
+                .find(|(name, _)| *name == category)
+                .unwrap()
+                .1;
+            assert_eq!(labels.len(), 3, "{category}: {labels:?}");
+            for &context in RingShortcutContext::all() {
+                assert!(labels.iter().any(|label| label.contains(context.label())));
+            }
+        }
+        assert!(!rows.iter().any(|row| matches!(
+            &row.target,
+            super::OperationOverviewTarget::Ring { action, .. } if *action == ring
+        )));
+    }
+
+    #[test]
+    fn page_overview_toggle_name_survives_compaction_and_selects_the_shared_operation() {
+        let action = KeyAction::FsPageOverviewToggle;
+        let context = RingShortcutContext::ImageFullscreen;
+        let ring = RingActionId::ImagePageOverview;
+        let label = "ページ一覧の表示切替";
+        assert_eq!(compact_key_action_label(action), label);
+        assert_eq!(compact_operation_label(action.description()), label);
+        assert_eq!(
+            compact_operation_label(ring.label_for_context(context)),
+            label
+        );
+        assert_eq!(
+            super::key_action_detail_label(action),
+            super::ring_action_detail_label(&ring, context)
+        );
+        assert!(!super::key_action_detail_label(action).contains("O キーと同じ操作"));
+        assert!(super::key_action_detail_label(action).contains("もう一度実行すると一覧を閉じ"));
+
+        let mut state = zoom_key_editor_state();
+        let keymap = crate::keymap::Keymap::default();
+        for filter in [label, "表示切替", "元のページ表示"] {
+            state.command_filter = filter.to_string();
+            let rows = super::command_overview_rows(&state, &keymap, &Default::default());
+            assert_eq!(rows.len(), 1, "{filter}");
+            assert_eq!(rows[0].label, label);
+            assert!(
+                matches!(rows[0].target, super::OperationOverviewTarget::Key(found) if found == action)
+            );
+        }
+        open_operation_assignment_editor(
+            &mut state,
+            OperationAssignmentTarget::Key(action),
+            OperationAssignmentTab::Keyboard,
+        );
+        assert_eq!(
+            super::operation_assignment_editor_title(&OperationAssignmentTarget::Key(action)),
+            format!("操作割り当て編集: {label}")
+        );
+        assert_eq!(
+            ring_bindings_for_key_action(action),
+            vec![(context, ring.clone())]
+        );
+        assert!(RingActionId::available_for_context(context).contains(&ring));
+        assert!(RingActionId::available_for_mouse_button_context(context).contains(&ring));
+        assert!(
+            RingActionId::available_for_right_drag_context(RightDragContext::ImageFullscreen)
+                .contains(&ring)
+        );
+    }
+
+    #[test]
+    fn operation_labels_keep_drive_commands_contiguous_with_zip_pdf_commands() {
+        let mut rows: Vec<(KeyAction, String)> = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|action| {
+                action.drive_letter().is_some()
+                    || action.switch_drive_letter().is_some()
+                    || matches!(
+                        action,
+                        KeyAction::GridOpenSelectedAsPage | KeyAction::GridOpenSelectedAsList
+                    )
+            })
+            .map(|action| {
+                let label = compact_key_action_label(action);
+                assert_eq!(label, compact_operation_label(action.description()));
+                (action, label)
+            })
+            .collect();
+        rows.sort_by(|(_, a), (_, b)| natural_operation_label_cmp(a, b));
+
+        let drive_positions: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (action, _))| {
+                (action.drive_letter().is_some() || action.switch_drive_letter().is_some())
+                    .then_some(index)
+            })
+            .collect();
+        assert_eq!(drive_positions.len(), 48);
+        assert!(
+            drive_positions
+                .windows(2)
+                .all(|pair| pair[1] == pair[0] + 1)
+        );
+
+        let first = drive_positions[0];
+        let last = *drive_positions.last().unwrap();
+        let drive_rows = &rows[first..=last];
+        for (pair, expected_letter) in drive_rows.chunks_exact(2).zip('C'..='Z') {
+            assert!(
+                pair.iter()
+                    .any(|(action, _)| action.drive_letter() == Some(expected_letter))
+            );
+            assert!(
+                pair.iter()
+                    .any(|(action, _)| action.switch_drive_letter() == Some(expected_letter))
+            );
+        }
+
+        let non_drive_rows: Vec<KeyAction> = rows[..first]
+            .iter()
+            .chain(&rows[last + 1..])
+            .map(|(action, _)| *action)
+            .collect();
+        assert_eq!(non_drive_rows.len(), 2);
+        assert!(non_drive_rows.contains(&KeyAction::GridOpenSelectedAsPage));
+        assert!(non_drive_rows.contains(&KeyAction::GridOpenSelectedAsList));
     }
 
     #[test]
@@ -11525,6 +16286,102 @@ mod tests {
                 String::new(),
             ];
             assert_eq!(modifier_hold_editor_choice(&inputs), Some(kind));
+        }
+    }
+
+    #[test]
+    fn settings_dialog_key_actions_map_to_grid_ring_actions() {
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::GridPhysicalParentFolder),
+            vec![(
+                RingShortcutContext::Grid,
+                RingActionId::GridPhysicalParentFolder
+            )]
+        );
+        assert!(super::ring_action_has_key_action(
+            RingShortcutContext::Grid,
+            &RingActionId::GridPhysicalParentFolder
+        ));
+        for action in [KeyAction::FsZoomIn, KeyAction::FsZoomOut] {
+            assert!(ring_bindings_for_key_action(action).is_empty());
+        }
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::FsPageOverviewToggle),
+            vec![(
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::ImagePageOverview
+            )]
+        );
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::GridOrganizeFiles),
+            vec![(RingShortcutContext::Grid, RingActionId::GridOrganizeFiles)]
+        );
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::FsFitModeCycle),
+            vec![(
+                RingShortcutContext::ImageFullscreen,
+                RingActionId::ImageFitModeCycle
+            )]
+        );
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::GridOpenPreferences),
+            vec![(RingShortcutContext::Grid, RingActionId::OpenPreferences)]
+        );
+        assert_eq!(
+            ring_bindings_for_key_action(KeyAction::GridOpenOperationCustomize),
+            vec![(
+                RingShortcutContext::Grid,
+                RingActionId::OpenOperationCustomize,
+            )]
+        );
+    }
+
+    #[test]
+    fn copy_key_actions_map_to_matching_ring_contexts() {
+        for (grid, image, ring) in [
+            (
+                KeyAction::GridCopyFiles,
+                KeyAction::FsCopyFiles,
+                RingActionId::CopyFiles,
+            ),
+            (
+                KeyAction::GridCopyPath,
+                KeyAction::FsCopyPath,
+                RingActionId::ImageCopyPath,
+            ),
+            (
+                KeyAction::GridCopyFileName,
+                KeyAction::FsCopyFileName,
+                RingActionId::ImageCopyFileName,
+            ),
+            (
+                KeyAction::GridCopyImage,
+                KeyAction::FsCopyImage,
+                RingActionId::ImageCopyToClipboard,
+            ),
+            (
+                KeyAction::GridCopyEditedImage,
+                KeyAction::FsCopyEditedImage,
+                RingActionId::CopyEditedImage,
+            ),
+        ] {
+            for (action, context) in [
+                (grid, RingShortcutContext::Grid),
+                (image, RingShortcutContext::ImageFullscreen),
+            ] {
+                assert_eq!(
+                    ring_bindings_for_key_action(action),
+                    vec![(context, ring.clone())]
+                );
+                assert!(operation_assignment_tab_enabled(
+                    &OperationAssignmentTarget::Key(action),
+                    OperationAssignmentTab::RingPad,
+                ));
+                assert!(operation_assignment_tab_enabled(
+                    &OperationAssignmentTarget::Key(action),
+                    OperationAssignmentTab::MouseButtons,
+                ));
+            }
         }
     }
 
@@ -11579,13 +16436,892 @@ mod tests {
         state
     }
 
+    fn command_assignment_filter_state() -> PreferencesState {
+        let mut state = hover811_state(false);
+        for &context in RingShortcutContext::all() {
+            state
+                .settings
+                .ring_shortcuts
+                .profile_mut(context)
+                .slots
+                .fill(RingActionId::None);
+            let buttons = state
+                .settings
+                .ring_shortcuts
+                .mouse_button_profile_mut(context);
+            buttons.back = RingActionId::None;
+            buttons.forward = RingActionId::None;
+            buttons.middle = RingActionId::None;
+        }
+        for &context in RightDragContext::all() {
+            state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(context)
+                .bindings
+                .clear();
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(context, RightDragMode::Disabled);
+        }
+        state
+    }
+
+    #[test]
+    fn command_assignment_filter_keeps_defaults_and_added_keys_but_removes_unassigned() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = command_assignment_filter_state();
+            assert_eq!(
+                CommandAssignmentFilter::default(),
+                CommandAssignmentFilter::All
+            );
+            assert_eq!(
+                state.command_assignment_filter,
+                CommandAssignmentFilter::All
+            );
+            assert!(state.settings.keymap.overrides.is_empty());
+            let assigned = KeyAction::FsZoomIn;
+            let unassigned = KeyAction::GridToggleStackMode;
+            let target = |action| super::OperationOverviewTarget::Key(action);
+            let snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(all.iter().any(|row| row.target == target(unassigned)));
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(rows.iter().any(|row| row.target == target(assigned)));
+            assert!(!rows.iter().any(|row| row.target == target(unassigned)));
+
+            state
+                .settings
+                .keymap
+                .set_override_chords(unassigned, vec![Chord::key(KeyName::F24)]);
+            state.settings.keymap.set_override_chords(assigned, vec![]);
+            let snapshot = state.command_keymap();
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(rows.iter().any(|row| row.target == target(unassigned)));
+            assert!(!rows.iter().any(|row| row.target == target(assigned)));
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_preserves_row_order_and_combines_context_name_and_key_search() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = hover811_state(true);
+            let snapshot = state.command_keymap();
+            for context in hover811_contexts() {
+                state.operation_keyboard_context = context;
+                for (filter, key_filter) in
+                    [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
+                {
+                    state.command_filter = filter.into();
+                    state.command_key_filter = key_filter.into();
+                    state.command_assignment_filter = CommandAssignmentFilter::All;
+                    let all = super::cached_command_rows(&mut state, &snapshot, overview);
+                    // Derive the expected subset from the displayed assignment column,
+                    // independently of the production filter helper.
+                    let expected: Vec<_> = all
+                        .iter()
+                        .filter(|row| row.assignments.iter().any(|(_, values)| !values.is_empty()))
+                        .cloned()
+                        .collect();
+                    state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+                    let assigned = super::cached_command_rows(&mut state, &snapshot, overview);
+                    assert_eq!(
+                        &*assigned, &expected,
+                        "{overview}/{context:?}/{filter}/{key_filter}"
+                    );
+                }
+            }
+            // A nonempty intersection and independent rejection by each search condition.
+            let action = KeyAction::GridToggleStackMode;
+            state
+                .settings
+                .keymap
+                .set_override_chords(action, vec![Chord::key(KeyName::F24)]);
+            state.operation_keyboard_context = Some(KeyContext::Grid);
+            state.command_filter = "スタック".into();
+            state.command_key_filter = "F24".into();
+            let snapshot = state.command_keymap();
+            let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].target, super::OperationOverviewTarget::Key(action));
+            for (context, filter, key_filter) in [
+                (KeyContext::Grid, "動画のミュート", "F24"),
+                (KeyContext::Grid, "スタック", "F23"),
+                (KeyContext::FsVideo, "スタック", "F24"),
+            ] {
+                state.operation_keyboard_context = Some(context);
+                state.command_filter = filter.into();
+                state.command_key_filter = key_filter.into();
+                assert!(super::cached_command_rows(&mut state, &snapshot, overview).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_keeps_each_input_source_and_shared_pad_when_ring_is_disabled() {
+        use super::CommandAssignmentFilter;
+        let context = RingShortcutContext::Grid;
+        // This action has no keyboard counterpart, so it exercises ring-only rows too.
+        let action = RingActionId::QuitApplication;
+        assert!(!super::ring_action_has_key_action(context, &action));
+        let target = super::OperationOverviewTarget::Ring {
+            context,
+            action: action.clone(),
+        };
+        for source in [
+            "ring",
+            "mouse_back",
+            "mouse_forward",
+            "mouse_middle",
+            "gesture",
+            "pad",
+        ] {
+            let mut state = command_assignment_filter_state();
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let snapshot = state.command_keymap();
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            match source {
+                "ring" | "pad" => {
+                    state.settings.ring_shortcuts.profile_mut(context).slots[0] = action.clone();
+                    if source == "ring" {
+                        state.settings.ring_shortcuts.set_right_drag_mode(
+                            RightDragContext::Grid,
+                            RightDragMode::RingShortcut,
+                        );
+                    }
+                }
+                "mouse_back" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .back = action.clone()
+                }
+                "mouse_forward" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .forward = action.clone()
+                }
+                "mouse_middle" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_button_profile_mut(context)
+                        .middle = action.clone()
+                }
+                "gesture" => {
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .set_right_drag_mode(RightDragContext::Grid, RightDragMode::MouseGesture);
+                    state
+                        .settings
+                        .ring_shortcuts
+                        .mouse_gesture_profile_mut(RightDragContext::Grid)
+                        .bindings
+                        .push(MouseGestureBinding::new(
+                            vec![MouseGestureDirection::Up],
+                            action.clone(),
+                        ));
+                }
+                _ => unreachable!(),
+            }
+            let rows = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = rows.iter().find(|row| row.target == target).unwrap();
+            let groups: Vec<_> = row
+                .assignments
+                .iter()
+                .filter(|(_, values)| !values.is_empty())
+                .map(|(label, _)| *label)
+                .collect();
+            assert_eq!(
+                groups,
+                match source {
+                    "ring" => vec!["リング", "パッド"],
+                    "pad" => vec!["パッド"],
+                    _ => vec!["マウス"],
+                }
+            );
+            if source == "ring" {
+                // Ring and X+direction share slots: changing right-drag mode
+                // removes the ring label but cannot make the whole row unassigned.
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(RightDragContext::Grid, RightDragMode::Disabled);
+                let rows = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = rows.iter().find(|row| row.target == target).unwrap();
+                assert!(row.assignments[0].1.is_empty());
+                assert!(!row.assignments[2].1.is_empty());
+            }
+        }
+    }
+
+    fn command_assignment_filter_non_key_targets()
+    -> [(RingActionId, super::OperationOverviewTarget); 2] {
+        [
+            (
+                RingActionId::OpenCollection1,
+                super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1),
+            ),
+            (
+                RingActionId::QuitApplication,
+                super::OperationOverviewTarget::Ring {
+                    context: RingShortcutContext::Grid,
+                    action: RingActionId::QuitApplication,
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn command_assignment_filter_gesture_mode_updates_rows_and_cache() {
+        for (action, target) in command_assignment_filter_non_key_targets() {
+            let mut state = command_assignment_filter_state();
+            state
+                .settings
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(RightDragContext::Grid)
+                .bindings
+                .push(MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Up],
+                    action,
+                ));
+            // Enabling another context must not enable this context's gesture.
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                RightDragContext::ImageFullscreen,
+                RightDragMode::MouseGesture,
+            );
+            let snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = all.iter().find(|row| row.target == target).unwrap();
+            assert!(row.assignments.iter().all(|(_, values)| values.is_empty()));
+            state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, RightDragMode::MouseGesture);
+            let enabled = super::cached_command_rows(&mut state, &snapshot, true);
+            let row = enabled.iter().find(|row| row.target == target).unwrap();
+            assert!(
+                row.assignments
+                    .iter()
+                    .any(|(label, values)| *label == "マウス" && values.len() == 1)
+            );
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            assert!(Arc::ptr_eq(
+                &enabled,
+                &super::cached_command_rows(&mut state, &snapshot, true)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+
+            state
+                .settings
+                .ring_shortcuts
+                .set_right_drag_mode(RightDragContext::Grid, RightDragMode::Disabled);
+            assert!(
+                !super::cached_command_rows(&mut state, &snapshot, true)
+                    .iter()
+                    .any(|row| row.target == target)
+            );
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_gamepad_enabled_updates_rows_and_cache() {
+        for (action, target) in command_assignment_filter_non_key_targets() {
+            for mode in [RightDragMode::Disabled, RightDragMode::MouseGesture] {
+                let mut state = command_assignment_filter_state();
+                state.settings.gamepad_enabled = false;
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = action.clone();
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(RightDragContext::Grid, mode);
+                let snapshot = state.command_keymap();
+                let all = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = all.iter().find(|row| row.target == target).unwrap();
+                assert!(row.assignments.iter().all(|(_, values)| values.is_empty()));
+                state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+                assert!(
+                    !super::cached_command_rows(&mut state, &snapshot, true)
+                        .iter()
+                        .any(|row| row.target == target)
+                );
+                let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+
+                state.settings.gamepad_enabled = true;
+                let enabled = super::cached_command_rows(&mut state, &snapshot, true);
+                let row = enabled.iter().find(|row| row.target == target).unwrap();
+                assert!(
+                    row.assignments
+                        .iter()
+                        .any(|(label, values)| *label == "パッド" && values.len() == 1)
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+                assert!(Arc::ptr_eq(
+                    &enabled,
+                    &super::cached_command_rows(&mut state, &snapshot, true)
+                ));
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+
+                state.settings.gamepad_enabled = false;
+                assert!(
+                    !super::cached_command_rows(&mut state, &snapshot, true)
+                        .iter()
+                        .any(|row| row.target == target)
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_cache_rebuilds_only_after_filter_or_assignments_change() {
+        use super::CommandAssignmentFilter;
+        for overview in [false, true] {
+            let mut state = command_assignment_filter_state();
+            let mut snapshot = state.command_keymap();
+            let all = super::cached_command_rows(&mut state, &snapshot, overview);
+            let builds = super::COMMAND_ROW_BUILDS.with(|n| n.get());
+            assert!(Arc::ptr_eq(
+                &all,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds);
+            state.command_assignment_filter = CommandAssignmentFilter::Assigned;
+            let assigned = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert!(assigned.len() < all.len());
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            assert!(Arc::ptr_eq(
+                &assigned,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 1);
+            state.settings.keymap.set_override_chords(
+                KeyAction::GridToggleStackMode,
+                vec![Chord::key(KeyName::F24)],
+            );
+            snapshot = state.command_keymap();
+            let edited = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(edited.len(), assigned.len() + 1);
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            assert!(Arc::ptr_eq(
+                &edited,
+                &super::cached_command_rows(&mut state, &snapshot, overview)
+            ));
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 2);
+            if overview {
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = RingActionId::QuitApplication;
+                let ring = super::cached_command_rows(&mut state, &snapshot, overview);
+                assert_eq!(ring.len(), edited.len() + 1);
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 3);
+                state
+                    .settings
+                    .ring_shortcuts
+                    .profile_mut(RingShortcutContext::Grid)
+                    .slots[0] = RingActionId::None;
+                assert_eq!(
+                    &*super::cached_command_rows(&mut state, &snapshot, overview),
+                    &*edited
+                );
+                assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), builds + 4);
+            }
+            state.command_assignment_filter = CommandAssignmentFilter::All;
+            let restored = super::cached_command_rows(&mut state, &snapshot, overview);
+            assert_eq!(restored.len(), all.len());
+            let expected_builds = builds + if overview { 5 } else { 3 };
+            assert_eq!(super::COMMAND_ROW_BUILDS.with(|n| n.get()), expected_builds);
+        }
+    }
+
+    #[test]
+    fn command_assignment_filter_keyboard_ignores_non_key_assignments() {
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        state
+            .settings
+            .ring_shortcuts
+            .profile_mut(RingShortcutContext::Grid)
+            .slots[0] = RingActionId::OpenCollection1;
+        let snapshot = state.command_keymap();
+        let target = super::OperationOverviewTarget::Key(KeyAction::GridOpenCollection1);
+        let overview = super::cached_command_rows(&mut state, &snapshot, true);
+        assert!(overview.iter().any(|row| row.target == target));
+        let keyboard = super::cached_command_rows(&mut state, &snapshot, false);
+        assert!(!keyboard.iter().any(|row| row.target == target));
+    }
+
+    #[test]
+    fn command_assignment_filter_checkbox_changes_overview_rows_without_editing_settings() {
+        use egui_kittest::kittest::Queryable;
+        let state = command_assignment_filter_state();
+        let original_settings = serde_json::to_value(&state.settings).unwrap();
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(
+                |ui, (state, fonts_ready)| {
+                    if !*fonts_ready {
+                        crate::ui_fonts::configure_fonts(ui.ctx());
+                        *fonts_ready = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
+                    super::page_command_overview(ui, state);
+                },
+                (state, false),
+            );
+        harness.run();
+        let all = harness
+            .state()
+            .0
+            .command_overview_cache
+            .as_ref()
+            .unwrap()
+            .rows
+            .len();
+        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.run();
+        let state = &harness.state().0;
+        assert_eq!(
+            state.command_assignment_filter,
+            super::CommandAssignmentFilter::Assigned
+        );
+        assert!(state.command_overview_cache.as_ref().unwrap().rows.len() < all);
+        assert_eq!(
+            serde_json::to_value(&state.settings).unwrap(),
+            original_settings
+        );
+        harness.get_by_label("割り当てのある操作だけ").click();
+        harness.run();
+        assert_eq!(
+            harness.state().0.command_assignment_filter,
+            super::CommandAssignmentFilter::All
+        );
+        assert_eq!(
+            harness
+                .state()
+                .0
+                .command_overview_cache
+                .as_ref()
+                .unwrap()
+                .rows
+                .len(),
+            all
+        );
+    }
+
+    #[test]
+    fn command_assignment_filter_clear_preserves_checkbox_and_candidates_ignore_assignment_filter()
+    {
+        use egui_kittest::kittest::Queryable;
+        let action = KeyAction::GridToggleStackMode;
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        state.operation_assignment_keyboard_context = Some(KeyContext::Grid);
+        state.command_filter = "スタック".into();
+        state.command_key_filter = "F24".into();
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(1000.0, 600.0))
+            .build_ui_state(|ui, (state, fonts_ready, candidates)| {
+                if !*fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    *fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                if *candidates {
+                    let snapshot = state.command_keymap();
+                    super::command_editor_source_chord_section(ui, state, &snapshot.keymap, Chord::key(KeyName::F24));
+                } else {
+                    super::command_filter_controls(ui, state, Some("キーの割り当てがある操作だけを表示します。既定の割り当ても含みます。"));
+                }
+            }, (state, false, false));
+        harness.run();
+        harness.get_by_label("クリア").click();
+        harness.run();
+        assert!(harness.state().0.command_filter.is_empty());
+        assert!(harness.state().0.command_key_filter.is_empty());
+        assert_eq!(
+            harness.state().0.command_assignment_filter,
+            super::CommandAssignmentFilter::Assigned
+        );
+        harness.state_mut().0.command_filter = compact_key_action_label(action);
+        harness.state_mut().2 = true;
+        harness.run();
+        assert!(harness.query_by_label("割り当てのある操作だけ").is_none());
+        harness.get_by_label(&compact_key_action_label(action));
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "割り当て")
+            .click();
+        harness.run();
+        assert_eq!(harness.state().0.command_edit_loaded_for, Some(action));
+        assert!(
+            harness
+                .state()
+                .0
+                .command_chord_inputs
+                .iter()
+                .any(|label| label == "F24")
+        );
+    }
+
+    #[test]
+    fn command_filter_assigned_snapshot_dark() {
+        let mut state = command_assignment_filter_state();
+        state.command_assignment_filter = super::CommandAssignmentFilter::Assigned;
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(940.0, 80.0))
+            .build_ui(move |ui| {
+                crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
+                if !fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                super::command_filter_controls(ui, &mut state, Some("キー・右ドラッグ・マウス・ゲームパッドのどれかに割り当てがある操作だけを表示します。既定の割り当ても含みます。"));
+            });
+        harness.run();
+        harness.snapshot("command_filter_assigned_dark");
+    }
+
+    #[test]
+    fn hover811_rows_match_original_overview_and_list_for_all_contexts_and_filters() {
+        let ctx = egui::Context::default();
+        for overrides in [false, true] {
+            let mut state = hover811_state(overrides);
+            let keymap = state.command_keymap();
+            let conflicted = super::conflicted_actions(&keymap.conflicts);
+            for context in hover811_contexts() {
+                state.operation_keyboard_context = context;
+                for (filter, key_filter) in
+                    [("", ""), ("コピー", ""), ("", "Ctrl+"), ("表示", "F11")]
+                {
+                    state.command_filter = filter.into();
+                    state.command_key_filter = key_filter.into();
+                    let original =
+                        super::command_overview_rows(&state, &keymap.keymap, &conflicted);
+                    let cached = super::cached_command_rows(&mut state, &keymap, true);
+                    assert_eq!(
+                        &*cached, &original,
+                        "overview {overrides}/{context:?}/{filter}/{key_filter}"
+                    );
+                    let cached_list = super::cached_command_rows(&mut state, &keymap, false);
+                    // Reconstruct the previous list's filter, labels and status directly.
+                    let original_list: Vec<_> = KeyAction::all()
+                        .iter()
+                        .copied()
+                        .filter(|action| {
+                            action.is_user_facing()
+                                && super::operation_keyboard_context_filter_matches(
+                                    context,
+                                    action.context(),
+                                )
+                                && super::command_action_matches_filter(*action, filter)
+                        })
+                        .map(|action| (action, keymap.keymap.chord_labels(action)))
+                        .filter(|(_, labels)| {
+                            super::command_key_labels_match_filter(labels, key_filter)
+                        })
+                        .collect();
+                    assert_eq!(cached_list.len(), original_list.len());
+                    let output = ctx.run_ui(Default::default(), |ui| {
+                        let overview_width = original
+                            .iter()
+                            .map(|row| super::assignment_summary_width(ui, &row.assignments))
+                            .fold(0.0_f32, f32::max);
+                        let list_width = original_list
+                            .iter()
+                            .map(|(_, labels)| super::assignment_values_width(ui, labels))
+                            .fold(0.0_f32, f32::max);
+                        for (overview, expected) in [(true, overview_width), (false, list_width)] {
+                            let builds = super::COMMAND_WIDTH_BUILDS.with(|n| n.get());
+                            assert_eq!(
+                                super::cached_command_width(ui, &mut state, overview),
+                                expected,
+                                "width {overview}/{overrides}/{context:?}/{filter}/{key_filter}"
+                            );
+                            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), builds + 1);
+                            assert_eq!(
+                                super::cached_command_width(ui, &mut state, overview),
+                                expected
+                            );
+                            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), builds + 1);
+                        }
+                    });
+                    output.drop_without_applying_deltas();
+                    for (row, (action, labels)) in cached_list.iter().zip(original_list) {
+                        assert_eq!(row.target, super::OperationOverviewTarget::Key(action));
+                        assert_eq!(row.label, super::compact_key_action_label(action));
+                        assert_eq!(row.context, super::key_action_context_label(action));
+                        assert_eq!(row.assignments, vec![("キー", labels)]);
+                        let mut status = Vec::new();
+                        if state
+                            .settings
+                            .keymap
+                            .override_chord_labels(action)
+                            .is_some()
+                        {
+                            status.push("上書き");
+                        }
+                        if conflicted.contains(&action) {
+                            status.push("競合");
+                        }
+                        assert_eq!(row.status, status.join(" / "));
+                        assert_eq!(row.hover, action.description());
+                    }
+                    for overview in [false, true] {
+                        let first = super::cached_command_rows(&mut state, &keymap, overview);
+                        assert!(Arc::ptr_eq(
+                            &first,
+                            &super::cached_command_rows(&mut state, &keymap, overview)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hover811_rows_rebuild_for_each_input_and_preserve_mid_frame_snapshot() {
+        for overview in [false, true] {
+            let mut state = hover811_state(false);
+            let mut snapshot = state.command_keymap();
+            let mut rows = super::cached_command_rows(&mut state, &snapshot, overview);
+            let mut change =
+                |state: &mut PreferencesState, snapshot: &Arc<super::super::CommandKeymapCache>| {
+                    let next = super::cached_command_rows(state, snapshot, overview);
+                    assert!(!Arc::ptr_eq(&rows, &next));
+                    assert!(Arc::ptr_eq(
+                        &next,
+                        &super::cached_command_rows(state, snapshot, overview)
+                    ));
+                    rows = next;
+                };
+            state.command_filter = "コピー".into();
+            change(&mut state, &snapshot);
+            state.command_key_filter = "Ctrl+".into();
+            change(&mut state, &snapshot);
+            state.operation_keyboard_context = Some(KeyContext::Grid);
+            change(&mut state, &snapshot);
+            state
+                .settings
+                .ring_shortcuts
+                .profile_mut(RingShortcutContext::Grid)
+                .slots[0] = RingActionId::GridSelectAll;
+            change(&mut state, &snapshot);
+            state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+            apply_command_editor(&mut state, KeyAction::GridCopyFiles);
+            snapshot = state.command_keymap();
+            change(&mut state, &snapshot);
+            // Reset changes the live status, but the already captured frame
+            // still displays the old effective chords and conflicts.
+            state.command_key_filter.clear();
+            change(&mut state, &snapshot);
+            state.settings.keymap.overrides.clear();
+            change(&mut state, &snapshot);
+            drop(change);
+            let row = rows
+                .iter()
+                .find(|r| r.target == super::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+                .unwrap();
+            assert_eq!(row.assignments[0].1, vec!["F24"]);
+            assert!(!row.status.contains("上書き"));
+            let fresh = state.command_keymap();
+            let next = super::cached_command_rows(&mut state, &fresh, overview);
+            assert!(!Arc::ptr_eq(&rows, &next));
+            let row = next
+                .iter()
+                .find(|r| r.target == super::OperationOverviewTarget::Key(KeyAction::GridCopyFiles))
+                .unwrap();
+            assert_eq!(
+                row.assignments[0].1,
+                fresh.keymap.chord_labels(KeyAction::GridCopyFiles)
+            );
+            // Selection and keyboard modifiers do not affect either row table.
+            state.command_selected = Some(KeyAction::GridCopyFiles);
+            state.operation_keyboard_ctrl = true;
+            state.operation_keyboard_shift = true;
+            state.operation_keyboard_alt = true;
+            assert!(Arc::ptr_eq(
+                &next,
+                &super::cached_command_rows(&mut state, &fresh, overview)
+            ));
+            state.settings.keymap.legacy_ini_migration_done = true;
+            let changed = super::cached_command_rows(&mut state, &fresh, overview);
+            assert!(!Arc::ptr_eq(&next, &changed));
+        }
+    }
+
+    #[test]
+    fn hover811_width_reuses_and_tracks_actual_font_selection_spacing_and_alignment() {
+        for overview in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = hover811_state(true);
+            let snapshot = state.command_keymap();
+            super::COMMAND_WIDTH_BUILDS.with(|n| n.set(0));
+            let output = ctx.run_ui(Default::default(), |ui| {
+                super::cached_command_rows(&mut state, &snapshot, overview);
+                let mut builds = super::COMMAND_WIDTH_BUILDS.with(|n| n.get());
+                fn verify(
+                    ui: &egui::Ui,
+                    state: &mut PreferencesState,
+                    overview: bool,
+                    builds: &mut usize,
+                ) {
+                    let width = super::cached_command_width(ui, state, overview);
+                    *builds += 1;
+                    assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), *builds);
+                    let rows = if overview {
+                        &state.command_overview_cache
+                    } else {
+                        &state.command_list_cache
+                    };
+                    let expected = rows
+                        .as_ref()
+                        .unwrap()
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            if overview {
+                                super::assignment_summary_width(ui, &row.assignments)
+                            } else {
+                                super::assignment_values_width(ui, &row.assignments[0].1)
+                            }
+                        })
+                        .fold(0.0_f32, f32::max);
+                    assert_eq!(width, expected);
+                    assert_eq!(super::cached_command_width(ui, state, overview), width);
+                    assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), *builds);
+                }
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Monospace, egui::FontId::monospace(23.0));
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut().override_text_style = Some(egui::TextStyle::Heading);
+                verify(ui, &mut state, overview, &mut builds);
+                ui.style_mut().override_font_id = Some(egui::FontId::proportional(27.0));
+                verify(ui, &mut state, overview, &mut builds);
+                let input = super::CommandWidthInput::new(ui);
+                assert_eq!(input.default_font, egui::FontId::proportional(27.0));
+                assert_eq!(input.monospace_font, egui::FontId::proportional(27.0));
+                ui.spacing_mut().item_spacing.x += 3.0;
+                verify(ui, &mut state, overview, &mut builds);
+                ui.spacing_mut().extra_text_line_spacing += 2.0;
+                verify(ui, &mut state, overview, &mut builds);
+                let valign = if ui.text_valign() == egui::Align::TOP {
+                    egui::Align::BOTTOM
+                } else {
+                    egui::Align::TOP
+                };
+                ui.style_mut().override_text_valign = Some(valign);
+                verify(ui, &mut state, overview, &mut builds);
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn hover811_width_tracks_pixels_fonts_definitions_and_text_options_without_rebuilding_rows() {
+        fn frame(
+            ctx: &egui::Context,
+            state: &mut PreferencesState,
+            overview: bool,
+        ) -> (
+            Arc<Vec<super::OperationOverviewRow>>,
+            super::CommandWidthInput,
+        ) {
+            let mut result = None;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let snapshot = state.command_keymap();
+                let rows = super::cached_command_rows(state, &snapshot, overview);
+                super::cached_command_width(ui, state, overview);
+                let cache = if overview {
+                    &state.command_overview_cache
+                } else {
+                    &state.command_list_cache
+                };
+                result = Some((
+                    rows,
+                    cache
+                        .as_ref()
+                        .unwrap()
+                        .width
+                        .as_ref()
+                        .unwrap()
+                        .input
+                        .clone(),
+                ));
+            });
+            output.drop_without_applying_deltas();
+            result.unwrap()
+        }
+        for overview in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = hover811_state(false);
+            let (rows, initial) = frame(&ctx, &mut state, overview);
+            let (_, same) = frame(&ctx, &mut state, overview);
+            assert_eq!(initial, same);
+            super::COMMAND_WIDTH_BUILDS.with(|n| n.set(0));
+            ctx.set_pixels_per_point(1.5);
+            let (next_rows, scaled) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(same.pixels_per_point, scaled.pixels_per_point);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 1);
+            let mut definitions = scaled.definitions.clone();
+            definitions
+                .families
+                .insert(egui::FontFamily::Name("hover811-extra".into()), vec![]);
+            ctx.set_fonts(definitions);
+            let (next_rows, changed_fonts) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(scaled.definitions, changed_fonts.definitions);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 2);
+            ctx.global_style_mut(|style| {
+                style.visuals.text_options.font_hinting = !style.visuals.text_options.font_hinting
+            });
+            let (next_rows, changed_options) = frame(&ctx, &mut state, overview);
+            assert!(Arc::ptr_eq(&rows, &next_rows));
+            assert_ne!(changed_fonts.options, changed_options.options);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 3);
+            frame(&ctx, &mut state, overview);
+            assert_eq!(super::COMMAND_WIDTH_BUILDS.with(|n| n.get()), 3);
+        }
+    }
+
     #[test]
     fn hover811_keyboard_tooltip_cache_matches_original_and_invalidates_each_dependency() {
         let mut state = hover811_state(true);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let snapshot = state.command_keymap();
         let keys: Vec<_> = super::keyboard_picker_main_rows()
             .into_iter()
             .chain(super::keyboard_picker_navigation_rows())
@@ -11597,7 +17333,7 @@ mod tests {
             })
             .collect();
         for context in hover811_contexts() {
-            state.operation_assignment_keyboard_context = context;
+            state.operation_keyboard_context = context;
             for (ctrl, shift, alt) in [
                 (false, false, false),
                 (true, false, false),
@@ -11630,26 +17366,19 @@ mod tests {
         state.operation_keyboard_ctrl = false;
         state.operation_keyboard_shift = false;
         state.operation_keyboard_alt = false;
-        state.operation_assignment_keyboard_context = None;
+        state.operation_keyboard_context = None;
         let chord = Chord::key(KeyName::F24);
         super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
-        operation_customize::open_key_edit(&mut state, KeyAction::GridCopyFiles);
-        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
         apply_command_editor(&mut state, KeyAction::GridCopyFiles);
-        let changed = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let changed = state.command_keymap();
         super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.set(0));
         let text = super::cached_keyboard_chord_tooltip(&mut state, &changed, chord);
         assert!(text.text().contains(KeyAction::GridCopyFiles.description()));
         assert_eq!(super::KEYBOARD_TOOLTIP_BUILDS.with(|n| n.get()), 1);
         assert_eq!(state.keyboard_tooltip_cache.as_ref().unwrap().text.len(), 1);
         state.settings.keymap.overrides.clear();
-        let reset = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let reset = state.command_keymap();
         let text = super::cached_keyboard_chord_tooltip(&mut state, &reset, chord);
         assert_eq!(
             text.text(),
@@ -11660,10 +17389,7 @@ mod tests {
     #[test]
     fn hover811_keyboard_tooltip_rebuilds_once_for_each_owner_input_and_keeps_lazy_subset() {
         let mut state = hover811_state(false);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let snapshot = state.command_keymap();
         let chord = Chord::key(KeyName::F1);
         super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
         for input in 0..4 {
@@ -11671,7 +17397,7 @@ mod tests {
                 0 => state.operation_keyboard_ctrl = true,
                 1 => state.operation_keyboard_shift = true,
                 2 => state.operation_keyboard_alt = true,
-                3 => state.operation_assignment_keyboard_context = Some(KeyContext::Grid),
+                3 => state.operation_keyboard_context = Some(KeyContext::Grid),
                 _ => unreachable!(),
             }
             let chord = Chord::new(
@@ -11691,10 +17417,7 @@ mod tests {
     #[test]
     fn hover811_cached_keyboard_tooltip_uses_original_label_layout_format() {
         let mut state = hover811_state(false);
-        let snapshot = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let snapshot = state.command_keymap();
         let chord = Chord::key(KeyName::F1);
         let expected = super::keyboard_chord_tooltip(&snapshot.keymap, chord, None);
         let cached = super::cached_keyboard_chord_tooltip(&mut state, &snapshot, chord);
@@ -11714,6 +17437,67 @@ mod tests {
                         .clone()
                         .into_layout_job(&style, egui::FontSelection::Default, valign);
                 assert_eq!(actual, original);
+            }
+        }
+    }
+
+    #[test]
+    fn hover811_row_tooltips_are_lazy_and_accesskit_preserves_every_description() {
+        for overview in [false, true] {
+            for accessible in [false, true] {
+                let ctx = egui::Context::default();
+                if accessible {
+                    ctx.enable_accesskit();
+                }
+                let mut state = hover811_state(true);
+                let snapshot = state.command_keymap();
+                for frame in 0..2 {
+                    super::COMMAND_ROW_TOOLTIP_BUILDS.with(|n| n.set(0));
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1600.0, 1200.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if overview {
+                                super::page_command_overview(ui, &mut state);
+                            } else {
+                                super::command_list(ui, &mut state, &snapshot);
+                            }
+                        },
+                    );
+                    let rows = super::cached_command_rows(&mut state, &snapshot, overview);
+                    let builds = super::COMMAND_ROW_TOOLTIP_BUILDS.with(|n| n.get());
+                    if accessible {
+                        // A new Grid first runs an invisible sizing pass, which has
+                        // no AccessKit nodes. Check descriptions in both final
+                        // outputs, and count registrations in the steady visible pass.
+                        if frame == 1 {
+                            assert_eq!(output.platform_output.num_completed_passes, 1);
+                            assert_eq!(builds, rows.len());
+                        }
+                        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+                        for row in rows.iter() {
+                            assert!(
+                                update
+                                    .nodes
+                                    .iter()
+                                    .any(|(_, node)| node.value() == Some(row.label.as_str())
+                                        && node.description() == Some(row.hover)),
+                                "missing description: {} / {}",
+                                row.label,
+                                row.context
+                            );
+                        }
+                    } else {
+                        assert_eq!(builds, 0);
+                        assert!(output.platform_output.accesskit_update.is_none());
+                    }
+                    output.drop_without_applying_deltas();
+                }
             }
         }
     }
@@ -11789,30 +17573,18 @@ mod tests {
     fn hover808_cache_reuses_unchanged_and_tracks_assignment_reset_and_direct_edits() {
         use std::sync::Arc;
         let mut state = zoom_key_editor_state();
-        let initial = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let initial = state.command_keymap();
         for _ in 0..5 {
-            assert!(Arc::ptr_eq(&initial, &{
-                state.refresh_operation_revision();
-                state.command_keymap()
-            }));
+            assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
         }
         state.operation_keyboard_ctrl = true;
-        state.operation_view.filters.command_filter = "different display filter".into();
-        assert!(Arc::ptr_eq(&initial, &{
-            state.refresh_operation_revision();
-            state.command_keymap()
-        }));
+        state.command_filter = "different display filter".into();
+        assert!(Arc::ptr_eq(&initial, &state.command_keymap()));
 
         fn assert_fresh_parity(
             state: &mut PreferencesState,
         ) -> Arc<super::super::CommandKeymapCache> {
-            let cache = {
-                state.refresh_operation_revision();
-                state.command_keymap()
-            };
+            let cache = state.command_keymap();
             let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
             for &action in KeyAction::all() {
                 assert_eq!(
@@ -11820,23 +17592,13 @@ mod tests {
                     fresh.chord_labels(action)
                 );
             }
-            // The dialog shows conflicts from this list, not from the log strings.
-            assert_eq!(cache.conflicts, fresh.presented_binding_conflicts());
-            let parse = crate::keymap::Keymap::for_assignment_preview(&state.settings.keymap);
-            assert_eq!(cache.keymap.warnings(), parse.warnings());
-            assert_eq!(
-                fresh.warnings().len(),
-                cache.keymap.warnings().len() + cache.conflicts.len()
-            );
-            assert!(Arc::ptr_eq(&cache, &{
-                state.refresh_operation_revision();
-                state.command_keymap()
-            }));
+            assert_eq!(cache.keymap.warnings(), fresh.warnings());
+            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            assert!(Arc::ptr_eq(&cache, &state.command_keymap()));
             cache
         }
         let action = KeyAction::GridCopyFiles;
-        operation_customize::open_key_edit(&mut state, action);
-        state.key_edit_mut().inputs = ["F24".into(), "".into(), "".into()];
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
         apply_command_editor(&mut state, action);
         let assigned = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&initial, &assigned));
@@ -11861,12 +17623,6 @@ mod tests {
         let mutated = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&reset, &mutated));
         assert!(!mutated.conflicts.is_empty());
-        assert!(
-            mutated
-                .conflicts
-                .iter()
-                .any(|c| c.action == action && c.reserved_kind.is_some())
-        );
         state.settings.keymap.overrides.clear(); // Existing reset-all path.
         let cleared = assert_fresh_parity(&mut state);
         assert!(!Arc::ptr_eq(&mutated, &cleared));
@@ -11881,13 +17637,103 @@ mod tests {
     }
 
     #[test]
+    fn hover808_page_render_refreshes_cache_on_next_frame() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut state = zoom_key_editor_state();
+        state.command_filter = KeyAction::GridCopyFiles.description().into();
+        fn frame(ctx: &egui::Context, state: &mut PreferencesState, time: f64) {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 1200.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| super::page_command_settings(ui, state, false),
+            );
+            let cache = state
+                .command_keymap_cache
+                .as_ref()
+                .expect("page must use its state cache");
+            assert_eq!(cache.source, state.settings.keymap);
+            let fresh = crate::keymap::Keymap::from_settings(&state.settings.keymap);
+            assert_eq!(
+                cache.keymap.chord_labels(KeyAction::GridCopyFiles),
+                fresh.chord_labels(KeyAction::GridCopyFiles)
+            );
+            assert_eq!(cache.conflicts, fresh.binding_conflicts());
+            fn has_monospace_chord(shape: &egui::epaint::Shape, value: &str) -> bool {
+                match shape {
+                    egui::epaint::Shape::Text(text) => {
+                        text.galley.text() == value
+                            && text.galley.job.sections.iter().any(|section| {
+                                section.format.font_id.family == egui::FontFamily::Monospace
+                            })
+                    }
+                    egui::epaint::Shape::Vec(shapes) => {
+                        shapes.iter().any(|shape| has_monospace_chord(shape, value))
+                    }
+                    _ => false,
+                }
+            }
+            for value in fresh.chord_labels(KeyAction::GridCopyFiles) {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| has_monospace_chord(&shape.shape, &value)),
+                    "row did not display current chord {value}"
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
+        frame(&ctx, &mut state, 0.0);
+        let initial = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        frame(&ctx, &mut state, 1.0);
+        assert!(Arc::ptr_eq(
+            &initial,
+            state.command_keymap_cache.as_ref().unwrap()
+        ));
+        state.command_chord_inputs = ["F24".into(), "".into(), "".into()];
+        apply_command_editor(&mut state, KeyAction::GridCopyFiles);
+        frame(&ctx, &mut state, 2.0);
+        let assigned = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        assert!(!Arc::ptr_eq(&initial, &assigned));
+        state.settings.keymap.overrides.clear();
+        frame(&ctx, &mut state, 3.0);
+        let reset = Arc::clone(state.command_keymap_cache.as_ref().unwrap());
+        assert!(!Arc::ptr_eq(&assigned, &reset));
+        state
+            .settings
+            .keymap
+            .overrides
+            .push(crate::keymap::KeyBindingOverride {
+                action: "GridCopyFiles".into(),
+                chords: vec!["Esc".into()],
+            });
+        frame(&ctx, &mut state, 4.0);
+        assert!(!Arc::ptr_eq(
+            &reset,
+            state.command_keymap_cache.as_ref().unwrap()
+        ));
+        assert!(
+            !state
+                .command_keymap_cache
+                .as_ref()
+                .unwrap()
+                .conflicts
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn hover808_keyboard_tooltip_is_lazy_without_hover_and_accesskit_keeps_descriptions() {
         let ctx = egui::Context::default();
         let mut state = zoom_key_editor_state();
-        let keymap = {
-            state.refresh_operation_revision();
-            state.command_keymap()
-        };
+        let keymap = state.command_keymap();
         for accessible in [false, true] {
             if accessible {
                 ctx.enable_accesskit();
@@ -12014,6 +17860,251 @@ mod tests {
         }
     }
 
+    fn command_chord_layout_state() -> PreferencesState {
+        let mut state = zoom_key_editor_state();
+        state.command_filter = "コピー".into();
+        state.command_key_filter = "Ctrl+".into();
+        state.operation_keyboard_context = Some(crate::keymap::KeyContext::Grid);
+        for &action in KeyAction::all() {
+            state.settings.keymap.set_override_chords(action, vec![]);
+        }
+        for (action, labels) in command_chord_layout_bindings() {
+            let chords = labels
+                .iter()
+                .map(|label| {
+                    crate::keymap::parse_chord_for_action(action, label)
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect();
+            state.settings.keymap.set_override_chords(action, chords);
+        }
+        state
+    }
+
+    fn command_chord_layout_bindings() -> [(KeyAction, Vec<&'static str>); 2] {
+        [
+            (
+                KeyAction::GridCopyFiles,
+                vec!["Ctrl+Alt+NumpadSubtract", "Ctrl+Alt+-"],
+            ),
+            (
+                KeyAction::GridCopyPath,
+                vec!["Ctrl+Shift+PageUp", "Alt+Home", "Ctrl+Shift+F24"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn command_chords_keep_one_line_and_reserve_measured_column_width() {
+        use egui_kittest::kittest::Queryable;
+
+        for (width, scale, font_size) in
+            [(760.0, 1.0, 13.0), (300.0, 1.0, 20.0), (760.0, 2.0, 17.0)]
+        {
+            let state = command_chord_layout_state();
+            let mut harness = crate::test_ui::builder()
+                .with_size(egui::vec2(width, 720.0) / scale)
+                .with_pixels_per_point(scale)
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .build_ui_state(
+                    move |ui, (state, expected)| {
+                        crate::test_ui::assert_logical_viewport(
+                            ui.ctx(),
+                            egui::vec2(width, 720.0) / scale,
+                            scale,
+                        );
+                        ui.style_mut().text_styles.insert(
+                            egui::TextStyle::Monospace,
+                            egui::FontId::monospace(font_size),
+                        );
+                        let keymap = state.command_keymap();
+                        expected.clear();
+                        for (action, _) in command_chord_layout_bindings() {
+                            for value in keymap.keymap.chord_labels(action) {
+                                let galley =
+                                    egui::WidgetText::from(egui::RichText::new(&value).monospace())
+                                        .into_galley(
+                                            ui,
+                                            Some(egui::TextWrapMode::Extend),
+                                            f32::INFINITY,
+                                            egui::FontSelection::Default,
+                                        );
+                                expected.push((value, galley.size()));
+                            }
+                        }
+                        super::command_list(ui, state, &keymap);
+                    },
+                    (state, Vec::<(String, egui::Vec2)>::new()),
+                );
+            harness.run();
+            let expected = &harness.state().1;
+            assert_eq!(expected.len(), 5);
+            let key_left = harness.get_by_label(&expected[0].0).rect().left();
+            let mut key_right = key_left;
+            for (value, size) in expected {
+                let rect = harness.get_by_label(value).rect();
+                assert!(
+                    (rect.width() - size.x).abs() <= 1.0,
+                    "{value}: {rect:?} vs {size:?}"
+                );
+                assert!(
+                    (rect.height() - size.y).abs() <= 1.0,
+                    "chord wrapped: {value}"
+                );
+                assert!(
+                    (rect.left() - key_left).abs() <= 1.0,
+                    "key column must align"
+                );
+                key_right = key_right.max(rect.right());
+            }
+            let path_chords: Vec<_> = expected[2..]
+                .iter()
+                .map(|(label, _)| harness.get_by_label(label).rect())
+                .collect();
+            assert!(
+                path_chords
+                    .windows(2)
+                    .all(|pair| pair[0].bottom() <= pair[1].top())
+            );
+            let contexts: Vec<_> = harness
+                .get_all_by_label(super::key_action_context_label(KeyAction::GridCopyFiles))
+                .collect();
+            assert!(!contexts.is_empty());
+            for context in contexts {
+                assert!(
+                    context.rect().left() + 1.0 >= key_right,
+                    "next column overlaps chord"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn command_chords_catalog_snapshot_dark() {
+        let mut state = command_chord_layout_state();
+        let mut fonts_ready = false;
+        let mut harness = crate::test_ui::builder()
+            .with_size(egui::vec2(900.0, 300.0))
+            .build_ui(move |ui| {
+                crate::os_theme::apply_resolved(ui.ctx(), crate::os_theme::ResolvedTheme::Dark);
+                if !fonts_ready {
+                    crate::ui_fonts::configure_fonts(ui.ctx());
+                    fonts_ready = true;
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                let keymap = state.command_keymap();
+                super::command_list(ui, &mut state, &keymap);
+            });
+        harness.run();
+        harness.snapshot("command_chords_catalog_dark");
+    }
+
+    #[test]
+    fn video_seek_key_actions_map_to_matching_video_ring_actions_only() {
+        for (key, ring) in [
+            (
+                KeyAction::VideoSeekBackSmall,
+                RingActionId::VideoSeekBackSmall,
+            ),
+            (
+                KeyAction::VideoSeekForwardSmall,
+                RingActionId::VideoSeekForwardSmall,
+            ),
+            (
+                KeyAction::VideoSeekBackMedium,
+                RingActionId::VideoSeekBackMedium,
+            ),
+            (
+                KeyAction::VideoSeekForwardMedium,
+                RingActionId::VideoSeekForwardMedium,
+            ),
+            (
+                KeyAction::VideoSeekBackLarge,
+                RingActionId::VideoSeekBackLarge,
+            ),
+            (
+                KeyAction::VideoSeekForwardLarge,
+                RingActionId::VideoSeekForwardLarge,
+            ),
+        ] {
+            assert_eq!(
+                ring_bindings_for_key_action(key),
+                vec![(RingShortcutContext::VideoFullscreen, ring.clone())]
+            );
+            assert!(ring.is_valid_for_mouse_button_context(RingShortcutContext::VideoFullscreen));
+            assert!(
+                ring.is_available_for_mouse_button_assignment(RingShortcutContext::VideoFullscreen),
+                "the next-version build must offer video seek as a mouse-button candidate"
+            );
+            assert!(operation_assignment_tab_enabled(
+                &OperationAssignmentTarget::Key(key),
+                OperationAssignmentTab::MouseButtons,
+            ));
+            assert!(operation_assignment_tab_enabled(
+                &OperationAssignmentTarget::Key(key),
+                OperationAssignmentTab::RingPad,
+            ));
+            assert!(operation_assignment_tab_enabled(
+                &OperationAssignmentTarget::Key(key),
+                OperationAssignmentTab::MouseGesture,
+            ));
+            assert!(operation_assignment_tab_enabled(
+                &OperationAssignmentTarget::Ring {
+                    context: RingShortcutContext::VideoFullscreen,
+                    action: ring.clone(),
+                },
+                OperationAssignmentTab::MouseButtons,
+            ));
+        }
+    }
+
+    #[test]
+    fn video_seek_assignment_is_visible_in_physical_mouse_ui() {
+        let action = RingActionId::VideoSeekBackSmall;
+        let context = RingShortcutContext::VideoFullscreen;
+        let mut settings = RingShortcutSettings::default();
+        settings.mouse_button_profile_mut(context).back = action.clone();
+
+        assert_eq!(
+            effective_mouse_button_action(&action, context),
+            action,
+            "the saved value is shown as the active physical assignment"
+        );
+        assert_eq!(
+            mouse_assignment_labels(&settings, context, &action),
+            vec!["戻るボタン".to_string()],
+            "the active physical assignment must be visible in the overview"
+        );
+        assert_eq!(
+            settings.mouse_button_profile(context).back,
+            action,
+            "effective UI projection must not mutate the stored value"
+        );
+
+        settings
+            .mouse_gesture_profile_mut(RightDragContext::VideoFullscreen)
+            .bindings
+            .push(MouseGestureBinding::new(
+                vec![MouseGestureDirection::Up],
+                action.clone(),
+            ));
+        assert_eq!(
+            mouse_assignment_labels(&settings, context, &action),
+            vec!["戻るボタン".to_string()],
+            "an inactive gesture must not hide the independent mouse button assignment"
+        );
+        settings.set_right_drag_mode(
+            RightDragContext::VideoFullscreen,
+            RightDragMode::MouseGesture,
+        );
+        let labels = mouse_assignment_labels(&settings, context, &action);
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0], "戻るボタン");
+        assert!(labels[1].contains('↑'));
+    }
+
     #[test]
     fn history_clear_key_actions_map_to_grid_ring_actions() {
         for (key, ring) in [
@@ -12051,10 +18142,14 @@ mod tests {
             "[FsImage]\nFsZoomIn.1 = +\nFsZoomIn.2 = Semicolon\nFsZoomIn.3 = NumpadAdd\n",
         );
         let action = KeyAction::FsZoomIn;
-        operation_customize::open_key_edit(&mut state, action);
+        open_operation_assignment_editor(
+            &mut state,
+            OperationAssignmentTarget::Key(action),
+            OperationAssignmentTab::Keyboard,
+        );
         super::ensure_command_editor_loaded(&mut state, &keymap, action);
-        assert_eq!(state.key_edit().inputs[0], "+");
-        state.key_edit_mut().inputs[2] = "F24".into();
+        assert_eq!(state.command_chord_inputs[0], "+");
+        state.command_chord_inputs[2] = "F24".into();
         apply_command_editor(&mut state, action);
         assert_eq!(state.command_edit_error, None);
         let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
@@ -12107,14 +18202,11 @@ mod tests {
                         alt,
                     }]);
                     let expected = crate::keymap::Chord::new(ctrl, true, alt, KeyName::Semicolon);
-                    let Some(super::CommandChordCapture::Captured(captured)) =
-                        super::poll_command_chord_capture(ctx, action, false)
-                    else {
-                        panic!("expected a captured chord");
-                    };
+                    let captured = super::poll_command_chord_capture(ctx, action, false)
+                        .unwrap()
+                        .unwrap();
                     assert_eq!(captured, expected.display_name());
-                    operation_customize::open_key_edit(&mut state, action);
-                    state.key_edit_mut().inputs[0] = captured;
+                    state.command_chord_inputs[0] = captured;
                     apply_command_editor(&mut state, action);
                     assert_eq!(state.command_edit_error, None);
                     let restored = crate::keymap::Keymap::from_settings(&state.settings.keymap);
@@ -12137,28 +18229,26 @@ mod tests {
             0,
             0,
         );
-        state.operation_view.filters.filter_screen = Some(crate::keymap::OperationScreenId::Image);
+        state.operation_keyboard_context = None;
 
         let action = KeyAction::GridOpenPreferences;
-        operation_customize::open_key_edit(&mut state, action);
-
-        assert_eq!(
-            state.operation_view.filters.filter_screen,
-            Some(crate::keymap::OperationScreenId::Image)
+        open_operation_assignment_editor(
+            &mut state,
+            OperationAssignmentTarget::Key(action),
+            OperationAssignmentTab::Keyboard,
         );
+
+        assert_eq!(state.operation_keyboard_context, None);
         assert_eq!(
             state.operation_assignment_keyboard_context,
             Some(action.context())
         );
 
-        state.key_edit_mut().inputs[0] = "F24".to_string();
+        state.command_chord_inputs[0] = "F24".to_string();
         apply_command_editor(&mut state, action);
         assert_eq!(state.command_edit_error, None);
         close_assignment_editors(&mut state);
-        assert_eq!(
-            state.operation_view.filters.filter_screen,
-            Some(crate::keymap::OperationScreenId::Image)
-        );
+        assert_eq!(state.operation_keyboard_context, None);
         assert_eq!(state.operation_assignment_keyboard_context, None);
     }
 
@@ -12204,6 +18294,41 @@ mod tests {
                 matches!(row.get(1), Some(KeyboardPickerCell::Key(key, _)) if *key == first_key),
                 "{label} row should place {first_key:?} directly after the indent"
             );
+        }
+    }
+}
+#[cfg(test)]
+mod spread_step_assignment_tests {
+    use super::*;
+
+    #[test]
+    fn spread_step_key_rows_map_both_directions_to_image_assignments() {
+        for (key, ring) in [
+            (
+                KeyAction::FsSpreadStepPrev,
+                RingActionId::ImageSpreadStepPrev,
+            ),
+            (
+                KeyAction::FsSpreadStepNext,
+                RingActionId::ImageSpreadStepNext,
+            ),
+        ] {
+            assert_eq!(
+                ring_bindings_for_key_action(key),
+                vec![(RingShortcutContext::ImageFullscreen, ring.clone())]
+            );
+            assert!(ring_action_has_key_action(
+                RingShortcutContext::ImageFullscreen,
+                &ring
+            ));
+            assert!(!ring_action_has_key_action(
+                RingShortcutContext::Grid,
+                &ring
+            ));
+            assert!(!ring_action_has_key_action(
+                RingShortcutContext::VideoFullscreen,
+                &ring
+            ));
         }
     }
 }
@@ -12501,4 +18626,69 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
             false,
         );
     }
+}
+
+// The dialog's exact row builder, with no drawing or draft changes.
+#[cfg(test)]
+pub(super) fn dialog_stability_command_inventory(
+    state: &mut PreferencesState,
+    overview: bool,
+) -> (Vec<String>, Vec<String>) {
+    let keymap = state.command_keymap();
+    let rows = cached_command_rows(state, &keymap, overview);
+    let mut counts = std::collections::HashMap::new();
+    let all: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let occurrence = counts.entry(row.label.clone()).or_insert(0_usize);
+            let name = format!("{}#{}", row.label, occurrence);
+            *occurrence += 1;
+            name
+        })
+        .collect();
+    let mut indices = vec![0];
+    if !rows.is_empty() {
+        indices.push(rows.len() - 1);
+    }
+    if let Some((i, _)) = rows
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, r)| r.label.chars().count())
+    {
+        indices.push(i);
+    }
+    if let Some((i, _)) = rows.iter().enumerate().max_by_key(|(_, r)| {
+        r.assignments
+            .iter()
+            .flat_map(|(_, v)| v)
+            .map(|s| s.chars().count())
+            .sum::<usize>()
+    }) {
+        indices.push(i);
+    }
+    // Actual branches in page_command_overview / command_list: target, context,
+    // empty/single/multiple assignments, and default/custom/conflict status.
+    let mut shapes = std::collections::HashSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        let shape = (
+            matches!(&row.target, OperationOverviewTarget::Ring { .. }),
+            row.context.clone(),
+            row.assignments
+                .iter()
+                .map(|(_, v)| v.len().min(2))
+                .collect::<Vec<_>>(),
+            row.status.clone(),
+            row.conflicted,
+        );
+        if shapes.insert(shape) {
+            indices.push(i);
+        }
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    let selected = indices
+        .into_iter()
+        .filter_map(|i| all.get(i).cloned())
+        .collect();
+    (all, selected)
 }

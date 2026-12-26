@@ -206,20 +206,8 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
                     assert!(!reason.message().is_empty());
                 }
                 if let Ok(route) = r.execution {
-                    let connected = route.kind == RouteKind::Grid
-                        || (s == Screen::Image && route.kind == RouteKind::Image)
-                        || (s == Screen::Video && route.kind == RouteKind::Video)
-                        || (s == Screen::PageOverview && route.kind == RouteKind::PageOverview)
-                        || s.is_edit();
-                    assert_eq!(
-                        route.connection,
-                        if connected {
-                            Connection::Connected
-                        } else {
-                            Connection::Unconnected
-                        }
-                    );
-                    assert_eq!(r.selectable.is_ok(), connected);
+                    assert_eq!(route.connection, Connection::Unconnected);
+                    assert!(r.selectable.is_err());
                 }
                 let canonical = canonical(saved.clone(), s, i);
                 assert_eq!(canonical.clone(), super::canonical(canonical.clone(), s, i));
@@ -233,7 +221,7 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
             }
         }
     }
-    assert_eq!(count, 706);
+    assert_eq!(count, 687);
     assert_eq!(
         canonical(
             RingActionId::Key(KeyAction::FsZoomMode),
@@ -429,7 +417,7 @@ fn input_assignment_1212_v650_fixtures_and_old_reader() {
     assert_eq!(old["mouse_buttons_image"]["forward"], "none");
     assert!(old.get("screens").is_none());
     let mut closed: RingShortcutSettings = serde_json::from_value(new.clone()).unwrap();
-    closed.sanitize_with_screens(&[]);
+    closed.sanitize();
     assert_eq!(serde_json::to_value(closed).unwrap(), old);
     let mut expanded: RingShortcutSettings = serde_json::from_value(new).unwrap();
     expanded.sanitize_with_screens(&open);
@@ -614,29 +602,19 @@ fn input_assignment_1212_no_unconnected_production_screen() {
 }
 #[test]
 fn input_assignment_1212_inherited_unavailable_messages() {
-    use crate::ui_dialogs::preferences::operation_customize::model::{Input, description};
     let mut settings = RingShortcutSettings::default();
     settings.mouse_buttons_image.middle = RingActionId::QuitApplication;
-    let input = Input::Button(MouseButtonSlot::Middle);
-    for (screen, reason) in [
-        (Screen::Erase, "編集中は働きません"),
-        (Screen::PageOverview, "ページ一覧では働きません"),
-    ] {
+    for screen in [Screen::Erase, Screen::PageOverview] {
         let r = resolve(
             &settings,
             screen,
             AssignmentSlot::Button(MouseButtonSlot::Middle),
             &opened(),
         );
-        assert_eq!(r.source, AssignmentSource::Image);
-        assert_eq!(
+        assert!(
             r.unavailable_message(screen, AssignmentInput::MouseButton, &opened())
-                .as_deref(),
-            Some(reason)
-        );
-        assert_eq!(
-            description(&settings, screen, &input, &opened()),
-            format!("{reason} (画像と同じ設定: アプリを終了)")
+                .unwrap()
+                .starts_with("画像と同じ (")
         );
     }
     settings.mouse_gestures_edit.bindings = vec![MouseGestureBinding::new(
@@ -651,82 +629,6 @@ fn input_assignment_1212_inherited_unavailable_messages() {
     );
     assert!(r.retain && r.selectable.is_ok());
     assert_eq!(r.execution, Err(Unavailable::Editing));
-    let r = resolve(
-        &settings,
-        Screen::Erase,
-        AssignmentSlot::Gesture(&[MouseGestureDirection::Up]),
-        &opened(),
-    );
-    assert_eq!(r.source, AssignmentSource::EditCommon);
-    assert_eq!(
-        r.unavailable_message(Screen::Erase, AssignmentInput::Gesture, &opened())
-            .as_deref(),
-        Some("編集中は働きません")
-    );
-    let name = crate::keymap::compact_key_action_label(
-        RingActionId::ScriptSlot20.script_slot_key_action().unwrap(),
-    );
-    assert_eq!(
-        description(
-            &settings,
-            Screen::Erase,
-            &Input::Gesture(vec![MouseGestureDirection::Up]),
-            &opened()
-        ),
-        format!("編集中は働きません (編集画面で共通の設定: {name})")
-    );
-    // Explicit per-screen settings and legacy settings use the same plain-setting suffix.
-    settings
-        .screens
-        .entry(Screen::Erase.name().into())
-        .or_default()
-        .middle = Some(RingActionId::QuitApplication);
-    let r = resolve(
-        &settings,
-        Screen::Erase,
-        AssignmentSlot::Button(MouseButtonSlot::Middle),
-        &opened(),
-    );
-    assert_eq!(r.source, AssignmentSource::Screen);
-    let reason = r
-        .unavailable_message(Screen::Erase, AssignmentInput::MouseButton, &opened())
-        .unwrap();
-    assert_eq!(
-        description(&settings, Screen::Erase, &input, &opened()),
-        format!("{reason} (設定: アプリを終了)")
-    );
-    settings.mouse_buttons_grid.middle = RingActionId::Key(crate::keymap::KeyAction::FsZoomIn);
-    let r = resolve(
-        &settings,
-        Screen::Grid,
-        AssignmentSlot::Button(MouseButtonSlot::Middle),
-        &opened(),
-    );
-    assert_eq!(r.source, AssignmentSource::Legacy);
-    let reason = r
-        .unavailable_message(Screen::Grid, AssignmentInput::MouseButton, &opened())
-        .unwrap();
-    let name = crate::keymap::compact_key_action_label(crate::keymap::KeyAction::FsZoomIn);
-    assert_eq!(
-        description(&settings, Screen::Grid, &input, &opened()),
-        format!("{reason} (設定: {name})")
-    );
-    // Working inherited-none and non-inherited Back retain their distinct descriptions.
-    settings.screens.clear();
-    settings.mouse_buttons_image.middle = RingActionId::None;
-    assert_eq!(
-        description(&settings, Screen::Erase, &input, &opened()),
-        "画像と同じ (なし)"
-    );
-    assert_eq!(
-        description(
-            &settings,
-            Screen::Erase,
-            &Input::Button(MouseButtonSlot::Back),
-            &opened()
-        ),
-        "何も起きない"
-    );
 }
 
 #[test]
@@ -747,11 +649,7 @@ fn input_assignment_1212_row_keys_follow_screen() {
         row_key(&RingActionId::ScriptSlot1, Screen::Video),
         Some(KeyAction::FsVideoScriptSlot1)
     );
-    // The toggle owns this row, never the held FsZoomMode.
-    assert_eq!(
-        row_key(&RingActionId::ImageZoomMode, Screen::Image),
-        Some(KeyAction::FsZoomModeToggle)
-    );
+    assert_eq!(row_key(&RingActionId::ImageZoomMode, Screen::Image), None);
 }
 
 #[test]
@@ -811,13 +709,8 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             for input in AssignmentInput::all() {
                 let own = assigned_route(&action, screen, input, &open);
                 if let Ok(route) = own.execution {
-                    if screen == Screen::PageOverview || screen.is_edit() {
-                        assert_eq!(route.connection, Connection::Connected);
-                        assert!(own.selectable.is_ok());
-                    } else {
-                        assert_eq!(route.connection, Connection::Unconnected);
-                        assert!(own.selectable.is_err());
-                    }
+                    assert_eq!(route.connection, Connection::Unconnected);
+                    assert!(own.selectable.is_err());
                 } else {
                     assert!(!own.retain && own.selectable.is_err());
                 }
@@ -871,7 +764,7 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
             .execution
             .unwrap()
             .connection,
-            Connection::Connected
+            Connection::Unconnected
         );
         assert_eq!(
             assigned_route(
@@ -903,7 +796,7 @@ fn input_assignment_1212_own_fields_inheritance_and_connections() {
 }
 
 #[test]
-fn input_assignment_1212_no_command_is_left_to_the_ring_only() {
+fn input_assignment_1212_ring_only_inventory() {
     let ids: Vec<String> = serde_json::from_str(IDS).unwrap();
     let missing: std::collections::BTreeSet<_> = ids
         .into_iter()
@@ -912,15 +805,29 @@ fn input_assignment_1212_no_command_is_left_to_the_ring_only() {
             a != RingActionId::None && Screen::all().all(|s| row_key(&a, s).is_none())
         })
         .collect();
-    assert!(missing.is_empty(), "{missing:?}");
+    let expected = [
+        "minimize_window",
+        "close_main_window",
+        "quit_application",
+        "cycle_favorite",
+        "grid_toggle_snapshot_lock",
+        "grid_scroll_top",
+        "grid_scroll_bottom",
+        "image_zoom_mode",
+        "image_open_folder",
+    ]
+    .map(str::to_string)
+    .into_iter()
+    .collect();
+    assert_eq!(missing, expected);
 }
 #[test]
 fn input_assignment_1212_screens_reading_and_warning_compatibility() {
     let baseline: Value = serde_json::from_str(SETTINGS).unwrap();
     let mut plain: RingShortcutSettings = serde_json::from_value(baseline.clone()).unwrap();
-    plain.sanitize_with_screens(&[]);
+    plain.sanitize();
     let base_bundle: Value = serde_json::from_str(SHARE).unwrap();
-    let base = crate::operation_customize_share::parse_json_with_screens(SHARE, &[]).unwrap();
+    let base = crate::operation_customize_share::parse_json(SHARE).unwrap();
     for screens in [
         json!({"erase":{"back":"none"}}),
         json!({"future":{"back":42}}),
@@ -932,16 +839,14 @@ fn input_assignment_1212_screens_reading_and_warning_compatibility() {
         let mut full = serde_json::to_value(crate::settings::Settings::default()).unwrap();
         full["ring_shortcuts"] = settings.clone();
         let mut loaded: crate::settings::Settings = serde_json::from_value(full).unwrap();
-        loaded.ring_shortcuts.sanitize_with_screens(&[]);
+        loaded.ring_shortcuts.sanitize();
         assert_eq!(loaded.ring_shortcuts, plain);
         let mut parsed: RingShortcutSettings = serde_json::from_value(settings).unwrap();
-        parsed.sanitize_with_screens(&[]);
+        parsed.sanitize();
         assert_eq!(parsed, plain);
         let mut bundle = base_bundle.clone();
         bundle["ring_shortcuts"]["screens"] = screens;
-        let parsed =
-            crate::operation_customize_share::parse_json_with_screens(&bundle.to_string(), &[])
-                .unwrap();
+        let parsed = crate::operation_customize_share::parse_json(&bundle.to_string()).unwrap();
         assert_eq!(parsed.bundle, base.bundle);
         assert_eq!(parsed.ignored_items, base.ignored_items);
         assert_eq!(parsed.warnings, base.warnings);
@@ -1252,7 +1157,7 @@ fn input_assignment_1212_partial_screen_fields_survive() {
     assert_eq!(parsed.screens["text"].forward, Some(RingActionId::None));
     assert_eq!(parsed.screens["crop"].middle, Some(RingActionId::None));
     let mut closed = parsed;
-    closed.sanitize_with_screens(&[]);
+    closed.sanitize();
     assert!(closed.screens.is_empty());
 }
 #[test]
@@ -1356,29 +1261,6 @@ fn input_assignment_1212_screen_gesture_unknown_direction_does_not_shadow() {
 }
 
 #[test]
-fn input_assignment_1212_screen_gesture_array_row_does_not_shadow() {
-    let mut settings: RingShortcutSettings = serde_json::from_value(json!({
-        "screens": {"erase": {"gestures": [
-            [["up", "bogus"], "none"],
-            {"pattern": ["up"], "action": "key:EraseUndo"}
-        ]}},
-        "mouse_gestures_edit": {"bindings": [[["up", "bogus"], "none"]]}
-    }))
-    .unwrap();
-    assert_eq!(settings.screens["erase"].gestures.len(), 1);
-    assert_eq!(settings.mouse_gestures_edit.bindings.len(), 1);
-    settings.sanitize_with_screens(&[Screen::Erase]);
-    assert_eq!(
-        settings.screens["erase"].gestures[0].action,
-        RingActionId::Key(KeyAction::EraseUndo)
-    );
-    assert_eq!(
-        settings.mouse_gestures_edit.bindings[0].pattern,
-        [MouseGestureDirection::Up]
-    );
-}
-
-#[test]
 fn input_assignment_1212_edit_common_rejection_distinguishes_edit_destination() {
     for (action, expected) in [
         (
@@ -1428,7 +1310,7 @@ fn input_assignment_1212_edit_common_rejection_distinguishes_edit_destination() 
             &[Screen::Erase]
         )
         .selectable,
-        Ok(())
+        Err(Unavailable::Unconnected)
     );
     assert_eq!(edit_common_action(action), Err(Unavailable::EditCommon));
 }
