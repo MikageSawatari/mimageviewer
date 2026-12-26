@@ -3186,15 +3186,23 @@ impl App {
         screen: crate::keymap::OperationScreenId,
         context: RightDragContext,
         opened: &[crate::keymap::OperationScreenId],
-    ) -> Vec<crate::ring_shortcut::MouseGestureBinding> {
+    ) -> Vec<(
+        crate::assigned_route::AssignmentOrigin,
+        crate::ring_shortcut::MouseGestureBinding,
+    )> {
         let mut bindings = Vec::new();
         if screen.is_added()
             && opened.contains(&screen)
             && let Some(assignments) = self.settings.ring_shortcuts.screens.get(screen.name())
         {
-            bindings.extend(assignments.gestures.iter().cloned());
+            bindings.extend(assignments.gestures.iter().cloned().map(|binding| {
+                (
+                    crate::assigned_route::AssignmentOrigin::Own(screen),
+                    binding,
+                )
+            }));
         }
-        let own_patterns: Vec<_> = bindings.iter().map(|b| b.pattern.clone()).collect();
+        let own_patterns: Vec<_> = bindings.iter().map(|(_, b)| b.pattern.clone()).collect();
         for binding in &self
             .settings
             .ring_shortcuts
@@ -3202,9 +3210,17 @@ impl App {
             .bindings
         {
             if !own_patterns.contains(&binding.pattern) {
-                bindings.push(binding.clone());
+                bindings.push((
+                    crate::assigned_route::AssignmentOrigin::Legacy(
+                        crate::assigned_route::screen_for_right_drag(context),
+                    ),
+                    binding.clone(),
+                ));
             }
         }
+        bindings.sort_by(|(_, a), (_, b)| {
+            crate::ring_shortcut::compare_mouse_gesture_patterns(&a.pattern, &b.pattern)
+        });
         bindings
     }
 
@@ -3601,27 +3617,10 @@ impl App {
                     },
                     rows: bindings
                         .iter()
-                        .enumerate()
-                        .map(|(index, binding)| RightDragGuideRow {
+                        .map(|(origin, binding)| RightDragGuideRow {
                             label: format_mouse_gesture_pattern(&binding.pattern),
                             value: self.assignment_action_label(
-                                if opened.contains(&screen)
-                                    && index
-                                        < self
-                                            .settings
-                                            .ring_shortcuts
-                                            .screens
-                                            .get(screen.name())
-                                            .map_or(0, |s| s.gestures.len())
-                                {
-                                    crate::assigned_route::AssignmentOrigin::Own(screen)
-                                } else {
-                                    crate::assigned_route::AssignmentOrigin::Legacy(
-                                        crate::assigned_route::screen_for_right_drag(
-                                            surface_context,
-                                        ),
-                                    )
-                                },
+                                *origin,
                                 &binding.action,
                                 action_context,
                                 overview_actions,
@@ -3629,7 +3628,9 @@ impl App {
                             ),
                         })
                         .collect(),
-                    selected_row: bindings.iter().position(|b| b.pattern == gesture.pattern),
+                    selected_row: bindings
+                        .iter()
+                        .position(|(_, b)| b.pattern == gesture.pattern),
                     short_click_hint: if overview_actions.is_some() {
                         "短押し操作なし".to_string()
                     } else {

@@ -3,6 +3,7 @@ use super::*;
 use crate::assigned_route as route;
 use crate::keymap::{KeyAction, OperationScreenId as Screen};
 mod cache;
+pub(crate) mod change;
 mod edit;
 #[cfg(test)]
 pub(crate) use edit::open_selected_key_edit;

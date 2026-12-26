@@ -244,10 +244,61 @@ pub fn parse_json_with_screens(
     bundle.keymap.overrides = ordered_overrides;
 
     let mut original_ring = bundle.ring_shortcuts.clone();
+    // Migration discards shadowed/empty rows, rather than replacing them with
+    // standard actions. Unknown/unsupported actions still count as before.
+    original_ring.retain_first_gesture_rows();
+    original_ring.remove_empty_gesture_rows();
+    for &context in crate::ring_shortcut::RightDragContext::all() {
+        let unset = match context {
+            crate::ring_shortcut::RightDragContext::Grid => original_ring.right_drag_grid.is_none(),
+            crate::ring_shortcut::RightDragContext::ImageFullscreen => {
+                original_ring.right_drag_image.is_none()
+            }
+            crate::ring_shortcut::RightDragContext::VideoFullscreen => {
+                original_ring.right_drag_video.is_none()
+            }
+            crate::ring_shortcut::RightDragContext::EditMode => {
+                original_ring.right_drag_edit.is_none()
+            }
+        };
+        if unset {
+            original_ring.set_right_drag_mode(context, original_ring.right_drag_mode(context));
+        }
+    }
     crate::assigned_route::canonicalize_assignments(&mut original_ring, opened);
     bundle.ring_shortcuts.sanitize_with_screens(opened);
-    if original_ring != bundle.ring_shortcuts {
-        let changed = structured_change_count(&original_ring, &bundle.ring_shortcuts).max(1);
+    // Validation used to keep these rows with action=None. Keep those placeholders
+    // only in the warning comparison, so removing one invalid action does not
+    // count every later row shifted by the new empty-row cleanup as a replacement.
+    let mut comparable_ring = bundle.ring_shortcuts.clone();
+    for &context in crate::ring_shortcut::RightDragContext::all() {
+        let actual = &bundle
+            .ring_shortcuts
+            .mouse_gesture_profile(context)
+            .bindings;
+        comparable_ring.mouse_gesture_profile_mut(context).bindings = original_ring
+            .mouse_gesture_profile(context)
+            .bindings
+            .iter()
+            .filter_map(|row| {
+                crate::ring_shortcut::normalize_mouse_gesture_pattern(row.pattern.clone())?;
+                Some(
+                    actual
+                        .iter()
+                        .find(|after| after.pattern == row.pattern)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            crate::ring_shortcut::MouseGestureBinding::new(
+                                row.pattern.clone(),
+                                crate::ring_shortcut::RingActionId::None,
+                            )
+                        }),
+                )
+            })
+            .collect();
+    }
+    if original_ring != comparable_ring {
+        let changed = structured_change_count(&original_ring, &comparable_ring).max(1);
         ignored_items += changed;
         warnings.push(format!(
             "対応していないリング/マウス設定を {changed} 件、標準値へ置き換えました。"
@@ -1555,6 +1606,62 @@ mod tests {
         assert_eq!(
             settings.context_menu_layout,
             ContextMenuLayoutSettings::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod redesign_1319_tests {
+    use super::*;
+
+    #[test]
+    fn redesign_1319_shared_file_discards_shadowed_and_empty_rows_without_replacement_warnings() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.ring_shortcuts = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &bundle.ring_shortcuts,
+            &imported.bundle.ring_shortcuts,
+        );
+        // A pure migration contains no unknown/unsupported actions: only hidden
+        // second rows and explicit None may disappear without replacement warnings.
+        for &context in crate::ring_shortcut::RightDragContext::all() {
+            bundle
+                .ring_shortcuts
+                .mouse_gesture_profile_mut(context)
+                .bindings = vec![
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Up],
+                    crate::ring_shortcut::RingActionId::None,
+                ),
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![crate::ring_shortcut::MouseGestureDirection::Up],
+                    crate::ring_shortcut::RingActionId::CopyFiles,
+                ),
+            ];
+        }
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 0);
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        for &context in crate::ring_shortcut::RightDragContext::all() {
+            assert!(
+                imported
+                    .bundle
+                    .ring_shortcuts
+                    .mouse_gesture_profile(context)
+                    .bindings
+                    .is_empty()
+            );
+        }
+        bundle.ring_shortcuts.mouse_gestures_image.bindings[0].action =
+            crate::ring_shortcut::RingActionId::Unknown("future_action".into());
+        let imported = parse_json(&to_json(&bundle).unwrap()).unwrap();
+        assert_eq!(imported.ignored_items, 1);
+        assert!(
+            imported
+                .warnings
+                .iter()
+                .any(|w| w.contains("標準値へ置き換えました"))
         );
     }
 }

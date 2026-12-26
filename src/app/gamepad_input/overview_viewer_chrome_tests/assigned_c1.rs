@@ -501,8 +501,8 @@ fn assigned_c1_gesture_none_match_shadows_only_that_pattern() {
             &[Screen::PageOverview],
         );
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].action, RingActionId::None);
-        assert_eq!(rows[1].action, RingActionId::ToggleWindowMode);
+        assert_eq!(rows[0].1.action, RingActionId::None);
+        assert_eq!(rows[1].1.action, RingActionId::ToggleWindowMode);
     });
 }
 
@@ -899,14 +899,14 @@ fn assigned_c1_duplicate_rows_keep_their_ids_and_legacy_key_is_not_none() {
             &[],
         );
         let actions = app.page_overview_executable_actions();
-        for (row, expected) in bindings.iter().zip([
+        for ((origin, row), expected) in bindings.iter().zip([
             RingActionId::ImageSlideshow,
             RingActionId::Key(KeyAction::FsZoomIn),
         ]) {
             assert_eq!(row.action, expected);
             assert_eq!(
                 app.assignment_action_label(
-                    AssignmentOrigin::Legacy(Screen::Image),
+                    *origin,
                     &row.action,
                     RingShortcutContext::ImageFullscreen,
                     Some(&actions),
@@ -1257,5 +1257,172 @@ fn assigned_pad_live_text_focus_changes_and_retirement_need_no_owner_record() {
         let target_input = viewer_input(app, vec![]);
         crate::test_ui::run_1212_pass(&ctx, target_input, |_| {}).drop_without_applying_deltas();
         assert!(app.assigned_remote_owner_allowed(ctx, target));
+    });
+}
+
+#[test]
+fn redesign_1319_runtime_gesture_matching_keeps_the_released_action_on_all_screens() {
+    use crate::assigned_route::{self as route, AssignmentSlot};
+    use crate::keymap::OperationScreenId as Screen;
+    use crate::ring_shortcut::redesign_1319_tests::{
+        legacy_fixture, released_action, released_pattern,
+    };
+    fixture(Mode::MainWindow, |app, _ctx| {
+        let mut original = legacy_fixture();
+        for screen in [Screen::PageOverview, Screen::Erase, Screen::Crop] {
+            original
+                .screens
+                .entry(screen.name().into())
+                .or_default()
+                .gestures = vec![
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Right],
+                    RingActionId::None,
+                ),
+                crate::ring_shortcut::MouseGestureBinding::new(
+                    vec![MouseGestureDirection::Right, MouseGestureDirection::Right],
+                    RingActionId::CopyFiles,
+                ),
+            ];
+        }
+        app.settings.ring_shortcuts = original.clone();
+        app.settings.ring_shortcuts.sanitize();
+        let patterns = [
+            vec![MouseGestureDirection::Right, MouseGestureDirection::Down],
+            vec![MouseGestureDirection::Right],
+            vec![MouseGestureDirection::Down],
+            vec![MouseGestureDirection::Left],
+            vec![MouseGestureDirection::Up, MouseGestureDirection::Right],
+            vec![MouseGestureDirection::Down, MouseGestureDirection::Left],
+            vec![MouseGestureDirection::Up, MouseGestureDirection::Left],
+            vec![
+                MouseGestureDirection::Left,
+                MouseGestureDirection::Up,
+                MouseGestureDirection::Down,
+            ],
+        ];
+        for screen in Screen::all() {
+            let context = if screen.is_edit() {
+                RightDragContext::EditMode
+            } else {
+                match screen {
+                    Screen::Grid => RightDragContext::Grid,
+                    Screen::Video => RightDragContext::VideoFullscreen,
+                    _ => RightDragContext::ImageFullscreen,
+                }
+            };
+            for pattern in &patterns {
+                let expected = original
+                    .screens
+                    .get(screen.name())
+                    .and_then(|fields| {
+                        fields
+                            .gestures
+                            .iter()
+                            .find(|row| released_pattern(&row.pattern).as_ref() == Some(pattern))
+                    })
+                    .map(|row| row.action.clone())
+                    .unwrap_or_else(|| {
+                        released_action(original.mouse_gesture_profile(context), pattern, context)
+                    });
+                let resolved = route::resolve(
+                    &app.settings.ring_shortcuts,
+                    screen,
+                    AssignmentSlot::Gesture(pattern),
+                    route::NEW_ASSIGNMENT_SCREENS,
+                );
+                let (_, matched) = app.resolve_input_origin(
+                    screen,
+                    AssignmentSlot::Gesture(pattern),
+                    route::screen_for_right_drag(context),
+                    route::NEW_ASSIGNMENT_SCREENS,
+                );
+                assert_eq!(resolved.action, expected, "resolve {screen:?} {pattern:?}");
+                assert_eq!(matched, expected, "runtime match {screen:?} {pattern:?}");
+            }
+        }
+    });
+}
+#[test]
+fn redesign_1319_sorted_drag_guide_retains_origins_and_finds_selection_after_sorting() {
+    use crate::assigned_route::{self as route, AssignmentOrigin};
+    use crate::keymap::OperationScreenId as Screen;
+    use crate::ring_shortcut::{MouseGestureBinding, MouseGestureState};
+    use MouseGestureDirection as D;
+    fixture(Mode::MainWindow, |app, _ctx| {
+        app.settings.ring_shortcuts.mouse_gestures_image.bindings = vec![
+            MouseGestureBinding::new(vec![D::Right], RingActionId::CopyFiles),
+            MouseGestureBinding::new(vec![D::Up], RingActionId::ImageSlideshow),
+            MouseGestureBinding::new(vec![D::Down], RingActionId::CopyFiles),
+        ];
+        app.settings
+            .ring_shortcuts
+            .screens
+            .entry(Screen::PageOverview.name().into())
+            .or_default()
+            .gestures = vec![
+            MouseGestureBinding::new(vec![D::Left], RingActionId::None),
+            MouseGestureBinding::new(vec![D::Down], RingActionId::ImageSlideshow),
+        ];
+        app.settings.ring_shortcuts.set_right_drag_mode(
+            RightDragContext::ImageFullscreen,
+            RightDragMode::MouseGesture,
+        );
+        let before = app.settings.ring_shortcuts.clone();
+        let bindings = app.assignment_gesture_bindings(
+            Screen::PageOverview,
+            RightDragContext::ImageFullscreen,
+            route::NEW_ASSIGNMENT_SCREENS,
+        );
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|(o, b)| (*o, b.pattern.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (AssignmentOrigin::Legacy(Screen::Image), vec![D::Up]),
+                (AssignmentOrigin::Own(Screen::PageOverview), vec![D::Down]),
+                (AssignmentOrigin::Own(Screen::PageOverview), vec![D::Left]),
+                (AssignmentOrigin::Legacy(Screen::Image), vec![D::Right]),
+            ]
+        );
+        let mut gesture = MouseGestureState::new(
+            RightDragOwner::Root,
+            RightDragContext::ImageFullscreen,
+            std::time::Instant::now(),
+            egui::pos2(50.0, 50.0),
+        );
+        gesture.pattern = vec![D::Down];
+        gesture.armed = true;
+        app.mouse_gesture = Some(gesture);
+        let actions = app.page_overview_executable_actions();
+        let Some(RightDragGuide::Gesture {
+            rows, selected_row, ..
+        }) = app.right_drag_guide_for_owner_with_actions_and_screens(
+            RightDragOwner::Root,
+            RightDragContext::ImageFullscreen,
+            Some(&actions),
+            route::NEW_ASSIGNMENT_SCREENS,
+        )
+        else {
+            panic!("gesture guide missing");
+        };
+        assert_eq!(selected_row, Some(1));
+        for (row, (origin, binding)) in rows.iter().zip(&bindings) {
+            assert_eq!(
+                row.value,
+                app.assignment_action_label(
+                    *origin,
+                    &binding.action,
+                    RingShortcutContext::ImageFullscreen,
+                    Some(&actions),
+                    route::AssignmentInput::Gesture
+                )
+            );
+        }
+        assert_eq!(
+            app.settings.ring_shortcuts, before,
+            "display sorting must not reorder saved arrays"
+        );
     });
 }

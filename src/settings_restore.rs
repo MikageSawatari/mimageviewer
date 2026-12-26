@@ -905,7 +905,8 @@ fn load_operation_customize_in_dir(
     tmp_base: &Path,
     src: &Path,
 ) -> Result<crate::operation_customize_share::OperationCustomizeBundle, RestoreError> {
-    let settings = load_settings_copy_in_dir(tmp_base, src)?;
+    let mut settings = load_settings_copy_in_dir(tmp_base, src)?;
+    settings.ring_shortcuts.sanitize();
     Ok(
         crate::operation_customize_share::OperationCustomizeBundle::from_settings(&settings)
             .with_label("バックアップ"),
@@ -1962,5 +1963,58 @@ mod tests {
         s.add_favorite("a".into(), std::path::PathBuf::from(r"C:\a"));
         s.add_favorite("b".into(), std::path::PathBuf::from(r"C:\b"));
         s
+    }
+}
+
+#[cfg(test)]
+mod redesign_1319_tests {
+    use super::*;
+    #[test]
+    fn redesign_1319_backup_extraction_and_import_backup_use_the_same_boundary() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let mut settings = crate::settings::Settings::default();
+        let original = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        settings.ring_shortcuts = original.clone();
+        {
+            let db = crate::settings_db::SettingsDb::create_new(dir).unwrap();
+            db.save_full(&settings).unwrap();
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+        }
+        let bundle = load_operation_customize(dir, &BackupSource::Bak(1)).unwrap();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &bundle.ring_shortcuts,
+        );
+        let raw_bundle =
+            crate::operation_customize_share::OperationCustomizeBundle::from_settings(&settings);
+        let backup = backup_operation_customize_before_import(dir, &raw_bundle).unwrap();
+        let parsed =
+            crate::operation_customize_share::parse_json(&std::fs::read_to_string(backup).unwrap())
+                .unwrap();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &parsed.bundle.ring_shortcuts,
+        );
+    }
+    #[test]
+    fn redesign_1319_full_restore_is_normalized_on_the_real_settings_load() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let original = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        let mut settings = crate::settings::Settings::default();
+        settings.ring_shortcuts = original.clone();
+        {
+            let db = crate::settings_db::SettingsDb::create_new(dir).unwrap();
+            db.save_full(&settings).unwrap();
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+            db.save_full(&crate::settings::Settings::default()).unwrap();
+        }
+        restore_from(dir, &BackupSource::Bak(1)).unwrap();
+        let loaded = crate::settings::Settings::load();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &loaded.ring_shortcuts,
+        );
     }
 }

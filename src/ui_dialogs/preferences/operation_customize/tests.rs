@@ -3760,6 +3760,7 @@ fn unedited_ok_keeps_saved_operation_values_with_closed_and_released_screens() {
 fn unedited_ok_keeps_saved_operation_values(screens: &'static [Screen]) {
     let mut app = crate::app::setup_app_for_test();
     app.settings.ring_shortcuts=serde_json::from_str(r#"{"mouse_buttons_grid":{"back":"copy_files","forward":"none","middle":"none"},"mouse_gestures_image":{"bindings":[{"pattern":["up","right"],"action":"copy_files"}]}}"#).unwrap();
+    app.settings.ring_shortcuts.sanitize_with_screens(screens);
     let before =
         crate::operation_customize_share::OperationCustomizeBundle::from_settings(&app.settings);
     let mut draft = super::super::tests::preferences_state_for_test(&app.settings);
@@ -13912,4 +13913,77 @@ fn ux_edit_ring_never_shows_the_gamepad_disabled_guidance() {
         h.query_by_label("ゲームパッドは無効です。動きの設定で有効にできます。")
             .is_none()
     );
+}
+
+#[test]
+fn redesign_1319_real_dialog_save_and_one_other_shape_preserve_released_first_matches() {
+    use egui_kittest::kittest::Queryable;
+    let original = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+    let mut app = crate::app::setup_app_for_test();
+    app.settings.ring_shortcuts = original.clone();
+    crate::settings::apply_load_time_migrations(&mut app.settings);
+    let normalized = app.settings.ring_shortcuts.clone();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(1600.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run_steps(8);
+    h.get_by_label("  OK  ").click();
+    h.run_steps(8);
+    assert!(!h.state().show_operation_customize);
+    assert_eq!(h.state().settings.ring_shortcuts, normalized);
+    crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+        &original,
+        &h.state().settings.ring_shortcuts,
+    );
+    h.state_mut().show_operation_customize = true;
+    h.run_steps(8);
+    let changed = vec![D::Right, D::Down];
+    model::write(
+        &mut h
+            .state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        Screen::Grid,
+        &Input::Gesture(changed.clone()),
+        Some(RingActionId::MinimizeWindow),
+    );
+    h.run_steps(8);
+    h.get_by_label("  OK  ").click();
+    h.run_steps(8);
+    let after = &h.state().settings.ring_shortcuts;
+    let mut expected = normalized.clone();
+    expected.mouse_gestures_grid.bindings[0].action = RingActionId::MinimizeWindow;
+    assert_eq!(after, &expected);
+    for screen in Screen::all() {
+        for p in [
+            vec![D::Right],
+            vec![D::Down],
+            vec![D::Left],
+            vec![D::Up, D::Right],
+            vec![D::Down, D::Left],
+            vec![D::Up, D::Left],
+        ] {
+            assert_eq!(
+                route::resolve(
+                    after,
+                    screen,
+                    route::AssignmentSlot::Gesture(&p),
+                    ALL_SCREENS
+                ),
+                route::resolve(
+                    &normalized,
+                    screen,
+                    route::AssignmentSlot::Gesture(&p),
+                    ALL_SCREENS
+                )
+            );
+        }
+    }
+    let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+    assert_eq!(db.load_into_settings().unwrap().ring_shortcuts, expected);
 }
