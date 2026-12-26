@@ -11682,6 +11682,7 @@ pub(crate) struct EditResultEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditPreviewCloseOutcome {
     SkipNoEdits,
+    SkipStaleContextEditingState,
     SkipEditResultNotResident {
         /// A matching downstream cache, job, failure, or drop record proves that this exact edit
         /// generation existed even though its direct `edit_result_cache` entry is no longer
@@ -11697,6 +11698,7 @@ impl EditPreviewCloseOutcome {
     fn as_str(self) -> &'static str {
         match self {
             Self::SkipNoEdits => "skip_no_edits",
+            Self::SkipStaleContextEditingState => "skip_stale_context_editing_state",
             Self::SkipEditResultNotResident { .. } => "skip_edit_result_not_resident",
             Self::SkipComicFontsUnavailable => "skip_comic_fonts_unavailable",
             Self::Save => "save",
@@ -11705,7 +11707,7 @@ impl EditPreviewCloseOutcome {
 
     fn edit_result_generation_observed(self) -> Option<bool> {
         match self {
-            Self::SkipNoEdits => None,
+            Self::SkipNoEdits | Self::SkipStaleContextEditingState => None,
             Self::SkipEditResultNotResident {
                 edit_result_generation_observed,
             } => Some(edit_result_generation_observed),
@@ -95353,6 +95355,22 @@ impl App {
             has_annotations,
             has_crop,
         };
+        // Do not resurrect previews from a context that has not adopted newly added edits.
+        if (self.local_adjust_page_keys.contains(&item_key)
+            && !self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+            || (self.export_crop_page_keys.contains(&item_key)
+                && !self.export_crop_pages.contains(&idx))
+        {
+            return Some(EditPreviewCloseUpdate::Skip {
+                observation: EditPreviewCloseObservation {
+                    outcome: EditPreviewCloseOutcome::SkipStaleContextEditingState,
+                    item_key,
+                    page,
+                },
+            });
+        }
         if !has_source_edits && !has_annotations && !has_crop {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
