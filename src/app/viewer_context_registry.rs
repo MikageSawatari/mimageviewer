@@ -2065,7 +2065,10 @@ impl App {
         ]));
     }
 
-    fn invalidate_thumb_adjust_for_page_keys(&mut self, keys: &std::collections::HashSet<String>) {
+    pub(super) fn invalidate_thumb_adjust_for_page_keys(
+        &mut self,
+        keys: &std::collections::HashSet<String>,
+    ) {
         if keys.is_empty() {
             return;
         }

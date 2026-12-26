@@ -11682,6 +11682,7 @@ pub(crate) struct EditResultEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditPreviewCloseOutcome {
     SkipNoEdits,
+    SkipStaleContextEditingState,
     SkipEditResultNotResident {
         /// A matching downstream cache, job, failure, or drop record proves that this exact edit
         /// generation existed even though its direct `edit_result_cache` entry is no longer
@@ -11697,6 +11698,7 @@ impl EditPreviewCloseOutcome {
     fn as_str(self) -> &'static str {
         match self {
             Self::SkipNoEdits => "skip_no_edits",
+            Self::SkipStaleContextEditingState => "skip_stale_context_editing_state",
             Self::SkipEditResultNotResident { .. } => "skip_edit_result_not_resident",
             Self::SkipComicFontsUnavailable => "skip_comic_fonts_unavailable",
             Self::Save => "save",
@@ -11705,7 +11707,7 @@ impl EditPreviewCloseOutcome {
 
     fn edit_result_generation_observed(self) -> Option<bool> {
         match self {
-            Self::SkipNoEdits => None,
+            Self::SkipNoEdits | Self::SkipStaleContextEditingState => None,
             Self::SkipEditResultNotResident {
                 edit_result_generation_observed,
             } => Some(edit_result_generation_observed),
@@ -14438,6 +14440,12 @@ impl App {
         let Some(pivot) = pivot else {
             return;
         };
+        // The caller has already taken the pivot. Capture its outgoing pair before
+        // restoring the ordinary spread, which can exclude a stepped partner.
+        let updates = self.snapshot_edit_preview_close_updates(Some(pivot));
+        for update in updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.cancel_superseded_fs_navigation_display_target(pivot.navigation_anchor_idx);
         self.spread_mode = pivot.saved_mode;
         self.fullscreen_idx = Some(pivot.navigation_anchor_idx);
@@ -92949,9 +92957,7 @@ impl App {
         // teardown で fullscreen_idx / edit_result_cache を落とす前に、現在見えている
         // 最新の edit-result を snapshot。実際の encode / 保存は reset 系の DB 更新
         // command より後へ enqueue し、旧 preview の invalidate が後着しない順序にする。
-        let edit_preview_close_update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
+        let edit_preview_close_updates = self.snapshot_edit_preview_close_updates(None);
         if boundary == FsMetadataBoundary::Manual {
             self.restore_grid_cursor_to_fullscreen_item();
         }
@@ -93352,7 +93358,9 @@ impl App {
             // (review-v2.3.0 追補2 BA-7)。
             self.clear_mounted_native_video_pending();
         }
-        self.enqueue_edit_preview_close_update(edit_preview_close_update);
+        for update in edit_preview_close_updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.erase_base_cache.clear();
         self.conceal_base_cache.clear();
         self.conceal_cache.clear();
@@ -95338,6 +95346,93 @@ impl App {
                 .any(|summary| summary.edit_key == edit_key)
     }
 
+    /// Resolve pages in the projected context, including a tool's collapsed spread.
+    fn edit_preview_page_indices(&self, departing: Option<PageEditSpreadPivot>) -> Vec<usize> {
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
+        let Some(current) = self.fullscreen_idx else {
+            return Vec::new();
+        };
+        let contains_current = |pair: &(usize, usize)| pair.0 == current || pair.1 == current;
+        let pair = departing
+            .filter(|_| self.page_edit_tools_owned_by_projected_context())
+            .map(|pivot| pivot.pair)
+            .filter(contains_current)
+            .or_else(|| {
+                self.page_edit_tools_owned_by_projected_context()
+                    .then(|| {
+                        [
+                            self.erase_spread_ctx,
+                            self.conceal_spread_ctx,
+                            self.text_spread_ctx,
+                            self.export_crop_spread_ctx,
+                            self.sns_split_spread_ctx,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|pivot| pivot.pair)
+                        .find(contains_current)
+                    })
+                    .flatten()
+            })
+            .or_else(|| {
+                self.local_adjust_spread_ctx
+                    .as_ref()
+                    .and_then(|pivot| pivot.pair())
+                    .filter(contains_current)
+            })
+            .or_else(|| {
+                if !self.viewer_unit_mode().is_spread() {
+                    return None;
+                }
+                self.fullscreen_page_layout
+                    .spread_pair()
+                    .filter(contains_current)
+                    .or_else(|| {
+                        match self
+                            .peek_spread_display_composition_for_anchor(current)?
+                            .spread_pair(self.viewer_unit_mode())
+                        {
+                            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
+                                Some((left, right))
+                            }
+                            crate::ui_fullscreen::SpreadPair::Single => None,
+                        }
+                    })
+            });
+        let mut indices = Vec::with_capacity(3);
+        if let Some((left, right)) = pair {
+            indices.extend([left, right]);
+        }
+        indices.push(current);
+        let mut unique = Vec::with_capacity(indices.len());
+        for idx in indices {
+            if !unique.contains(&idx) {
+                unique.push(idx);
+            }
+        }
+        unique
+    }
+
+    fn snapshot_edit_preview_close_updates(
+        &mut self,
+        departing: Option<PageEditSpreadPivot>,
+    ) -> Vec<EditPreviewCloseUpdate> {
+        // Finish the live draft even with previews disabled, before resolving any pages.
+        if self.fullscreen_idx.is_some() {
+            self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+            self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+        }
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
+        self.edit_preview_page_indices(departing)
+            .into_iter()
+            .filter_map(|idx| self.snapshot_edit_preview_close_update(idx))
+            .collect()
+    }
+
     fn snapshot_edit_preview_close_update(&mut self, idx: usize) -> Option<EditPreviewCloseUpdate> {
         // Every close/page/tool/park preview must capture committed crop, never a live draft.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
@@ -95372,6 +95467,23 @@ impl App {
             has_annotations,
             has_crop,
         };
+        // Do not resurrect previews from a context that has not adopted newly added edits.
+        if (self.comic_page_keys.contains(&item_key) && !self.comic_docs.contains_key(&item_key))
+            || (self.local_adjust_page_keys.contains(&item_key)
+                && !self.local_adjust_pages.contains(&idx))
+            || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
+            || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
+            || (self.export_crop_page_keys.contains(&item_key)
+                && !self.export_crop_pages.contains(&idx))
+        {
+            return Some(EditPreviewCloseUpdate::Skip {
+                observation: EditPreviewCloseObservation {
+                    outcome: EditPreviewCloseOutcome::SkipStaleContextEditingState,
+                    item_key,
+                    page,
+                },
+            });
+        }
         if !has_source_edits && !has_annotations && !has_crop {
             return Some(EditPreviewCloseUpdate::Skip {
                 observation: EditPreviewCloseObservation {
@@ -95408,7 +95520,20 @@ impl App {
         let layout_dims = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             .then(|| self.page_dims_cache.get_layout(self.items_generation, idx))
             .flatten();
-        let crop = self.export_crop_rect_for_pixels(idx, pixels.resolution());
+        // Same basis as export_crop_rect_for_pixels, without adopting it: a grid preview
+        // must not write a crop row, and an unknown source size still bakes no crop.
+        let crop = self
+            .export_crop_page_settings
+            .get(&idx)
+            .copied()
+            .and_then(|settings| {
+                if settings.valid_source_size().is_some() {
+                    return Some(settings);
+                }
+                let source = self.canonical_source_dimensions(idx)?.as_size();
+                Some(settings.with_legacy_source_size(source))
+            })
+            .map(|settings| settings.scaled_to(pixels.resolution()).rect);
         let annotations = if let Some(objects) = annotation_objects {
             // fullscreen の comic 表示時に解決済みの FontSet を Arc clone する。close / page
             // navigation 境界で新しいフォント列挙やファイル読み込みを同期実行しない。
@@ -95496,32 +95621,40 @@ impl App {
     /// 補正レイヤーモード退出・別編集モードへの切替・ページ移動の境界で、現在ページの
     /// 完成済み edit-result を保存する。未完成なら共有 preview には触れない。
     pub(crate) fn cache_current_edit_preview_if_ready(&mut self) {
-        let update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
-        self.enqueue_edit_preview_close_update(update);
+        for update in self.snapshot_edit_preview_close_updates(None) {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
     }
 
     /// Remove every queued/materialized form of one grid thumbnail and make it
     /// eligible for a fresh LoadRequest on the next keep-range update.
     fn evict_thumbnail_for_reload(&mut self, idx: usize) {
-        self.thumbnail_standins.remove(idx);
-        self.invalidate_color_representative(idx);
+        self.evict_thumbnails_for_reload(&std::collections::HashSet::from([idx]));
+    }
+
+    fn evict_thumbnails_for_reload(&mut self, indices: &std::collections::HashSet<usize>) {
+        if indices.is_empty() {
+            return;
+        }
         for queue in [&self.reload_queue, &self.heavy_io_queue]
             .into_iter()
             .flatten()
         {
             if let Ok(mut pending) = queue.0.lock() {
-                pending.retain(|req| req.grid_index() != Some(idx));
+                pending.retain(|req| !req.grid_index().is_some_and(|idx| indices.contains(&idx)));
             }
         }
-        self.requested.remove(&idx);
-        self.thumb_pixels.remove(&idx);
-        self.thumb_edit_preview_layers.remove(&idx);
-        self.thumb_adjust_tex.remove(&idx);
-        self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
-        if let Some(state) = self.thumbnails.get_mut(idx) {
-            *state = ThumbnailState::Evicted;
+        for &idx in indices {
+            self.thumbnail_standins.remove(idx);
+            self.invalidate_color_representative(idx);
+            self.requested.remove(&idx);
+            self.thumb_pixels.remove(&idx);
+            self.thumb_edit_preview_layers.remove(&idx);
+            self.thumb_adjust_tex.remove(&idx);
+            self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+            if let Some(state) = self.thumbnails.get_mut(idx) {
+                *state = ThumbnailState::Evicted;
+            }
         }
     }
 
@@ -95567,7 +95700,12 @@ impl App {
     /// 永続preview cacheはApp-globalなので、clear通知もmainだけでなく保持中の
     /// detached / paused contextへ同じ所有権境界で適用する。
     fn clear_all_edit_preview_materializations(&mut self) {
-        self.clear_current_edit_preview_materializations();
+        self.for_each_edit_preview_context(|app| app.clear_current_edit_preview_materializations());
+    }
+
+    /// Shared cache notifications visit the mounted owner and every retained payload.
+    fn for_each_edit_preview_context(&mut self, mut apply: impl FnMut(&mut App)) {
+        apply(self);
         #[cfg(windows)]
         {
             // `other_viewer_context_ids` enumerates every retained owner, including the AtRest
@@ -95575,7 +95713,7 @@ impl App {
             // that owner and can leave a stale preview materialized after the global DB clear.
             for id in self.other_viewer_context_ids() {
                 if let Err(error) = self.with_viewer_context(id, |app| {
-                    app.clear_current_edit_preview_materializations();
+                    apply(app);
                 }) {
                     crate::logger::log(format!(
                         "edit_preview_clear_mount_failed context={id:?} residence={:?} error={error:?}",
@@ -95625,6 +95763,31 @@ impl App {
                 }
                 crate::edit_preview_cache::EditPreviewEvent::Cleared => {
                     self.clear_all_edit_preview_materializations();
+                }
+                crate::edit_preview_cache::EditPreviewEvent::ImportedInvalidated { item_keys } => {
+                    let keys: std::collections::HashSet<_> = item_keys.into_iter().collect();
+                    self.for_each_edit_preview_context(|app| {
+                        let mut indices: std::collections::HashSet<_> = app
+                            .items
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, item)| {
+                                (item.has_page_data()
+                                    && app
+                                        .page_path_key(idx)
+                                        .is_some_and(|key| keys.contains(&key)))
+                                .then_some(idx)
+                            })
+                            .collect();
+                        indices.extend(app.thumb_edit_preview_keys.iter().filter_map(
+                            |(&idx, key)| {
+                                (idx < app.items.len() && keys.contains(key)).then_some(idx)
+                            },
+                        ));
+                        app.evict_thumbnails_for_reload(&indices);
+                        app.edit_preview_refresh_pending
+                            .retain(|key, _| !keys.contains(key));
+                    });
                 }
             }
         }

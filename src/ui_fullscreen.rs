@@ -19014,7 +19014,7 @@ impl SpreadDisplayComposition {
         }
     }
 
-    fn spread_pair(&self, spread_mode: SpreadMode) -> SpreadPair {
+    pub(crate) fn spread_pair(&self, spread_mode: SpreadMode) -> SpreadPair {
         let pages = self.pages_in_screen_order(spread_mode);
         match pages.as_slice() {
             [page] => {

@@ -47,11 +47,12 @@ impl App {
     pub(crate) fn exit_local_adjust_mode(&mut self, preview: LocalAdjustmentExitPreview) {
         self.cancel_mask_detect_for_tool(MaskDetectTool::LocalAdjust);
         self.cancel_original_material_entry_intents(None);
+        // Folding invalidates the old preview. It must precede the new Save.
+        self.fold_local_adjust_edit_state();
         if matches!(preview, LocalAdjustmentExitPreview::CacheCurrent) {
             self.cache_current_edit_preview_if_ready();
         }
         self.local_adjust_mode = false;
-        self.fold_local_adjust_edit_state();
         self.local_adjust_repair_point_pick_active = None;
         self.local_adjust_add_layer_dialog_open = false;
         self.local_adjust_change_mask_dialog_open = false;

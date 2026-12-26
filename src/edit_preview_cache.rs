@@ -281,6 +281,11 @@ impl EditPreviewCacheDb {
         self.epoch.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn lock_for_test(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
+    }
+
     /// page source の mtime + size が一致する WebP を `display_px` へ縮小して返す。
     /// 不一致・欠損・破損行はその場で掃除する。サムネイル worker からだけ
     /// 呼ばれるため、ファイル読み込みと Lanczos3 縮小で UI はブロックしない。
@@ -755,13 +760,56 @@ impl EditPreviewCacheDb {
         }
     }
 
+    /// Removes only pages whose imported edits changed the preview. Serialize the deletion and
+    /// epoch publication with readers, exactly as for a full clear.
+    fn delete_imported(&self, item_keys: &[String]) -> Result<usize, String> {
+        if item_keys.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "edit preview cache DB mutex is poisoned".to_string())?;
+        let transaction = conn.transaction().map_err(|error| error.to_string())?;
+        let mut paths = Vec::new();
+        let mut removed = 0;
+        for item_key in item_keys {
+            let row: Option<(String, String)> = transaction
+                .query_row(
+                    "SELECT cached_path, annotation_layers_json FROM edit_previews WHERE item_key = ?1",
+                    [item_key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            if let Some((path, layers)) = row {
+                removed += transaction
+                    .execute("DELETE FROM edit_previews WHERE item_key = ?1", [item_key])
+                    .map_err(|error| error.to_string())?;
+                paths.extend(cache_paths(&path, &layers));
+            }
+        }
+        transaction.commit().map_err(|error| error.to_string())?;
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        drop(conn);
+        for path in paths {
+            if let Err(error) = try_remove_file_and_empty_parents(&self.root, Path::new(&path)) {
+                crate::logger::log(format!(
+                    "edit_preview_cache: orphan file cleanup failed after imported deletion: {error}"
+                ));
+            }
+        }
+        Ok(removed)
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         let paths = self.all_paths();
         let conn = self
             .conn
             .lock()
             .map_err(|_| "edit preview cache DB mutex is poisoned".to_string())?;
-        conn.execute("DELETE FROM edit_previews", [])
+        let removed = conn
+            .execute("DELETE FROM edit_previews", [])
             .map_err(|error| error.to_string())?;
         // The DB DELETE is the cache-clear linearization point. Keep the bump under the same lock:
         // a loader that read a row first returns the previous epoch, while one that samples the new
@@ -778,6 +826,9 @@ impl EditPreviewCacheDb {
                 "edit_preview_cache: orphan file cleanup failed after DB clear: {error}"
             ));
         }
+        crate::logger::log(format!(
+            "edit_preview_cache: reason=clear removed={removed}"
+        ));
         Ok(())
     }
 
@@ -1221,12 +1272,20 @@ fn write_cache_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn remove_file_and_empty_parents(root: &Path, path: &Path) {
+    let _ = try_remove_file_and_empty_parents(root, path);
+}
+
+fn try_remove_file_and_empty_parents(root: &Path, path: &Path) -> Result<(), String> {
     // cached_path は自前 DB の値だが、破損・手動改変された DB から data dir 外を
     // 削除しないよう、実ファイル操作の ownership boundary でも検証する。
     if !cache_path_is_owned(root, path) {
-        return;
+        return Err("edit preview cache path is outside the owned cache root".to_string());
     }
-    let _ = std::fs::remove_file(path);
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("edit preview file removal failed: {error}"));
+    }
     let mut parent = path.parent();
     while let Some(dir) = parent {
         if dir == root || !dir.starts_with(root) {
@@ -1237,6 +1296,7 @@ fn remove_file_and_empty_parents(root: &Path, path: &Path) {
         }
         parent = dir.parent();
     }
+    Ok(())
 }
 
 fn cache_path_is_owned(root: &Path, path: &Path) -> bool {
@@ -1473,6 +1533,7 @@ fn encode_preview_components(
 pub enum EditPreviewEvent {
     Saved { item_key: String },
     Invalidated { item_key: String },
+    ImportedInvalidated { item_keys: Vec<String> },
     Cleared,
 }
 
@@ -1495,6 +1556,10 @@ enum EditPreviewCommand {
         /// Explicit edit mutations must refresh a materialized thumbnail even when no persistent
         /// preview existed. A read-only viewer close only refreshes when it actually removed one.
         notify_if_missing: bool,
+    },
+    DeleteImported {
+        item_keys: Vec<String>,
+        completed: mpsc::SyncSender<Result<(), String>>,
     },
     Prune {
         max_bytes: u64,
@@ -1533,6 +1598,49 @@ fn preview_save_stamp(
     }
 }
 
+/// Send-only access for import workers; shares the service's FIFO and pending-command counter.
+#[derive(Clone)]
+pub struct EditPreviewInvalidator {
+    tx: mpsc::Sender<EditPreviewCommand>,
+    pending_commands: Arc<AtomicUsize>,
+}
+
+impl EditPreviewInvalidator {
+    fn send_command(
+        &self,
+        command: EditPreviewCommand,
+    ) -> Result<(), mpsc::SendError<EditPreviewCommand>> {
+        self.pending_commands.fetch_add(1, Ordering::AcqRel);
+        self.tx.send(command).map_err(|error| {
+            self.pending_commands.fetch_sub(1, Ordering::AcqRel);
+            error
+        })
+    }
+
+    /// The ACK follows both the FIFO deletion and publication of its UI invalidation event.
+    pub fn delete_imported(
+        &self,
+        item_keys: Vec<String>,
+    ) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+        let (completed_tx, completed_rx) = mpsc::sync_channel(1);
+        self.send_command(EditPreviewCommand::DeleteImported {
+            item_keys,
+            completed: completed_tx,
+        })
+        .map_err(|_| "編集プレビューキャッシュの消去workerが終了しています".to_string())?;
+        Ok(completed_rx)
+    }
+
+    pub fn clear_with_completion(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+        let (completed_tx, completed_rx) = mpsc::sync_channel(1);
+        self.send_command(EditPreviewCommand::Clear {
+            completed: Some(completed_tx),
+        })
+        .map_err(|_| "編集プレビューキャッシュの消去workerが終了しています".to_string())?;
+        Ok(completed_rx)
+    }
+}
+
 pub struct EditPreviewCacheService {
     db: Arc<EditPreviewCacheDb>,
     tx: mpsc::Sender<EditPreviewCommand>,
@@ -1544,6 +1652,10 @@ pub struct EditPreviewCacheService {
 impl EditPreviewCacheService {
     pub fn open() -> Result<Self, String> {
         let db = Arc::new(EditPreviewCacheDb::open().map_err(|e| e.to_string())?);
+        Self::start(db)
+    }
+
+    fn start(db: Arc<EditPreviewCacheDb>) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let worker_db = Arc::clone(&db);
@@ -1638,6 +1750,24 @@ impl EditPreviewCacheService {
                                 let _ = event_tx.send(EditPreviewEvent::Invalidated { item_key });
                             }
                         }
+                        EditPreviewCommand::DeleteImported { item_keys, completed } => {
+                            let result = worker_db.delete_imported(&item_keys);
+                            match &result {
+                                Ok(removed) => {
+                                    crate::logger::log(format!(
+                                        "edit_preview_cache: reason=import_delta requested={} removed={removed}",
+                                        item_keys.len()
+                                    ));
+                                    if !item_keys.is_empty() {
+                                        let _ = event_tx.send(EditPreviewEvent::ImportedInvalidated { item_keys });
+                                    }
+                                }
+                                Err(error) => crate::logger::log(format!(
+                                    "edit_preview_cache: import_delta deletion failed: {error}"
+                                )),
+                            }
+                            let _ = completed.send(result.map(|_| ()));
+                        }
                         EditPreviewCommand::Prune { max_bytes } => worker_db.prune(max_bytes),
                         EditPreviewCommand::Clear { completed } => {
                             let result = worker_db.clear();
@@ -1667,6 +1797,13 @@ impl EditPreviewCacheService {
 
     pub fn db(&self) -> Arc<EditPreviewCacheDb> {
         Arc::clone(&self.db)
+    }
+
+    pub fn invalidator(&self) -> EditPreviewInvalidator {
+        EditPreviewInvalidator {
+            tx: self.tx.clone(),
+            pending_commands: Arc::clone(&self.pending_commands),
+        }
     }
 
     pub fn epoch(&self) -> u64 {
@@ -1745,12 +1882,7 @@ impl EditPreviewCacheService {
     /// importのterminal refreshが旧previewを再利用しないよう、worker queue上で
     /// それ以前のsaveを着地させた後にclear完了を通知する。
     pub fn clear_with_completion(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
-        let (completed_tx, completed_rx) = mpsc::sync_channel(1);
-        self.send_command(EditPreviewCommand::Clear {
-            completed: Some(completed_tx),
-        })
-        .map_err(|_| "編集プレビューキャッシュの消去workerが終了しています".to_string())?;
-        Ok(completed_rx)
+        self.invalidator().clear_with_completion()
     }
 
     pub fn try_recv(&self) -> Result<EditPreviewEvent, mpsc::TryRecvError> {
@@ -2338,6 +2470,180 @@ mod tests {
         assert!(db.delete("page-delete"));
         assert!(!db.delete("page-delete"));
         assert_eq!(db.total_bytes(), 0);
+    }
+
+    #[test]
+    fn imported_deletion_removes_only_requested_physical_zip_and_pdf_previews() {
+        let (_temp, db) = test_db();
+        let imported = ["X/page.jpg", "X/book.zip::page.jpg", "X/book.pdf::page_0"];
+        let retained = ["X/other.jpg", "Y/page.jpg"];
+        for key in imported.iter().chain(&retained) {
+            save_preview_with_one_layer(&db, key, 42);
+        }
+        let removed_paths = imported
+            .iter()
+            .flat_map(|key| preview_row_paths(&db, key).unwrap())
+            .collect::<Vec<_>>();
+        let retained_paths = retained
+            .iter()
+            .flat_map(|key| preview_row_paths(&db, key).unwrap())
+            .collect::<Vec<_>>();
+        let before = db.epoch();
+        assert_eq!(
+            db.delete_imported(&imported.map(str::to_string)).unwrap(),
+            3
+        );
+        assert_eq!(db.epoch(), before.wrapping_add(1));
+        for key in imported {
+            assert!(db.load(key, 10, 20, 2048).is_none());
+        }
+        for key in retained {
+            assert!(db.load(key, 10, 20, 2048).is_some());
+        }
+        assert!(removed_paths.iter().all(|path| !path.exists()));
+        assert!(retained_paths.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn imported_deletion_failure_rolls_back_rows_and_does_not_advance_epoch() {
+        let (_temp, db) = test_db();
+        save_preview_with_one_layer(&db, "first", 42);
+        save_preview_with_one_layer(&db, "blocked", 43);
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail_import_delete BEFORE DELETE ON edit_previews
+             WHEN OLD.item_key = 'blocked' BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;"
+        ).unwrap();
+        let before = db.epoch();
+        let error = db
+            .delete_imported(&["first".into(), "blocked".into()])
+            .unwrap_err();
+        assert!(error.contains("injected delete failure"), "{error}");
+        assert_eq!(db.epoch(), before);
+        for key in ["first", "blocked"] {
+            assert!(db.load(key, 10, 20, 2048).is_some());
+            assert!(
+                preview_row_paths(&db, key)
+                    .unwrap()
+                    .iter()
+                    .all(|path| path.exists())
+            );
+        }
+    }
+
+    #[test]
+    fn imported_deletion_ack_follows_queued_save_and_invalidation_event() {
+        let (_temp, db) = test_db();
+        let db = Arc::new(db);
+        let service = EditPreviewCacheService::start(Arc::clone(&db)).unwrap();
+        let invalidator = service.invalidator().clone();
+        // Hold the destination lock so both commands are demonstrably queued before either
+        // can complete. The import worker uses its cloned sender, not the UI service object.
+        let guard = db.conn.lock().unwrap();
+        service.save(
+            "queued".into(),
+            10,
+            20,
+            None,
+            CanonicalPageDimensions::new(8, 4),
+            None,
+            Arc::new(egui::ColorImage::filled([8, 4], egui::Color32::WHITE)),
+            None,
+            None,
+            DEFAULT_MAX_BYTES,
+            None,
+        );
+        let completed = invalidator.delete_imported(vec!["queued".into()]).unwrap();
+        assert_eq!(service.pending_commands.load(Ordering::Acquire), 2);
+        assert!(matches!(
+            completed.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(guard);
+        completed
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(service.try_recv(), Ok(EditPreviewEvent::Saved { item_key }) if item_key == "queued")
+        );
+        assert!(
+            matches!(service.try_recv(), Ok(EditPreviewEvent::ImportedInvalidated { item_keys }) if item_keys == ["queued"])
+        );
+        assert!(db.load("queued", 10, 20, 2048).is_none());
+        assert_eq!(db.epoch(), 1);
+        // A second FIFO barrier also proves there is no deferred Save after the deletion ACK.
+        invalidator
+            .delete_imported(vec!["missing".into()])
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(db.load("queued", 10, 20, 2048).is_none());
+    }
+
+    #[test]
+    fn imported_deletion_worker_reports_failure_without_success_event() {
+        let (_temp, db) = test_db();
+        let db = Arc::new(db);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = db.conn.lock().unwrap();
+            panic!("poison preview DB mutex");
+        }));
+        let service = EditPreviewCacheService::start(Arc::clone(&db)).unwrap();
+        let error = service
+            .invalidator()
+            .delete_imported(vec!["page".into()])
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap_err();
+        assert!(error.contains("poisoned"), "{error}");
+        assert_eq!(db.epoch(), 0);
+        assert!(matches!(service.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn imported_deletion_file_failure_keeps_committed_deletion_and_success_ack() {
+        let (_temp, db) = test_db();
+        save_preview_with_one_layer(&db, "blocked-file", 42);
+        let paths = preview_row_paths(&db, "blocked-file").unwrap();
+        // A directory at an owned WebP path makes remove_file fail on every supported OS.
+        std::fs::remove_file(&paths[0]).unwrap();
+        std::fs::create_dir(&paths[0]).unwrap();
+        let db = Arc::new(db);
+        let service = EditPreviewCacheService::start(Arc::clone(&db)).unwrap();
+        service
+            .invalidator()
+            .delete_imported(vec!["blocked-file".into()])
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(db.epoch(), 1);
+        assert!(preview_row_paths(&db, "blocked-file").is_none());
+        assert!(
+            matches!(service.try_recv(), Ok(EditPreviewEvent::ImportedInvalidated { item_keys })
+            if item_keys == ["blocked-file"])
+        );
+        assert!(db.load("blocked-file", 10, 20, 2048).is_none());
+    }
+
+    #[test]
+    fn invalidator_clear_ack_follows_cleared_event_and_row_removal() {
+        let (_temp, db) = test_db();
+        save_preview_with_one_layer(&db, "before-clear", 42);
+        let db = Arc::new(db);
+        let service = EditPreviewCacheService::start(Arc::clone(&db)).unwrap();
+        service
+            .invalidator()
+            .clear_with_completion()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(service.try_recv(), Ok(EditPreviewEvent::Cleared)));
+        assert!(db.load("before-clear", 10, 20, 2048).is_none());
+        assert_eq!(db.epoch(), 1);
     }
 
     #[test]
