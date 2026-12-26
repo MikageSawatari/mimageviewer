@@ -46,4 +46,6 @@ pub use text::{
 };
 
 #[cfg(test)]
+mod rename_merge_tests;
+#[cfg(test)]
 mod tests;

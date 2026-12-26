@@ -7,11 +7,11 @@ use super::db::CollectionStoreDb;
 use super::*;
 use crate::settings::SortOrder;
 
-fn registration(path: &str, kind: CollectionResolvedKind) -> CollectionRegistration {
+pub(super) fn registration(path: &str, kind: CollectionResolvedKind) -> CollectionRegistration {
     CollectionRegistration::from_trusted_path(Path::new(path), kind).unwrap()
 }
 
-fn open_db(temp: &tempfile::TempDir) -> CollectionStoreDb {
+pub(super) fn open_db(temp: &tempfile::TempDir) -> CollectionStoreDb {
     CollectionStoreDb::open_at(&temp.path().join("collection.db")).unwrap()
 }
 
@@ -1884,26 +1884,6 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
         CollectionSourceMigrationScope::Tree,
     )
     .unwrap();
-    assert!(matches!(
-        db.migrate_sources(migration.clone()),
-        Err(CollectionStoreError::DuplicateSource(_))
-    ));
-    assert_eq!(
-        db.snapshot(first.collection_id()).unwrap().entries[0].source_path,
-        PathBuf::from(r"C:\Old\Album\A.jpg")
-    );
-    assert_eq!(
-        db.snapshot(second.collection_id()).unwrap().entries[0].source_path,
-        PathBuf::from(r"C:\Old\Album\B.jpg")
-    );
-
-    let second = db
-        .remove_entries(
-            second.collection_id(),
-            second.revision(),
-            vec![second.entries[1].id],
-        )
-        .unwrap();
     let before_first_revision = first.revision();
     let before_second_revision = second.revision();
     let outcome = db.migrate_sources(migration).unwrap();
@@ -1913,6 +1893,9 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
     let second_after = db.snapshot(second.collection_id()).unwrap();
     assert_eq!(first_after.revision(), before_first_revision + 1);
     assert_eq!(second_after.revision(), before_second_revision + 1);
+    assert_eq!(first_after.entries.len(), 1);
+    assert_eq!(second_after.entries.len(), 1);
+    assert_eq!(second_after.entries[0].manual_position, 0);
     assert_eq!(first_after.entries[0].id, first_entry);
     assert_eq!(second_after.entries[0].id, second_entry);
     assert_eq!(
