@@ -96706,7 +96706,9 @@ impl App {
 
     /// legacy crop が基準寸法を持たない場合、最初に使える**矩形が収まる**ラスタ寸法を採用する。
     /// PDF は窓・拡大・書き出しでラスタ寸法が変わるため、範囲がずれないよう基準寸法を保存する。
-    /// 読んだ行がそのまま残る時だけ DB と sidecar へ補い、別窓の変更・削除を戻さない。
+    /// 読んだ行がそのまま残る時だけ DB へ補い、別窓の変更・削除を戻さない。
+    /// worker は DB だけを更新するため、sidecar には DB の現在の基準寸法付きの値を写す。
+    /// 更新が 0 行だった時だけ DB を一度読み、行が無い・基準寸法が無い場合は写さない。
     /// clamp 後に full rect になっても行は削除しない。
     ///
     /// 矩形がはみ出す寸法は採用を見送る (採用すると矩形が切り落とされ、書き戻した時点で
@@ -96736,7 +96738,15 @@ impl App {
                         "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
                     ));
                 }
-                Ok(false) => {}
+                Ok(false) => match db.get_checked(&key) {
+                    Ok(Some(stored)) if stored.valid_source_size().is_some() => {
+                        self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, stored));
+                    }
+                    Ok(_) => {}
+                    Err(err) => crate::logger::log(format!(
+                        "export_crop: failed to read stored legacy source size idx={idx} error={err}"
+                    )),
+                },
                 Err(err) => crate::logger::log(format!(
                     "export_crop: failed to adopt legacy source size idx={idx} error={err}"
                 )),
