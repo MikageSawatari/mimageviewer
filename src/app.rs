@@ -16255,6 +16255,16 @@ pub(crate) struct MusicAnalysisSource {
     pub(crate) stream_index: usize,
 }
 
+impl MusicAnalysisSource {
+    fn same_media_instance(&self, other: &Self) -> bool {
+        self.owner_context_id == other.owner_context_id
+            && self.fs_idx == other.fs_idx
+            && self.player_addr == other.player_addr
+            && self.load_seq == other.load_seq
+            && self.path == other.path
+    }
+}
+
 /// in-memory LRU に載せる曲数の上限 (件数)。
 pub(crate) const MUSIC_ANALYSIS_LRU_MAX: usize = 6;
 /// in-memory LRU に載せる bin 総数の予算。長尺 1 曲 (数時間コンサート ~67 万 bin) が 1 つ入る
@@ -89455,6 +89465,11 @@ impl App {
             return; // 同じ player / source / applied track: worker と結果を保持。
         }
 
+        let same_media_instance = self
+            .music_analysis_source
+            .as_ref()
+            .is_some_and(|current| current.same_media_instance(&source));
+
         // ── player / source / applied track が変わった: 旧状態を全て捨てる ──
         self.cancel_music_analysis();
         self.music_timeline_cache.clear();
@@ -89466,7 +89481,9 @@ impl App {
         // ▲▼ ボタンの保留スクロール量は前ファイル向けなので破棄する (Codex P3: クリック直後に
         // 別ファイルへ移動すると古い delta が次のタイムラインに適用されてしまう)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_reanchor_playhead_once = true;
+        if !same_media_instance {
+            self.music_timeline_reanchor_playhead_once = true;
+        }
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             self.music_timeline_cache
                 .note_moves(player.playback_moves());
