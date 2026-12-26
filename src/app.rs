@@ -58244,8 +58244,12 @@ impl App {
                             ));
                         }
                         if outcome.kept_entries > 0 {
+                            // Queued renames assumed this migration had vacated its old paths.
+                            for waiting in &mut self.rename_migration_queue {
+                                waiting.enqueued_at_ms = None;
+                            }
                             self.show_feedback_warning(
-                                "前に行った名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください"
+                                "名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください"
                                     .to_string(),
                             );
                         }

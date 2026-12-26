@@ -14768,7 +14768,7 @@ mod tests {
 
     const RENAME_MERGE_1228_NOTICE: &str =
         "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました (1 件)";
-    const RENAME_REPLAY_1228_WARNING: &str = "前に行った名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください";
+    const RENAME_REPLAY_1228_WARNING: &str = "名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください";
 
     fn settle_rename_merge_1228(app: &mut App, data_dir: &Path, expected_notice: Option<&str>) {
         let ctx = egui::Context::default();
@@ -15116,7 +15116,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_merge_1228_registration_after_enqueue_does_not_move() {
+    fn rename_merge_1228_overlap_with_registration_after_enqueue_keeps_everything() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
         let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
@@ -15150,7 +15150,7 @@ mod tests {
         );
         app.rename_migration_in_flight = None;
         app.persist_rename_migration_journal();
-        settle_rename_merge_1228(&mut app, temp.path(), None);
+        settle_rename_merge_1228(&mut app, temp.path(), Some(RENAME_REPLAY_1228_WARNING));
         assert_eq!(
             recv(client.load_collection(before.collection_id()).unwrap()),
             before
@@ -15211,6 +15211,109 @@ mod tests {
                 .as_ref()
                 .map(|(text, _, _)| text.as_str()),
             Some(RENAME_REPLAY_1228_WARNING)
+        );
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn rename_merge_1228_kept_migration_clears_waiting_times_and_preserves_next_destination() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("collection.db");
+        let (mut app, client) = start_ready_app(&db_path);
+        let a = temp.path().join("A.jpg");
+        let b = temp.path().join("B.jpg");
+        let c = temp.path().join("C.jpg");
+        let before = collection_with_sources(
+            &client,
+            &[
+                (a.clone(), CollectionResolvedKind::Unresolved),
+                (b.clone(), CollectionResolvedKind::Image),
+                (c.clone(), CollectionResolvedKind::Image),
+            ],
+        );
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE collection_entries SET created_at_ms = 200 WHERE id = ?1",
+            [before.entries[1].id.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        app.rename_migration_data_dir_override = Some(temp.path().to_path_buf());
+        // Hold admission using the rename memory test fixture until all jobs are queued.
+        let (_hold_tx, hold_rx) = std::sync::mpsc::channel();
+        app.rename_migration_in_flight = Some(crate::app::RenameMigrationInFlight::Generic {
+            job: crate::rename_key_migration::PathMigrationJob::shell_rename(
+                temp.path().join("hold-old"),
+                temp.path().join("hold-new"),
+                false,
+            ),
+            rx: hold_rx,
+        });
+        for (old_path, new_path, at) in [
+            (b, a, 150),
+            (c.clone(), temp.path().join("B.jpg"), i64::MAX),
+            (
+                temp.path().join("unused-old"),
+                temp.path().join("unused-new"),
+                i64::MAX,
+            ),
+        ] {
+            app.enqueue_collection_source_migration_batch(vec![
+                crate::rename_key_migration::PathMigrationMapping {
+                    old_path,
+                    new_path,
+                    tree: false,
+                },
+            ]);
+            app.rename_migration_queue
+                .back_mut()
+                .unwrap()
+                .enqueued_at_ms = Some(at);
+        }
+        assert_eq!(app.rename_migration_queue.len(), 3);
+        assert!(
+            app.rename_migration_queue
+                .iter()
+                .all(|job| job.enqueued_at_ms.is_some())
+        );
+        app.rename_migration_in_flight = None;
+        app.persist_rename_migration_journal();
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "first migration did not settle");
+            app.poll_rename_migration_pending(&ctx);
+            if app
+                .fs_feedback_toast
+                .as_ref()
+                .map(|(text, _, _)| text.as_str())
+                == Some(RENAME_REPLAY_1228_WARNING)
+            {
+                assert!(
+                    app.rename_migration_queue
+                        .iter()
+                        .all(|job| job.enqueued_at_ms.is_none())
+                );
+                let next = match &app.rename_migration_in_flight {
+                    Some(crate::app::RenameMigrationInFlight::Collection { job, .. }) => job,
+                    _ => app
+                        .rename_migration_queue
+                        .front()
+                        .expect("C to B is still waiting"),
+                };
+                assert_eq!(next.mappings[0].old_path, c);
+                assert!(next.enqueued_at_ms.is_none());
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        settle_rename_merge_1228(&mut app, temp.path(), Some(RENAME_REPLAY_1228_WARNING));
+        assert_eq!(
+            recv(client.load_collection(before.collection_id()).unwrap()),
+            before
         );
         app.shutdown_collection_runtime_for_exit();
     }

@@ -941,26 +941,9 @@ impl CollectionStoreDb {
         let mut moving_keys: HashMap<CollectionId, HashSet<CollectionSourcePathKey>> =
             HashMap::new();
         let mut stationary_entries = Vec::new();
-        let newer_entries = match batch.origin {
-            super::CollectionMigrationOrigin::CurrentRename { renamed_at_ms } => {
-                let mut statement =
-                    tx.prepare("SELECT id FROM collection_entries WHERE created_at_ms > ?1")?;
-                let newer = statement
-                    .query_map([renamed_at_ms], |row| {
-                        let id: String = row.get(0)?;
-                        Ok(CollectionEntryId::from_uuid(parse_uuid_sql(&id)?))
-                    })?
-                    .collect::<Result<HashSet<_>, _>>()?;
-                newer
-            }
-            super::CollectionMigrationOrigin::Replay => HashSet::new(),
-        };
+        let mut moving_entry_ids = Vec::new();
 
         for entry in &entries {
-            if newer_entries.contains(&entry.id) {
-                stationary_entries.push(entry);
-                continue;
-            }
             let mut replacement = None;
             for migration in &batch.migrations {
                 let candidate = migration.replacement_for(&entry.source_path, &entry.source_key)?;
@@ -974,6 +957,7 @@ impl CollectionStoreDb {
                 }
             }
             if let Some(replacement) = replacement {
+                moving_entry_ids.push(entry.id);
                 // A mapping match is moving even when its path and key stay unchanged.
                 if !moving_keys
                     .entry(entry.collection_id)
@@ -998,8 +982,6 @@ impl CollectionStoreDb {
             }
         }
 
-        // CurrentRename is for immediate renames: the destination file did not exist,
-        // so its stationary registration is stale and the same path needs only one entry.
         let removals: Vec<_> = stationary_entries
             .iter()
             .filter(|entry| {
@@ -1009,9 +991,26 @@ impl CollectionStoreDb {
             })
             .map(|entry| (entry.id, entry.collection_id))
             .collect();
-        if batch.origin == super::CollectionMigrationOrigin::Replay && !removals.is_empty() {
-            // Recovery cannot identify which registrations still belong to the old files.
-            // Preserve every collection, including otherwise non-overlapping ones.
+        // Only pre-rename registrations establish which colliding entries are stale.
+        let can_apply = removals.is_empty()
+            || match batch.origin {
+                super::CollectionMigrationOrigin::CurrentRename { renamed_at_ms } => {
+                    let mut statement =
+                        tx.prepare("SELECT id FROM collection_entries WHERE created_at_ms > ?1")?;
+                    let newer = statement
+                        .query_map([renamed_at_ms], |row| {
+                            let id: String = row.get(0)?;
+                            Ok(CollectionEntryId::from_uuid(parse_uuid_sql(&id)?))
+                        })?
+                        .collect::<Result<HashSet<_>, _>>()?;
+                    moving_entry_ids
+                        .iter()
+                        .chain(removals.iter().map(|(id, _)| id))
+                        .all(|id| !newer.contains(id))
+                }
+                super::CollectionMigrationOrigin::Replay => false,
+            };
+        if !can_apply {
             tx.commit()?;
             return Ok(CollectionMigrationOutcome {
                 catalog_revision: guard.catalog_revision,

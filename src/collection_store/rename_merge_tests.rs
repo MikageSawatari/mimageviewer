@@ -16,6 +16,72 @@ fn replay_batch(mappings: &[(&str, &str)]) -> CollectionSourceMigrationBatch {
 }
 
 #[test]
+fn rename_merge_1228_new_moving_registration_without_overlap_still_moves() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(&mut db, "Delayed insert", &[(r"C:\B.jpg", Image)]);
+    let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
+    conn.execute("UPDATE collection_entries SET created_at_ms = 200", [])
+        .unwrap();
+    drop(conn);
+    let outcome = db
+        .migrate_source_batch(
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [(r"C:\B.jpg", r"C:\A.jpg", Exact)],
+                CurrentRename { renamed_at_ms: 150 },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 1);
+    assert_eq!(outcome.merged_entries, 0);
+    assert_eq!(outcome.kept_entries, 0);
+    let after = db.snapshot(before.collection_id()).unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert_entries(&after, &[(before.entries[0].id, r"C:\A.jpg", Image)]);
+}
+
+#[test]
+fn rename_merge_1228_new_unchanged_mapping_match_prevents_merge_globally() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let overlap = seed(
+        &mut db,
+        "Overlap",
+        &[(r"C:\A.jpg", Unresolved), (r"C:\B.jpg", Image)],
+    );
+    let other = seed(&mut db, "Unchanged match", &[(r"C:\D.jpg", Image)]);
+    let overlap = db.snapshot(overlap.collection_id()).unwrap();
+    let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
+    conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
+        .unwrap();
+    conn.execute(
+        "UPDATE collection_entries SET created_at_ms = 200 WHERE id = ?1",
+        [other.entries[0].id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let outcome = db
+        .migrate_source_batch(
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [
+                    (r"C:\B.jpg", r"C:\A.jpg", Exact),
+                    (r"C:\D.jpg", r"C:\D.jpg", Exact),
+                ],
+                CurrentRename { renamed_at_ms: 150 },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(outcome.kept_entries, 1);
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    assert!(outcome.affected.is_empty());
+    assert_eq!(db.snapshot(overlap.collection_id()).unwrap(), overlap);
+    assert_eq!(db.snapshot(other.collection_id()).unwrap(), other);
+}
+
+#[test]
 fn rename_merge_1228_replay_without_overlap_moves_swap_and_shift() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
@@ -54,7 +120,7 @@ fn rename_merge_1228_replay_without_overlap_moves_swap_and_shift() {
 }
 
 #[test]
-fn rename_merge_1228_current_rename_moves_only_entries_registered_at_or_before_admission() {
+fn rename_merge_1228_overlap_with_new_moving_entry_preserves_all_collections() {
     for created_at in [149_i64, 150, 151] {
         let temp = tempfile::tempdir().unwrap();
         let mut db = open_db(&temp);
@@ -63,6 +129,8 @@ fn rename_merge_1228_current_rename_moves_only_entries_registered_at_or_before_a
             "Time boundary",
             &[(r"C:\A.jpg", Unresolved), (r"C:\B.jpg", Image)],
         );
+        let other = seed(&mut db, "Other", &[(r"C:\B.jpg", Image)]);
+        let before = db.snapshot(before.collection_id()).unwrap();
         let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
         conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
             .unwrap();
@@ -82,13 +150,15 @@ fn rename_merge_1228_current_rename_moves_only_entries_registered_at_or_before_a
             )
             .unwrap();
         let after = db.snapshot(before.collection_id()).unwrap();
-        assert_eq!(outcome.kept_entries, 0);
         if created_at > 150 {
+            assert_eq!(outcome.kept_entries, 2);
+            assert_eq!(db.snapshot(other.collection_id()).unwrap(), other);
             assert_eq!(after, before);
             assert_eq!(outcome.updated_entries, 0);
             assert_eq!(outcome.merged_entries, 0);
         } else {
-            assert_eq!(outcome.updated_entries, 1);
+            assert_eq!(outcome.kept_entries, 0);
+            assert_eq!(outcome.updated_entries, 2);
             assert_eq!(outcome.merged_entries, 1);
             assert_eq!(after.revision(), before.revision() + 1);
             assert_entries(&after, &[(before.entries[1].id, r"C:\A.jpg", Image)]);
@@ -97,41 +167,44 @@ fn rename_merge_1228_current_rename_moves_only_entries_registered_at_or_before_a
 }
 
 #[test]
-fn rename_merge_1228_new_destination_registration_merges_with_older_moving_entry() {
+fn rename_merge_1228_new_destination_registration_preserves_all_collections() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
-    let before = seed(
-        &mut db,
-        "New destination",
-        &[(r"C:\A.jpg", Unresolved), (r"C:\B.jpg", Image)],
-    );
+    let initial = seed(&mut db, "New destination", &[(r"C:\B.jpg", Image)]);
+    let before = db
+        .add_batch(
+            initial.collection_id(),
+            initial.revision(),
+            vec![registration(r"C:\A.jpg", Unresolved)],
+        )
+        .unwrap()
+        .snapshot;
+    let other = seed(&mut db, "Other", &[(r"C:\B.jpg", Image)]);
+    let before = db.snapshot(before.collection_id()).unwrap();
     let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
     conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
         .unwrap();
     conn.execute(
         "UPDATE collection_entries SET created_at_ms = 200 WHERE id = ?1",
-        [before.entries[0].id.to_string()],
+        [before.entries[1].id.to_string()],
     )
     .unwrap();
     drop(conn);
     let outcome = db
         .migrate_source_batch(
             CollectionSourceMigrationBatch::from_trusted_paths(
-                [
-                    (r"C:\B.jpg", r"C:\A.jpg", Exact),
-                    (r"C:\A.jpg", r"C:\Z.jpg", Exact),
-                ],
+                [(r"C:\B.jpg", r"C:\A.jpg", Exact)],
                 CurrentRename { renamed_at_ms: 150 },
             )
             .unwrap(),
         )
         .unwrap();
-    assert_eq!(outcome.updated_entries, 1);
-    assert_eq!(outcome.merged_entries, 1);
-    assert_entries(
-        &db.snapshot(before.collection_id()).unwrap(),
-        &[(before.entries[1].id, r"C:\A.jpg", Image)],
-    );
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    assert_eq!(outcome.kept_entries, 2);
+    assert!(outcome.affected.is_empty());
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), before);
+    assert_eq!(db.snapshot(other.collection_id()).unwrap(), other);
 }
 
 #[test]
