@@ -650,4 +650,48 @@ mod tests {
         assert_eq!(loaded.mask.unwrap().pixels, vec![true, false, false, true]);
         assert!(loaded.conceal.is_none());
     }
+
+    #[test]
+    fn legacy_crop_adoption_by_copy_keeps_a_newer_row() {
+        // 1.1322: copying is a read. The basis may be filled in only on the row that was read.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = EditBundleDbPaths::in_dir(dir.path());
+        let key = "c:/legacy-copy.png";
+        let legacy = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 6.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        };
+        let changed = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 0.0,
+                ..legacy.rect
+            },
+            source_size: Some([8, 4]),
+            ..legacy
+        };
+        let db = crate::export_crop::CropDb::open_at(&paths.export_crop).unwrap();
+        // [4, 4] cannot hold the crop, so the basis stays unknown.
+        for (size, basis) in [([8, 4], Some([8, 4])), ([4, 4], None)] {
+            for newer in [None, Some(changed)] {
+                match newer {
+                    Some(newer) => db.set(key, newer).unwrap(),
+                    None => db.remove(key).unwrap(),
+                }
+                let copied =
+                    load_page_edit_bundle(&paths, key, size, None, None, Some(legacy), None)
+                        .unwrap();
+                assert_eq!(copied.export_crop.unwrap().source_size, basis);
+                assert_eq!(db.get(key), newer);
+            }
+        }
+        db.set(key, legacy).unwrap();
+        load_page_edit_bundle(&paths, key, [8, 4], None, None, None, None).unwrap();
+        assert_eq!(db.get(key).unwrap().source_size, Some([8, 4]));
+    }
 }
