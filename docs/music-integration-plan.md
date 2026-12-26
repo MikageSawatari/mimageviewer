@@ -5,6 +5,34 @@ Status: 計画 v1（着手前レビュー用のドラフト）。
 `docs/comic-integration-plan.md` §0/§9 を踏襲）。仕上げの実機目視は **ユーザーが GUI で手作業**。
 対象ブランチ: `master`（lab を初回 `--no-ff` マージ。`crates/music-core` は本体の依存）。
 
+### シーク先の波形を中央に表示する (§1.1295、2026-12-26)
+
+- `music_timeline_center: Option<MusicTimelineCenter>` が一度だけ寄せる要求を所有する。
+  `Position(f64)` は transport に渡したクランプ後の要求先を保持し、古い再生時計で寄せない。
+  行秒数変更と解析 source の open/reopen は `Playhead` を保留し、player metadata と描画領域が
+  揃ってから `user_seek_base_secs()` で位置を決める。通常の追従・手動閲覧の規則は維持する。
+- シークバー、頭出し、左右キー、マーカー J/K、ブックマーク、ゲームパッド、共通の相対シークは
+  music seek helper を使う。波形クリック・ドラッグだけは `music_seek_waveform` を明示し、
+  前の中央寄せ要求も取り消す。シークバー上のホイール (§1.1263) はカーソル移動だけで、seek も
+  中央寄せ要求も発行しない。波形上のホイール・パン・▲▼は従来の手動閲覧として扱う。
+- 繰り返しの戻りは、最後に描いた再生位置の行が見えており、戻り先の行が見えていない場合に
+  限って寄せる。最後に描いた geometry は timeline cache に所属し、source 変更・close 時の
+  `clear` で破棄する。source の context/player identity が一致する場合だけ参照する。
+- 同一ファイルの resume、動画から音声モードへの切り替え、ブックマークから開く経路も対象。
+  source がまだ無い間は消費しない。source 切り替えは `Playhead` に置き換えるため、新しい
+  player の未完了 seek/resume の要求先を使い、古い source の絶対位置を持ち込まない。
+  native VST 表示中のシークバー・頭出し・相対シークも音楽モードなら中央寄せを保留する。
+- 簡素化: 新しい非同期 worker、タイマー、モーダルは不要。既存の描画開始時に一度だけ
+  ScrollArea の offset を指定する。通常の毎フレーム中央固定は追加しない。
+- `music_*` の描画状態は既存どおり App-global であり、bundle へ新しい状態は追加しない。
+  source identity は既存の context/player/load/track 単位で照合する。
+  seek の要求を書き込む側も、既存 source と同じ所有者かを確認する。別 context の native 操作や
+  波形操作は、その source の中央寄せ要求を上書き・取消ししない。source 未確立時の要求は
+  受付け、実際の source を確立するときに open/resume の `Playhead` に置き換える。
+  viewer_context_audit の registry API・bundle transfer は変更しない。
+- 自動検証・実機確認は実装後の担当へ引き継ぐ。追加テストは
+  `music_timeline_center_tests`、`center_repeat_tests`、既存の `seekbar_wheel_music_tests`。
+
 ラボ（`tools/music_lab` + `crates/music-core`、実装 Codex）で作った音声再生・解析・タイムライン
 表示機能を、本体 mImageViewer（`C:\home\mimageviewer`、master）へ統合する計画。
 

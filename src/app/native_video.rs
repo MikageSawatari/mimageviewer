@@ -7805,6 +7805,7 @@ impl App {
         // (= 新位置の chapter/bookmark 開始秒に揃える)。
         self.apply_loop_mode_to_player(fs_idx);
         if did_seek {
+            self.music_timeline_center_user_seek(fs_idx, target_secs);
             self.maybe_start_normalize_scan_for_play_intent(fs_idx);
         }
     }
@@ -7904,6 +7905,7 @@ impl App {
             false
         };
         if did_seek {
+            self.music_timeline_center_user_seek(fs_idx, 0.0);
             self.mark_native_video_hud_activity(ctx);
             // 0 への seek は loop_target も chapter/bookmark の最初の区間に揃える
             self.apply_loop_mode_to_player(fs_idx);
@@ -8058,6 +8060,7 @@ impl App {
         // Applying loop intent must not consume a crossing before the boundary tick.
         if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                player.clear_loop_section();
                 player.set_loop_enabled(playback.enabled);
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
@@ -8070,7 +8073,7 @@ impl App {
             return;
         }
         // Phase 1: player から必要データを snapshot して borrow を即解放
-        let (path, chapter_starts, seek_base, pos, serial) = {
+        let (path, chapter_starts, pos, serial) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return;
             };
@@ -8078,7 +8081,6 @@ impl App {
             (
                 player.path().clone(),
                 crate::video::decoder::boundary_starts_from_chapters(chapters),
-                player.user_seek_base_secs(),
                 player.position_secs(),
                 player.current_seek_serial(),
             )
@@ -8092,15 +8094,6 @@ impl App {
         let display_mode = self.settings.video_loop_mode;
         let eff = crate::settings::effective_loop_mode(display_mode, has_ch, has_bm);
 
-        let target = match eff {
-            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full => 0.0,
-            crate::settings::VideoLoopMode::Chapter => {
-                crate::settings::start_at(&chapter_starts, seek_base).unwrap_or(0.0)
-            }
-            crate::settings::VideoLoopMode::Bookmark => {
-                crate::settings::start_at(&bookmark_starts, seek_base).unwrap_or(0.0)
-            }
-        };
         let enabled = crate::video::ab_repeat::effective_loop_playback(
             false,
             ab,
@@ -8114,6 +8107,17 @@ impl App {
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_native_ab_repeat(ab);
             player.set_loop_enabled(enabled);
+            let starts = match eff {
+                crate::settings::VideoLoopMode::Chapter => chapter_starts.as_slice(),
+                crate::settings::VideoLoopMode::Bookmark => bookmark_starts.as_slice(),
+                _ => &[],
+            };
+            let target = if starts.is_empty() {
+                player.clear_loop_section();
+                0.0
+            } else {
+                player.resolve_loop_section(starts).start
+            };
             player.set_loop_target_secs(target);
             #[cfg(windows)]
             player.set_native_loop_mode(display_mode); // HUD 表示は user intent
@@ -8127,143 +8131,35 @@ impl App {
     /// 動画再生中、CH/BM ループモード時に「次境界跨ぎ」を検出してループ seek を発行する。
     /// `poll_video` の Phase 3 (= native_events 反映後) から fs_idx ごとに呼ぶ。
     ///
-    /// 手動 seek (シークバー/J/K/←/→/タイル) は serial 変化で検出して baseline 更新のみに
-    /// 切り替え、誤爆 seek を防ぐ (Codex P1 第2ラウンド)。
+    /// 区間は player が保持し、serial が変わったときの跨ぎの基準は要求位置から取る。
     pub(crate) fn tick_native_video_loop_boundary(
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
-        if self.video_continuous_mode.is_enabled() {
-            return None;
-        }
-        // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
-        // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
-        // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
-        let (cur, serial, is_playing, speed) = {
-            let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
-                return None;
-            };
-            (
-                player.position_secs(),
-                player.current_seek_serial(),
-                player.is_playing(),
-                player.playback_speed(),
-            )
-        };
-        if !is_playing {
-            self.last_loop_pos.insert(fs_idx, (cur, serial));
-            return None;
-        }
-
-        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
-            return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
-        }
-        let display_mode = self.settings.video_loop_mode;
-        // 早期 return: HUD 表示は CH/BM でも、effective が Off/Full なら何もしない
-        // (= データ無し動画では境界 tick が発火しない)。
-        if matches!(
-            display_mode,
-            crate::settings::VideoLoopMode::Off | crate::settings::VideoLoopMode::Full
-        ) {
-            return None;
-        }
-        // bookmarks は cache 直読み (DB fallback しない)
-        let bookmarks = match self
-            .fullscreen_video_marker_cache
-            .as_ref()
-            .filter(|c| c.fs_idx == fs_idx)
-        {
-            Some(c) => c.bookmarks.clone(),
-            None => return None,
-        };
-
-        let chapters_owned = match self.fs_cache.get(&fs_idx) {
+        let chapters = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => player
                 .info()
-                .map(|i| i.chapters.clone())
+                .map(|info| crate::video::decoder::boundary_starts_from_chapters(&info.chapters))
                 .unwrap_or_default(),
             _ => return None,
         };
-        let chapter_starts = crate::video::decoder::boundary_starts_from_chapters(&chapters_owned);
-        let bookmark_starts = crate::video_bookmarks::boundary_starts_from_bookmarks(&bookmarks);
-        let has_ch = !chapter_starts.is_empty();
-        let has_bm = !bookmark_starts.is_empty();
-        let eff = crate::settings::effective_loop_mode(display_mode, has_ch, has_bm);
-        if !matches!(
-            eff,
-            crate::settings::VideoLoopMode::Chapter | crate::settings::VideoLoopMode::Bookmark
-        ) {
-            return None;
-        }
+        let bookmarks = self
+            .fullscreen_video_marker_cache
+            .as_ref()
+            .filter(|cache| cache.fs_idx == fs_idx)
+            .map(|cache| crate::video_bookmarks::boundary_starts_from_bookmarks(&cache.bookmarks))
+            .unwrap_or_default();
+        let eff = crate::settings::effective_loop_mode(
+            self.settings.video_loop_mode,
+            !chapters.is_empty(),
+            !bookmarks.is_empty(),
+        );
         let starts = match eff {
-            crate::settings::VideoLoopMode::Chapter => chapter_starts,
-            crate::settings::VideoLoopMode::Bookmark => bookmark_starts,
-            _ => unreachable!(),
+            crate::settings::VideoLoopMode::Chapter => chapters,
+            crate::settings::VideoLoopMode::Bookmark => bookmarks,
+            _ => Vec::new(),
         };
-        if starts.is_empty() {
-            return None;
-        }
-
-        let (prev_pos, prev_serial) = self
-            .last_loop_pos
-            .get(&fs_idx)
-            .copied()
-            .unwrap_or((cur, serial));
-
-        // 境界判定: prev_pos 側の区間で計算 (Codex P1 — cur 側は跨いだ瞬間に次区間に入る)
-        let prev_start = crate::settings::start_at(&starts, prev_pos).unwrap_or(0.0);
-        let next_boundary = crate::settings::first_boundary_after(&starts, prev_start);
-
-        const LOOP_BOUNDARY_TOL: f64 = 0.020;
-        let schedule_from = match crate::settings::decide_boundary_action(
-            prev_pos,
-            prev_serial,
-            cur,
-            serial,
-            prev_start,
-            next_boundary,
-            LOOP_BOUNDARY_TOL,
-        ) {
-            crate::settings::BoundaryDecision::BaselineUpdate => {
-                // serial 変化 / 巻き戻り → loop_target_secs を cur 基準で再計算 + baseline 更新
-                let new_target = crate::settings::start_at(&starts, cur).unwrap_or(0.0);
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_loop_target_secs(new_target);
-                }
-                self.last_loop_pos.insert(fs_idx, (cur, serial));
-                cur
-            }
-            crate::settings::BoundaryDecision::Loop { seek_to } => {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.seek(
-                        seek_to,
-                        crate::video::SeekPlayback::StartPlayback,
-                        crate::video::SeekOrigin::Internal(
-                            crate::video::InternalContinuation::Loop,
-                        ),
-                    );
-                    // loop_target は同区間の開始 (= seek_to) で維持
-                    player.set_loop_target_secs(seek_to);
-                }
-                // seek 後 baseline は seek_to に。次 tick で serial 変化を検出すれば baseline
-                // が再更新される。
-                self.last_loop_pos.insert(fs_idx, (seek_to, serial));
-                seek_to
-            }
-            crate::settings::BoundaryDecision::Continue => {
-                // 現区間の開始秒 (= prev_start) で loop_target を維持する。
-                // これで動画 open 直後 (info() 未到着 → 初期 0.0) から info() 到着後の最初の
-                // tick で正しい値に書き換わる。値が変わらない通常 tick では no-op。
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_loop_target_secs(prev_start);
-                }
-                self.last_loop_pos.insert(fs_idx, (cur, serial));
-                cur
-            }
-        };
-        let schedule_start = crate::settings::start_at(&starts, schedule_from).unwrap_or(0.0);
-        crate::settings::first_boundary_after(&starts, schedule_start)
-            .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
+        self.tick_loop_section_boundary(fs_idx, &starts)
     }
 
     /// 音量ノーマライズ ボタン左クリック (3 状態モデル: Off → ON 化 / OnApplied → OFF 化 /
@@ -13794,6 +13690,7 @@ impl App {
                         );
                     }
                     if surface == Native {
+                        self.music_timeline_center_user_seek(fs_idx, 0.0);
                         self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                     }
                 }
@@ -15438,6 +15335,7 @@ impl App {
                     );
                 }
                 // CH/BM ループ中ならマーカージャンプ後に loop_target を更新
+                self.music_timeline_center_user_seek(fs_idx, marker.pts);
                 self.apply_loop_mode_to_player(fs_idx);
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                 let direction = if next { "次の" } else { "前の" };
@@ -15478,6 +15376,7 @@ impl App {
                         crate::video::SeekOrigin::User,
                     );
                 }
+                self.music_timeline_center_user_seek(fs_idx, 0.0);
                 self.apply_loop_mode_to_player(fs_idx);
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                 // native presenter 経路では overlay 上にトーストを出す (= HUD と整合)
@@ -17074,6 +16973,12 @@ impl App {
             ),
             _ => return,
         };
+        if outcome == crate::video::RelativeSeekOutcome::Seeked {
+            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                let target = player.user_seek_base_secs();
+                self.music_timeline_center_user_seek(fs_idx, target);
+            }
+        }
         let hint = match outcome {
             crate::video::RelativeSeekOutcome::Seeked => {
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
@@ -19348,6 +19253,13 @@ mod close_return_target_admission_tests {
 
 #[cfg(all(test, windows))]
 mod configurable_video_seek_dispatch_tests {
+    mod loop_section_regression_tests {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/app/loop_section_regression_tests.rs"
+        ));
+    }
+
     use super::*;
 
     fn enable_native_seek_script(app: &mut App, idx: usize) {

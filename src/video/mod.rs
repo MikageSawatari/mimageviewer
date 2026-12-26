@@ -57,6 +57,7 @@ pub mod gpu_renderer;
 pub(crate) mod keyframe_seek;
 #[cfg(test)]
 pub(crate) mod keyframe_seek_test_support;
+pub(crate) mod loop_section;
 pub(crate) mod media_timeline;
 pub mod mvexport;
 #[cfg(windows)]
@@ -513,6 +514,7 @@ pub struct VideoPlayer {
     /// の seek 先 (秒、`f64::to_bits`)。Full ループでは `0.0` 固定だが、CH/BM ループでは
     /// app 側で「現区間の開始秒」を書き戻す。
     loop_target_bits: AtomicU64,
+    loop_section: Arc<Mutex<loop_section::LoopSectionState>>,
     ab_repeat: Mutex<AbRepeatState>,
     /// EOF ループ発火前に drain 条件が連続して成立し始めた時刻。
     ///
@@ -1720,6 +1722,7 @@ pub enum RelativeSeekOutcome {
 pub(crate) struct SwitchSourcePayload {
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
+    loop_section: Arc<Mutex<loop_section::LoopSectionState>>,
     engine_event_tx: EngineEventSender,
     displayed_frame_seq: Arc<AtomicU64>,
     last_displayed_pts_bits: Arc<AtomicU64>,
@@ -3384,9 +3387,23 @@ fn placement_transition_control(
 }
 
 #[cfg(windows)]
+fn native_marker_selection_position(
+    clock: &AvClock,
+    loop_section: &Mutex<loop_section::LoopSectionState>,
+) -> f64 {
+    let base = clock.now_secs();
+    let interrupted = clock.seek_was_interrupted(clock.current_seek_serial());
+    loop_section
+        .lock()
+        .unwrap()
+        .selection_position(base, interrupted)
+}
+
+#[cfg(windows)]
 struct PresenterSourceState {
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
+    loop_section: Arc<Mutex<loop_section::LoopSectionState>>,
     engine_event_tx: EngineEventSender,
     displayed_frame_seq: Arc<AtomicU64>,
     last_displayed_pts_bits: Arc<AtomicU64>,
@@ -3428,6 +3445,7 @@ impl PresenterSourceState {
         Self {
             video_rx: payload.video_rx,
             clock: payload.clock,
+            loop_section: payload.loop_section,
             engine_event_tx: payload.engine_event_tx,
             displayed_frame_seq: payload.displayed_frame_seq,
             last_displayed_pts_bits: payload.last_displayed_pts_bits,
@@ -3749,6 +3767,7 @@ impl NativeVideoOutput {
     fn spawn(
         video_rx: crossbeam_channel::Receiver<VideoFrame>,
         clock: Arc<AvClock>,
+        loop_section: Arc<Mutex<loop_section::LoopSectionState>>,
         engine_event_tx: EngineEventSender,
         displayed_frame_seq: Arc<AtomicU64>,
         last_displayed_pts_bits: Arc<AtomicU64>,
@@ -3834,6 +3853,7 @@ impl NativeVideoOutput {
                     run_native_video_output(
                         video_rx,
                         clock,
+                        loop_section,
                         engine_event_tx,
                         displayed_frame_seq,
                         last_displayed_pts_bits,
@@ -6536,6 +6556,7 @@ mod native_initial_startup_tests {
         let source = PresenterSourceState::new(SwitchSourcePayload {
             video_rx,
             clock: Arc::new(AvClock::new(1.0, Arc::new(AtomicU64::new(0)))),
+            loop_section: Arc::new(Mutex::new(loop_section::LoopSectionState::default())),
             engine_event_tx: EngineEventSender::new(event_tx, Arc::new(VideoUiWake::default())),
             displayed_frame_seq: Arc::new(AtomicU64::new(0)),
             last_displayed_pts_bits: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
@@ -8431,6 +8452,7 @@ mod ab_repeat_source_switch_tests {
 fn run_native_video_output(
     video_rx: crossbeam_channel::Receiver<VideoFrame>,
     clock: Arc<AvClock>,
+    loop_section: Arc<Mutex<loop_section::LoopSectionState>>,
     engine_event_tx: EngineEventSender,
     displayed_frame_seq: Arc<AtomicU64>,
     last_displayed_pts_bits: Arc<AtomicU64>,
@@ -8667,6 +8689,7 @@ fn run_native_video_output(
         ));
         match presenter.tick_overlay_video_state(
             clock.now_secs(),
+            native_marker_selection_position(&clock, &loop_section),
             f64::from_bits(duration_secs_bits.load(Ordering::Acquire)),
             clock.is_playing(),
             clock.volume(),
@@ -8691,6 +8714,7 @@ fn run_native_video_output(
     if !config.initial_tile_overlay {
         match presenter.tick_overlay_video_state(
             clock.now_secs(),
+            native_marker_selection_position(&clock, &loop_section),
             f64::from_bits(duration_secs_bits.load(Ordering::Acquire)),
             clock.is_playing(),
             clock.volume(),
@@ -8716,6 +8740,7 @@ fn run_native_video_output(
         SwitchSourcePayload {
             video_rx,
             clock,
+            loop_section,
             engine_event_tx,
             displayed_frame_seq,
             last_displayed_pts_bits,
@@ -9878,6 +9903,10 @@ fn run_native_video_output(
                             )?;
                             let overlay_outcome = new_presenter.tick_overlay_video_state(
                                 source.clock.now_secs(),
+                                native_marker_selection_position(
+                                    &source.clock,
+                                    &source.loop_section,
+                                ),
                                 f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
                                 source.clock.is_playing(),
                                 source.clock.volume(),
@@ -10285,6 +10314,7 @@ fn run_native_video_output(
                 let ui_smoke_geometry_version;
                 presenter.update_overlay_video_state(
                     source.clock.now_secs(),
+                    native_marker_selection_position(&source.clock, &source.loop_section),
                     f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
                     source.clock.is_playing(),
                     source.clock.volume(),
@@ -11275,6 +11305,7 @@ fn run_native_video_output(
             {
                 match presenter.tick_overlay_video_state(
                     source.clock.now_secs(),
+                    native_marker_selection_position(&source.clock, &source.loop_section),
                     f64::from_bits(source.duration_secs_bits.load(Ordering::Acquire)),
                     source.clock.is_playing(),
                     source.clock.volume(),
@@ -11960,6 +11991,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0),
+            loop_section: Arc::new(Mutex::new(loop_section::LoopSectionState::default())),
             ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
@@ -12673,6 +12705,7 @@ impl VideoPlayer {
                 last_seen_seek_serial: 0,
                 loop_enabled: AtomicBool::new(false),
                 loop_target_bits: AtomicU64::new(0u64), // = (0.0_f64).to_bits()
+                loop_section: Arc::new(Mutex::new(loop_section::LoopSectionState::default())),
                 ab_repeat: Mutex::new(AbRepeatState::Off),
                 eof_loop_quiet_since: None,
                 seek_inflight_since: None,
@@ -12873,6 +12906,7 @@ impl VideoPlayer {
         //   実体経路がないので、その時点で player の `error` フィールドにメッセージを
         //   入れる。UI は赤字エラーで「読込失敗」を表示し、displayed_frame_seq=0 の
         //   ままなので "動画を準備中..." の無限ループに陥らない。
+        let loop_section = Arc::new(Mutex::new(loop_section::LoopSectionState::default()));
         #[cfg(windows)]
         let (native_output, native_init_error): (
             Option<NativeVideoOutput>,
@@ -12887,6 +12921,7 @@ impl VideoPlayer {
                 Some(config) => match NativeVideoOutput::spawn(
                     native_video_rx,
                     Arc::clone(&clock),
+                    Arc::clone(&loop_section),
                     engine_event_tx.clone(),
                     Arc::clone(&displayed_frame_seq),
                     Arc::clone(&last_displayed_pts_bits),
@@ -12958,6 +12993,7 @@ impl VideoPlayer {
             last_seen_seek_serial: 0,
             loop_enabled: AtomicBool::new(false),
             loop_target_bits: AtomicU64::new(0u64),
+            loop_section,
             ab_repeat: Mutex::new(AbRepeatState::Off),
             eof_loop_quiet_since: None,
             seek_inflight_since: None,
@@ -13955,6 +13991,7 @@ impl VideoPlayer {
         // engine の published Eof を使う。drain 後に tick が Eof を確定する。
         // user の Space 入力は明示的な seek 経路で epoch を一度だけ進める。
         if self.is_at_eof() {
+            self.relocate_loop_section(0.0);
             self.clear_frame_step_target();
             #[cfg(windows)]
             if self.begin_dsp_acquisition(LocalDspPosition::Exact(0.0)) {
@@ -14120,6 +14157,9 @@ impl VideoPlayer {
         // 強制 dispatch することで `handle_play` の Eof arm (= `handle_seek_request(0)` +
         // autoplay 強制) を発火させ replay する。
         let force_dispatch = p && self.is_at_eof();
+        if force_dispatch {
+            self.relocate_loop_section(0.0);
+        }
         #[cfg(windows)]
         if force_dispatch && self.begin_dsp_acquisition(LocalDspPosition::Exact(0.0)) {
             return;
@@ -14295,6 +14335,36 @@ impl VideoPlayer {
             .unwrap_or_else(|| self.position())
     }
 
+    fn relocate_loop_section(&self, target: f64) {
+        self.loop_section.lock().unwrap().relocate(target);
+    }
+
+    pub(crate) fn marker_selection_position_secs(&self) -> f64 {
+        let base = self.user_seek_base_secs();
+        let interrupted = self.clock.seek_was_interrupted(self.current_seek_serial());
+        self.loop_section
+            .lock()
+            .unwrap()
+            .selection_position(base, interrupted)
+    }
+
+    pub(crate) fn loop_requested_position_secs(&self) -> Option<f64> {
+        if self.clock.seek_was_interrupted(self.current_seek_serial()) {
+            None
+        } else {
+            self.loop_section.lock().unwrap().requested
+        }
+    }
+
+    pub(crate) fn clear_loop_section(&self) {
+        self.loop_section.lock().unwrap().clear_section();
+    }
+
+    pub(crate) fn resolve_loop_section(&self, starts: &[f64]) -> loop_section::LoopSection {
+        let base = self.marker_selection_position_secs();
+        self.loop_section.lock().unwrap().resolve(starts, base)
+    }
+
     fn issue_user_seek_locked(
         &self,
         state: &mut UserSeekCoalesceState,
@@ -14388,6 +14458,12 @@ impl VideoPlayer {
         }
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
+        if matches!(
+            origin,
+            SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Loop)
+        ) {
+            self.relocate_loop_section(clamped);
+        }
         #[cfg(windows)]
         {
             self.cancel_dsp_acquisition();
@@ -14432,6 +14508,12 @@ impl VideoPlayer {
         }
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
+        if matches!(
+            origin,
+            SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Loop)
+        ) {
+            self.relocate_loop_section(clamped);
+        }
         #[cfg(windows)]
         if should_play {
             self.cancel_dsp_acquisition();
@@ -14465,6 +14547,7 @@ impl VideoPlayer {
     pub(crate) fn seek_for_remote_streaming(&self, target_secs: f64) {
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
+        self.relocate_loop_section(clamped);
         let mut state = self.user_seek_coalesce.lock().unwrap();
         self.issue_user_seek_locked(&mut state, clamped, true);
     }
@@ -14669,6 +14752,7 @@ impl VideoPlayer {
         } else if delta_secs < 0.0 && cur <= SEEK_START_BOUNDARY_TOLERANCE_SECS {
             RelativeSeekOutcome::AtStart
         } else {
+            self.relocate_loop_section(target);
             self.clear_frame_step_target();
             let should_play = self.seek_play_intent(playback);
             if should_play {
@@ -14728,6 +14812,7 @@ impl VideoPlayer {
         self.cancel_dsp_acquisition();
         self.clear_pending_user_seek();
         self.clear_frame_step_target();
+        self.relocate_loop_section(self.clamp_seek_target(target_secs));
         self.seek_paused_internal(target_secs);
     }
 
@@ -14762,6 +14847,7 @@ impl VideoPlayer {
         direction: i32,
         before_publish: impl FnOnce(),
     ) {
+        self.loop_section.lock().unwrap().frame_step();
         self.clear_pending_user_seek();
         let seek_start = self.clamp_exact_frame_target(seek_start_secs);
         let base = self.clamp_exact_frame_target(base_secs);
@@ -14830,7 +14916,7 @@ impl VideoPlayer {
 
     /// シーク target を `[0, duration - 0.1s)` にクランプする。duration が
     /// 不明な (= info まだ来ていない) 場合は target をそのまま通す。
-    fn clamp_seek_target(&self, target_secs: f64) -> f64 {
+    pub(crate) fn clamp_seek_target(&self, target_secs: f64) -> f64 {
         let lower = target_secs.max(0.0);
         if let Some(info) = &self.info {
             if info.duration_secs > 0.2 {
@@ -15330,6 +15416,7 @@ impl VideoPlayer {
         match NativeVideoOutput::spawn(
             self.decode.video_rx.clone(),
             Arc::clone(&self.clock),
+            Arc::clone(&self.loop_section),
             self.engine_event_tx.clone(),
             Arc::clone(&self.displayed_frame_seq),
             Arc::clone(&self.last_displayed_pts_bits),
@@ -15359,6 +15446,7 @@ impl VideoPlayer {
         SwitchSourcePayload {
             video_rx: self.decode.video_rx.clone(),
             clock: Arc::clone(&self.clock),
+            loop_section: Arc::clone(&self.loop_section),
             engine_event_tx: self.engine_event_tx.clone(),
             displayed_frame_seq: Arc::clone(&self.displayed_frame_seq),
             last_displayed_pts_bits: Arc::clone(&self.last_displayed_pts_bits),
@@ -15919,6 +16007,15 @@ impl VideoPlayer {
     /// UI スレッドが毎フレーム呼ぶ。新しい info / video frame があれば反映する。
     /// 戻り値は次回再描画推奨時刻 (秒) — `ctx.request_repaint_after` に渡す目安。
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<std::time::Duration> {
+        self.tick_with_loop_return(ctx, |_| {})
+    }
+
+    /// Report only actual EOF repeat seeks, before the caller draws the next timeline.
+    pub(crate) fn tick_with_loop_return(
+        &mut self,
+        ctx: &egui::Context,
+        mut loop_return: impl FnMut(f64),
+    ) -> Option<std::time::Duration> {
         self.ui_wake.bind_egui_context(ctx);
         let tick_started = std::time::Instant::now();
         let eof_quiet_duration = eof_drain_quiet_duration(&self.clock);
@@ -16064,6 +16161,7 @@ impl VideoPlayer {
                             resolve_resume_for_info(pending_resume, &info)
                         };
                         if let Some(resume) = resume {
+                            self.relocate_loop_section(resume);
                             self.clock.request_seek(resume);
                             self.record_issued_seek(resume);
                             // 共有 seek_serial は clock.request_seek で 1 回 bump。
@@ -16290,6 +16388,8 @@ impl VideoPlayer {
                     let raw = self.loop_target_secs();
                     let target = self.clamp_loop_seek_target(raw);
                     self.clear_pending_user_seek();
+                    loop_return(target);
+                    self.relocate_loop_section(target);
                     self.clock.request_seek(target);
                     self.record_issued_seek(target);
                     self.clear_audio_output_buffer();
@@ -16530,6 +16630,8 @@ impl VideoPlayer {
                 let raw = self.loop_target_secs();
                 let target = self.clamp_loop_seek_target(raw);
                 self.clear_pending_user_seek();
+                loop_return(target);
+                self.relocate_loop_section(target);
                 self.clock.request_seek(target);
                 self.record_issued_seek(target);
                 self.clear_audio_output_buffer();
@@ -16995,6 +17097,12 @@ fn dummy_video_rx() -> crossbeam_channel::Receiver<VideoFrame> {
 
 #[cfg(test)]
 mod tests {
+    mod loop_section_player_tests {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/video/loop_section_player_tests.rs"
+        ));
+    }
     use super::SeekPlayback;
     fn loading_resume_player(
         resume: crate::settings::VideoResumePosition,

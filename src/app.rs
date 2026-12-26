@@ -20953,10 +20953,9 @@ pub struct App {
     /// に適用してからクリアする。↓↑ をファイル移動に使うため (動画と統一)、タイムライン縦
     /// スクロールはこのボタン + ホイール + ドラッグで行う。
     pub(crate) music_timeline_scroll_req: f32,
-    /// Row 秒数の変更直後に、再生カーソル行が画面内に入るよう 1 回だけ ScrollArea を寄せる。
-    /// Row ± / Ctrl+ホイールは描画タイミングが異なるため、次の timeline 描画で消費する one-shot
-    /// にする。通常の追従・手動スクロール cooldown はこのフラグでは変更しない。
-    pub(crate) music_timeline_reanchor_playhead_once: bool,
+    /// 明示 seek は要求先、行秒数変更・open はメタデータ到着後の再生位置へ一度だけ寄せる。
+    /// 波形とメタデータを描画できるまで保持する。通常の追従・手動閲覧とは独立の要求。
+    pub(crate) music_timeline_center: Option<crate::ui_music_timeline::MusicTimelineCenter>,
     /// 下段スペクトラム (Inc 4) 用の全尺デコード PCM。解析ワーカーが追送し、UI が再生位置
     /// 周辺 ±1 秒を切り出して `SpectrumAnalyzer` に食わせる。開くファイルが変わったら破棄。
     pub(crate) music_pcm: Option<std::sync::Arc<crate::ui_music_spectrum::MusicPcm>>,
@@ -23975,7 +23974,7 @@ impl App {
             music_timeline_last_scroll_offset: 0.0,
             music_timeline_programmatic_scroll_until: None,
             music_timeline_scroll_req: 0.0,
-            music_timeline_reanchor_playhead_once: false,
+            music_timeline_center: None,
             music_pcm: None,
             music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
@@ -61648,7 +61647,7 @@ impl App {
             );
             return;
         }
-        let target = pending.pts_secs.max(0.0);
+        let target = player.clamp_seek_target(pending.pts_secs);
         let before = player.position();
         let before_serial = player.current_seek_serial();
         let state = player.engine_state_name();
@@ -61669,6 +61668,7 @@ impl App {
             player.position(),
             player.current_seek_serial()
         ));
+        self.music_timeline_center_user_seek(idx, target);
         if self
             .bookmark_open_pending
             .as_deref()
@@ -89467,7 +89467,7 @@ impl App {
         // ▲▼ ボタンの保留スクロール量は前ファイル向けなので破棄する (Codex P3: クリック直後に
         // 別ファイルへ移動すると古い delta が次のタイムラインに適用されてしまう)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_reanchor_playhead_once = false;
+        self.music_timeline_center = Some(crate::ui_music_timeline::MusicTimelineCenter::Playhead);
         self.set_music_analysis(None);
         self.music_bass = None;
         self.music_pcm = None;
@@ -89566,6 +89566,12 @@ impl App {
                 self.music_analysis_error = Some("解析ワーカーを起動できませんでした".to_string());
             }
         }
+    }
+
+    pub(crate) fn music_timeline_is_current_source(&self, fs_idx: usize) -> bool {
+        self.music_analysis_source.is_some()
+            && self.music_analysis_source_for_player(fs_idx).as_ref()
+                == self.music_analysis_source.as_ref()
     }
 
     fn music_analysis_source_for_player(&self, fs_idx: usize) -> Option<MusicAnalysisSource> {
@@ -89869,7 +89875,7 @@ impl App {
         self.music_analysis_source = None;
         // ▲▼ ボタンの保留スクロール量も teardown で破棄する (Codex P3、上記 path 変更と同じ理由)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_reanchor_playhead_once = false;
+        self.music_timeline_center = None;
         self.music_timeline_scroll_cooldown_until = None;
         self.music_timeline_last_scroll_offset = 0.0;
         self.music_timeline_programmatic_scroll_until = None;
@@ -111749,6 +111755,7 @@ impl App {
         // Applying loop intent must not consume a crossing before the boundary tick.
         if self.video_continuous_mode.is_enabled() || playback.ab_target.is_some() {
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                player.clear_loop_section();
                 player.set_loop_enabled(playback.enabled);
                 if let Some(a) = playback.ab_target {
                     player.set_loop_target_secs(a);
@@ -111760,20 +111767,11 @@ impl App {
         let has_bm = !bookmark_starts.is_empty();
         let display_mode = self.settings.video_loop_mode;
         let eff = crate::settings::effective_loop_mode(display_mode, false, has_bm);
-        let (seek_base, pos, serial) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => (
-                player.user_seek_base_secs(),
-                player.position_secs(),
-                player.current_seek_serial(),
-            ),
-            _ => return,
-        };
-        let target = match eff {
-            crate::settings::VideoLoopMode::Bookmark => {
-                crate::settings::start_at(&bookmark_starts, seek_base).unwrap_or(0.0)
+        let (pos, serial) = match self.fs_cache.get(&fs_idx) {
+            Some(FsCacheEntry::Video { player, .. }) => {
+                (player.position_secs(), player.current_seek_serial())
             }
-            // Off / Full / (Chapter は音声で Full に降格) はすべて先頭ループ (target=0.0)。
-            _ => 0.0,
+            _ => return,
         };
         let enabled = crate::video::ab_repeat::effective_loop_playback(
             false,
@@ -111785,6 +111783,12 @@ impl App {
         .enabled;
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.set_loop_enabled(enabled);
+            let target = if eff == crate::settings::VideoLoopMode::Bookmark {
+                player.resolve_loop_section(&bookmark_starts).start
+            } else {
+                player.clear_loop_section();
+                0.0
+            };
             player.set_loop_target_secs(target);
         }
         self.last_loop_pos.insert(fs_idx, (pos, serial));
@@ -111798,59 +111802,95 @@ impl App {
         &mut self,
         fs_idx: usize,
     ) -> Option<std::time::Duration> {
-        if self.video_continuous_mode.is_enabled() {
-            return None;
-        }
-        let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
-            Some(FsCacheEntry::Video { player, .. }) => (
+        let starts = self.music_bookmark_starts_for(fs_idx);
+        let eff = crate::settings::effective_loop_mode(
+            self.settings.video_loop_mode,
+            false,
+            !starts.is_empty(),
+        );
+        self.tick_loop_section_boundary(
+            fs_idx,
+            if eff == crate::settings::VideoLoopMode::Bookmark {
+                &starts
+            } else {
+                &[]
+            },
+        )
+    }
+
+    /// Video and music share the interval owner and crossing baseline contract.
+    pub(crate) fn tick_loop_section_boundary(
+        &mut self,
+        fs_idx: usize,
+        starts: &[f64],
+    ) -> Option<std::time::Duration> {
+        let ab = self.player_ab_repeat(fs_idx);
+        let (cur, serial, playing, speed, requested, section) = {
+            let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
+                return None;
+            };
+            let section = if self.video_continuous_mode.is_enabled()
+                || matches!(ab, crate::video::AbRepeatState::Active { .. })
+                || starts.is_empty()
+            {
+                player.clear_loop_section();
+                None
+            } else {
+                Some(player.resolve_loop_section(starts))
+            };
+            if let Some(section) = section {
+                player.set_loop_target_secs(section.start);
+            }
+            (
                 player.position_secs(),
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
-            ),
-            _ => return None,
+                player.loop_requested_position_secs(),
+                section,
+            )
         };
-        if !is_playing {
-            self.last_loop_pos.insert(fs_idx, (cur, serial));
+        if self.video_continuous_mode.is_enabled() {
             return None;
         }
-        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+        if !playing {
+            let changed = self
+                .last_loop_pos
+                .get(&fs_idx)
+                .is_none_or(|(_, previous_serial)| *previous_serial != serial);
+            let baseline = if changed && !matches!(ab, crate::video::AbRepeatState::Active { .. }) {
+                requested.unwrap_or(cur)
+            } else {
+                cur
+            };
+            self.last_loop_pos.insert(fs_idx, (baseline, serial));
+            return None;
+        }
+        if let crate::video::AbRepeatState::Active { a, b } = ab {
             return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
         }
-        let starts = self.music_bookmark_starts_for(fs_idx);
-        let has_bm = !starts.is_empty();
-        let eff =
-            crate::settings::effective_loop_mode(self.settings.video_loop_mode, false, has_bm);
-        if !matches!(eff, crate::settings::VideoLoopMode::Bookmark) {
-            return None;
-        }
-        let (prev_pos, prev_serial) = self
+        let section = section?;
+        let (mut prev_pos, mut prev_serial) = self
             .last_loop_pos
             .get(&fs_idx)
             .copied()
             .unwrap_or((cur, serial));
-        // 境界判定は prev_pos 側の区間で計算 (映像側 Codex P1 と同じ)。
-        let prev_start = crate::settings::start_at(&starts, prev_pos).unwrap_or(0.0);
-        let next_boundary = crate::settings::first_boundary_after(&starts, prev_start);
-        const LOOP_BOUNDARY_TOL: f64 = 0.020;
+        if prev_serial != serial {
+            // The first post-seek frame can already cross the selected end.
+            prev_pos = requested.unwrap_or(cur);
+            prev_serial = serial;
+        }
         let schedule_from = match crate::settings::decide_boundary_action(
             prev_pos,
             prev_serial,
             cur,
             serial,
-            prev_start,
-            next_boundary,
-            LOOP_BOUNDARY_TOL,
+            section.start,
+            section.end,
+            0.020,
         ) {
-            crate::settings::BoundaryDecision::BaselineUpdate => {
-                let new_target = crate::settings::start_at(&starts, cur).unwrap_or(0.0);
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_loop_target_secs(new_target);
-                }
-                self.last_loop_pos.insert(fs_idx, (cur, serial));
-                cur
-            }
             crate::settings::BoundaryDecision::Loop { seek_to } => {
+                self.music_timeline_center_repeat_return(fs_idx, seek_to);
                 if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                     player.seek(
                         seek_to,
@@ -111859,21 +111899,18 @@ impl App {
                             crate::video::InternalContinuation::Loop,
                         ),
                     );
-                    player.set_loop_target_secs(seek_to);
                 }
                 self.last_loop_pos.insert(fs_idx, (seek_to, serial));
                 seek_to
             }
-            crate::settings::BoundaryDecision::Continue => {
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.set_loop_target_secs(prev_start);
-                }
+            crate::settings::BoundaryDecision::BaselineUpdate
+            | crate::settings::BoundaryDecision::Continue => {
                 self.last_loop_pos.insert(fs_idx, (cur, serial));
                 cur
             }
         };
-        let schedule_start = crate::settings::start_at(&starts, schedule_from).unwrap_or(0.0);
-        crate::settings::first_boundary_after(&starts, schedule_start)
+        section
+            .end
             .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
     }
 
@@ -112293,6 +112330,7 @@ impl App {
             Video,
         }
         let mut continuous_eof_events: Vec<(usize, u64, ContinuousEofKind)> = Vec::new();
+        let mut loop_returns = Vec::new();
         for (idx, entry) in self.fs_cache.iter_mut() {
             if let FsCacheEntry::Video { player, .. } = entry {
                 #[cfg(windows)]
@@ -112336,6 +112374,20 @@ impl App {
                     has_bm,
                 )
                 .enabled;
+                let effective = crate::settings::effective_loop_mode(display_mode, has_ch, has_bm);
+                if continuous_enabled
+                    || matches!(
+                        player.ab_repeat(),
+                        crate::video::AbRepeatState::Active { .. }
+                    )
+                    || !matches!(
+                        effective,
+                        crate::settings::VideoLoopMode::Chapter
+                            | crate::settings::VideoLoopMode::Bookmark
+                    )
+                {
+                    player.clear_loop_section();
+                }
                 player.set_loop_enabled(enabled);
                 #[cfg(windows)]
                 player.set_native_loop_enabled(enabled);
@@ -112378,7 +112430,9 @@ impl App {
                 ));
                 #[cfg(windows)]
                 player.bind_playback_viewer_context(playback_viewer_context);
-                if let Some(d) = player.tick(ctx) {
+                if let Some(d) =
+                    player.tick_with_loop_return(ctx, |target| loop_returns.push((*idx, target)))
+                {
                     merge_repaint_deadline(&mut next_repaint, Some(d));
                 }
                 if let Some(choice) = player.take_confirmed_audio_track_choice() {
@@ -112495,6 +112549,9 @@ impl App {
                     continuous_eof_events.push((*idx, player.current_seek_serial(), kind));
                 }
             }
+        }
+        for (idx, target) in loop_returns {
+            self.music_timeline_center_repeat_return(idx, target);
         }
 
         #[cfg(windows)]

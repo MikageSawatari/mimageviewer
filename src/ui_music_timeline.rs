@@ -77,9 +77,45 @@ pub const MUSIC_VIEW_BG: egui::Color32 = egui::Color32::from_gray(18);
 
 // ── row raster cache + worker ──
 
+/// One-shot waveform centering. Position retains the requested seek while the clock catches up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MusicTimelineCenter {
+    Playhead,
+    Position(f64),
+}
+
+#[derive(Clone, Copy)]
+struct MusicTimelineDrawnView {
+    graph: egui::Rect,
+    clip: egui::Rect,
+    position: f64,
+    row_secs: f64,
+    rows: usize,
+}
+
+impl MusicTimelineDrawnView {
+    fn row_visible(self, position: f64) -> bool {
+        let row_h = TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP + TIMELINE_METRICS_H;
+        timeline_playhead_row_rect(
+            self.graph,
+            position,
+            self.row_secs,
+            row_h,
+            TIMELINE_ROW_GAP,
+            self.rows,
+        )
+        .is_some_and(|row| self.clip.intersects(row))
+    }
+
+    fn repeat_return_needs_center(self, target: f64) -> bool {
+        self.row_visible(self.position) && !self.row_visible(target)
+    }
+}
+
 #[derive(Default)]
 pub struct TimelineTextureCache {
     key: Option<TimelineTextureCacheKey>,
+    last_drawn_view: Option<MusicTimelineDrawnView>,
     rows: Vec<Option<TimelineRowTexture>>,
     pending: Vec<Option<TimelinePendingRow>>,
     row_versions: Vec<u64>,
@@ -168,6 +204,11 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
+    pub(crate) fn repeat_return_needs_center(&self, target: f64) -> bool {
+        self.last_drawn_view
+            .is_some_and(|view| view.repeat_return_needs_center(target))
+    }
+
     /// Seed PNG fixtures with the production row rasterizer after the actual
     /// view has resolved its cache key. No worker timing or repaint wait is used.
     #[cfg(all(test, windows))]
@@ -227,6 +268,7 @@ impl TimelineTextureCache {
         self.pending.clear();
         self.row_versions.clear();
         self.last_analysis_version = 0;
+        self.last_drawn_view = None;
     }
 
     /// 解析結果の版数が変わったら（progressive partial → 成長 / partial → final）、
@@ -662,6 +704,13 @@ pub fn draw_music_timeline(
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    cache.last_drawn_view = Some(MusicTimelineDrawnView {
+        graph: graph_rect,
+        clip: clip_rect,
+        position: position_secs,
+        row_secs,
+        rows,
+    });
     let mut auto_scrolled = false;
     if let Some(playhead_rect) =
         timeline_playhead_row_rect(graph_rect, position_secs, row_secs, row_h, row_gap, rows)
@@ -3956,5 +4005,39 @@ mod tests {
             let p = image.pixels()[1 * 10 + x];
             assert_eq!(p, egui::Color32::BLACK, "music view x={x} must stay plain");
         }
+    }
+}
+
+#[cfg(test)]
+mod center_repeat_tests {
+    use super::*;
+
+    #[test]
+    fn music_timeline_repeat_centers_only_visible_to_invisible_return() {
+        let stride =
+            TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP + TIMELINE_METRICS_H + TIMELINE_ROW_GAP;
+        let view = MusicTimelineDrawnView {
+            graph: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 40.0 * stride)),
+            clip: egui::Rect::from_min_size(
+                egui::pos2(0.0, 10.0 * stride),
+                egui::vec2(600.0, 3.0 * stride),
+            ),
+            position: 315.0,
+            row_secs: 30.0,
+            rows: 40,
+        };
+        assert!(view.repeat_return_needs_center(0.0));
+        assert!(!view.repeat_return_needs_center(345.0));
+        let browsing = MusicTimelineDrawnView {
+            position: 900.0,
+            ..view
+        };
+        assert!(!browsing.repeat_return_needs_center(0.0));
+        assert!(!browsing.repeat_return_needs_center(315.0));
+        let mut cache = TimelineTextureCache::default();
+        cache.last_drawn_view = Some(view);
+        assert!(cache.repeat_return_needs_center(0.0));
+        cache.clear();
+        assert!(!cache.repeat_return_needs_center(0.0));
     }
 }

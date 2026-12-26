@@ -235,6 +235,7 @@ impl App {
             0.020,
         ) {
             crate::settings::BoundaryDecision::Loop { seek_to } => {
+                self.music_timeline_center_repeat_return(fs_idx, seek_to);
                 if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                     player.seek(
                         seek_to,

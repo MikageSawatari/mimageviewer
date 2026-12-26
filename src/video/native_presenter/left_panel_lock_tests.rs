@@ -1377,6 +1377,7 @@ fn snapshot_with_preview(
                         size.y,
                         HUD_BOTTOM_HEIGHT,
                         5.0,
+                        5.0,
                         &[],
                         &HashMap::new(),
                         None,
