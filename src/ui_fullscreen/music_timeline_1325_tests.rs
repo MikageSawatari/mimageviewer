@@ -224,9 +224,10 @@ fn music_timeline_window_1325_foreign_draw_keeps_the_owner_state() {
     let mut parked = source.clone().unwrap();
     parked.owner_context_id = crate::app::ViewerContextId::for_test(999);
     app.music_analysis_source = Some(parked);
-    let other = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+    let other = crate::video::VideoPlayer::disconnected_for_test(path.clone(), 0.0);
     assert!(other.applied_audio_stream_index().is_none());
-    let owner_entry = app.fs_cache.insert(
+    let owner_entry = app.fs_cache.remove(&0).unwrap();
+    app.fs_cache.insert(
         0,
         FsCacheEntry::Video {
             player: Box::new(other),
@@ -240,7 +241,7 @@ fn music_timeline_window_1325_foreign_draw_keeps_the_owner_state() {
     assert!(!app.music_timeline_reanchor_playhead_once);
 
     app.music_analysis_source = source;
-    app.fs_cache.insert(0, owner_entry.unwrap());
+    app.fs_cache.insert(0, owner_entry);
     let probe = music_frame_1325(&mut app, &ctx, owner, size).unwrap();
     assert!((probe.offset.y - browsed).abs() < 1.0);
     assert!(!app.music_timeline_reanchor_playhead_once);
