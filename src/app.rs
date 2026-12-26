@@ -14438,6 +14438,12 @@ impl App {
         let Some(pivot) = pivot else {
             return;
         };
+        // The caller has already taken the pivot. Capture its outgoing pair before
+        // restoring the ordinary spread, which can exclude a stepped partner.
+        let updates = self.snapshot_edit_preview_close_updates(Some(pivot));
+        for update in updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.cancel_superseded_fs_navigation_display_target(pivot.navigation_anchor_idx);
         self.spread_mode = pivot.saved_mode;
         self.fullscreen_idx = Some(pivot.navigation_anchor_idx);
@@ -92837,9 +92843,7 @@ impl App {
         // teardown で fullscreen_idx / edit_result_cache を落とす前に、現在見えている
         // 最新の edit-result を snapshot。実際の encode / 保存は reset 系の DB 更新
         // command より後へ enqueue し、旧 preview の invalidate が後着しない順序にする。
-        let edit_preview_close_update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
+        let edit_preview_close_updates = self.snapshot_edit_preview_close_updates(None);
         if boundary == FsMetadataBoundary::Manual {
             self.restore_grid_cursor_to_fullscreen_item();
         }
@@ -93240,7 +93244,9 @@ impl App {
             // (review-v2.3.0 追補2 BA-7)。
             self.clear_mounted_native_video_pending();
         }
-        self.enqueue_edit_preview_close_update(edit_preview_close_update);
+        for update in edit_preview_close_updates {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
         self.erase_base_cache.clear();
         self.conceal_base_cache.clear();
         self.conceal_cache.clear();
@@ -95226,6 +95232,66 @@ impl App {
                 .any(|summary| summary.edit_key == edit_key)
     }
 
+    /// Resolve pages in the projected context, including a tool's collapsed spread.
+    fn edit_preview_page_indices(&mut self, departing: Option<PageEditSpreadPivot>) -> Vec<usize> {
+        let Some(current) = self.fullscreen_idx else {
+            return Vec::new();
+        };
+        let contains_current = |pair: &(usize, usize)| pair.0 == current || pair.1 == current;
+        let pair = departing
+            .map(|pivot| pivot.pair)
+            .filter(contains_current)
+            .or_else(|| {
+                self.page_edit_tools_owned_by_projected_context()
+                    .then(|| {
+                        [
+                            self.erase_spread_ctx,
+                            self.conceal_spread_ctx,
+                            self.text_spread_ctx,
+                            self.export_crop_spread_ctx,
+                            self.sns_split_spread_ctx,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|pivot| pivot.pair)
+                        .find(contains_current)
+                    })
+                    .flatten()
+            })
+            .or_else(|| {
+                self.local_adjust_spread_ctx
+                    .as_ref()
+                    .and_then(|pivot| pivot.pair())
+                    .filter(contains_current)
+            })
+            .or_else(|| match self.resolve_visible_spread_pair(current) {
+                crate::ui_fullscreen::SpreadPair::Double { left, right } => Some((left, right)),
+                crate::ui_fullscreen::SpreadPair::Single => None,
+            });
+        let mut indices = Vec::with_capacity(3);
+        if let Some((left, right)) = pair {
+            indices.extend([left, right]);
+        }
+        indices.push(current);
+        let mut unique = Vec::with_capacity(indices.len());
+        for idx in indices {
+            if !unique.contains(&idx) {
+                unique.push(idx);
+            }
+        }
+        unique
+    }
+
+    fn snapshot_edit_preview_close_updates(
+        &mut self,
+        departing: Option<PageEditSpreadPivot>,
+    ) -> Vec<EditPreviewCloseUpdate> {
+        self.edit_preview_page_indices(departing)
+            .into_iter()
+            .filter_map(|idx| self.snapshot_edit_preview_close_update(idx))
+            .collect()
+    }
+
     fn snapshot_edit_preview_close_update(&mut self, idx: usize) -> Option<EditPreviewCloseUpdate> {
         // Every close/page/tool/park preview must capture committed crop, never a live draft.
         self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
@@ -95384,10 +95450,9 @@ impl App {
     /// 補正レイヤーモード退出・別編集モードへの切替・ページ移動の境界で、現在ページの
     /// 完成済み edit-result を保存する。未完成なら共有 preview には触れない。
     pub(crate) fn cache_current_edit_preview_if_ready(&mut self) {
-        let update = self
-            .fullscreen_idx
-            .and_then(|idx| self.snapshot_edit_preview_close_update(idx));
-        self.enqueue_edit_preview_close_update(update);
+        for update in self.snapshot_edit_preview_close_updates(None) {
+            self.enqueue_edit_preview_close_update(Some(update));
+        }
     }
 
     /// Remove every queued/materialized form of one grid thumbnail and make it
@@ -95455,7 +95520,12 @@ impl App {
     /// 永続preview cacheはApp-globalなので、clear通知もmainだけでなく保持中の
     /// detached / paused contextへ同じ所有権境界で適用する。
     fn clear_all_edit_preview_materializations(&mut self) {
-        self.clear_current_edit_preview_materializations();
+        self.for_each_edit_preview_context(|app| app.clear_current_edit_preview_materializations());
+    }
+
+    /// Shared cache notifications visit the mounted owner and every retained payload.
+    fn for_each_edit_preview_context(&mut self, mut apply: impl FnMut(&mut App)) {
+        apply(self);
         #[cfg(windows)]
         {
             // `other_viewer_context_ids` enumerates every retained owner, including the AtRest
@@ -95463,7 +95533,7 @@ impl App {
             // that owner and can leave a stale preview materialized after the global DB clear.
             for id in self.other_viewer_context_ids() {
                 if let Err(error) = self.with_viewer_context(id, |app| {
-                    app.clear_current_edit_preview_materializations();
+                    apply(app);
                 }) {
                     crate::logger::log(format!(
                         "edit_preview_clear_mount_failed context={id:?} residence={:?} error={error:?}",
@@ -95513,6 +95583,16 @@ impl App {
                 }
                 crate::edit_preview_cache::EditPreviewEvent::Cleared => {
                     self.clear_all_edit_preview_materializations();
+                }
+                crate::edit_preview_cache::EditPreviewEvent::ImportedInvalidated { item_keys } => {
+                    self.for_each_edit_preview_context(|app| {
+                        for key in &item_keys {
+                            for idx in app.thumbnail_indices_for_edit_preview_key(key) {
+                                app.evict_thumbnail_for_reload(idx);
+                            }
+                            app.edit_preview_refresh_pending.remove(key);
+                        }
+                    });
                 }
             }
         }

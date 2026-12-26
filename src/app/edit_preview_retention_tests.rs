@@ -440,3 +440,263 @@ fn edit_preview_retention_g3_annotation_exit_saves_partner_outside_restored_pair
         "編集プレビューが無い: tool exit lost page 2 before close of restored pair [0,1]"
     );
 }
+
+#[test]
+fn edit_preview_retention_g4_close_collapsed_tool_saves_both_pages() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let partner_key = retention_seed_partner_edit(app);
+    app.mask_pages.insert(0);
+    let anchor_key = app.page_path_key(0).unwrap();
+    app.enter_text_mode(0);
+    assert!(app.text_mode);
+    assert_eq!(app.text_spread_ctx.unwrap().pair, (0, 1));
+    assert_eq!(app.spread_mode, crate::settings::SpreadMode::Single);
+    assert_eq!(app.edit_preview_page_indices(None), vec![0, 1]);
+    app.close_fullscreen();
+    assert!(app.fullscreen_idx.is_none());
+    assert!(retention_preview_exists(app, &anchor_key));
+    assert!(retention_preview_exists(app, &partner_key));
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_preview_retention_g5_temporary_context_uses_only_its_own_pivots() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let sibling_items = app.items.clone();
+    let sibling = app.build_window_context_for_test(1219, |mounted| {
+        mounted.items = sibling_items;
+        mounted.fullscreen_idx = Some(0);
+        mounted.spread_mode = crate::settings::SpreadMode::Single;
+        mounted.visible_indices = (0..6).collect();
+        mounted.image_metas = vec![Some((1, 5)); 6];
+        for idx in 0..6 {
+            mounted.mask_pages.insert(idx);
+            mounted.edit_result_cache.insert(
+                mounted.current_edit_result_key(idx),
+                crate::app::EditResultEntry::raster(
+                    Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::GREEN)),
+                    None,
+                ),
+            );
+        }
+    });
+    let foreground = crate::app::PageEditSpreadPivot {
+        saved_mode: crate::settings::SpreadMode::Ltr,
+        pair: (4, 5),
+        navigation_anchor_idx: 4,
+    };
+    app.text_spread_ctx = Some(foreground);
+    // A leftover foreground pivot must not select slots from a different page.
+    assert_eq!(app.edit_preview_page_indices(None), vec![0, 1]);
+    app.fullscreen_idx = None;
+    assert!(app.edit_preview_page_indices(Some(foreground)).is_empty());
+    app.fullscreen_idx = Some(0);
+    app.erase_spread_ctx = Some(foreground);
+    app.text_spread_ctx = Some(crate::app::PageEditSpreadPivot {
+        pair: (2, 3),
+        navigation_anchor_idx: 2,
+        ..foreground
+    });
+    app.fullscreen_idx = Some(2);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    assert_eq!(app.edit_preview_page_indices(None), vec![2, 3]);
+    app.erase_spread_ctx = None;
+    app.text_spread_ctx = Some(foreground);
+    app.fullscreen_idx = Some(0);
+    app.spread_mode = crate::settings::SpreadMode::Ltr;
+    let forbidden_keys = [app.page_path_key(4).unwrap(), app.page_path_key(5).unwrap()];
+    app.with_viewer_context(sibling, |mounted| {
+        assert!(!mounted.page_edit_tools_owned_by_projected_context());
+        assert_eq!(mounted.edit_preview_page_indices(None), vec![0]);
+        mounted.local_adjust_spread_ctx =
+            mounted.capture_local_page_edit_pivot(crate::app::PageEditSpreadPivot {
+                saved_mode: crate::settings::SpreadMode::Ltr,
+                pair: (2, 3),
+                navigation_anchor_idx: 2,
+            });
+        assert_eq!(mounted.edit_preview_page_indices(None), vec![0]);
+        assert_eq!(mounted.edit_preview_page_indices(Some(foreground)), vec![0]);
+        mounted.spread_mode = crate::settings::SpreadMode::Ltr;
+        assert_eq!(mounted.edit_preview_page_indices(None), vec![0, 1]);
+        mounted.spread_mode = crate::settings::SpreadMode::Single;
+        mounted.fullscreen_idx = None;
+        assert!(mounted.edit_preview_page_indices(None).is_empty());
+        mounted.fullscreen_idx = Some(2);
+        // Ignore the departing foreign pair, then accept the context's own pair.
+        assert_eq!(
+            mounted.edit_preview_page_indices(Some(foreground)),
+            vec![2, 3]
+        );
+        mounted.cache_current_edit_preview_if_ready();
+        for idx in [2, 3] {
+            assert!(retention_preview_exists(
+                mounted,
+                &mounted.page_path_key(idx).unwrap()
+            ));
+        }
+        assert!(!retention_preview_exists(
+            mounted,
+            &mounted.page_path_key(0).unwrap()
+        ));
+    })
+    .unwrap();
+    assert_eq!(app.text_spread_ctx.unwrap().pair, foreground.pair);
+    for key in forbidden_keys {
+        assert!(
+            !retention_preview_exists(app, &key),
+            "foreground indices leaked into sibling save"
+        );
+    }
+}
+
+#[test]
+fn edit_preview_retention_g6_local_pending_edit_is_folded_before_preview_save() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    app.fullscreen_idx = Some(1);
+    app.spread_mode = crate::settings::SpreadMode::Single;
+    let mut mask = local_adjust_core::RasterVectorMask::empty(4, 6);
+    mask.shapes.push(local_adjust_core::MaskShape::Ellipse {
+        op: local_adjust_core::ShapeOp::Add,
+        center: [0.5, 0.5],
+        rx: 0.125,
+        ry: 0.125,
+        rotation_rad: 0.0,
+    });
+    app.set_local_adjust_layers_for_idx_memory_only(
+        1,
+        local_adjust_core::LocalAdjustmentLayers::new(vec![
+            local_adjust_core::LocalAdjustmentLayer::new(
+                "layer",
+                local_adjust_core::LocalMask::RasterVector(mask),
+                local_adjust_core::LocalEffect::None,
+            ),
+        ]),
+    );
+    app.local_adjust_mode = true;
+    app.local_adjust_selected_shape = Some(0);
+    app.local_adjust_mask_edit_target = crate::app::LocalAdjustMaskEditTarget::Base;
+    app.select_local_page_edit_layer(1, 0);
+    assert!(app.nudge_selected_local_adjust_shape_from_shortcut(1, 0.125, 0.0));
+    assert!(app.local_adjust_shape_key_edit.is_some());
+    let key = app.page_path_key(1).unwrap();
+    // Folding retires every render generation of the pending page. A completed
+    // edited partner stays resident and must actually enqueue Save after fold.
+    app.local_adjust_spread_ctx =
+        app.capture_local_page_edit_pivot(crate::app::PageEditSpreadPivot {
+            saved_mode: crate::settings::SpreadMode::Ltr,
+            pair: (0, 1),
+            navigation_anchor_idx: 0,
+        });
+    app.mask_pages.insert(0);
+    let partner_key = app.page_path_key(0).unwrap();
+    app.edit_result_cache.insert(
+        app.current_edit_result_key(0),
+        crate::app::EditResultEntry::raster(
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::GREEN)),
+            None,
+        ),
+    );
+    // Model a completed render of the live document, while its key-edit Undo/save
+    // session is still pending. Folding must not delete this preview after Save.
+    app.edit_result_cache.insert(
+        app.current_edit_result_key(1),
+        crate::app::EditResultEntry::raster(
+            Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::RED)),
+            None,
+        ),
+    );
+    assert!(matches!(
+        app.snapshot_edit_preview_close_update(1),
+        Some(crate::app::EditPreviewCloseUpdate::Save { .. })
+    ));
+    retention_wait_preview_idle(app);
+    while app.edit_preview_cache.as_ref().unwrap().try_recv().is_ok() {}
+    app.exit_local_adjust_mode(
+        crate::app::page_edit_item_change::LocalAdjustmentExitPreview::CacheCurrent,
+    );
+    assert!(app.local_adjust_shape_key_edit.is_none());
+    assert!(!app.local_adjust_mode);
+    app.finish_local_adjust_writes();
+    retention_wait_preview_idle(app);
+    let mut saved = false;
+    let mut invalidated = false;
+    while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
+        match event {
+            crate::edit_preview_cache::EditPreviewEvent::Saved { .. } => {
+                assert!(invalidated, "pending fold must happen before Save");
+                saved = true;
+            }
+            crate::edit_preview_cache::EditPreviewEvent::Invalidated { item_key }
+                if item_key == key =>
+            {
+                assert!(!saved, "fold Delete must never follow Save");
+                invalidated = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        invalidated,
+        "real pending edit must invalidate the old preview"
+    );
+    assert!(saved, "completed partner must enqueue Save after fold");
+    assert!(retention_preview_exists(app, &partner_key));
+}
+
+#[test]
+fn edit_preview_retention_h_unedited_or_nonresident_partner_keeps_shared_preview() {
+    for nonresident in [false, true] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = retention_seed_partner_edit(app);
+        app.cache_current_edit_preview_if_ready();
+        assert!(retention_preview_exists(app, &key));
+        let load_pixels = |app: &App| {
+            app.edit_preview_cache
+                .as_ref()
+                .unwrap()
+                .db()
+                .load(&key, 1, 5, 8)
+                .unwrap()
+                .image
+                .pixels()
+                .to_vec()
+        };
+        let before = load_pixels(app);
+        while app.edit_preview_cache.as_ref().unwrap().try_recv().is_ok() {}
+        if nonresident {
+            app.edit_result_cache
+                .remove(&app.current_edit_result_key(1));
+        } else {
+            app.mask_pages.remove(&1);
+            app.edit_result_cache.insert(
+                app.current_edit_result_key(1),
+                crate::app::EditResultEntry::raster(
+                    Arc::new(egui::ColorImage::filled([4, 6], egui::Color32::BLUE)),
+                    None,
+                ),
+            );
+        }
+        assert!(matches!(
+            app.snapshot_edit_preview_close_update(1),
+            Some(crate::app::EditPreviewCloseUpdate::Skip { .. })
+        ));
+        app.close_fullscreen();
+        assert!(retention_preview_exists(app, &key));
+        assert_eq!(
+            load_pixels(app),
+            before,
+            "Skip must neither save nor delete the shared preview"
+        );
+        while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
+            assert!(
+                !matches!(event,
+                crate::edit_preview_cache::EditPreviewEvent::Saved { item_key } if item_key == key),
+                "a skipped partner must not enqueue Save"
+            );
+        }
+    }
+}

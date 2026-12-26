@@ -1464,6 +1464,16 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 
 ## 11. リワーク外からの変更記録
 
+### 2026-12-26: §1.1219 編集プレビューの保存・取り込み時の所有境界 (検証待ち)
+
+App 共通の編集ツール pivot は投影 context が所有するときだけ参照し、ローカル補正の pivot は
+context 所有のまま、見開き両ページを手放す境界で保存する。取り込みで増えた編集のプレビューだけを
+commit worker の ACK 前に削除し、通知を既存の mount 巡回で保持中の全 context へ適用する。
+adjusted の追加は全 context の固定代表の既存補正失効へ渡す。context の要求世代・取消・channel、
+viewport・foreground の所有権は変えない。症状を隠す reset や再描画ではなく、保存対象の欠落と
+永続共有キャッシュの不必要な全削除を所有境界で直す設計。ClaudeCode の設計に基づく実装差分であり、
+自動検証・独立実装レビュー・設計担当の検収・実機確認は未実施。
+
 ### 2026-12-26: §1.1317 native 動画中のマウス・リング移動の取り出し漏れ
 
 `dispatch_native_backdrop_navigation` で App 全体が持つ `mouse_ring_nav` を毎回一度取り出し、

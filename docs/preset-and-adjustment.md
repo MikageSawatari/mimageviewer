@@ -1265,6 +1265,16 @@ lossless 注釈 WebP に分けて編集プレビューキャッシュへ非同�
 掛けた後で注釈を合成し、fullscreen と同じ処理順にする。final AI / スマートシャープ /
 カラー化 / Creative LUT / post-filter は含めない。
 
+§1.1219 (2026-12-26、実装差分・検証待ち): 保存対象は現在の見開きの両ページ。
+全画面でないときは保存対象なし。編集ツールで単ページへ倒している間は、所有 context の
+pivot のうち現在ページを含む組だけを使い、該当しなければ表示中の組／単ページへ戻す。
+ツール終了時も組を戻す前に保存し、ローカル補正は確定を先に行う。編集なし／結果未常駐の
+ページは Skip で既存プレビューを保持する。共通ツールの pivot を別 context へ流用しない。
+サイドカー復元は実際に増えた mask / conceal / local-adjust / crop / comic のページだけを
+commit worker から FIFO 削除し、ACK 後に復元結果を渡す。adjusted だけの追加はプレビューを残し、
+全 context の固定代表サムネイルを既存の補正更新経路で作り直す。取り込み前の全件削除は行わない。
+worker の結果が不明な停止だけは全件 clear ACK 後に復旧する。DB 形式は変えない。
+
 編集プレビューの各 DB row は、item key の SHA-256 directory にある下地 WebP と全注釈 layer WebP を
 単独所有する。内容 identity 復元で別 item key へ row を複製するときも WebP を新 directory へ複製し、
 row 内の path を付け替える。2 row が同じ WebP を共有してはならない。source files が不完全な row は
