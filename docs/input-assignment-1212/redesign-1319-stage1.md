@@ -147,3 +147,19 @@
 | `redesign_1319_real_dialog_save_and_one_other_shape_preserve_released_first_matches` | 試験。確認窓・幅の問題ではなく、実際のボタン名は前後に空白のある `  OK  `。本物の保存経路と保存前後の不変検査はそのまま。 |
 
 大きさの材料は4×3^7 = 8,748通りの正規化済み8動作から512形を使う。試験補助で形の一意性とsanitize後の全行一致をassertする。公開のフレーム上限4MiBの内側で、大きすぎる応答を引き続き作れる。試験の削除・改名はない。
+
+## 実装レビュー指摘 0 の修正 (未検証)
+
+段2のファイルは追加していない。今回の段1修正の対象は次の7ファイルで、別コミット用のまとまりとする。
+
+- `src/operation_customize_share.rs`: ジェスチャの置換は保存先と正規化した形で数える。無効な形1行は1件、操作の置換・使用不可で消える行も1件。重複・既知の基本プロフィールのなしは0件。他の設定は従来の構造比較を使い、なしの仮置きは廃止。
+- `src/settings_restore.rs`: バックアップ抽出時の先行sanitizeを外す。共有ファイルとバックアップが同件数になる試験を追加。
+- `src/ui_dialogs/settings_restore.rs`: 通常の取り込みと比較用の前世代の両方がnormalize_operation_bundleを通る。試験の共用のため関数をcrate内へ公開。
+- `src/ring_shortcut/redesign_1319_tests.rs`: v6.6.0の実装を参照し、独立した判定は4動作・この材料の公開済み操作だけとする。公開版で保存できる行の試験と、開発版の5〜8動作・key:保持の試験を分離。
+- `src/ui_dialogs/preferences/operation_customize/tests.rs`: 生の重複・基本画面のなしを持つ下書きを実際にOKで保存する検査を既存試験へ追加。
+- `src/ui_dialogs/preferences/operation_customize/change/tests.rs`: ページ一覧と消しゴムの元の形がなしでも描き直し先へ移り、順と操作が残る検査を既存試験へ追加。
+- この作業記録。
+
+追加試験: `gesture_warning_counts_follow_destination_and_shape_in_files_and_backups`、`redesign_1319_publicly_savable_four_stroke_rows_keep_the_released_first_match`、`redesign_1319_development_eight_strokes_and_key_ids_survive_independently_of_released_oracle`。前者は基本画面と追加画面で、無効形・未知操作・使えない操作の直後の正常行を数えないことと、バックアップの警告の一致を調べる。
+
+ビルド・試験・変異試験は未実施。段2の参考画像8枚は読み取れた。段2の実装・試験・画像場面は未追加。

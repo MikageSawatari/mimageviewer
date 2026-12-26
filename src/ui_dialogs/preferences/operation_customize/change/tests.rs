@@ -250,6 +250,14 @@ fn redesign_1319_gesture_redraw_delete_and_occupied_none_are_atomic_and_ordered(
     );
     let before = settings.clone();
     replace_gesture(&mut settings, Destination::Screen(Screen::Crop), &to, None);
+    for screen in [Screen::PageOverview, Screen::Erase] {
+        replace_gesture(
+            &mut settings,
+            Destination::Screen(screen),
+            &from,
+            Some(MouseGestureBinding::new(from.clone(), RingActionId::None)),
+        );
+    }
     let result = calculate(
         &settings,
         &Request::Redraw {

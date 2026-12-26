@@ -13986,4 +13986,39 @@ fn redesign_1319_real_dialog_save_and_one_other_shape_preserve_released_first_ma
     }
     let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
     assert_eq!(db.load_into_settings().unwrap().ring_shortcuts, expected);
+    drop(db);
+    h.state_mut().show_operation_customize = true;
+    h.run_steps(8);
+    let dirty = vec![
+        MouseGestureBinding::new(vec![D::Right, D::Down], RingActionId::CopyFiles),
+        MouseGestureBinding::new(vec![D::Right, D::Down], RingActionId::MinimizeWindow),
+        MouseGestureBinding::new(vec![D::Down], RingActionId::None),
+    ];
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .mouse_gestures_grid
+        .bindings = dirty.clone();
+    h.run_steps(8);
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts
+            .mouse_gestures_grid
+            .bindings,
+        dirty
+    );
+    h.get_by_label("  OK  ").click();
+    h.run_steps(8);
+    let mut expected = expected;
+    expected.mouse_gestures_grid.bindings = vec![dirty[0].clone()];
+    assert_eq!(h.state().settings.ring_shortcuts, expected);
+    let db = crate::settings_db::SettingsDb::open(h.state().tmp.path()).unwrap();
+    assert_eq!(db.load_into_settings().unwrap().ring_shortcuts, expected);
 }

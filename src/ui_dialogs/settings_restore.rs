@@ -1869,7 +1869,7 @@ fn begin_operation_apply_backup(
     }
 }
 
-fn normalize_operation_bundle(
+pub(crate) fn normalize_operation_bundle(
     bundle: crate::operation_customize_share::OperationCustomizeBundle,
 ) -> Result<crate::operation_customize_share::ParsedImport, String> {
     crate::operation_customize_share::to_json(&bundle)
@@ -1923,8 +1923,9 @@ fn load_previous_operation_bundle(
     }
     let label = previous.label();
     settings_restore::load_operation_customize(&crate::data_dir::get(), &previous)
-        .map(|bundle| (label, bundle))
         .map_err(|error| format!("前世代を読み込めませんでした: {error}"))
+        .and_then(normalize_operation_bundle)
+        .map(|parsed| (label, parsed.bundle))
 }
 
 fn draw_operation_modal_scroll_body(

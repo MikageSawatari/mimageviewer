@@ -60,14 +60,13 @@ pub(crate) fn legacy_fixture() -> RingShortcutSettings {
         let (a, b) = fixture_actions(context);
         let mut rows = serde_json::json!({"bindings":[
             {"pattern":[], "action":"copy_files"},
-            {"pattern":["up","down","up","down","up","down","up","down","up"], "action":"copy_files"},
             {"pattern":["right","right","down"], "action":"copy_files"},
             {"pattern":["right"], "action":"minimize_window"},
             {"pattern":["right","down"], "action":"minimize_window"},
             {"pattern":["down"], "action":"none"},
             {"pattern":["left"], "action":"future_action"},
             {"pattern":["down"], "action":"copy_files"},
-            {"pattern":["up","right"], "action":"key:FsZoomMode"},
+            {"pattern":["up","right"], "action":"unavailable_fixture"},
             {"pattern":["left"], "action":"copy_files"},
             {"pattern":["up","right"], "action":"copy_files"},
             {"pattern":["down","left"], "action":"copy_files"},
@@ -78,6 +77,9 @@ pub(crate) fn legacy_fixture() -> RingShortcutSettings {
         ]});
 
         for row in rows["bindings"].as_array_mut().unwrap() {
+            if row["action"] == "unavailable_fixture" {
+                row["action"] = serde_json::json!(unsupported);
+            }
             if row["action"] == "copy_files" {
                 row["action"] = serde_json::json!(a.as_str());
             } else if row["action"] == "minimize_window" {
@@ -99,7 +101,7 @@ pub(crate) fn released_pattern(pattern: &[D]) -> Option<Vec<D>> {
             result.push(direction);
         }
     }
-    (!result.is_empty() && result.len() <= 8).then_some(result)
+    (!result.is_empty() && result.len() <= 4).then_some(result)
 }
 pub(crate) fn released_action(
     profile: &MouseGestureProfile,
@@ -112,11 +114,18 @@ pub(crate) fn released_action(
         .find(|b| released_pattern(&b.pattern).as_deref() == Some(pattern))
         .map(|b| b.action.clone())
         .unwrap_or_default();
-    if action.is_valid_for_right_drag_context(context) {
-        action
-    } else {
-        RingActionId::None
-    }
+    // Frozen subset of the v6.6.0 allowlists used by this fixture. No current
+    // admission function, canonicalizer or key: parser participates.
+    let valid = match (context, action.as_str()) {
+        (
+            RightDragContext::Grid | RightDragContext::ImageFullscreen | RightDragContext::EditMode,
+            "copy_files" | "minimize_window",
+        ) => true,
+        (RightDragContext::VideoFullscreen, "video_loop" | "video_mute") => true,
+        (_, "none" | "future_action" | "image_capture" | "video_capture") => false,
+        _ => panic!("not a released fixture action: {:?}", action),
+    };
+    if valid { action } else { RingActionId::None }
 }
 pub(crate) fn assert_legacy_boundary(
     original: &RingShortcutSettings,
@@ -407,4 +416,90 @@ pub(crate) fn large_distinct_gesture_bindings() -> Vec<MouseGestureBinding> {
     settings.sanitize();
     assert_eq!(settings.mouse_gestures_image.bindings, rows);
     rows
+}
+
+#[test]
+fn redesign_1319_development_eight_strokes_and_key_ids_survive_independently_of_released_oracle() {
+    let screen = Screen::Grid;
+    let key = crate::keymap::KeyAction::all()
+        .iter()
+        .copied()
+        .find(|k| {
+            let a = RingActionId::Key(*k);
+            route::canonical(a.clone(), screen, route::AssignmentInput::Gesture) == a
+                && route::assigned_route(
+                    &a,
+                    screen,
+                    route::AssignmentInput::Gesture,
+                    route::NEW_ASSIGNMENT_SCREENS,
+                )
+                .selectable
+                .is_ok()
+        })
+        .unwrap();
+    let mut settings = RingShortcutSettings::default();
+    settings.mouse_gestures_grid.bindings = (5..=8)
+        .map(|n| {
+            MouseGestureBinding::new(
+                (0..n)
+                    .map(|i| if i % 2 == 0 { D::Up } else { D::Down })
+                    .collect(),
+                RingActionId::Key(key),
+            )
+        })
+        .collect();
+    let before = settings.mouse_gestures_grid.clone();
+    settings.sanitize();
+    assert_eq!(settings.mouse_gestures_grid, before);
+}
+
+#[test]
+fn redesign_1319_publicly_savable_four_stroke_rows_keep_the_released_first_match() {
+    let mut settings = RingShortcutSettings::default();
+    for &context in RightDragContext::all() {
+        let (a, b) = fixture_actions(context);
+        settings.mouse_gesture_profile_mut(context).bindings = vec![
+            MouseGestureBinding::new(vec![D::Right, D::Down], a.clone()),
+            MouseGestureBinding::new(vec![D::Right], b.clone()),
+            MouseGestureBinding::new(vec![D::Right, D::Down], b.clone()),
+            MouseGestureBinding::new(vec![D::Down], RingActionId::None),
+            MouseGestureBinding::new(vec![D::Down], b),
+            MouseGestureBinding::new(vec![D::Up, D::Left], a),
+        ];
+    }
+    let before = settings.clone();
+    settings.sanitize();
+    for &context in RightDragContext::all() {
+        let old = before.mouse_gesture_profile(context);
+        for row in &old.bindings {
+            assert!(row.pattern.len() <= 4 && !row.action.as_str().starts_with("key:"));
+            let expected = released_action(old, &row.pattern, context);
+            assert_eq!(
+                settings
+                    .mouse_gesture_profile(context)
+                    .action_for_pattern(&row.pattern),
+                expected
+            );
+            let screen = route::screen_for_right_drag(context);
+            assert_eq!(
+                route::resolve(
+                    &settings,
+                    screen,
+                    AssignmentSlot::Gesture(&row.pattern),
+                    route::NEW_ASSIGNMENT_SCREENS
+                )
+                .action,
+                expected
+            );
+        }
+        let rows = &settings.mouse_gesture_profile(context).bindings;
+        assert_eq!(
+            rows,
+            &vec![
+                old.bindings[0].clone(),
+                old.bindings[1].clone(),
+                old.bindings[5].clone()
+            ]
+        );
+    }
 }
