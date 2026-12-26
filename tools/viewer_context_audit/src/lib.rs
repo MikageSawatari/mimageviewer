@@ -222,8 +222,6 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     // 1.340 R5: immutable overview metadata/cursor projection only; no mount or mutation.
     // Accepted owner-scoped design and independent non-PDF implementation review (2026-10-12).
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn grid_scroll (self) -> & 'a super :: GridScrollState",
-    // section 1.1212: read-only screen id of the input owner; assignment delivery compares it.
-    "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn assignment_screen (self) -> crate :: keymap :: OperationScreenId",
     // 1.1078: immutable owner viewport selection while main is at rest; no mount,
     // receiver drain, geometry mutation, or sibling presentation changes.
     "inherent fn # [cfg (windows)]  < 'a > ContextRef < 'a > ::  pub (in crate :: app) fn main_archive_dialog_viewport (self , viewport_generation : u64 ,) -> Option < egui :: ViewportId >",
