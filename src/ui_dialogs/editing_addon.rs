@@ -24,6 +24,9 @@ use eframe::egui;
 #[path = "../../tests/support/scroll_layout.rs"]
 mod scroll_layout;
 
+#[cfg(test)]
+mod panel_overlap_tests;
+
 use crate::app::App;
 use crate::editing_addon_download::{InstallHandle, InstallProgress, start_install};
 
@@ -311,20 +314,100 @@ impl App {
             state.cancel(); // worker へ通知 (Drop でも止まる)
         // state を drop = 閉じる
         } else {
+            maintain_editing_addon_above_panels(ctx);
             self.editing_addon_install_state = Some(state);
             ctx.request_repaint();
         }
     }
 }
 
+fn editing_addon_window_id() -> egui::Id {
+    egui::Id::unique("editing_addon_dialog")
+}
+
+/// Anticipate Area::touch this pass, which the shared helper cannot see yet.
+/// Preserve visible foreground layers already above this window when raising it.
+fn maintain_editing_addon_above_panels(ctx: &egui::Context) {
+    let window = egui::LayerId::new(egui::Order::Foreground, editing_addon_window_id());
+    let panels = [
+        "text_panel",
+        "text_detail_panel",
+        "erase_tool_panel",
+        "conceal_panel",
+        "local_adjust_panel",
+        "local_adjust_tool_panel",
+        "export_crop_panel",
+        "sns_split_panel",
+        "view_trim_panel",
+        "depth_parallax_panel",
+        "text_add_onomatopoeia_dialog",
+    ]
+    .map(|name| egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name)));
+    let pointer_layer = ctx
+        .input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        .and_then(|pos| ctx.layer_id_at(pos));
+    let interacted_panels: Vec<_> = panels
+        .iter()
+        .copied()
+        .filter(|layer| {
+            ctx.read_response(layer.id.with("move"))
+                .is_some_and(|response| response.dragged() || response.clicked())
+        })
+        .collect();
+    let (needs_raise, upper_layers) = ctx.memory(|memory| {
+        let mut above_window = false;
+        let mut needs_raise = false;
+        let mut upper_layers = Vec::new();
+        for layer in memory.layer_ids() {
+            if layer == window {
+                above_window = true;
+                continue;
+            }
+            if layer.order != egui::Order::Foreground || !memory.areas().is_visible(&layer) {
+                continue;
+            }
+            if panels.contains(&layer) {
+                needs_raise |= above_window
+                    || !memory.areas().visible_last_frame(&layer)
+                    || pointer_layer == Some(layer)
+                    || interacted_panels.contains(&layer);
+            } else if above_window {
+                upper_layers.push(layer);
+            }
+        }
+        (needs_raise, upper_layers)
+    });
+    if needs_raise {
+        ctx.move_to_top(window);
+        // Equal rank is stably sorted: keep these layers above the window,
+        // including popups and modals, while touched panels return below it.
+        for layer in upper_layers {
+            ctx.move_to_top(layer);
+        }
+        #[cfg(test)]
+        ctx.data_mut(|data| {
+            let key = egui::Id::unique("editing_addon_panel_raise_count");
+            let count = data.get_temp::<usize>(key).unwrap_or_default();
+            data.insert_temp(key, count + 1);
+        });
+    }
+}
+
 fn editing_addon_window(ctx: &egui::Context) -> egui::Window<'static> {
     let content = ctx.content_rect();
+    let width = 560.0_f32.min((content.width() - 32.0).max(160.0));
     egui::Window::new("編集用追加ファイルのダウンロード")
         .drag_area(egui::WindowDrag::Anywhere)
-        .id(egui::Id::unique("editing_addon_dialog"))
+        .id(editing_addon_window_id())
         .order(egui::Order::Foreground)
-        .default_pos(content.min + egui::vec2(16.0, 16.0))
-        .default_width(560.0_f32.min((content.width() - 32.0).max(160.0)))
+        .default_pos(content.min + egui::vec2(((content.width() - width) * 0.5).max(16.0), 16.0))
+        .default_width(width)
         .max_height((content.height() - 64.0).max(120.0))
         .resizable(false)
         .collapsible(false)
