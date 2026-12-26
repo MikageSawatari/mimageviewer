@@ -74,6 +74,7 @@ fn rename_merge_1228_exact_preserves_moving_identity_and_relative_order() {
             )
             .unwrap();
         assert_eq!(outcome.updated_entries, 2);
+        assert_eq!(outcome.merged_entries, 1);
         assert_eq!(outcome.affected.len(), 2);
         assert_eq!(
             outcome.catalog_revision,
@@ -129,6 +130,7 @@ fn rename_merge_1228_exact_merges_in_two_collections_at_once() {
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 2);
     assert_eq!(outcome.affected.len(), 2);
     for (before, moving) in [(&first, 1), (&second, 0)] {
         let after = db.snapshot(before.collection_id()).unwrap();
@@ -159,6 +161,7 @@ fn rename_merge_1228_tree_merges_root_and_child_but_keeps_unmatched_destination(
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 3);
+    assert_eq!(outcome.merged_entries, 2);
     let after = db.snapshot(before.collection_id()).unwrap();
     assert_eq!(after.revision(), before.revision() + 1);
     assert_entries(
@@ -195,6 +198,7 @@ fn rename_merge_1228_book_page_shift_uses_original_sources_in_one_batch() {
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 1);
     let after = db.snapshot(before.collection_id()).unwrap();
     assert_eq!(after.revision(), before.revision() + 1);
     assert_entries(
@@ -231,6 +235,7 @@ fn rename_merge_1228_swap_and_stale_destination_merge_share_one_batch() {
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 3);
+    assert_eq!(outcome.merged_entries, 1);
     let after = db.snapshot(before.collection_id()).unwrap();
     assert_eq!(after.revision(), before.revision() + 1);
     assert_entries(
@@ -271,4 +276,40 @@ fn rename_merge_1228_duplicate_moving_sources_leave_all_collections_unchanged() 
     for snapshot in before {
         assert_eq!(db.snapshot(snapshot.collection_id()).unwrap(), snapshot);
     }
+}
+
+#[test]
+fn rename_merge_1228_unchanged_mapping_match_is_still_a_moving_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "Unchanged match",
+        &[(r"C:\1.jpg", Image), (r"C:\2.jpg", Image)],
+    );
+    let catalog_before = db.catalog().unwrap();
+    let result = db.migrate_source_batch(
+        CollectionSourceMigrationBatch::from_trusted_paths([
+            (r"C:\1.jpg", r"C:\1.jpg", Exact),
+            (r"C:\2.jpg", r"C:\1.jpg", Exact),
+        ])
+        .unwrap(),
+    );
+    assert!(matches!(
+        result,
+        Err(CollectionStoreError::DuplicateSource(_))
+    ));
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), before);
+    assert_eq!(db.catalog().unwrap(), catalog_before);
+
+    let outcome = db
+        .migrate_sources(
+            CollectionSourceMigration::from_trusted_paths(r"C:\1.jpg", r"C:\1.jpg", Exact).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    assert!(outcome.affected.is_empty());
+    assert_eq!(outcome.catalog_revision, catalog_before.catalog_revision);
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), before);
 }

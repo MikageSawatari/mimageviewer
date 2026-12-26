@@ -1080,9 +1080,14 @@ fn collection_migration_perf_event(
     result: &Result<CollectionMigrationOutcome, CollectionStoreError>,
 ) {
     let Some(start) = start else { return };
-    let (entries, affected, outcome) = match result {
-        Ok(value) => (value.updated_entries, value.affected.len(), "ok"),
-        Err(_) => (0, 0, "error"),
+    let (entries, affected, merged, outcome) = match result {
+        Ok(value) => (
+            value.updated_entries,
+            value.affected.len(),
+            value.merged_entries,
+            "ok",
+        ),
+        Err(_) => (0, 0, 0, "error"),
     };
     crate::perf::event(
         "collection",
@@ -1093,6 +1098,7 @@ fn collection_migration_perf_event(
             ("mappings", serde_json::Value::from(mappings)),
             ("entries", serde_json::Value::from(entries)),
             ("affected", serde_json::Value::from(affected)),
+            ("merged", serde_json::Value::from(merged)),
             (
                 "ms",
                 serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),

@@ -1888,6 +1888,7 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
     let before_second_revision = second.revision();
     let outcome = db.migrate_sources(migration).unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 1);
     assert_eq!(outcome.affected.len(), 2);
     let first_after = db.snapshot(first.collection_id()).unwrap();
     let second_after = db.snapshot(second.collection_id()).unwrap();
@@ -1944,6 +1945,7 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
     .unwrap();
     let outcome = db.migrate_source_batch(batch).unwrap();
     assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.merged_entries, 0);
     let swapped = db.snapshot(created.collection_id()).unwrap();
     assert_eq!(swapped.entries[0].id, ids[0]);
     assert_eq!(

@@ -348,6 +348,7 @@ pub struct CollectionMigrationOutcome {
     pub catalog_revision: u64,
     pub affected: Arc<[(CollectionId, u64)]>,
     pub updated_entries: usize,
+    pub merged_entries: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

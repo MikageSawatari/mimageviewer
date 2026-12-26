@@ -57293,7 +57293,12 @@ impl App {
             }
         };
         match rx.recv() {
-            Ok(Ok(_)) => {}
+            Ok(Ok(outcome)) => {
+                crate::logger::log(format!(
+                    "[RENAME-MIG] collection exit drain merged={}",
+                    outcome.merged_entries
+                ));
+            }
             Ok(Err(error)) => {
                 crate::logger::log(format!(
                     "[RENAME-MIG] collection exit drain failed (boot retry): {error}"
@@ -58214,10 +58219,17 @@ impl App {
                 RenameMigrationInFlight::Collection { job, rx } => match rx.try_recv() {
                     Ok(Ok(outcome)) => {
                         crate::logger::log(format!(
-                            "[RENAME-MIG] collection done updated={} affected={}",
+                            "[RENAME-MIG] collection done updated={} affected={} merged={}",
                             outcome.updated_entries,
-                            outcome.affected.len()
+                            outcome.affected.len(),
+                            outcome.merged_entries
                         ));
+                        if outcome.merged_entries > 0 {
+                            self.show_feedback_toast(format!(
+                                "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました ({} 件)",
+                                outcome.merged_entries
+                            ));
+                        }
                         self.persist_rename_migration_journal();
                     }
                     Ok(Err(error)) => {

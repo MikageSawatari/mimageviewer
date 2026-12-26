@@ -14759,6 +14759,10 @@ mod tests {
         );
         assert_eq!(migrated.entries[0].source_path, new);
         assert_eq!(migrated.entries[0].id, snapshot.entries[0].id);
+        assert!(
+            app.fs_feedback_toast.is_none(),
+            "no merge means no merge notification"
+        );
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -14792,6 +14796,12 @@ mod tests {
             crate::rename_key_migration::journal_load(data_dir)
                 .unwrap()
                 .is_empty()
+        );
+        assert_eq!(
+            app.fs_feedback_toast
+                .as_ref()
+                .map(|(text, _, _)| text.as_str()),
+            Some("名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました (1 件)")
         );
     }
 
@@ -14883,6 +14893,52 @@ mod tests {
             assert_eq!(entry.resolved_kind, CollectionResolvedKind::Image);
             assert_eq!(entry.manual_position, index as u64);
         }
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn rename_merge_1228_exit_drain_merges_without_showing_notification() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("002.jpg");
+        let new = temp.path().join("001.jpg");
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        let before = collection_with_sources(
+            &client,
+            &[
+                (new.clone(), CollectionResolvedKind::Unresolved),
+                (old.clone(), CollectionResolvedKind::Image),
+            ],
+        );
+        app.rename_migration_data_dir_override = Some(temp.path().to_path_buf());
+        app.enqueue_collection_source_migration_batch(vec![
+            crate::rename_key_migration::PathMigrationMapping {
+                old_path: old,
+                new_path: new.clone(),
+                tree: false,
+            },
+        ]);
+        app.flush_rename_migration_journal().unwrap();
+        app.try_start_next_rename_migration();
+        assert!(matches!(
+            app.rename_migration_in_flight,
+            Some(crate::app::RenameMigrationInFlight::Collection { .. })
+        ));
+        // The bounded FIFO read ensures the migration reply is ready before the exit drain.
+        let after = recv(client.load_collection(before.collection_id()).unwrap());
+        app.resolve_collection_migration_for_exit();
+        assert!(app.rename_migration_in_flight.is_none());
+        assert!(app.rename_migration_queue.is_empty());
+        assert!(app.rename_migration_boot_retry.is_empty());
+        assert!(app.fs_feedback_toast.is_none());
+        assert!(
+            crate::rename_key_migration::journal_load(temp.path())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(after.entries[0].id, before.entries[1].id);
+        assert_eq!(after.entries[0].source_path, new);
         app.shutdown_collection_runtime_for_exit();
     }
 }
