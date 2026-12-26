@@ -7634,3 +7634,146 @@ operation_customize_shot!(operation_customize_ux_inactive_no_pad,"ux_inactive_no
 operation_customize_shot!(operation_customize_ux_script_overlap,"ux_script_overlap",1600.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_ux_right_drag_choice_small,"ux_right_drag_choice",1093.0,614.0,1.0,false);
 operation_customize_shot!(operation_customize_ux_inactive_table_small,"ux_inactive_table",1093.0,614.0,1.0,false);
+
+fn operation_screen_snapshot(name:&str,scene:&str,size:egui::Vec2,scale:f32,light:bool){
+ let fixture=mimageviewer::OperationScreenSnapshot::new(&format!("visual_{scene}"));
+ let mut h=test_ui::builder().with_size(size).with_pixels_per_point(scale).with_context_setup(install_app_fonts).build_ui_state(move |ui,fixture|{mimageviewer::os_theme::apply_resolved(ui.ctx(),if light{mimageviewer::os_theme::ResolvedTheme::Light}else{mimageviewer::os_theme::ResolvedTheme::Dark});fixture.draw(ui.ctx());},fixture);
+ h.run_steps(12);h.snapshot(name);
+}
+
+#[test]
+fn operation_screen_detail_dark(){operation_screen_snapshot("operation_screen_detail_dark","detail",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_detail_light(){operation_screen_snapshot("operation_screen_detail_light","detail",egui::vec2(1400.0,900.0),1.0,true);}
+
+#[test]
+fn operation_screen_detail_small(){operation_screen_snapshot("operation_screen_detail_small","detail",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_detail_200(){operation_screen_snapshot("operation_screen_detail_200","detail",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_empty(){operation_screen_snapshot("operation_screen_empty","empty",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_family(){operation_screen_snapshot("operation_screen_family","family",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_filtered(){operation_screen_snapshot("operation_screen_filtered","filtered",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_before_dark(){operation_screen_snapshot("operation_screen_key_before_dark","key_before",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_before_small(){operation_screen_snapshot("operation_screen_key_before_small","key_before",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_unused_dark(){operation_screen_snapshot("operation_screen_key_unused_dark","key_unused",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_unused_small(){operation_screen_snapshot("operation_screen_key_unused_small","key_unused",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_overlap_dark(){operation_screen_snapshot("operation_screen_key_overlap_dark","key_overlap",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_overlap_small(){operation_screen_snapshot("operation_screen_key_overlap_small","key_overlap",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_fixed_dark(){operation_screen_snapshot("operation_screen_key_fixed_dark","key_fixed",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_fixed_small(){operation_screen_snapshot("operation_screen_key_fixed_small","key_fixed",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_full_dark(){operation_screen_snapshot("operation_screen_full_dark","full",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_full_small(){operation_screen_snapshot("operation_screen_full_small","full",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_button_dark(){operation_screen_snapshot("operation_screen_button_dark","button",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_button_small(){operation_screen_snapshot("operation_screen_button_small","button",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_direction_dark(){operation_screen_snapshot("operation_screen_direction_dark","direction",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_direction_small(){operation_screen_snapshot("operation_screen_direction_small","direction",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_before_dark(){operation_screen_snapshot("operation_screen_draw_before_dark","draw_before",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_before_small(){operation_screen_snapshot("operation_screen_draw_before_small","draw_before",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_after_dark(){operation_screen_snapshot("operation_screen_draw_after_dark","draw_after",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_after_small(){operation_screen_snapshot("operation_screen_draw_after_small","draw_after",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_used_dark(){operation_screen_snapshot("operation_screen_draw_used_dark","draw_used",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_draw_used_small(){operation_screen_snapshot("operation_screen_draw_used_small","draw_used",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_remove_dark(){operation_screen_snapshot("operation_screen_remove_dark","remove",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_remove_small(){operation_screen_snapshot("operation_screen_remove_small","remove",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_discard_dark(){operation_screen_snapshot("operation_screen_discard_dark","discard",egui::vec2(1400.0,900.0),1.0,false);}
+
+#[test]
+fn operation_screen_discard_small(){operation_screen_snapshot("operation_screen_discard_small","discard",egui::vec2(1093.0,614.0),1.0,false);}
+
+#[test]
+fn operation_screen_key_before_200(){operation_screen_snapshot("operation_screen_key_before_200","key_before",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_key_unused_200(){operation_screen_snapshot("operation_screen_key_unused_200","key_unused",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_key_overlap_200(){operation_screen_snapshot("operation_screen_key_overlap_200","key_overlap",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_key_fixed_200(){operation_screen_snapshot("operation_screen_key_fixed_200","key_fixed",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_full_200(){operation_screen_snapshot("operation_screen_full_200","full",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_button_200(){operation_screen_snapshot("operation_screen_button_200","button",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_direction_200(){operation_screen_snapshot("operation_screen_direction_200","direction",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_draw_before_200(){operation_screen_snapshot("operation_screen_draw_before_200","draw_before",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_draw_after_200(){operation_screen_snapshot("operation_screen_draw_after_200","draw_after",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_draw_used_200(){operation_screen_snapshot("operation_screen_draw_used_200","draw_used",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_remove_200(){operation_screen_snapshot("operation_screen_remove_200","remove",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_discard_200(){operation_screen_snapshot("operation_screen_discard_200","discard",egui::vec2(960.0,540.0),2.0,false);}
+
+#[test]
+fn operation_screen_button_after_dark(){operation_screen_snapshot("operation_screen_button_after_dark","button_after",egui::vec2(1400.0,900.0),1.0,false);}
+#[test]
+fn operation_screen_family_light(){operation_screen_snapshot("operation_screen_family_light","family",egui::vec2(1400.0,900.0),1.0,true);}
+
+#[test]
+fn operation_screen_key_overlap_light() { operation_screen_snapshot("operation_screen_key_overlap_light", "key_overlap", egui::vec2(1400.0,900.0),1.0,true); }

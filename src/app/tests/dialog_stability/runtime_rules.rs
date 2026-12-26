@@ -398,3 +398,15 @@ fn optional_operation_rows_have_a_required_owner_and_a_bounded_vocabulary() {
         }
     }
 }
+
+// Stage 2 is deliberately not dispatched by App yet. Exercise the same real
+// frame entry without inventing an application switch just for the inventory.
+#[test]
+fn dialog_stability_operation_screen_modal_ownership() {
+    crate::ui_dialogs::preferences::operation_customize::screen::assert_dialog_ownership();
+}
+
+#[test]
+fn dialog_stability_operation_screen_layout_contract() {
+    crate::ui_dialogs::preferences::operation_customize::screen::layout_contract();
+}

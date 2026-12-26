@@ -1,0 +1,218 @@
+//! §1.1319 stage 2. This entry is used only by tests and snapshot fixtures until stage 4.
+#![allow(dead_code)] // §1.1319 段4の切り替えで外す。
+use super::{PreferencesState, change, controls, model, row_owner};
+use crate::{
+    assigned_route as route,
+    keymap::{Chord, KeyAction, Keymap, OperationScreenId as Screen},
+    operation_customize_share::OperationCustomizeBundle,
+    ring_shortcut::*,
+    settings::Settings,
+};
+use controls::OperationOverviewTarget as Target;
+use eframe::egui;
+mod assignment;
+mod detail;
+mod gesture;
+mod input_add;
+mod key_pick;
+mod state;
+mod table;
+mod windows;
+pub(crate) use state::*;
+const OPEN: &[Screen] = route::NEW_ASSIGNMENT_SCREENS;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Outcome {
+    None,
+    Save,
+    Discard,
+    Share,
+}
+pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut State) -> Outcome {
+    crate::ime_focus::install_ime_input_policy(ctx);
+    cache(settings, state);
+    let blocked = !matches!(state.small, SmallWindow::None);
+    let mut result = Outcome::None;
+    // Snapshot the owner before drawing. Newly opened windows cannot consume the
+    // key that activated their parent, and a closing frame remains disabled.
+    if let SmallWindow::KeyPick(k) = &mut state.small {
+        key_preview(settings, k);
+    }
+    let accept_before = windows::can_accept(&state.small, settings);
+    let mut command = windows::keyboard(ctx, &mut state.small);
+    if !accept_before && matches!(command, windows::Command::Accept) {
+        command = windows::Command::None;
+    }
+    let rect = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("operation_screen"))
+        .order(egui::Order::Middle)
+        .fixed_pos(rect.min)
+        .movable(false)
+        .show(ctx, |ui| {
+            ui.spacing_mut().scroll = super::operation_scroll_style();
+            ui.set_min_size(rect.size());
+            ui.set_max_size(rect.size());
+            ui.painter()
+                .rect_filled(rect, 0.0, ui.visuals().window_fill());
+            if blocked {
+                ui.disable();
+            }
+            let inner = rect.shrink(12.0);
+            let mut content = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            let ui = &mut content;
+            let header_height = ui
+                .text_style_height(&egui::TextStyle::Heading)
+                .max(ui.spacing().interact_size.y + 4.0);
+            let (_, header_rect) = ui.allocate_space(egui::vec2(inner.width(), header_height));
+            if !matches!(state.small, SmallWindow::None) {
+                ui.disable();
+            }
+            ui.separator();
+            let available = ui.available_rect_before_wrap();
+            let right_width = (available.width() * 0.36).clamp(380.0, 500.0).floor();
+            let split = available.right() - right_width - 12.0;
+            let left_rect = egui::Rect::from_min_max(
+                available.min,
+                egui::pos2(split - 12.0, available.bottom()),
+            );
+            let right_rect =
+                egui::Rect::from_min_max(egui::pos2(split + 12.0, available.top()), available.max);
+            ui.painter().line_segment(
+                [
+                    egui::pos2(split, available.top()),
+                    egui::pos2(split, available.bottom()),
+                ],
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
+            let mut left = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            table::draw(&mut left, settings, state);
+            let mut right = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            detail::draw(&mut right, settings, state);
+            let mut band = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(header_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            if blocked || !matches!(state.small, SmallWindow::None) {
+                band.disable();
+            }
+            let ui = &mut band;
+            ui.horizontal(|ui| {
+                ui.heading("操作カスタマイズ");
+                let _ = ui.selectable_label(true, "操作から探す");
+                ui.add_enabled(false, egui::Button::new("入力から決める"))
+                    .on_disabled_hover_text("入力から決めるの画面");
+                ui.add_enabled(false, egui::Button::new("動きの設定"))
+                    .on_disabled_hover_text("動きの設定の画面");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if windows::activated(&ui.button("保存して閉じる"), command) {
+                        result = Outcome::Save;
+                    }
+                    if windows::activated(&ui.button("変更を捨てて閉じる"), command) {
+                        if state.dirty(settings) {
+                            state.small = SmallWindow::Confirm(Confirm::Discard);
+                        } else {
+                            result = Outcome::Discard;
+                        }
+                    }
+                });
+            });
+        });
+    if !blocked && !matches!(state.small, SmallWindow::None) {
+        ctx.request_discard("operation screen opened modal");
+    }
+    if !matches!(state.small, SmallWindow::None) {
+        result = Outcome::None;
+    }
+    cache(settings, state);
+    if let Some(outcome) = windows::show(ctx, settings, state, command) {
+        result = outcome;
+    }
+    result
+}
+pub(crate) fn label(t: &Target) -> String {
+    match t {
+        Target::Key(k) => row_owner::key_label(*k).into(),
+        Target::Ring { action, .. } => row_owner::label(action, screen_of(t)),
+    }
+}
+pub(crate) fn apply(settings: &mut Settings, state: &mut State, request: &change::Request) {
+    if let Ok(result) = change::calculate(&settings.ring_shortcuts, request, OPEN) {
+        settings.ring_shortcuts = result.settings;
+        state.changed();
+    }
+}
+// Reserve a column without centering its contents. Measure this pass's text,
+// then paint the same galley in a top-down child at the reserved left edge.
+fn wrapped_label(
+    ui: &mut egui::Ui,
+    width: f32,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    let galley = text.into().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width,
+        egui::TextStyle::Body,
+    );
+    let (_, rect) = ui.allocate_space(egui::vec2(width, galley.size().y.ceil()));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.add(egui::Label::new(galley))
+}
+fn open_action(state: &mut State, action: KeyAction) {
+    state.filters = Filters::default();
+    state.selected = Some(Target::Key(action));
+    state.reveal = state.selected.clone();
+}
+pub mod snapshots;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::{assert_dialog_ownership, typing_fields};
+
+pub(super) fn scroll<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    height: f32,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let width = super::scroll_content_width(ui);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_max_width(width);
+            super::align_wrapping_content(ui);
+            let rect = ui.available_rect_before_wrap();
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            let result = contents(&mut child);
+            ui.advance_cursor_after_rect(child.min_rect());
+            result
+        })
+}
+
+#[cfg(test)]
+pub(crate) fn layout_contract() {
+    tests::operation_screen_layout_rows_sections_and_filters_are_visible_at_all_sizes();
+}

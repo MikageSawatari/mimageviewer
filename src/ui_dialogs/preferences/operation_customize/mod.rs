@@ -18,6 +18,7 @@ mod key_status;
 pub mod model;
 mod right_drag;
 mod row_owner;
+pub(crate) mod screen;
 use right_drag::{right_drag_context, right_drag_status};
 pub(crate) mod snapshots;
 #[cfg(test)]

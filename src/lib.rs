@@ -3270,3 +3270,6 @@ pub mod dev_tool_paths;
 pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 
 pub(crate) mod slideshow_shuffle;
+
+#[doc(hidden)]
+pub use ui_dialogs::preferences::operation_customize::screen::snapshots::OperationScreenSnapshot;

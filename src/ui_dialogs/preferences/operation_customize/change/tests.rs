@@ -552,3 +552,32 @@ fn redesign_1319_reserved_keys_are_warnings_and_partial_owners_are_not_removed()
         vec![modifier]
     );
 }
+
+#[test]
+fn redesign_1319_reset_action_keys_restores_only_the_named_action_and_removes_raw_overrides() {
+    let mut settings = KeymapSettings::default();
+    settings.overrides.push(crate::keymap::KeyBindingOverride {
+        action: KeyAction::GridCopyPath.ini_name().into(),
+        chords: vec!["not-a-key".into()],
+    });
+    settings.set_override_chords(KeyAction::GridScriptSlot1, vec![Chord::key(KeyName::F24)]);
+    let before = settings.clone();
+    let result = reset_action_keys(&settings, KeyAction::GridCopyPath).unwrap();
+    assert_eq!(settings, before);
+    assert!(
+        result
+            .override_chord_labels(KeyAction::GridCopyPath)
+            .is_none()
+    );
+    assert_eq!(
+        Keymap::for_assignment_preview(&result).effective_chords(KeyAction::GridCopyPath),
+        KeyAction::GridCopyPath
+            .default_chords()
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        result.override_chord_labels(KeyAction::GridScriptSlot1),
+        before.override_chord_labels(KeyAction::GridScriptSlot1)
+    );
+}

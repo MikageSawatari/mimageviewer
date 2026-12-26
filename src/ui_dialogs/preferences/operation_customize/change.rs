@@ -643,5 +643,21 @@ pub fn remove_key(
     Ok(result)
 }
 
+/// Restore one action, validating the full default replacement before changing a copy.
+pub fn reset_action_keys(
+    settings: &KeymapSettings,
+    action: KeyAction,
+) -> Result<KeymapSettings, KeyError> {
+    let mut result = settings.clone();
+    model::write_keys(
+        &mut result,
+        action,
+        action.default_chords().iter().collect(),
+    )
+    .map_err(KeyError::Invalid)?;
+    result.remove_override(action);
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests;
