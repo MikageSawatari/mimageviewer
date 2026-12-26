@@ -95356,8 +95356,11 @@ impl App {
             has_crop,
         };
         // Do not resurrect previews from a context that has not adopted newly added edits.
-        if (self.local_adjust_page_keys.contains(&item_key)
-            && !self.local_adjust_pages.contains(&idx))
+        if self.sidecar_restore_blocks_edit_preview_save(&item_key)
+            || (self.comic_page_keys.contains(&item_key)
+                && !self.comic_docs.contains_key(&item_key))
+            || (self.local_adjust_page_keys.contains(&item_key)
+                && !self.local_adjust_pages.contains(&idx))
             || (self.mask_page_keys.contains(&item_key) && !self.mask_pages.contains(&idx))
             || (self.conceal_page_keys.contains(&item_key) && !self.conceal_pages.contains(&idx))
             || (self.export_crop_page_keys.contains(&item_key)

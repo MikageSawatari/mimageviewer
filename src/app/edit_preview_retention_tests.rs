@@ -141,6 +141,34 @@ fn edit_preview_retention_global_family_missing_from_context_skips_without_touch
 
 #[cfg(windows)]
 fn retention_import_crop_in_sibling(app: &mut App, folder: PathBuf) {
+    let sibling = retention_import_in_sibling(
+        app,
+        folder.clone(),
+        crate::sidecar_import::ImportFamilies {
+            edits: true,
+            tags: false,
+        },
+        false,
+        |_| {},
+    );
+    app.with_viewer_context(sibling, |mounted| {
+        assert!(mounted.export_crop_pages.contains(&1));
+        assert!(mounted.export_crop_page_settings.contains_key(&1));
+        assert_eq!(mounted.settings.last_folder.as_ref(), Some(&folder));
+    })
+    .unwrap();
+}
+
+// Hold the real worker result after its acknowledged Delete, without letting the
+// UI coordinator adopt it. The callback runs in the original viewer context.
+#[cfg(windows)]
+fn retention_import_in_sibling(
+    app: &mut App,
+    folder: PathBuf,
+    families: crate::sidecar_import::ImportFamilies,
+    discarded: bool,
+    before_apply: impl FnOnce(&mut App),
+) -> ViewerContextId {
     let items = app.items.clone();
     let sibling = app.build_window_context_for_test(1227, |mounted| {
         mounted.current_folder = Some(folder.clone());
@@ -151,64 +179,85 @@ fn retention_import_crop_in_sibling(app: &mut App, folder: PathBuf) {
         mounted.image_metas = vec![Some((1, 5)); 6];
         mounted.thumbnails = vec![crate::grid_item::ThumbnailState::Pending; 6];
     });
-    app.with_viewer_context(sibling, |mounted| {
-        let (tx, _rx) = mpsc::channel::<ThumbMsg>();
-        let now = std::time::Instant::now();
-        let mut state = SidecarRestoreState {
-            checking_relay: None,
-            common: Common {
-                modal_observation: SidecarModalObservation::default(),
-                request_id: 1,
-                started_at: now,
-                target_context: mounted.projected_viewer_context_id(),
-                items_generation: mounted.items_generation,
-                folder: folder.clone(),
-                data_dir: crate::data_dir::get(),
-                families: crate::sidecar_import::ImportFamilies {
-                    edits: true,
-                    tags: false,
+    let (result_tx, result) = app
+        .with_viewer_context(sibling, |mounted| {
+            let (tx, _rx) = mpsc::channel::<ThumbMsg>();
+            let now = std::time::Instant::now();
+            let mut state = SidecarRestoreState {
+                checking_relay: None,
+                common: Common {
+                    modal_observation: SidecarModalObservation::default(),
+                    request_id: 1,
+                    started_at: now,
+                    target_context: mounted.projected_viewer_context_id(),
+                    items_generation: mounted.items_generation,
+                    folder: folder.clone(),
+                    data_dir: crate::data_dir::get(),
+                    families,
+                    tag_item_keys: Vec::new(),
+                    source_path: Some(folder.clone()),
+                    continuation: ContinuationOwner::Live(SidecarLoadContinuation {
+                        auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
+                        viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
+                        first_display_action: FirstDisplayAction::None,
+                        navigation_after_hydration: None,
+                        audio_art_prune: None,
+                        auto_aspect_seed: None,
+                        source_path: folder.clone(),
+                        source_is_directory: true,
+                        prepared_subfolder: None,
+                        prepared_page_edits: None,
+                        prepared_aggregate: None,
+                        catalog_existing_keys: HashSet::new(),
+                        video_items: Vec::new(),
+                        sli_seq: 0,
+                        sli_t0: now,
+                        items_len: 6,
+                        detached_physical: false,
+                        tx,
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        restore_started_at: now,
+                        restore_intent: crate::app::StartupListIntent::PreservePresentation,
+                    }),
+                    deferred_fullscreen: None,
+                    favorite_failures: Vec::new(),
+                    warning: None,
+                    source_change_reprobe: false,
+                    book_restore: None,
+                    clear_sidecar_cache_after_flush: false,
+                    effects: RestoreEffects::default(),
                 },
-                tag_item_keys: Vec::new(),
-                source_path: Some(folder.clone()),
-                continuation: ContinuationOwner::Live(SidecarLoadContinuation {
-                    auto_aspect_reset_cause: crate::auto_aspect::AutoAspectResetCause::Reload,
-                    viewer_adoption: super::ViewerOpenAdoption::ContextContinuation,
-                    first_display_action: FirstDisplayAction::None,
-                    navigation_after_hydration: None,
-                    audio_art_prune: None,
-                    auto_aspect_seed: None,
-                    source_path: folder.clone(),
-                    source_is_directory: true,
-                    prepared_subfolder: None,
-                    prepared_page_edits: None,
-                    prepared_aggregate: None,
-                    catalog_existing_keys: HashSet::new(),
-                    video_items: Vec::new(),
-                    sli_seq: 0,
-                    sli_t0: now,
-                    items_len: 6,
-                    detached_physical: false,
-                    tx,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    restore_started_at: now,
-                    restore_intent: crate::app::StartupListIntent::PreservePresentation,
-                }),
-                deferred_fullscreen: None,
-                favorite_failures: Vec::new(),
-                warning: None,
-                source_change_reprobe: false,
-                book_restore: None,
-                clear_sidecar_cache_after_flush: false,
-                effects: RestoreEffects::default(),
-            },
-            phase: Phase::Resuming,
-        };
-        state.phase = mounted
-            .sidecar_restore_start_running(&mut state, RequiredAction::Import { edits: true });
-        assert!(matches!(state.phase, Phase::Running(_)));
-        mounted.sidecar_restore = Some(Box::new(state));
+                phase: Phase::Resuming,
+            };
+            let phase = mounted.sidecar_restore_start_running(
+                &mut state,
+                RequiredAction::Import {
+                    edits: families.edits,
+                },
+            );
+            let Phase::Running(running) = phase else {
+                panic!("real import must start")
+            };
+            let result = running
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            let (result_tx, rx) = mpsc::channel();
+            state.phase = Phase::Running(Running { rx });
+            if discarded {
+                state.common.discard_target();
+            }
+            mounted.sidecar_restore = Some(Box::new(state));
+            (result_tx, result)
+        })
+        .unwrap();
+    before_apply(app);
+    result_tx
+        .send(result)
+        .unwrap_or_else(|_| panic!("restore result receiver dropped"));
+    app.with_viewer_context(sibling, |mounted| {
         let ctx = egui::Context::default();
-        let deadline = now + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while mounted.sidecar_restore.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -217,11 +266,291 @@ fn retention_import_crop_in_sibling(app: &mut App, folder: PathBuf) {
             mounted.poll_sidecar_restore(&ctx);
             std::thread::yield_now();
         }
-        assert!(mounted.export_crop_pages.contains(&1));
-        assert!(mounted.export_crop_page_settings.contains_key(&1));
-        assert_eq!(mounted.settings.last_folder.as_ref(), Some(&folder));
     })
     .unwrap();
+    sibling
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_preview_retention_running_import_close_between_delete_ack_and_result_never_resurrects() {
+    for discarded in [false, true] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let folder = app.current_folder.clone().unwrap();
+        let key = app.page_path_key(0).unwrap();
+        app.mask_pages.insert(0);
+        app.cache_current_edit_preview_if_ready();
+        assert!(retention_preview_exists(app, &key));
+        let crop = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 1.0,
+                min_y: 1.0,
+                max_x: 3.0,
+                max_y: 5.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: Some([4, 6]),
+        };
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_export_crop("0.png", crop);
+        assert!(sidecar.flush_blocking());
+        retention_import_in_sibling(
+            app,
+            folder,
+            crate::sidecar_import::ImportFamilies {
+                edits: true,
+                tags: false,
+            },
+            discarded,
+            |app| {
+                assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(crop));
+                assert!(
+                    !app.export_crop_page_keys.contains(&key),
+                    "UI rollup must still be unapplied"
+                );
+                assert!(
+                    !retention_preview_exists(app, &key),
+                    "real worker must acknowledge Delete first"
+                );
+                while app.edit_preview_cache.as_ref().unwrap().try_recv().is_ok() {}
+                app.close_fullscreen();
+                assert!(app.fullscreen_idx.is_none());
+                assert!(
+                    !retention_preview_exists(app, &key),
+                    "close between ACK and result recreated preview: discarded={discarded}"
+                );
+                while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
+                    assert!(
+                        !matches!(event, crate::edit_preview_cache::EditPreviewEvent::Saved { item_key } if item_key == key)
+                    );
+                }
+            },
+        );
+        assert!(
+            app.export_crop_page_keys.contains(&key),
+            "terminal must apply the actual imported rollup"
+        );
+        assert!(
+            !retention_preview_exists(app, &key),
+            "terminal must not resurrect a skipped close"
+        );
+        assert!(!app.sidecar_restore_blocks_edit_preview_save(&key));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_preview_retention_running_import_keeps_adjacent_folder_and_tags_only_saves() {
+    for tags_only in [false, true] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let own_folder = app.current_folder.clone().unwrap();
+        let folder = if tags_only {
+            own_folder
+        } else {
+            env.tmp.path().join("spread-boo")
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = app.page_path_key(0).unwrap();
+        app.mask_pages.insert(0);
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        sidecar.set_tags("0.png", ["#retention"]);
+        assert!(sidecar.flush_blocking());
+        retention_import_in_sibling(
+            app,
+            folder,
+            crate::sidecar_import::ImportFamilies {
+                edits: !tags_only,
+                tags: tags_only,
+            },
+            false,
+            |app| {
+                assert!(
+                    !app.sidecar_restore_blocks_edit_preview_save(&key),
+                    "unrelated folder or tags-only import must not block"
+                );
+                assert!(matches!(
+                    app.snapshot_edit_preview_close_update(0),
+                    Some(crate::app::EditPreviewCloseUpdate::Save { .. })
+                ));
+                app.close_fullscreen();
+                assert!(
+                    retention_preview_exists(app, &key),
+                    "ordinary close must Save: tags_only={tags_only}"
+                );
+            },
+        );
+        assert!(retention_preview_exists(app, &key));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_preview_retention_restore_guard_covers_unknown_recovery_and_unapplied_effects() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let folder = app.current_folder.clone().unwrap();
+    let key = app.page_path_key(0).unwrap();
+    let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+    sidecar.set_tags("0.png", ["#retention"]);
+    assert!(sidecar.flush_blocking());
+    retention_import_in_sibling(
+        app,
+        folder.clone(),
+        crate::sidecar_import::ImportFamilies {
+            edits: true,
+            tags: false,
+        },
+        false,
+        |app| {
+            let running = std::mem::replace(
+                &mut app.sidecar_restore.as_mut().unwrap().phase,
+                Phase::Resuming,
+            );
+            assert!(
+                !app.sidecar_restore_blocks_edit_preview_save(&key),
+                "no import or pending effects in Resuming"
+            );
+            let (_probe_tx, probe_rx) = mpsc::channel();
+            app.sidecar_restore.as_mut().unwrap().phase = Phase::Checking(Checking {
+                reservations: None,
+                rx: probe_rx,
+                handle: None,
+                terminal: None,
+            });
+            assert!(
+                !app.sidecar_restore_blocks_edit_preview_save(&key),
+                "a pure probe must not block preview saves"
+            );
+            let (_tx, rx) = mpsc::channel();
+            app.sidecar_restore.as_mut().unwrap().phase = Phase::CacheRefreshing(CacheRefreshing {
+                rx,
+                mode: CacheRefreshMode::RecoverUnknownCommit,
+            });
+            assert!(app.sidecar_restore_blocks_edit_preview_save(&key));
+            let prefix = crate::adjustment_db::normalize_path(&folder);
+            for item in [
+                GridItem::ZipImage {
+                    zip_path: folder.join("archive.zip"),
+                    entry_name: "page.png".into(),
+                },
+                GridItem::PdfPage {
+                    pdf_path: folder.join("book.pdf"),
+                    page_num: 0,
+                    content_type: None,
+                },
+            ] {
+                let virtual_key = crate::edit_source::page_key_for_grid_item(&item).unwrap();
+                assert!(app.sidecar_restore_blocks_edit_preview_save(&virtual_key));
+            }
+            assert!(!app.sidecar_restore_blocks_edit_preview_save(&format!("{prefix}2/0.png")));
+            if let Phase::CacheRefreshing(refreshing) =
+                &mut app.sidecar_restore.as_mut().unwrap().phase
+            {
+                refreshing.mode = CacheRefreshMode::SidecarOnly;
+            }
+            assert!(!app.sidecar_restore_blocks_edit_preview_save(&key));
+            app.sidecar_restore
+                .as_mut()
+                .unwrap()
+                .common
+                .effects
+                .edits_changed = true;
+            assert!(
+                app.sidecar_restore_blocks_edit_preview_save(&key),
+                "SidecarOnly must retain the guard for unapplied edit effects"
+            );
+            app.sidecar_restore.as_mut().unwrap().phase = Phase::Resuming;
+            assert!(
+                app.sidecar_restore_blocks_edit_preview_save(&key),
+                "Resuming must retain unapplied edit effects"
+            );
+            let state = app.sidecar_restore.as_mut().unwrap();
+            state.common.effects.edits_changed = false;
+            state.phase = running;
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn edit_preview_retention_imported_unloaded_comic_never_saves_annotationless_preview() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let key = app.page_path_key(0).unwrap();
+    app.mask_pages.insert(0);
+    app.comic_docs.insert(key.clone(), Vec::new());
+    app.cache_current_edit_preview_if_ready();
+    assert!(retention_preview_exists(app, &key));
+    let objects = vec![comic_core::AnnotationObject::new_bubble(
+        1,
+        (2.0, 3.0),
+        comic_core::BubbleObject::default(),
+    )];
+    let folder = app.current_folder.clone().unwrap();
+    let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+    sidecar.set_comic("0.png", objects.clone());
+    sidecar.set_export_crop(
+        "1.png",
+        crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 1.0,
+                min_y: 1.0,
+                max_x: 3.0,
+                max_y: 5.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: Some([4, 6]),
+        },
+    );
+    assert!(sidecar.flush_blocking());
+    retention_import_crop_in_sibling(app, folder);
+    assert_eq!(app.comic_db.as_ref().unwrap().get(&key), Some(objects));
+    assert!(app.comic_page_keys.contains(&key));
+    assert!(
+        !app.comic_docs.contains_key(&key),
+        "import clears the old shared document cache"
+    );
+    assert!(app.mask_pages.contains(&0));
+    assert!(
+        app.edit_result_cache
+            .contains_key(&app.current_edit_result_key(0))
+    );
+    assert!(!retention_preview_exists(app, &key));
+    while app.edit_preview_cache.as_ref().unwrap().try_recv().is_ok() {}
+    app.close_fullscreen();
+    assert!(
+        !retention_preview_exists(app, &key),
+        "close must not save the resident result without imported annotations"
+    );
+    while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
+        assert!(
+            !matches!(event, crate::edit_preview_cache::EditPreviewEvent::Saved { item_key } if item_key == key)
+        );
+    }
+}
+
+#[test]
+fn edit_preview_retention_explicit_empty_comic_document_can_save_other_edits() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let key = app.page_path_key(0).unwrap();
+    app.mask_pages.insert(0);
+    app.save_comic_objects(0, &key, &[]);
+    assert_eq!(app.comic_docs.get(&key), Some(&Vec::new()));
+    // The shared rollup may still advertise the former annotation; a loaded
+    // empty document represents an intentional deletion, not an unloaded scene.
+    app.comic_page_keys.insert(key.clone());
+    assert!(matches!(
+        app.snapshot_edit_preview_close_update(0),
+        Some(crate::app::EditPreviewCloseUpdate::Save {
+            annotations: None,
+            ..
+        })
+    ));
+    app.close_fullscreen();
+    assert!(retention_preview_exists(app, &key));
 }
 
 #[cfg(windows)]

@@ -1179,6 +1179,30 @@ impl App {
         self.sidecar_restore.is_some() || self.spread_shift.retained_readoption_pending()
     }
 
+    pub(super) fn sidecar_restore_blocks_edit_preview_save(&self, item_key: &str) -> bool {
+        let Some(state) = self.sidecar_restore.as_ref() else {
+            return false;
+        };
+        // Partial commits can retain effects through a re-probe or cache refresh.
+        let pending_edits =
+            state.common.effects.edits_changed || state.common.effects.edit_rollup.is_some();
+        if !state.common.families.edits
+            || !(matches!(
+                &state.phase,
+                Phase::Running(_)
+                    | Phase::CacheRefreshing(CacheRefreshing {
+                        mode: CacheRefreshMode::RecoverUnknownCommit,
+                        ..
+                    })
+            ) || pending_edits)
+        {
+            return false;
+        }
+        let folder = crate::adjustment_db::normalize_path(&state.common.folder);
+        let prefix = format!("{}/", folder.trim_end_matches('/'));
+        item_key.starts_with(&prefix)
+    }
+
     /// Index-only preparation follows an already-installed list. It gates exact page opens,
     /// but has no hydration continuation in which to replay list/cursor adoption.
     pub(super) fn sidecar_restore_list_adoption_blocked(&self) -> bool {

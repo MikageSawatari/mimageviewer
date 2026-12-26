@@ -1844,6 +1844,8 @@ adjusted は通常ページの補正済みテクスチャと固定代表を全 c
 閉じる／ページ替えの保存時は、共通の最新有無にある local-adjust / mask / conceal / crop が
 context 側に欠けていれば `skip_stale_context_editing_state` を記録し、Save も Delete も送らない。
 これにより取り込み前の別窓から古いプレビューが復活しない。反映後の保存は通常の判定へ戻る。
+commit／結果不明の復旧中と未適用の編集差分は既存の復元状態から参照し、区切り付きフォルダ接頭辞に一致する保存を Skip する (純粋な probe と編集対象外の取り込みは除く)。
+注釈は共通集合に鍵があって文書項目が未読込なら同じ Skip とし、空 Vec の明示削除は拒まない。
 旧 epoch の後着サムネイルは既存受理境界で拒否する。独立した preview-clear phase は持たない。
 結果を返さない commit 停止だけは live / discarded とも復旧 worker が全件 clear の ACK を待つ。
 UI thread の待機は追加しない。commit 直後の強制終了や削除失敗は既定のまれな失敗の扱いとし、
