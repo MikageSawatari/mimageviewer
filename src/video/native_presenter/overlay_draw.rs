@@ -452,8 +452,7 @@ mod transcript_tab_tests {
                 |ui, tab| {
                     draw_native_video_left_panel(
                         ui.ctx(),
-                        650.0,
-                        64.0,
+                        native_jump_panel_rect(650.0, 64.0),
                         0.0,
                         0.0,
                         &[],
@@ -503,8 +502,7 @@ mod transcript_tab_tests {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_native_video_left_panel(
     ctx: &egui::Context,
-    overlay_height_points: f32,
-    bottom_bar_height: f32,
+    panel_rect: egui::Rect,
     position_secs: f64,
     marker_selection_position_secs: f64,
     entries: &[NativeOverlayJumpEntry],
@@ -532,7 +530,6 @@ pub(super) fn draw_native_video_left_panel(
     painted_rect_out: Option<&mut Option<egui::Rect>>,
 ) -> bool {
     let click_to_show = click_to_show && !effective_locked;
-    let panel_rect = native_jump_panel_rect(overlay_height_points, bottom_bar_height);
     let mut close_clicked = false;
 
     egui::Area::new(egui::Id::unique("native_video_jump_panel"))
@@ -6731,9 +6728,7 @@ fn native_picker_choices(
 
 pub(super) fn draw_native_metadata_panel(
     ctx: &egui::Context,
-    overlay_width_points: f32,
-    overlay_height_points: f32,
-    bottom_bar_height: f32,
+    rect: egui::Rect,
     metadata: &NativeOverlayMetadata,
     transcript: &crate::transcript_display::TranscriptSnapshot,
     tag_picker_open: &mut bool,
@@ -6750,11 +6745,6 @@ pub(super) fn draw_native_metadata_panel(
     effective_info_panel_locked: bool,
     painted_rect_out: Option<&mut Option<egui::Rect>>,
 ) {
-    let rect = native_metadata_panel_rect(
-        overlay_width_points,
-        overlay_height_points,
-        bottom_bar_height,
-    );
     egui::Area::new(egui::Id::unique("native_video_metadata_panel"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
@@ -7453,25 +7443,13 @@ pub(super) fn native_panel_top() -> f32 {
     56.0
 }
 
-pub(super) fn native_panel_hover_bottom(
-    overlay_height_points: f32,
-    bottom_bar_height: f32,
-    seek_strip_points: f32,
-) -> f32 {
-    // シーク HUD または、その直上に表示中のシークストリップの上に 2pt の隙間を保つ。
-    // ストリップ非表示時は従来の HUD top - 2pt を変えない。高さはプリセットで変わるので、
-    // ここでは量をそのまま受け取る (定数を読み直さない)。
-    let strip_height = seek_strip_points.max(0.0);
-    (overlay_height_points - (bottom_bar_height + strip_height + 2.0)).max(native_panel_top())
-}
-
 pub(super) fn native_jump_panel_rect(
     overlay_height_points: f32,
     bottom_bar_height: f32,
 ) -> egui::Rect {
     let top = native_panel_top();
-    // パネル底辺 = 解決済みの通常バー上端 - 2pt の隙間。
-    // `native_panel_hover_bottom` と同じ bottom_bar_height を使う。
+    // パネル底辺 = 受け取った占有高 (下バーとストリップ) の上端 - 2pt の隙間。
+    // 呼び出し側で解決済みの下バーとストリップの占有高を受け取る。
     let panel_h = (overlay_height_points - top - (bottom_bar_height + 2.0)).max(240.0);
     egui::Rect::from_min_size(
         egui::pos2(0.0, top),
@@ -8982,9 +8960,7 @@ pub(crate) mod tests {
                 let mut commands = Vec::new();
                 draw_native_metadata_panel(
                     ctx,
-                    1280.0,
-                    720.0,
-                    0.0,
+                    native_metadata_panel_rect(1280.0, 720.0, 0.0),
                     &metadata,
                     &crate::transcript_display::TranscriptSnapshot::default(),
                     &mut picker_open,
@@ -9241,7 +9217,8 @@ pub(crate) mod tests {
                         let main_color = ctx.global_style().visuals.text_color();
                         crate::os_theme::with_dark_context_style(&ctx, || {
                             draw_native_video_left_panel(
-                            &ctx, 720.0, 64.0, 10.0, 10.0, &entries, &HashMap::new(), None,
+                            &ctx,
+                            native_jump_panel_rect(720.0, 64.0), 10.0, 10.0, &entries, &HashMap::new(), None,
                             &mut None, &mut None, &mut NativeVideoLeftPanelTab::Jump,
                             &crate::transcript_display::TranscriptSnapshot::default(),
                             &mut crate::transcript_panel::TranscriptPanelState::default(),
@@ -9254,9 +9231,7 @@ pub(crate) mod tests {
                         );
                             draw_native_metadata_panel(
                                 &ctx,
-                                640.0,
-                                720.0,
-                                64.0,
+                                native_metadata_panel_rect(640.0, 720.0, 64.0),
                                 &metadata,
                                 &crate::transcript_display::TranscriptSnapshot::default(),
                                 &mut false,
@@ -9337,12 +9312,14 @@ pub(crate) mod tests {
                 let main_text_color = ctx.global_style().visuals.text_color();
                 // native の独立した暗色 Context を、実 window を作らず同じ描画関数で再現する。
                 crate::os_theme::with_dark_context_style(&ctx,|| {
-                    draw_native_video_left_panel(&ctx,650.0,64.0,1.5,1.5,&[],&HashMap::new(),None,&mut None,&mut None,
+                    draw_native_video_left_panel(&ctx,
+                        native_jump_panel_rect(650.0,64.0),1.5,1.5,&[],&HashMap::new(),None,&mut None,&mut None,
                         &mut NativeVideoLeftPanelTab::Transcript,&snapshot,state,&mut NativeVideoAdjustmentTab::ColorTone,
                         &mut crate::creative_lut::VideoAdjustments::default(),&mut crate::settings::VideoScaleFilter::OsDefault,
                         &mut 0,None,&mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
                         &super::super::NativeVideoAnime4kStatus::Waiting,&[],&[],&mut Vec::new(),true, false, false, false,None);
-                    draw_native_metadata_panel(&ctx,640.0,650.0,64.0,&metadata,&snapshot,&mut false,&mut String::new(),
+                    draw_native_metadata_panel(&ctx,
+                        native_metadata_panel_rect(640.0,650.0,64.0),&metadata,&snapshot,&mut false,&mut String::new(),
                         &mut false,&mut None,&mut Vec::new(),&mut false,false,false,&mut Vec::new(),true,false,false,None);
                 });
                 assert_eq!(ctx.global_style().visuals.dark_mode,dark,"native の暗色設定を main へ漏らさない");
@@ -10265,8 +10242,10 @@ pub(crate) mod tests {
                     let mut commands = Vec::new();
                     draw_native_video_left_panel(
                         ctx,
-                        650.0,
-                        crate::video::native_presenter::HUD_BOTTOM_HEIGHT,
+                        native_jump_panel_rect(
+                            650.0,
+                            crate::video::native_presenter::HUD_BOTTOM_HEIGHT,
+                        ),
                         0.0,
                         0.0,
                         &entries,
@@ -10706,7 +10685,7 @@ pub(crate) mod tests {
         let overlay_h = 1080.0_f32;
         let overlay_w = 1920.0_f32;
 
-        let hover_bottom = native_panel_hover_bottom(overlay_h, HUD_BOTTOM_HEIGHT, 0.0);
+        let hover_bottom = overlay_h - HUD_BOTTOM_HEIGHT - 2.0;
         let jump = native_jump_panel_rect(overlay_h, HUD_BOTTOM_HEIGHT);
         let meta = native_metadata_panel_rect(overlay_w, overlay_h, HUD_BOTTOM_HEIGHT);
 
@@ -10760,27 +10739,6 @@ pub(crate) mod tests {
         // 16:9 を 16:9 より低い枠に入れるので、高さで律速して横は余る。
         assert!((preview.height() - content_rect.height()).abs() < 0.01);
         assert!(preview.width() < overlay_w);
-    }
-
-    #[test]
-    fn side_panel_hover_bottom_reserves_visible_seek_strip() {
-        use crate::video::native_presenter::HUD_BOTTOM_HEIGHT;
-        use crate::video::seek_strip_layout::SeekStripHeight;
-        let overlay_h = 1080.0_f32;
-
-        let without_strip = native_panel_hover_bottom(overlay_h, HUD_BOTTOM_HEIGHT, 0.0);
-        assert_eq!(without_strip, overlay_h - (HUD_BOTTOM_HEIGHT + 2.0));
-
-        // どの高さを選んでも、帯の上端の 2pt 上で帯が終わる。
-        for height in SeekStripHeight::ALL {
-            let with_strip =
-                native_panel_hover_bottom(overlay_h, HUD_BOTTOM_HEIGHT, height.points());
-            assert_eq!(
-                with_strip,
-                overlay_h - (HUD_BOTTOM_HEIGHT + height.points() + 2.0)
-            );
-            assert_eq!(without_strip - with_strip, height.points());
-        }
     }
 
     #[test]
