@@ -7621,7 +7621,10 @@ mod music_timeline_center_tests {
             crate::video::VideoPlayer::disconnected_for_test(path, 50.0)
         };
         player.set_position_for_test(50.0);
-        player.set_duration_for_test(if ready { 600.0 } else { 0.0 });
+        // The unready player has no metadata at all, as before the stream opens.
+        if ready {
+            player.set_duration_for_test(600.0);
+        }
         app.fs_cache.insert(
             0,
             FsCacheEntry::Video {

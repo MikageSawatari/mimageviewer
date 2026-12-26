@@ -116871,6 +116871,8 @@ mod music_overflow_tests {
         app.music_seek_to(0, 1800.0);
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
         assert_eq!(app.music_timeline_center, None);
+        // egui applies the scroll target at the start of the following pass.
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
         let first_offset = app.music_timeline_last_scroll_offset;
         assert!(first_offset > 0.0);
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
