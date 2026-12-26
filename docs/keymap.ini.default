@@ -18,8 +18,8 @@
 # - 「AI でタグを付ける」(ToolsCreateAutoTags) はメニューだけの操作で、キー割り当てはありません。
 # - その直後の「AI のタグ付けの作成状況」(ToolsShowAutoTagProgress) もメニューだけの操作で、キー割り当てはありません。
 # - 同時に有効になり得る Action へ同じキーを割り当てると起動時に警告ログを出します。
-# - Esc、一覧・図形編集の矢印、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。
-#   これらへの割り当ては警告します。閲覧中の矢印は、受け取れる割り当てを優先します。
+# - Esc / 修飾なし矢印キー、サムネイル一覧の Shift+矢印範囲選択は予約扱いです。
+#   割り当てても警告ログを出します。
 # - 行末の ; 以降は説明コメントです。コメント解除後も残してかまいません。
 # - 競合は拒否しません。競合時は先に判定された操作が有効になります。
 # - 通常の押下操作は Ctrl/Shift/Alt + 通常キーを指定できます。
@@ -33,9 +33,8 @@
 #   従来の数字キー既定操作は互換のため 1 と Numpad1 の両方を既定割り当てにしています。
 # - Alt+F4 / Alt+Tab / Alt+Esc / Alt+Space / Ctrl+Alt+Del / Win キー系など、
 #   OS が予約しているショートカットは keymap.ini では上書きできません。
-# - マウス3ボタン・ジェスチャ・リング（パッドX+方向と共用）の割り当ては操作カスタマイズで変更します。
-# - ゲームパッドの固定ボタン、ドラッグ&ドロップ、OS/egui の貼り付け、
-#   IME 確定、右クリックメニュー、Escape ナビゲーション、一覧・図形編集の矢印、
+# - マウス、ゲームパッド、ドラッグ&ドロップ、OS/egui の貼り付け、
+#   IME 確定、右クリックメニュー、Escape ナビゲーション、修飾なし矢印ナビゲーション、
 #   サムネイル一覧の Shift+矢印範囲選択は固定です。
 #
 # 例:
@@ -95,7 +94,7 @@
 # ScriptSlot19 = none ; スクリプト操作 19
 # ScriptSlot20 = none ; スクリプト操作 20
 
-[Grid] ; 一覧
+[Grid] ; サムネイル一覧
 # GlobalEverythingSearch = Ctrl+R ; Everything でファイル名を検索する
 # GridScriptSlot1 = none ; スクリプト操作 1
 # GridScriptSlot2 = none ; スクリプト操作 2
@@ -289,8 +288,8 @@
 # GridDeselect.2 = Ctrl+Shift+A ; チェックをすべて解除する
 # GridCutFiles = Ctrl+X ; 選択中またはチェック済みの実ファイル/実フォルダを切り取る
 # GridCopyFiles = Ctrl+C ; 選択中またはチェック済みの実ファイル/実フォルダをコピーする
-# GridCopyPath = none ; パスをコピー。チェックがないスタックでは代表画像のパスをコピー
-# GridCopyFileName = none ; ファイル名をコピー。チェックがないPDFのページではページ名をコピー
+# GridCopyPath = none ; パスをコピー
+# GridCopyFileName = none ; ファイル名をコピー
 # GridSearchNameEverything = none ; 名前で検索: Everything で探す
 # GridSearchNameMetadata = none ; 名前で検索: アイテム検索で探す
 # GridSearchNameLocal = none ; 名前で検索: この場所で絞り込む
@@ -298,18 +297,6 @@
 # GridHelpAskManual = none ; マニュアルに質問する…
 # GridCopyImage = none ; 画像をクリップボードにコピー
 # GridCopyEditedImage = none ; 編集を反映した画像をコピー
-# GridOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
-# GridJumpToFolder = none ; フォルダに移動
-# GridJumpToBookFolder = none ; この本のフォルダに移動
-# GridMinimizeWindow = none ; ウィンドウ最小化
-# GridCloseMainWindow = none ; メインウィンドウを閉じる
-# GridQuitApplication = none ; アプリを終了する
-# GridToggleSnapshotLock = none ; ★固定
-# GridScrollTop = none ; 一覧の先頭へスクロール
-# GridScrollBottom = none ; 一覧の末尾へスクロール
-# GridOpenFavoritePicker = none ; お気に入りを選ぶ
-# GridCopyEditBundle = none ; 編集内容をコピー
-# GridPasteEditBundle = none ; 編集内容を貼り付け
 # GridRefBoardPlaceImage = none ; 付箋にする
 # GridOrganizeFiles = none ; 選択中またはチェック済みの実ファイル/実フォルダの整理先を選ぶ
 # GridToggleCheck = Space ; 選択中の項目のチェックを切り替える
@@ -417,10 +404,6 @@
 [FsCommon] ; フルスクリーン共通
 # FsToggleMetadata.1 = I ; 左右パネルの表示モードを切り替える
 # FsToggleMetadata.2 = Tab ; 左右パネルの表示モードを切り替える
-# FsOpenFolderInExplorer = none ; このフォルダをエクスプローラで開く
-# FsMinimizeWindow = none ; ウィンドウ最小化
-# FsQuitApplication = none ; アプリを終了する
-# FsOpenFavoritePicker = none ; お気に入りを選ぶ
 # FsPageOverviewToggle = O ; ページ一覧の表示切替
 # FsBackToList = Backspace ; フルスクリーンを閉じて一覧へ戻る
 # FsToggleWindowMode = F11 ; ウィンドウ表示と全画面表示を切り替える
@@ -471,7 +454,7 @@
 # RatingBookPreferredStepUp = none ; 評価を1段階上げる（本を優先）
 # RatingBookPreferredStepDown = none ; 評価を1段階下げる（本を優先）
 
-[FsImage] ; 画像
+[FsImage] ; 画像フルスクリーン
 # FsImageScriptSlot1 = none ; スクリプト操作 1
 # FsImageScriptSlot2 = none ; スクリプト操作 2
 # FsImageScriptSlot3 = none ; スクリプト操作 3
@@ -492,7 +475,6 @@
 # FsImageScriptSlot18 = none ; スクリプト操作 18
 # FsImageScriptSlot19 = none ; スクリプト操作 19
 # FsImageScriptSlot20 = none ; スクリプト操作 20
-# FsZoomModeToggle = none ; 全画面ズームモード
 # FsClose = Enter ; 画像フルスクリーンを閉じる
 # FsSiblingPrevLast = none ; 前の兄弟フォルダを末尾から開く
 # FsListOrderPrevLast = none ; 一覧の表示順で前の本を末尾から開く
@@ -522,12 +504,10 @@
 # FsAddToCollectionTarget = none ; 現在の実画像を追加先のコレクションへ追加する
 # FsExport = Ctrl+E ; 現在の表示結果を別ファイルへ書き出す
 # FsCopyEditedImage = none ; 編集を反映した画像をコピー
-# FsCopyEditBundle = none ; 編集内容をコピー
-# FsPasteEditBundle = none ; 編集内容を貼り付け
 # FsRefBoardPlaceImage = none ; 付箋にする
 # FsCopyFiles = none ; 表示中の実ファイルをコピーする
 # FsCopyPath = none ; パスをコピー
-# FsCopyFileName = none ; ファイル名をコピー。PDFのページではページ名をコピー
+# FsCopyFileName = none ; ファイル名をコピー
 # FsCopyImage = none ; 画像をクリップボードにコピー
 # FsCopyExif = none ; EXIF をテキストでコピー
 # FsCompareToggle = X ; 現在の画像を比較スロットに固定または解除する
@@ -702,7 +682,7 @@
 # FsDeleteConcealMask.1 = Shift+F9 ; 現在ページの隠蔽マスクを削除する
 # FsDeleteConcealMask.2 = Shift+F10 ; 現在ページの隠蔽マスクを削除する
 
-[FsVideo] ; 動画・音声
+[FsVideo] ; 動画フルスクリーン
 # FsVideoScriptSlot1 = none ; スクリプト操作 1
 # FsVideoScriptSlot2 = none ; スクリプト操作 2
 # FsVideoScriptSlot3 = none ; スクリプト操作 3
