@@ -325,13 +325,9 @@ fn editing_addon_window_id() -> egui::Id {
     egui::Id::unique("editing_addon_dialog")
 }
 
-/// Generic Areas can be touched later in this pass, before layer_ids reflects it.
-/// The shared helper also yields to unrelated foreground layers, so it cannot
-/// enforce this window's specific panel invariant without a one-frame overlap.
+/// Anticipate Area::touch this pass, which the shared helper cannot see yet.
+/// Preserve visible foreground layers already above this window when raising it.
 fn maintain_editing_addon_above_panels(ctx: &egui::Context) {
-    if egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
-        return;
-    }
     let window = egui::LayerId::new(egui::Order::Foreground, editing_addon_window_id());
     let panels = [
         "text_panel",
@@ -349,27 +345,51 @@ fn maintain_editing_addon_above_panels(ctx: &egui::Context) {
     .map(|name| egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name)));
     let pointer_layer = ctx
         .input(|input| {
-            (input.pointer.any_pressed() || input.pointer.any_released())
+            input
+                .pointer
+                .any_pressed()
                 .then(|| input.pointer.interact_pos())
                 .flatten()
         })
         .and_then(|pos| ctx.layer_id_at(pos));
-    let needs_raise = ctx.memory(|memory| {
+    let interacted_panels: Vec<_> = panels
+        .iter()
+        .copied()
+        .filter(|layer| {
+            ctx.read_response(layer.id.with("move"))
+                .is_some_and(|response| response.dragged() || response.clicked())
+        })
+        .collect();
+    let (needs_raise, upper_layers) = ctx.memory(|memory| {
         let mut above_window = false;
-        memory.layer_ids().any(|layer| {
+        let mut needs_raise = false;
+        let mut upper_layers = Vec::new();
+        for layer in memory.layer_ids() {
             if layer == window {
                 above_window = true;
-                return false;
+                continue;
             }
-            panels.contains(&layer)
-                && memory.areas().is_visible(&layer)
-                && (above_window
+            if layer.order != egui::Order::Foreground || !memory.areas().is_visible(&layer) {
+                continue;
+            }
+            if panels.contains(&layer) {
+                needs_raise |= above_window
                     || !memory.areas().visible_last_frame(&layer)
-                    || pointer_layer == Some(layer))
-        })
+                    || pointer_layer == Some(layer)
+                    || interacted_panels.contains(&layer);
+            } else if above_window {
+                upper_layers.push(layer);
+            }
+        }
+        (needs_raise, upper_layers)
     });
     if needs_raise {
         ctx.move_to_top(window);
+        // Equal rank is stably sorted: keep these layers above the window,
+        // including popups and modals, while touched panels return below it.
+        for layer in upper_layers {
+            ctx.move_to_top(layer);
+        }
         #[cfg(test)]
         ctx.data_mut(|data| {
             let key = egui::Id::unique("editing_addon_panel_raise_count");

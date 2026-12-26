@@ -181,10 +181,6 @@ impl Frames {
         // read or press until the second one, which is also the first panel frame.
         let laid_out = ctx.memory(|m| m.areas().visible_last_frame(&window()));
         let before = ctx.memory(|m| m.area_rect(window().id));
-        let front_owned = self.popup
-            || self.modal
-            || egui::Popup::is_any_open(ctx)
-            || ctx.memory(|m| m.top_modal_layer().is_some());
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
@@ -237,6 +233,24 @@ impl Frames {
             .iter()
             .find_map(|shape| title_rect(&shape.shape));
         output.drop_without_applying_deltas();
+        let upper_window = self.ctx.memory(|m| {
+            let mut above = false;
+            m.layer_ids().any(|candidate| {
+                if candidate == window() {
+                    above = true;
+                    return false;
+                }
+                above
+                    && candidate.order == egui::Order::Foreground
+                    && m.areas().is_visible(&candidate)
+                    && !self
+                        .tool
+                        .panels()
+                        .iter()
+                        .any(|name| candidate == layer(name))
+                    && candidate != layer("text_add_onomatopoeia_dialog")
+            })
+        });
         // The window can be dragged from anywhere, its buttons included. While it
         // moves, the button rectangles are one frame behind the Area; the resting
         // frame after every move is checked.
@@ -250,11 +264,11 @@ impl Frames {
                 .is_some_and(|state| state.phase == EditingAddonPhase::Confirm)
             && !egui::Popup::is_any_open(&self.ctx)
             && self.ctx.memory(|m| m.top_modal_layer().is_none())
+            && !upper_window
         {
             self.assert_actions();
         }
         if panels
-            && !front_owned
             && self.env.editing_addon_install_state.is_some()
             && !egui::Popup::is_any_open(&self.ctx)
             && !self.modal
@@ -285,7 +299,18 @@ impl Frames {
             let below = layers.iter().position(|id| *id == layer(panel)).unwrap();
             assert!(below < top, "{:?} {panel}: {layers:?}", self.size);
         }
-        assert!(self.ctx.memory(|m| m.top_modal_layer().is_none()));
+    }
+
+    fn assert_below(&self, upper: egui::LayerId) {
+        self.assert_above();
+        let layers: Vec<_> = self.ctx.memory(|m| m.layer_ids().collect());
+        let at = |id| {
+            layers
+                .iter()
+                .position(|candidate| *candidate == id)
+                .unwrap()
+        };
+        assert!(at(window()) < at(upper), "{layers:?}");
     }
 
     fn assert_actions(&self) {
@@ -319,6 +344,10 @@ impl Frames {
     }
 
     fn press_panel(&mut self) {
+        self.press_panel_with_upper(None);
+    }
+
+    fn press_panel_with_upper(&mut self, upper: Option<egui::LayerId>) {
         // The production click sink IS a panel widget. Select a gap in it,
         // excluding all other click/drag widgets, so no destructive edit fires.
         let sink_id = egui::Id::unique(self.tool.sink());
@@ -357,10 +386,16 @@ impl Frames {
         // the narrow viewport. Absence is a failure, never a silently skipped click.
         let point = exposed.expect("this scene must retain an exposed panel widget");
         self.tick(true, vec![egui::Event::PointerMoved(point)]);
+        if let Some(upper) = upper {
+            self.assert_below(upper);
+        }
         for pressed in [true, false] {
             assert_eq!(self.ctx.layer_id_at(point), Some(sink.layer_id));
             self.tick(true, pointer(point, pressed));
             self.assert_above();
+            if let Some(upper) = upper {
+                self.assert_below(upper);
+            }
             assert_eq!(self.ctx.layer_id_at(point), Some(sink.layer_id));
             let response = self.ctx.read_response(sink_id).unwrap();
             if pressed {
@@ -375,6 +410,9 @@ impl Frames {
         for _ in 0..3 {
             self.tick(true, vec![]);
             self.assert_above();
+            if let Some(upper) = upper {
+                self.assert_below(upper);
+            }
         }
     }
 
@@ -505,7 +543,21 @@ fn editing_addon_idle_does_not_raise_each_frame() {
 }
 
 #[test]
-fn editing_addon_yields_to_panel_popup_and_modal_then_recovers() {
+fn editing_addon_keeps_later_bubble_window_above_panel_interaction() {
+    let mut f = Frames::new(Tool::Text, egui::vec2(1600.0, 900.0), false);
+    f.start();
+    let bubble = layer("text_add_bubble_dialog");
+    f.env.text_add_bubble_dialog = true;
+    for _ in 0..4 {
+        f.tick(true, vec![]);
+        f.assert_below(bubble);
+    }
+    f.press_panel_with_upper(Some(bubble));
+    assert!(f.env.text_add_bubble_dialog);
+}
+
+#[test]
+fn editing_addon_repairs_panel_order_under_open_popup_and_modal() {
     for modal in [false, true] {
         let mut f = Frames::new(Tool::Text, egui::vec2(1600.0, 900.0), false);
         f.start();
@@ -514,28 +566,41 @@ fn editing_addon_yields_to_panel_popup_and_modal_then_recovers() {
         f.tick(true, vec![]);
         // Deliberately disturb the order while the popup/modal owns the front.
         f.ctx.move_to_top(layer("text_panel"));
+        // move_to_top is deferred until end_pass. This frame applies the
+        // disturbance; subsequent frames must repair it without closing anything.
+        f.tick(true, vec![]);
+        let layers: Vec<_> = f.ctx.memory(|m| m.layer_ids().collect());
+        assert!(
+            layers.iter().position(|l| *l == window()).unwrap()
+                < layers
+                    .iter()
+                    .position(|l| *l == layer("text_panel"))
+                    .unwrap()
+        );
         let before = f.raise_count();
+        let upper = layer(if modal {
+            "overlap_other_modal"
+        } else {
+            "overlap_panel_popup"
+        });
         for _ in 0..3 {
             f.tick(true, vec![]);
-            assert_eq!(f.raise_count(), before);
-            let layers: Vec<_> = f.ctx.memory(|m| m.layer_ids().collect());
-            assert!(
-                layers.iter().position(|l| *l == window()).unwrap()
-                    < layers
-                        .iter()
-                        .position(|l| *l == layer("text_panel"))
-                        .unwrap()
-            );
+            f.assert_below(upper);
+            if modal {
+                assert_eq!(f.ctx.memory(|m| m.top_modal_layer()), Some(upper));
+            } else {
+                assert!(egui::Popup::is_any_open(&f.ctx));
+            }
         }
+        assert!(f.raise_count() > before);
         f.popup = false;
         f.modal = false;
         egui::Popup::close_all(&f.ctx);
-        // Modal ownership is last-pass state, cleared at the next pass boundary.
+        // Even the first frame after closing must retain the recovered order.
         for _ in 0..3 {
             f.tick(true, vec![]);
+            f.assert_above();
         }
-        f.assert_above();
-        assert!(f.raise_count() > before);
     }
 }
 
@@ -599,10 +664,34 @@ fn editing_addon_opened_from_onomatopoeia_picker_stays_above_it() {
     let point = rect.min + egui::vec2(12.0, 12.0);
     assert_eq!(f.ctx.layer_id_at(point), Some(picker));
     f.tick(true, vec![egui::Event::PointerMoved(point)]);
-    for pressed in [true, false] {
-        f.tick(true, pointer(point, pressed));
+    f.tick(true, pointer(point, true));
+    above(&f);
+    let mut previous = rect;
+    // Stay on the exposed end of the title and retain overlap with the addon
+    // window throughout eight consecutive dragging frames, without a release.
+    for step in 1..=8 {
+        let point = point + egui::vec2(step as f32 * 8.0, step as f32 * 2.0);
+        f.tick(true, vec![egui::Event::PointerMoved(point)]);
+        assert!(
+            f.ctx
+                .read_response(picker.id.with("move"))
+                .unwrap()
+                .dragged()
+        );
+        let current = f.ctx.memory(|m| m.area_rect(picker.id)).unwrap();
+        assert_ne!(
+            current.min, previous.min,
+            "the real picker must move each frame"
+        );
+        assert!(
+            current.intersects(f.rect()),
+            "retain overlap on drag frame {step}"
+        );
         above(&f);
+        previous = current;
     }
+    f.tick(true, pointer(point + egui::vec2(64.0, 16.0), false));
+    above(&f);
     f.tick(true, vec![]);
     above(&f);
     assert!(f.env.text_add_onomatopoeia_dialog);
