@@ -9252,13 +9252,6 @@ impl App {
         }
 
         match action {
-            RingActionId::Key(action) => {
-                crate::logger::log(format!(
-                    "Unconnected assigned action: {}",
-                    action.ini_name()
-                ));
-                None
-            }
             RingActionId::None | RingActionId::Unknown(_) => None,
             // Script slots are routed above, before ordinary ring action dispatch.
             RingActionId::ScriptSlot1

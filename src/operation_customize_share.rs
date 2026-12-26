@@ -189,12 +189,6 @@ pub fn to_json(bundle: &OperationCustomizeBundle) -> Result<String, serde_json::
 }
 
 pub fn parse_json(json: &str) -> Result<ParsedImport, ImportError> {
-    parse_json_with_screens(json, crate::assigned_route::NEW_ASSIGNMENT_SCREENS)
-}
-pub fn parse_json_with_screens(
-    json: &str,
-    opened: &[crate::keymap::OperationScreenId],
-) -> Result<ParsedImport, ImportError> {
     let mut bundle: OperationCustomizeBundle = serde_json::from_str(json)?;
     if bundle.format != OPERATION_CUSTOMIZE_FORMAT {
         return Err(ImportError::WrongFormat(bundle.format));
@@ -242,9 +236,8 @@ pub fn parse_json_with_screens(
     ignored_items += original_override_count.saturating_sub(ordered_overrides.len());
     bundle.keymap.overrides = ordered_overrides;
 
-    let mut original_ring = bundle.ring_shortcuts.clone();
-    crate::assigned_route::canonicalize_assignments(&mut original_ring, opened);
-    bundle.ring_shortcuts.sanitize_with_screens(opened);
+    let original_ring = bundle.ring_shortcuts.clone();
+    bundle.ring_shortcuts.sanitize();
     if original_ring != bundle.ring_shortcuts {
         let changed = structured_change_count(&original_ring, &bundle.ring_shortcuts).max(1);
         ignored_items += changed;

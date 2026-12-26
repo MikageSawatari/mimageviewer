@@ -30,10 +30,6 @@ use crate::ui_fullscreen::draw_icons::{PanelToggleColors, panel_toggle_button};
 use crate::vector_edit;
 
 #[cfg(test)]
-#[path = "ui_erase_edit_action_body_1212_tests.rs"]
-mod edit_action_body_1212_tests;
-
-#[cfg(test)]
 use crate::edit_preview::EditPreviewHoldState;
 
 /// 消しゴム MI-GAN ジョブの用途。
@@ -318,14 +314,6 @@ pub(crate) fn black_flatten_if_transparent(img: &egui::ColorImage) -> Option<egu
 
 /// Undo スタックの最大エントリ数。
 const UNDO_MAX: usize = 20;
-
-/// Whether an edit action keeps processing this pass's keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EditActionBodyOutcome {
-    Continue,
-    EndKeys,
-    NotForScreen,
-}
 
 impl App {
     pub(crate) fn apply_mask_detect_to_erase(
@@ -750,126 +738,6 @@ impl App {
 
     // ── キー入力 ──────────────────────────────────────────────────
 
-    /// Execute a resolved Press action. Input ownership and key consumption stay in the handler.
-    pub(crate) fn apply_erase_key_action(
-        &mut self,
-        ctx: &egui::Context,
-        fs_idx: usize,
-        action: KeyAction,
-    ) -> EditActionBodyOutcome {
-        match action {
-            KeyAction::EraseConfirm => {
-                self.execute_erase_inpaint(ctx, fs_idx);
-                return EditActionBodyOutcome::EndKeys;
-            }
-            KeyAction::EraseConfirmPolygon => {
-                if self.erase_tool == EraseTool::Polygon
-                    && let Some(pts) = crate::manual_mask_tools::take_completed_polygon(
-                        &mut self.erase_lasso_points,
-                    )
-                {
-                    self.push_undo_snapshot();
-                    self.paint_polygon(&pts, self.erase_paint_mode);
-                    self.show_feedback_toast("[多角形を確定]".to_string());
-                    return EditActionBodyOutcome::EndKeys;
-                }
-            }
-            KeyAction::EraseRedo => {
-                if self.redo_erase() {
-                    self.show_feedback_toast("[やり直す]".to_string());
-                } else {
-                    self.show_feedback_warning("[履歴なし]".to_string());
-                }
-            }
-            KeyAction::EraseUndo => {
-                if self.erase_tool == EraseTool::Polygon && !self.erase_lasso_points.is_empty() {
-                    if !self.admit_book_append_followup_mutation() {
-                        return EditActionBodyOutcome::EndKeys;
-                    }
-                    self.erase_lasso_points.pop();
-                    self.show_feedback_toast("[頂点を戻す]".to_string());
-                    return EditActionBodyOutcome::EndKeys;
-                }
-                if self.undo_erase() {
-                    self.show_feedback_toast("[元に戻す]".to_string());
-                } else {
-                    self.show_feedback_warning("[履歴なし]".to_string());
-                }
-            }
-            KeyAction::EraseDeleteShape => {
-                if let Some(idx) = self.erase_selected_shape {
-                    if idx < self.erase_shapes.len() {
-                        if !self.admit_book_append_followup_mutation() {
-                            return EditActionBodyOutcome::EndKeys;
-                        }
-                        self.push_undo_snapshot();
-                        self.erase_shapes.remove(idx);
-                        self.erase_selected_shape = None;
-                        self.erase_drag = None;
-                        self.erase_mask_texture = None;
-                        // shape を消したので preview cache も破棄しないと「shape を消した
-                        // 直後の再 preview で古い inpaint 結果が一瞬見える」状態が残る
-                        // (Codex R5 P2)。
-                        if let Some(fs_idx) = self.fullscreen_idx {
-                            self.clear_erase_preview(fs_idx);
-                        }
-                        self.show_feedback_toast("[ベクタ削除]".to_string());
-                    }
-                }
-            }
-            KeyAction::EraseToolSelect => {
-                let toast = self.erase_tool_toast("選択", EraseTool::Select);
-                self.switch_erase_tool(EraseTool::Select, &toast);
-            }
-            KeyAction::EraseToolBrush => {
-                let toast = self.erase_tool_toast("筆", EraseTool::Brush);
-                self.switch_erase_tool(EraseTool::Brush, &toast);
-            }
-            KeyAction::EraseToolBucket => {
-                let toast = self.erase_tool_toast("バケツ", EraseTool::Bucket);
-                self.switch_erase_tool(EraseTool::Bucket, &toast);
-            }
-            KeyAction::EraseToolLasso => {
-                let toast = self.erase_tool_toast("囲み", EraseTool::Lasso);
-                self.switch_erase_tool(EraseTool::Lasso, &toast);
-            }
-            KeyAction::EraseToolPolygon => {
-                let toast = self.erase_tool_toast("多角形", EraseTool::Polygon);
-                self.switch_erase_tool(EraseTool::Polygon, &toast);
-            }
-            KeyAction::EraseToolVLine => {
-                let toast = self.erase_tool_toast("縦線", EraseTool::VertLine);
-                self.switch_erase_tool(EraseTool::VertLine, &toast);
-            }
-            KeyAction::EraseToolHLine => {
-                let toast = self.erase_tool_toast("横線", EraseTool::HorizLine);
-                self.switch_erase_tool(EraseTool::HorizLine, &toast);
-            }
-            KeyAction::EraseToolLine => {
-                let toast = self.erase_tool_toast("直線", EraseTool::Line);
-                self.switch_erase_tool(EraseTool::Line, &toast);
-            }
-            KeyAction::EraseToolRect => {
-                let toast = self.erase_tool_toast("矩形", EraseTool::Rect);
-                self.switch_erase_tool(EraseTool::Rect, &toast);
-            }
-            KeyAction::EraseToolEllipse => {
-                let toast = self.erase_tool_toast("楕円", EraseTool::Ellipse);
-                self.switch_erase_tool(EraseTool::Ellipse, &toast);
-            }
-            KeyAction::ErasePaintMode => {
-                self.erase_paint_mode = true;
-                self.show_feedback_toast("[描画モード]".to_string());
-            }
-            KeyAction::EraseEraseMode => {
-                self.erase_paint_mode = false;
-                self.show_feedback_toast("[消去モード]".to_string());
-            }
-            _ => return EditActionBodyOutcome::NotForScreen,
-        }
-        EditActionBodyOutcome::Continue
-    }
-
     /// 消しゴムモード中のキー入力を処理する。
     /// 通常のフルスクリーンショートカットをブロックし、消しゴム専用キーのみ有効にする。
     pub(crate) fn handle_erase_keys(&mut self, ctx: &egui::Context, fs_idx: usize) -> FsKeyAction {
@@ -928,11 +796,8 @@ impl App {
         // E: inpaint 実行 (ESC と同じく execute_erase_inpaint を呼ぶ)
         let key_e = self.keymap.consume_action(ctx, KeyAction::EraseConfirm);
         if key_e {
-            if self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseConfirm)
-                == EditActionBodyOutcome::EndKeys
-            {
-                return action;
-            }
+            self.execute_erase_inpaint(ctx, fs_idx);
+            return action;
         }
 
         // 既定 Enter: 多角形ツールの頂点列を確定。
@@ -940,9 +805,13 @@ impl App {
             .keymap
             .consume_action(ctx, KeyAction::EraseConfirmPolygon);
         if confirm_polygon
-            && self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseConfirmPolygon)
-                == EditActionBodyOutcome::EndKeys
+            && self.erase_tool == EraseTool::Polygon
+            && let Some(pts) =
+                crate::manual_mask_tools::take_completed_polygon(&mut self.erase_lasso_points)
         {
+            self.push_undo_snapshot();
+            self.paint_polygon(&pts, self.erase_paint_mode);
+            self.show_feedback_toast("[多角形を確定]".to_string());
             return action;
         }
 
@@ -957,7 +826,11 @@ impl App {
             )
         });
         if redo {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseRedo);
+            if self.redo_erase() {
+                self.show_feedback_toast("[やり直す]".to_string());
+            } else {
+                self.show_feedback_warning("[履歴なし]".to_string());
+            }
         }
 
         // Ctrl+Z: Undo
@@ -969,20 +842,43 @@ impl App {
             )
         });
         if ctrl_z {
-            if self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseUndo)
-                == EditActionBodyOutcome::EndKeys
-            {
+            if self.erase_tool == EraseTool::Polygon && !self.erase_lasso_points.is_empty() {
+                if !self.admit_book_append_followup_mutation() {
+                    return action;
+                }
+                self.erase_lasso_points.pop();
+                self.show_feedback_toast("[頂点を戻す]".to_string());
                 return action;
+            }
+            if self.undo_erase() {
+                self.show_feedback_toast("[元に戻す]".to_string());
+            } else {
+                self.show_feedback_warning("[履歴なし]".to_string());
             }
         }
 
         // Delete: 選択中のベクタオブジェクトを削除
         let key_del = self.keymap.consume_action(ctx, KeyAction::EraseDeleteShape);
-        if key_del
-            && self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseDeleteShape)
-                == EditActionBodyOutcome::EndKeys
-        {
-            return action;
+        if key_del {
+            if let Some(idx) = self.erase_selected_shape {
+                if idx < self.erase_shapes.len() {
+                    if !self.admit_book_append_followup_mutation() {
+                        return action;
+                    }
+                    self.push_undo_snapshot();
+                    self.erase_shapes.remove(idx);
+                    self.erase_selected_shape = None;
+                    self.erase_drag = None;
+                    self.erase_mask_texture = None;
+                    // shape を消したので preview cache も破棄しないと「shape を消した
+                    // 直後の再 preview で古い inpaint 結果が一瞬見える」状態が残る
+                    // (Codex R5 P2)。
+                    if let Some(fs_idx) = self.fullscreen_idx {
+                        self.clear_erase_preview(fs_idx);
+                    }
+                    self.show_feedback_toast("[ベクタ削除]".to_string());
+                }
+            }
         }
 
         // Ctrl で 10 倍 (平行移動/回転とも同じ修飾キーに揃える)。
@@ -1065,44 +961,56 @@ impl App {
         let key_r_tool = self.keymap.consume_action(ctx, KeyAction::EraseToolRect);
         let key_o_tool = self.keymap.consume_action(ctx, KeyAction::EraseToolEllipse);
         if key_s_tool {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolSelect);
+            let toast = self.erase_tool_toast("選択", EraseTool::Select);
+            self.switch_erase_tool(EraseTool::Select, &toast);
         }
         if key_b {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolBrush);
+            let toast = self.erase_tool_toast("筆", EraseTool::Brush);
+            self.switch_erase_tool(EraseTool::Brush, &toast);
         }
         if key_k {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolBucket);
+            let toast = self.erase_tool_toast("バケツ", EraseTool::Bucket);
+            self.switch_erase_tool(EraseTool::Bucket, &toast);
         }
         if key_l {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolLasso);
+            let toast = self.erase_tool_toast("囲み", EraseTool::Lasso);
+            self.switch_erase_tool(EraseTool::Lasso, &toast);
         }
         if key_p {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolPolygon);
+            let toast = self.erase_tool_toast("多角形", EraseTool::Polygon);
+            self.switch_erase_tool(EraseTool::Polygon, &toast);
         }
         if key_v {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolVLine);
+            let toast = self.erase_tool_toast("縦線", EraseTool::VertLine);
+            self.switch_erase_tool(EraseTool::VertLine, &toast);
         }
         if key_h {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolHLine);
+            let toast = self.erase_tool_toast("横線", EraseTool::HorizLine);
+            self.switch_erase_tool(EraseTool::HorizLine, &toast);
         }
         if key_i {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolLine);
+            let toast = self.erase_tool_toast("直線", EraseTool::Line);
+            self.switch_erase_tool(EraseTool::Line, &toast);
         }
         if key_r_tool {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolRect);
+            let toast = self.erase_tool_toast("矩形", EraseTool::Rect);
+            self.switch_erase_tool(EraseTool::Rect, &toast);
         }
         if key_o_tool {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseToolEllipse);
+            let toast = self.erase_tool_toast("楕円", EraseTool::Ellipse);
+            self.switch_erase_tool(EraseTool::Ellipse, &toast);
         }
 
         // D: 描画モード, F: 消去モード
         let key_d = self.keymap.consume_action(ctx, KeyAction::ErasePaintMode);
         let key_f = self.keymap.consume_action(ctx, KeyAction::EraseEraseMode);
         if key_d {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::ErasePaintMode);
+            self.erase_paint_mode = true;
+            self.show_feedback_toast("[描画モード]".to_string());
         }
         if key_f {
-            self.apply_erase_key_action(ctx, fs_idx, KeyAction::EraseEraseMode);
+            self.erase_paint_mode = false;
+            self.show_feedback_toast("[消去モード]".to_string());
         }
 
         // erase_mode 中は通常のフルスクリーンショートカットを無効化するため、

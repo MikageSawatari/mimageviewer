@@ -30,7 +30,6 @@ use crate::app::{App, TextDrag, TextDragKind, TextMarquee, TextSmartGuides};
 use crate::comic_presets::{ShapeStylePreset, TextStylePreset, WindowStylePreset};
 use crate::displayed_image_transform::DisplayedImageTransform;
 use crate::keymap::{KeyAction, ModKind, modifier_held_via_os};
-use crate::ui_erase::EditActionBodyOutcome;
 use crate::ui_fullscreen::FsKeyAction;
 use comic_core::{
     AnnotationKind, AnnotationObject, BubbleObject, BubbleShape, DecoKind, DecoPlacement,
@@ -2277,30 +2276,6 @@ impl App {
 
     // ── キー入力 ────────────────────────────────────────────────────
 
-    /// Execute a resolved Press action. Input ownership and key consumption stay in the handler.
-    pub(crate) fn apply_text_key_action(
-        &mut self,
-        _ctx: &egui::Context,
-        _fs_idx: usize,
-        action: KeyAction,
-    ) -> EditActionBodyOutcome {
-        match action {
-            KeyAction::TextConfirm => {
-                self.reset_text_mode();
-                EditActionBodyOutcome::EndKeys
-            }
-            KeyAction::TextUndo => {
-                self.do_comic_undo();
-                EditActionBodyOutcome::EndKeys
-            }
-            KeyAction::TextRedo => {
-                self.do_comic_redo();
-                EditActionBodyOutcome::EndKeys
-            }
-            _ => EditActionBodyOutcome::NotForScreen,
-        }
-    }
-
     /// テキストモード中のキー処理。`ui_fullscreen` のキーハンドラ冒頭で
     /// `if self.text_mode { return self.handle_text_keys(...) }` として委譲される。
     ///
@@ -2324,11 +2299,8 @@ impl App {
         // Ctrl+T: 再押下で退場。
         let ctrl_t = self.keymap.consume_action(ctx, KeyAction::TextConfirm);
         if ctrl_t {
-            if self.apply_text_key_action(ctx, _fs_idx, KeyAction::TextConfirm)
-                == EditActionBodyOutcome::EndKeys
-            {
-                return action;
-            }
+            self.reset_text_mode();
+            return action;
         }
 
         let editing_text = ctx.memory(|m| m.focused().is_some());
@@ -2355,18 +2327,12 @@ impl App {
                 crate::keymap::EditHistoryKey::Action(KeyAction::TextUndo),
             );
             if undo {
-                if self.apply_text_key_action(ctx, _fs_idx, KeyAction::TextUndo)
-                    == EditActionBodyOutcome::EndKeys
-                {
-                    return action;
-                }
+                self.do_comic_undo();
+                return action;
             }
             if redo {
-                if self.apply_text_key_action(ctx, _fs_idx, KeyAction::TextRedo)
-                    == EditActionBodyOutcome::EndKeys
-                {
-                    return action;
-                }
+                self.do_comic_redo();
+                return action;
             }
         }
 

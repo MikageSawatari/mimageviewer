@@ -457,12 +457,6 @@ impl MouseGestureProfile {
         self.bindings = sanitized;
     }
 
-    pub fn match_for_pattern(&self, pattern: &[MouseGestureDirection]) -> Option<&RingActionId> {
-        self.bindings
-            .iter()
-            .find(|b| b.pattern == pattern)
-            .map(|b| &b.action)
-    }
     pub fn action_for_pattern(&self, pattern: &[MouseGestureDirection]) -> RingActionId {
         self.bindings
             .iter()
@@ -541,7 +535,6 @@ impl RingDirection {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RingActionId {
-    Key(crate::keymap::KeyAction),
     None,
     ScriptSlot1,
     ScriptSlot2,
@@ -761,14 +754,6 @@ pub enum RingActionId {
 }
 
 impl RingActionId {
-    pub fn canonical(
-        action: Self,
-        screen: crate::keymap::OperationScreenId,
-        input: crate::assigned_route::AssignmentInput,
-    ) -> Self {
-        crate::assigned_route::canonical(action, screen, input)
-    }
-
     /// Only actions whose existing viewer meaning belongs to overview's executable set.
     /// ImageHome/End, slideshow, close, editing and other saved slots are never reinterpreted.
     pub fn page_overview_key_action(&self) -> Option<crate::keymap::KeyAction> {
@@ -1384,7 +1369,7 @@ impl RingActionId {
         }
     }
 
-    pub(crate) fn is_location_navigation_action(&self) -> bool {
+    fn is_location_navigation_action(&self) -> bool {
         self.favorite_slot_number().is_some()
             || self.saved_group_key_action().is_some()
             || self.drive_letter().is_some()
@@ -1438,21 +1423,6 @@ impl RingActionId {
             return Self::DRIVE_STRINGS[(letter as u8 - b'C') as usize];
         }
         match self {
-            Self::Key(action) => {
-                static NAMES: std::sync::OnceLock<
-                    std::collections::HashMap<crate::keymap::KeyAction, String>,
-                > = std::sync::OnceLock::new();
-                NAMES
-                    .get_or_init(|| {
-                        crate::keymap::KeyAction::all()
-                            .iter()
-                            .map(|&a| (a, format!("key:{}", a.ini_name())))
-                            .collect()
-                    })
-                    .get(action)
-                    .unwrap()
-                    .as_str()
-            }
             Self::None => "none",
             Self::AddToBook => "add_to_book",
             Self::AddToCollection => "add_to_collection",
@@ -1673,9 +1643,6 @@ impl RingActionId {
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        if let Some(name) = s.trim().strip_prefix("key:") {
-            return crate::keymap::KeyAction::parse_ini_name(name).map(Self::Key);
-        }
         let key = s.trim().to_ascii_lowercase();
         if let Some(entry) = Self::SCRIPT_SLOTS
             .iter()
@@ -2067,7 +2034,6 @@ impl RingActionId {
             Self::VideoSeekForwardMedium => "中シークで進める",
             Self::VideoSeekBackLarge => "大シークで戻す",
             Self::VideoSeekForwardLarge => "大シークで進める",
-            Self::Key(action) => action.description(),
             Self::Unknown(_) => "不明なアクション",
         }
     }
@@ -3141,103 +3107,8 @@ impl Default for RingShortcutProfile {
     }
 }
 
-fn deserialize_assignment_screens<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<std::collections::BTreeMap<String, crate::assigned_route::ScreenAssignments>, D::Error>
-{
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, value)| {
-            crate::keymap::OperationScreenId::from_name(name)?;
-            let Some(fields) = value.as_object() else {
-                log::warn!("Invalid assignment: {}.screen", name);
-                return None;
-            };
-            let mut screen = crate::assigned_route::ScreenAssignments::default();
-            for (field, target) in [
-                ("back", &mut screen.back),
-                ("forward", &mut screen.forward),
-                ("middle", &mut screen.middle),
-            ] {
-                if let Some(value) = fields.get(field) {
-                    *target =
-                        read_assignment_field::<Option<RingActionId>>(name, field, value).flatten();
-                }
-            }
-            if let Some(value) = fields.get("gestures") {
-                if let Some(rows) = value.as_array() {
-                    for (index, row) in rows.iter().enumerate() {
-                        let field = format!("gestures[{index}]");
-                        // Screen overrides must not shorten a malformed pattern into a
-                        // different binding that shadows a later, valid row. The shipped
-                        // common profiles keep their permissive pattern deserializer.
-                        if row
-                            .get("pattern")
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|pattern| {
-                                pattern.iter().any(|direction| {
-                                    direction
-                                        .as_str()
-                                        .and_then(MouseGestureDirection::from_str)
-                                        .is_none()
-                                })
-                            })
-                        {
-                            log::warn!("Invalid assignment: {}.{}", name, field);
-                            continue;
-                        }
-                        if let Some(binding) = read_assignment_field(name, &field, row) {
-                            screen.gestures.push(binding);
-                        }
-                    }
-                } else {
-                    log::warn!("Invalid assignment: {}.gestures", name);
-                }
-            }
-            if let Some(value) = fields.get("ring") {
-                if let Some(directions) = value.as_object() {
-                    for &direction in RingDirection::all() {
-                        let field = crate::assigned_route::direction_name(direction);
-                        if let Some(value) = directions.get(field) {
-                            if let Some(action) =
-                                read_assignment_field(name, &format!("ring.{field}"), value)
-                            {
-                                screen.ring.insert(field.to_owned(), action);
-                            }
-                        }
-                    }
-                } else {
-                    log::warn!("Invalid assignment: {}.ring", name);
-                }
-            }
-            (!screen.is_empty()).then_some((name.clone(), screen))
-        })
-        .collect())
-}
-fn read_assignment_field<T: serde::de::DeserializeOwned>(
-    screen: &str,
-    field: &str,
-    value: &serde_json::Value,
-) -> Option<T> {
-    match serde_json::from_value(value.clone()) {
-        Ok(parsed) => Some(parsed),
-        Err(_) => {
-            log::warn!("Invalid assignment: {}.{}", screen, field);
-            None
-        }
-    }
-}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RingShortcutSettings {
-    #[serde(
-        default,
-        deserialize_with = "deserialize_assignment_screens",
-        skip_serializing_if = "std::collections::BTreeMap::is_empty"
-    )]
-    pub screens: std::collections::BTreeMap<String, crate::assigned_route::ScreenAssignments>,
     // Compatibility only: old builds used this as a global right-drag ring toggle.
     // Missing per-context modes inherit this value; new UI writes right_drag_*.
     #[serde(default)]
@@ -3471,11 +3342,6 @@ impl RingShortcutSettings {
     }
 
     pub fn sanitize(&mut self) {
-        self.sanitize_with_screens(crate::assigned_route::NEW_ASSIGNMENT_SCREENS);
-    }
-    pub fn sanitize_with_screens(&mut self, opened: &[crate::keymap::OperationScreenId]) {
-        crate::assigned_route::canonicalize_assignments(self, opened);
-        let mut original = self.clone();
         self.gamepad_ring_enabled = true;
         Self::sanitize_right_drag_mode(&mut self.right_drag_grid);
         Self::sanitize_right_drag_mode(&mut self.right_drag_image);
@@ -3514,8 +3380,6 @@ impl RingShortcutSettings {
             MouseBackForwardActionId::FolderHistoryPrevNext
             | MouseBackForwardActionId::TreeFolderPrevNext => {
                 self.set_mouse_buttons_from_legacy_pair(self.mouse_back_forward_action.clone());
-                original
-                    .set_mouse_buttons_from_legacy_pair(original.mouse_back_forward_action.clone());
                 self.mouse_back_forward_action = MouseBackForwardActionId::None;
                 self.mouse_nav_prompt_done = true;
             }
@@ -3524,14 +3388,12 @@ impl RingShortcutSettings {
             }
             MouseBackForwardActionId::None => {}
         }
-        crate::assigned_route::sanitize_open_assignments(self, &original, opened);
     }
 }
 
 impl Default for RingShortcutSettings {
     fn default() -> Self {
         Self {
-            screens: Default::default(),
             mouse_flick_enabled: false,
             right_drag_grid: None,
             right_drag_image: None,

@@ -1,6 +1,4 @@
 //! In-memory operation views and atomic edit preparation, independent of App.
-use crate::assigned_route::{self, AssignmentInput, NEW_ASSIGNMENT_SCREENS};
-use crate::keymap::OperationScreenId;
 use crate::keymap::{
     self, BindingConflict, BindingConflictKind, Chord, KeyAction, KeyBindingOverride, KeyTrigger,
     Keymap, KeymapSettings,
@@ -76,7 +74,6 @@ enum OptionSlot {
 
 #[derive(Clone, Copy, Debug)]
 enum Slot {
-    Screen(OperationScreenId, ScreenSlot),
     Ring(RingShortcutContext, RingDirection),
     Mouse(RingShortcutContext, MouseButtonSlot),
     Gesture(RightDragContext),
@@ -85,99 +82,8 @@ enum Slot {
     Option(OptionSlot),
 }
 
-#[derive(Clone, Copy, Debug)]
-enum ScreenSlot {
-    Button(MouseButtonSlot),
-    Gesture,
-    Ring(RingDirection),
-}
 impl Slot {
-    fn assignment(self) -> Option<(OperationScreenId, AssignmentInput)> {
-        Some(match self {
-            Self::Screen(s, ScreenSlot::Button(_)) => (s, AssignmentInput::MouseButton),
-            Self::Screen(s, ScreenSlot::Gesture) => (s, AssignmentInput::Gesture),
-            Self::Screen(s, ScreenSlot::Ring(_)) => (s, AssignmentInput::Ring),
-            Self::Ring(c, _) => (assigned_route::screen_for_context(c), AssignmentInput::Ring),
-            Self::Mouse(c, _) => (
-                assigned_route::screen_for_context(c),
-                AssignmentInput::MouseButton,
-            ),
-            Self::Gesture(c) => (
-                match c {
-                    RightDragContext::Grid => OperationScreenId::Grid,
-                    RightDragContext::ImageFullscreen => OperationScreenId::Image,
-                    RightDragContext::VideoFullscreen => OperationScreenId::Video,
-                    RightDragContext::EditMode => return None,
-                },
-                AssignmentInput::Gesture,
-            ),
-            _ => return None,
-        })
-    }
-    fn open_choices(self, opened: &[OperationScreenId]) -> Option<Vec<OperationChoice>> {
-        let (screen, input) = self.assignment()?;
-        if !opened.contains(&screen) {
-            return None;
-        }
-        let mut actions = Vec::new();
-        for &c in RingShortcutContext::all() {
-            actions.extend(RingActionId::available_for_context(c));
-        }
-        actions.extend(
-            KeyAction::all()
-                .iter()
-                .map(|a| RingActionId::canonical(RingActionId::Key(*a), screen, input)),
-        );
-        let mut unique = HashSet::new();
-        let mut choices: Vec<_> = actions
-            .into_iter()
-            .filter(|a| {
-                assigned_route::assigned_route(a, screen, input, opened)
-                    .selectable
-                    .is_ok()
-                    && unique.insert(a.as_str().to_string())
-            })
-            .map(|a| OperationChoice {
-                label: a
-                    .label_for_context(assigned_route::legacy_context(screen))
-                    .into(),
-                value: json!(a),
-            })
-            .collect();
-        if matches!(self, Self::Screen(..)) {
-            choices.insert(
-                0,
-                OperationChoice {
-                    value: json!("inherit"),
-                    label: "元の動作を使う".into(),
-                },
-            );
-        }
-        Some(choices)
-    }
-    fn checked_action(
-        self,
-        value: &Value,
-        opened: &[OperationScreenId],
-    ) -> Result<RingActionId, AgentError> {
-        let (s, i) = self
-            .assignment()
-            .ok_or_else(|| bad("操作のスロットではありません"))?;
-        let a = ring_action(value).ok_or_else(|| bad("不明な操作です"))?;
-        let a = RingActionId::canonical(a, s, i);
-        assigned_route::assigned_route(&a, s, i, opened)
-            .selectable
-            .map_err(|r| bad(r.message()))?;
-        Ok(a)
-    }
-}
-
-impl Slot {
-    #[cfg(test)]
     fn all() -> Vec<Self> {
-        Self::all_with_screens(NEW_ASSIGNMENT_SCREENS)
-    }
-    fn all_with_screens(opened: &[OperationScreenId]) -> Vec<Self> {
         let mut slots = Vec::new();
         for &context in RingShortcutContext::all() {
             slots.extend(
@@ -215,38 +121,11 @@ impl Slot {
             ]
             .map(Self::Option),
         );
-        for &s in opened {
-            if matches!(
-                s,
-                OperationScreenId::Grid | OperationScreenId::Image | OperationScreenId::Video
-            ) {
-                continue;
-            }
-            slots.extend(
-                [
-                    MouseButtonSlot::Back,
-                    MouseButtonSlot::Forward,
-                    MouseButtonSlot::Middle,
-                ]
-                .map(|b| Self::Screen(s, ScreenSlot::Button(b))),
-            );
-            slots.push(Self::Screen(s, ScreenSlot::Gesture));
-            if s == OperationScreenId::PageOverview {
-                slots.extend(
-                    RingDirection::all()
-                        .iter()
-                        .map(|&d| Self::Screen(s, ScreenSlot::Ring(d))),
-                );
-            }
-        }
         slots
     }
 
     fn parse(name: &str) -> Result<Self, AgentError> {
-        Self::parse_with_screens(name, NEW_ASSIGNMENT_SCREENS)
-    }
-    fn parse_with_screens(name: &str, opened: &[OperationScreenId]) -> Result<Self, AgentError> {
-        Self::all_with_screens(opened)
+        Self::all()
             .into_iter()
             .find(|slot| slot.name() == name)
             .ok_or_else(|| {
@@ -258,11 +137,6 @@ impl Slot {
 
     fn name(self) -> String {
         match self {
-            Self::Screen(s, slot) => match slot {
-                ScreenSlot::Button(b) => format!("mouse.screen.{}.{}", s.name(), b.log_name()),
-                ScreenSlot::Gesture => format!("gesture.screen.{}", s.name()),
-                ScreenSlot::Ring(d) => format!("ring.screen.{}.{}", s.name(), direction_name(d)),
-            },
             Self::Ring(context, direction) => format!(
                 "ring.{}.{}",
                 context_name(drag_context(context)),
@@ -296,11 +170,6 @@ impl Slot {
 
     fn label(self) -> String {
         match self {
-            Self::Screen(s, part) => match part {
-                ScreenSlot::Button(b) => format!("マウス ({}) {}", s.label(), b.label()),
-                ScreenSlot::Gesture => format!("ジェスチャー ({})", s.label()),
-                ScreenSlot::Ring(d) => format!("リング ({}) {}", s.label(), d.label()),
-            },
             Self::Ring(context, direction) => {
                 format!("リング ({}) {}", context.label(), direction.label())
             }
@@ -329,57 +198,11 @@ impl Slot {
     fn value(self, bundle: &OperationCustomizeBundle) -> Value {
         let ring = &bundle.ring_shortcuts;
         match self {
-            Self::Screen(s, slot) => {
-                let data = ring.screens.get(s.name()).cloned().unwrap_or_default();
-                match slot {
-                    ScreenSlot::Button(b) => {
-                        let action = match b {
-                            MouseButtonSlot::Back => data.back,
-                            MouseButtonSlot::Forward => data.forward,
-                            MouseButtonSlot::Middle => data.middle,
-                        };
-                        json!(
-                            action
-                                .map(|a| a.as_str().to_string())
-                                .unwrap_or_else(|| "inherit".into())
-                        )
-                    }
-                    ScreenSlot::Ring(d) => {
-                        let action = data.ring.get(direction_name(d));
-                        json!(action.map(|a| a.as_str()).unwrap_or("inherit"))
-                    }
-                    ScreenSlot::Gesture => {
-                        let rows: Vec<_> = data
-                            .gestures
-                            .iter()
-                            .map(|b| json!({"pattern":pattern_name(&b.pattern), "action":b.action}))
-                            .collect();
-                        json!(rows)
-                    }
-                }
-            }
-            Self::Ring(context, direction) => {
-                let action = ring
-                    .profile(context)
-                    .slots
-                    .get(direction.slot_index())
-                    .unwrap_or(&RingActionId::None);
-                json!(action)
-            }
-            Self::Mouse(context, button) => {
-                json!(ring.mouse_button_profile(context).action(button))
-            }
-            Self::Gesture(context) => {
-                let rows: Vec<_> = ring
-                    .mouse_gesture_profile(context)
-                    .bindings
-                    .iter()
-                    .map(
-                        |b| json!({"pattern":pattern_name(&b.pattern), "action":b.action.as_str()}),
-                    )
-                    .collect();
-                json!(rows)
-            }
+            Self::Ring(context, direction) => json!(ring.profile(context).slots.get(direction.slot_index()).unwrap_or(&RingActionId::None)),
+            Self::Mouse(context, button) => json!(ring.mouse_button_profile(context).action(button)),
+            Self::Gesture(context) => json!(ring.mouse_gesture_profile(context).bindings.iter().map(|binding| {
+                json!({"pattern": pattern_name(&binding.pattern), "action": binding.action.as_str()})
+            }).collect::<Vec<_>>()),
             Self::RightDrag(context) => json!(ring.right_drag_mode(context)),
             Self::ShortClick(context) => json!(ring.viewer_short_right_click_action(context)),
             Self::Option(option) => match option {
@@ -397,14 +220,7 @@ impl Slot {
         }
     }
 
-    #[cfg(test)]
     fn choices(self) -> Vec<OperationChoice> {
-        self.choices_with_screens(NEW_ASSIGNMENT_SCREENS)
-    }
-    fn choices_with_screens(self, opened: &[OperationScreenId]) -> Vec<OperationChoice> {
-        if let Some(choices) = self.open_choices(opened) {
-            return choices;
-        }
         let actions = match self {
             Self::Ring(context, _) => Some((RingActionId::available_for_context(context), context)),
             Self::Mouse(context, _) => Some((
@@ -498,17 +314,13 @@ impl Slot {
     }
 
     fn value_label(self, value: &Value) -> Value {
-        self.value_label_with_screens(value, NEW_ASSIGNMENT_SCREENS)
-    }
-
-    fn value_label_with_screens(self, value: &Value, opened: &[OperationScreenId]) -> Value {
         if matches!(
             self,
             Self::Option(OptionSlot::VideoWheelSeek | OptionSlot::VideoWheelAltSeek)
         ) {
             return json!(format!("{value} 秒"));
         }
-        let choices = self.choices_with_screens(opened);
+        let choices = self.choices();
         let label = |value: &Value| {
             choices
                 .iter()
@@ -516,10 +328,7 @@ impl Slot {
                 .map(|choice| choice.label.clone())
                 .unwrap_or_else(|| value.to_string())
         };
-        if matches!(
-            self,
-            Self::Gesture(_) | Self::Screen(_, ScreenSlot::Gesture)
-        ) {
+        if let Self::Gesture(_) = self {
             json!(
                 value
                     .as_array()
@@ -539,81 +348,11 @@ impl Slot {
         }
     }
 
-    #[cfg(test)]
     fn assign(
         self,
         bundle: &mut OperationCustomizeBundle,
         value: &Value,
     ) -> Result<(), AgentError> {
-        self.assign_with_screens(bundle, value, NEW_ASSIGNMENT_SCREENS)
-    }
-    fn assign_with_screens(
-        self,
-        bundle: &mut OperationCustomizeBundle,
-        value: &Value,
-        opened: &[OperationScreenId],
-    ) -> Result<(), AgentError> {
-        if let Some((s, i)) = self.assignment() {
-            if opened.contains(&s) {
-                let mut binding_actions = Vec::new();
-                let inherit = value.as_str() == Some("inherit");
-                if inherit && !matches!(self, Self::Screen(..)) {
-                    return Err(bad("この欄には元の動作の指定はありません"));
-                }
-                if i == AssignmentInput::Gesture && !inherit {
-                    for (pattern, action) in gesture_rows(value)? {
-                        let a = self.checked_action(&json!(action), opened)?;
-                        binding_actions.push(MouseGestureBinding::new(pattern, a));
-                    }
-                }
-                let action = if i != AssignmentInput::Gesture && !inherit {
-                    Some(self.checked_action(value, opened)?)
-                } else {
-                    None
-                };
-                match self {
-                    Self::Screen(s, slot) => {
-                        let data = bundle
-                            .ring_shortcuts
-                            .screens
-                            .entry(s.name().into())
-                            .or_default();
-                        match slot {
-                            ScreenSlot::Button(b) => *data.button_mut(b) = action,
-                            ScreenSlot::Ring(d) => {
-                                if let Some(a) = action {
-                                    data.ring.insert(direction_name(d).into(), a);
-                                } else {
-                                    data.ring.remove(direction_name(d));
-                                }
-                            }
-                            ScreenSlot::Gesture => data.gestures = binding_actions,
-                        }
-                        if data.is_empty() {
-                            bundle.ring_shortcuts.screens.remove(s.name());
-                        }
-                    }
-                    Self::Ring(c, d) => {
-                        bundle.ring_shortcuts.profile_mut(c).slots[d.slot_index()] =
-                            action.ok_or_else(|| bad("この欄には元の動作の指定はありません"))?
-                    }
-                    Self::Mouse(c, b) => {
-                        let p = bundle.ring_shortcuts.mouse_button_profile_mut(c);
-                        *match b {
-                            MouseButtonSlot::Back => &mut p.back,
-                            MouseButtonSlot::Forward => &mut p.forward,
-                            MouseButtonSlot::Middle => &mut p.middle,
-                        } = action.ok_or_else(|| bad("この欄には元の動作の指定はありません"))?;
-                    }
-                    Self::Gesture(c) => {
-                        bundle.ring_shortcuts.mouse_gesture_profile_mut(c).bindings =
-                            binding_actions
-                    }
-                    _ => unreachable!(),
-                }
-                return Ok(());
-            }
-        }
         let name = self.name();
         let invalid = || {
             bad(format!(
@@ -622,7 +361,6 @@ impl Slot {
         };
         let ring = &mut bundle.ring_shortcuts;
         match self {
-            Self::Screen(..) => return Err(invalid()),
             Self::Ring(context, direction) => {
                 let action = ring_action(value).ok_or_else(invalid)?;
                 if !action.is_valid_for_context(context) {
@@ -648,12 +386,22 @@ impl Slot {
                 } = action;
             }
             Self::Gesture(context) => {
+                let entries = value.as_array().ok_or_else(invalid)?;
                 let mut bindings = Vec::new();
-                for (pattern, mut action) in gesture_rows(value).map_err(|_| invalid())? {
-                    if context == RightDragContext::EditMode && opened.iter().any(|s| s.is_edit()) {
-                        action = assigned_route::edit_common_action(action)
-                            .map_err(|r| bad(r.message()))?;
+                for entry in entries {
+                    let object = entry.as_object().ok_or_else(invalid)?;
+                    if object.len() != 2 {
+                        return Err(invalid());
                     }
+                    let pattern = object
+                        .get("pattern")
+                        .and_then(Value::as_str)
+                        .and_then(parse_pattern)
+                        .ok_or_else(invalid)?;
+                    let action = object
+                        .get("action")
+                        .and_then(ring_action)
+                        .ok_or_else(invalid)?;
                     if !action.is_valid_for_right_drag_context(context) {
                         return Err(invalid());
                     }
@@ -726,31 +474,6 @@ impl Slot {
     }
 }
 
-fn gesture_rows(
-    value: &Value,
-) -> Result<Vec<(Vec<MouseGestureDirection>, RingActionId)>, AgentError> {
-    value
-        .as_array()
-        .ok_or_else(|| bad("ジェスチャーの並びを指定してください"))?
-        .iter()
-        .map(|entry| {
-            let object = entry
-                .as_object()
-                .filter(|o| o.len() == 2)
-                .ok_or_else(|| bad("ジェスチャーの行には pattern と action を指定してください"))?;
-            let pattern = object
-                .get("pattern")
-                .and_then(Value::as_str)
-                .and_then(parse_pattern)
-                .ok_or_else(|| bad("不明なジェスチャーです"))?;
-            let action = object
-                .get("action")
-                .and_then(ring_action)
-                .ok_or_else(|| bad("不明な操作です"))?;
-            Ok((pattern, action))
-        })
-        .collect()
-}
 fn ring_action(value: &Value) -> Option<RingActionId> {
     let text = value.as_str()?;
     RingActionId::from_str(text)
@@ -914,13 +637,6 @@ pub(crate) fn prepare_edits(
     before: &OperationCustomizeBundle,
     edits: &OperationEdits,
 ) -> Result<(OperationCustomizeBundle, OperationsWriteResult), AgentError> {
-    prepare_edits_with_screens(before, edits, NEW_ASSIGNMENT_SCREENS)
-}
-fn prepare_edits_with_screens(
-    before: &OperationCustomizeBundle,
-    edits: &OperationEdits,
-    opened: &[OperationScreenId],
-) -> Result<(OperationCustomizeBundle, OperationsWriteResult), AgentError> {
     edits.validate().map_err(bad)?;
     let mut candidate = before.clone();
     let defaults = OperationCustomizeBundle::defaults();
@@ -976,7 +692,7 @@ fn prepare_edits_with_screens(
         }
     }
     for (name, value) in edits.inputs.iter().flatten() {
-        let slot = Slot::parse_with_screens(name, opened)?;
+        let slot = Slot::parse(name)?;
         let target = if value.is_null() {
             slot.value(&defaults)
         } else {
@@ -984,9 +700,9 @@ fn prepare_edits_with_screens(
         };
         // Validate even a no-op, without changing the live bundle.
         let mut validated = candidate.clone();
-        slot.assign_with_screens(&mut validated, &target, opened)?;
+        slot.assign(&mut validated, &target)?;
         let mut normalized = validated.clone();
-        normalized.ring_shortcuts.sanitize_with_screens(opened);
+        normalized.ring_shortcuts.sanitize();
         if slot.value(&validated) != slot.value(&normalized) {
             return Err(bad(format!(
                 "{name}: 正規化で値が変わるため受け付けられません"
@@ -996,14 +712,7 @@ fn prepare_edits_with_screens(
             name: name.clone(),
             label: slot.label(),
             before: slot.value(before),
-            after: if slot.assignment().is_some_and(|(s, _)| opened.contains(&s))
-                || (matches!(slot, Slot::Gesture(RightDragContext::EditMode))
-                    && opened.iter().any(|s| s.is_edit()))
-            {
-                slot.value(&validated)
-            } else {
-                target
-            },
+            after: target,
         };
         if change.before == change.after {
             result.unchanged.push(change);
@@ -1092,13 +801,6 @@ pub(crate) fn change_text(name: &str, value: &Value) -> String {
 pub(crate) fn get_operations(
     bundle: &OperationCustomizeBundle,
     request: &OperationsQuery,
-) -> Result<OperationsPage, AgentError> {
-    get_operations_with_screens(bundle, request, NEW_ASSIGNMENT_SCREENS)
-}
-fn get_operations_with_screens(
-    bundle: &OperationCustomizeBundle,
-    request: &OperationsQuery,
-    opened: &[OperationScreenId],
 ) -> Result<OperationsPage, AgentError> {
     let view = request.view.as_deref().unwrap_or("keys");
     request.validate().map_err(bad)?;
@@ -1192,66 +894,36 @@ fn get_operations_with_screens(
                 .into_iter()
                 .map(|action| {
                     let bindings = ring_bindings_for_key_action(action);
-                    let inputs = Slot::all_with_screens(opened)
+                    let inputs = Slot::all()
                         .into_iter()
-                        .filter(|slot| {
-                            if matches!(slot, Slot::Gesture(RightDragContext::EditMode))
-                                && opened.iter().any(|s| s.is_edit())
-                            {
-                                return assigned_route::edit_common_action(RingActionId::Key(
-                                    action,
-                                ))
-                                .is_ok_and(|canonical| {
-                                    bundle
+                        .filter(|slot| match *slot {
+                            Slot::Ring(context, direction) => bindings.iter().any(|(c, a)| {
+                                *c == context
+                                    && bundle
                                         .ring_shortcuts
-                                        .mouse_gestures_edit
+                                        .profile(context)
+                                        .slots
+                                        .get(direction.slot_index())
+                                        == Some(a)
+                            }),
+                            Slot::Mouse(context, button) => bindings.iter().any(|(c, a)| {
+                                *c == context
+                                    && bundle
+                                        .ring_shortcuts
+                                        .mouse_button_profile(context)
+                                        .action(button)
+                                        == *a
+                            }),
+                            Slot::Gesture(context) => bindings.iter().any(|(c, a)| {
+                                *c == context.gesture_action_context()
+                                    && bundle
+                                        .ring_shortcuts
+                                        .mouse_gesture_profile(context)
                                         .bindings
                                         .iter()
-                                        .any(|b| b.action == canonical)
-                                });
-                            }
-                            if let Some((s, i)) = slot.assignment()
-                                && opened.contains(&s)
-                            {
-                                let c = RingActionId::canonical(RingActionId::Key(action), s, i);
-                                let value = slot.value(bundle);
-                                return if i == AssignmentInput::Gesture {
-                                    value.as_array().is_some_and(|rows| {
-                                        rows.iter().any(|row| row["action"] == json!(c))
-                                    })
-                                } else {
-                                    value == json!(c)
-                                };
-                            }
-                            match *slot {
-                                Slot::Ring(context, direction) => bindings.iter().any(|(c, a)| {
-                                    *c == context
-                                        && bundle
-                                            .ring_shortcuts
-                                            .profile(context)
-                                            .slots
-                                            .get(direction.slot_index())
-                                            == Some(a)
-                                }),
-                                Slot::Mouse(context, button) => bindings.iter().any(|(c, a)| {
-                                    *c == context
-                                        && bundle
-                                            .ring_shortcuts
-                                            .mouse_button_profile(context)
-                                            .action(button)
-                                            == *a
-                                }),
-                                Slot::Gesture(context) => bindings.iter().any(|(c, a)| {
-                                    *c == context.gesture_action_context()
-                                        && bundle
-                                            .ring_shortcuts
-                                            .mouse_gesture_profile(context)
-                                            .bindings
-                                            .iter()
-                                            .any(|binding| &binding.action == a)
-                                }),
-                                _ => false,
-                            }
+                                        .any(|binding| &binding.action == a)
+                            }),
+                            _ => false,
                         })
                         .map(Slot::name)
                         .collect();
@@ -1296,7 +968,7 @@ fn get_operations_with_screens(
         }
         "inputs" => {
             let defaults = OperationCustomizeBundle::defaults();
-            Slot::all_with_screens(opened)
+            Slot::all()
                 .into_iter()
                 .filter(|slot| {
                     request
@@ -1309,21 +981,20 @@ fn get_operations_with_screens(
                     OperationRow::Input(OperationInputRow {
                         slot: slot.name(),
                         label: slot.label(),
-                        value_label: slot.value_label_with_screens(&value, opened),
+                        value_label: slot.value_label(&value),
                         value,
                         default: slot.value(&defaults),
                     })
                 })
                 .collect()
         }
-        "choices" => Slot::parse_with_screens(
+        "choices" => Slot::parse(
             request
                 .slot
                 .as_deref()
                 .ok_or_else(|| bad("choices には slot を 1 つ指定してください"))?,
-            opened,
         )?
-        .choices_with_screens(opened)
+        .choices()
         .into_iter()
         .map(OperationRow::Choice)
         .collect(),
@@ -1399,201 +1070,3 @@ fn get_operations_with_screens(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod input_assignment_1212_agent {
-    use super::*;
-    #[test]
-    fn input_assignment_1212_edit_common_reverse_lookup() {
-        let open = [OperationScreenId::Text];
-        let before = OperationCustomizeBundle::defaults();
-        let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:FsJumpFirst"}]}}),
-        )
-        .unwrap();
-        let (mut after, _) = prepare_edits_with_screens(&before, &edit, &open).unwrap();
-        assert_eq!(
-            after.ring_shortcuts.mouse_gestures_edit.bindings[0].action,
-            RingActionId::ImageHome
-        );
-        let inputs =
-            |bundle: &OperationCustomizeBundle, key: &str, opened: &[OperationScreenId]| {
-                let query: OperationsQuery =
-                    serde_json::from_value(json!({"view":"keys","actions":[key]})).unwrap();
-                get_operations_with_screens(bundle, &query, opened)
-                    .unwrap()
-                    .items
-                    .into_iter()
-                    .find_map(|row| match row {
-                        PageRow::Value(OperationRow::Key(row)) => Some(row.inputs),
-                        _ => None,
-                    })
-                    .unwrap()
-            };
-        assert!(inputs(&after, "FsJumpFirst", &open).contains(&"gesture.edit".to_string()));
-        assert!(!inputs(&after, "FsJumpFirst", &[]).contains(&"gesture.edit".to_string()));
-        after.ring_shortcuts.mouse_gestures_edit.bindings[0].action = RingActionId::ImageZoomMode;
-        assert!(!inputs(&after, "FsZoomMode", &open).contains(&"gesture.edit".to_string()));
-        assert!(inputs(&after, "FsZoomMode", &[]).contains(&"gesture.edit".to_string()));
-    }
-    #[test]
-    fn input_assignment_1212_ai_end_to_end() {
-        let b = OperationCustomizeBundle::defaults();
-        let open: Vec<_> = OperationScreenId::all().collect();
-        let edit: OperationEdits =
-            serde_json::from_value(json!({"inputs":{"mouse.screen.erase.back":"inherit"}}))
-                .unwrap();
-        let (after, _) = prepare_edits_with_screens(&b, &edit, &open).unwrap();
-        let query: OperationsQuery =
-            serde_json::from_value(json!({"view":"inputs","slots":"mouse.screen.erase"})).unwrap();
-        assert!(get_operations(&b, &query).unwrap().items.is_empty());
-        assert!(
-            !get_operations_with_screens(&after, &query, &open)
-                .unwrap()
-                .items
-                .is_empty()
-        );
-        let query: OperationsQuery =
-            serde_json::from_value(json!({"view":"choices","slot":"mouse.screen.erase.back"}))
-                .unwrap();
-        assert!(get_operations(&b, &query).is_err());
-        assert!(get_operations_with_screens(&b, &query, &open).is_ok());
-        let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"mouse.screen.erase.back":"key:EraseConfirm"}}),
-        )
-        .unwrap();
-        assert!(prepare_edits_with_screens(&b, &edit, &open).is_err());
-    }
-    #[test]
-    fn input_assignment_1212_open_gesture_structure_and_edit_common() {
-        let open: Vec<_> = OperationScreenId::all().collect();
-        let before = OperationCustomizeBundle::defaults();
-        for slot in [
-            "gesture.image",
-            "gesture.grid",
-            "gesture.video",
-            "gesture.screen.erase",
-            "gesture.edit",
-        ] {
-            for value in [
-                json!([{"pattern":"U","action":"none","extra":true}]),
-                json!([{"pattern":"U"}]),
-                json!([42]),
-                json!({}),
-                json!(42),
-            ] {
-                let edit: OperationEdits =
-                    serde_json::from_value(json!({"inputs":{(slot):value}})).unwrap();
-                assert!(
-                    prepare_edits_with_screens(&before, &edit, &open).is_err(),
-                    "{slot}"
-                );
-            }
-        }
-        for slot in [
-            "gesture.image",
-            "gesture.grid",
-            "gesture.video",
-            "gesture.edit",
-        ] {
-            let edit: OperationEdits =
-                serde_json::from_value(json!({"inputs":{(slot):"inherit"}})).unwrap();
-            assert!(prepare_edits_with_screens(&before, &edit, &open).is_err());
-        }
-        let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:FsCopyImage"}]}}),
-        )
-        .unwrap();
-        let (after, result) = prepare_edits_with_screens(&before, &edit, &open).unwrap();
-        assert_eq!(
-            after.ring_shortcuts.mouse_gestures_edit.bindings[0].action,
-            RingActionId::ImageCopyToClipboard
-        );
-        assert_eq!(
-            result.changed[0].after,
-            json!([{"pattern":"U","action":"image_copy_to_clipboard"}])
-        );
-        let edit: OperationEdits = serde_json::from_value(
-            json!({"inputs":{"gesture.edit":[{"pattern":"U","action":"key:EraseConfirm"}]}}),
-        )
-        .unwrap();
-        assert!(
-            prepare_edits_with_screens(&before, &edit, &open)
-                .unwrap_err()
-                .message
-                .contains("画面ごとの欄")
-        );
-    }
-    #[test]
-    fn input_assignment_1212_closed_slots_and_choices() {
-        // Preserve the released v6.5.0 fixture; later options have their own tests.
-        let legacy_slots: Vec<_> = Slot::all_with_screens(&[])
-            .into_iter()
-            .filter(|slot| {
-                !matches!(
-                    slot,
-                    Slot::Option(OptionSlot::SeekbarWheelReverse | OptionSlot::SeekbarWheelPixels)
-                )
-            })
-            .collect();
-        let slots: Vec<String> = serde_json::from_str(include_str!(
-            "../tests/fixtures/input_assignment_1212/slots_v650.json"
-        ))
-        .unwrap();
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/input_assignment_1212/agent_choices_v650.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            legacy_slots.iter().map(|s| s.name()).collect::<Vec<_>>(),
-            slots
-        );
-        for slot in legacy_slots {
-            let key = fixture["slots"][slot.name()].as_str().unwrap();
-            assert_eq!(
-                serde_json::to_value(slot.choices()).unwrap(),
-                fixture["choices"][key],
-                "{}",
-                slot.name()
-            );
-        }
-    }
-    #[test]
-    fn input_assignment_1212_open_slots_inherit_and_reasons() {
-        let opened: Vec<_> = OperationScreenId::all().collect();
-        let mut b = OperationCustomizeBundle::defaults();
-        let slots = Slot::all_with_screens(&opened);
-        assert_eq!(slots.len(), Slot::all().len() + 12 + 6 * 4);
-        for slot in slots {
-            if let Slot::Screen(screen, part) = slot {
-                assert!(!screen.is_edit() || !matches!(part, ScreenSlot::Ring(_)));
-                let expected = match part {
-                    ScreenSlot::Button(b) => format!("マウス ({}) {}", screen.label(), b.label()),
-                    ScreenSlot::Gesture => format!("ジェスチャー ({})", screen.label()),
-                    ScreenSlot::Ring(d) => format!("リング ({}) {}", screen.label(), d.label()),
-                };
-                assert_eq!(slot.label(), expected);
-                slot.assign_with_screens(&mut b, &json!("inherit"), &opened)
-                    .unwrap();
-                assert!(
-                    !slot
-                        .checked_action(&json!("key:FsZoomMode"), &opened)
-                        .unwrap_err()
-                        .message
-                        .is_empty()
-                );
-            }
-        }
-        for screen in OperationScreenId::all().filter(|s| s.is_edit()) {
-            for &d in RingDirection::all() {
-                let name = format!("ring.screen.{}.{}", screen.name(), direction_name(d));
-                assert!(Slot::parse_with_screens(&name, &opened).is_err());
-            }
-        }
-        let slot = Slot::Mouse(RingShortcutContext::ImageFullscreen, MouseButtonSlot::Back);
-        assert!(
-            slot.assign_with_screens(&mut b, &json!("key:GridOpenFavorite1"), &opened)
-                .is_err()
-        );
-    }
-}
