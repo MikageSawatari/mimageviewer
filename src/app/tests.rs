@@ -8097,7 +8097,8 @@ fn edit_preview_close_observes_a_materialized_generation_after_direct_entry_loss
     );
 }
 
-fn phase_a_seed_shared_preview() -> (phase_c_support::AppTestEnv, PathBuf, String) {
+pub(in crate::app) fn phase_a_seed_shared_preview() -> (phase_c_support::AppTestEnv, PathBuf, String)
+{
     let mut app = phase_c_support::setup_app();
     app.settings.edit_preview_cache_enabled = true;
     assert!(app.edit_preview_cache.is_some());

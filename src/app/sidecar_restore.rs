@@ -7,6 +7,10 @@
 use super::*;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+#[cfg(test)]
+#[path = "edit_preview_retention_tests.rs"]
+mod edit_preview_retention_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RootInputGatePass(u64);
 
