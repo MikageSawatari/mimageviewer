@@ -69942,10 +69942,12 @@ impl App {
             let timeline_salt = ("music_timeline", fs_idx);
             let timeline_id = child.make_persistent_id(egui::IdSalt::new(timeline_salt));
             // 最初の描画は交代ではない。開いた時の中央寄せは ensure_music_analysis が受け持つ。
-            if self
-                .music_timeline_last_scroll_id
-                .replace(timeline_id)
-                .is_some_and(|last| last != timeline_id)
+            // 印を使う側と同じ所有条件にする。別 context の解析を描いても、その ID と印は触らない。
+            if self.music_timeline_owns_source(fs_idx)
+                && self
+                    .music_timeline_last_scroll_id
+                    .replace(timeline_id)
+                    .is_some_and(|last| last != timeline_id)
             {
                 self.music_timeline_reanchor_playhead_once = true;
             }
