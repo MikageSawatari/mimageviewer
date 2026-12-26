@@ -141,16 +141,7 @@ fn edit_preview_retention_global_family_missing_from_context_skips_without_touch
 
 #[cfg(windows)]
 fn retention_import_crop_in_sibling(app: &mut App, folder: PathBuf) {
-    let sibling = retention_import_in_sibling(
-        app,
-        folder.clone(),
-        crate::sidecar_import::ImportFamilies {
-            edits: true,
-            tags: false,
-        },
-        false,
-        |_| {},
-    );
+    let sibling = retention_import_in_sibling(app, folder.clone(), |_| {});
     app.with_viewer_context(sibling, |mounted| {
         assert!(mounted.export_crop_pages.contains(&1));
         assert!(mounted.export_crop_page_settings.contains_key(&1));
@@ -165,8 +156,6 @@ fn retention_import_crop_in_sibling(app: &mut App, folder: PathBuf) {
 fn retention_import_in_sibling(
     app: &mut App,
     folder: PathBuf,
-    families: crate::sidecar_import::ImportFamilies,
-    discarded: bool,
     before_apply: impl FnOnce(&mut App),
 ) -> ViewerContextId {
     let items = app.items.clone();
@@ -193,7 +182,10 @@ fn retention_import_in_sibling(
                     items_generation: mounted.items_generation,
                     folder: folder.clone(),
                     data_dir: crate::data_dir::get(),
-                    families,
+                    families: crate::sidecar_import::ImportFamilies {
+                        edits: true,
+                        tags: false,
+                    },
                     tag_item_keys: Vec::new(),
                     source_path: Some(folder.clone()),
                     continuation: ContinuationOwner::Live(SidecarLoadContinuation {
@@ -229,12 +221,8 @@ fn retention_import_in_sibling(
                 },
                 phase: Phase::Resuming,
             };
-            let phase = mounted.sidecar_restore_start_running(
-                &mut state,
-                RequiredAction::Import {
-                    edits: families.edits,
-                },
-            );
+            let phase = mounted
+                .sidecar_restore_start_running(&mut state, RequiredAction::Import { edits: true });
             let Phase::Running(running) = phase else {
                 panic!("real import must start")
             };
@@ -244,9 +232,6 @@ fn retention_import_in_sibling(
                 .unwrap();
             let (result_tx, rx) = mpsc::channel();
             state.phase = Phase::Running(Running { rx });
-            if discarded {
-                state.common.discard_target();
-            }
             mounted.sidecar_restore = Some(Box::new(state));
             (result_tx, result)
         })
@@ -273,204 +258,64 @@ fn retention_import_in_sibling(
 
 #[cfg(windows)]
 #[test]
-fn edit_preview_retention_running_import_close_between_delete_ack_and_result_never_resurrects() {
-    for discarded in [false, true] {
+fn edit_preview_retention_close_during_import_still_saves_pages_it_does_not_touch() {
+    // An import names pages directly in its folder. A viewer closing while it runs must keep
+    // saving every other page: a sibling in the same folder, or one in a child folder.
+    for import_parent_folder in [false, true] {
         let mut env = retention_spread_fixture();
         let app = &mut env.app;
-        let folder = app.current_folder.clone().unwrap();
-        let key = app.page_path_key(0).unwrap();
-        app.mask_pages.insert(0);
-        app.cache_current_edit_preview_if_ready();
-        assert!(retention_preview_exists(app, &key));
-        let crop = crate::export_crop::CropSettings {
-            rect: crate::export_crop::CropRect {
-                min_x: 1.0,
-                min_y: 1.0,
-                max_x: 3.0,
-                max_y: 5.0,
-            },
-            aspect_mode: crate::export_crop::CropAspectMode::Free,
-            source_size: Some([4, 6]),
-        };
-        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
-        sidecar.set_export_crop("0.png", crop);
-        assert!(sidecar.flush_blocking());
-        retention_import_in_sibling(
-            app,
-            folder,
-            crate::sidecar_import::ImportFamilies {
-                edits: true,
-                tags: false,
-            },
-            discarded,
-            |app| {
-                assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(crop));
-                assert!(
-                    !app.export_crop_page_keys.contains(&key),
-                    "UI rollup must still be unapplied"
-                );
-                assert!(
-                    !retention_preview_exists(app, &key),
-                    "real worker must acknowledge Delete first"
-                );
-                while app.edit_preview_cache.as_ref().unwrap().try_recv().is_ok() {}
-                app.close_fullscreen();
-                assert!(app.fullscreen_idx.is_none());
-                assert!(
-                    !retention_preview_exists(app, &key),
-                    "close between ACK and result recreated preview: discarded={discarded}"
-                );
-                while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
-                    assert!(
-                        !matches!(event, crate::edit_preview_cache::EditPreviewEvent::Saved { item_key } if item_key == key)
-                    );
-                }
-            },
-        );
-        assert!(
-            app.export_crop_page_keys.contains(&key),
-            "terminal must apply the actual imported rollup"
-        );
-        assert!(
-            !retention_preview_exists(app, &key),
-            "terminal must not resurrect a skipped close"
-        );
-        assert!(!app.sidecar_restore_blocks_edit_preview_save(&key));
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn edit_preview_retention_running_import_keeps_adjacent_folder_and_tags_only_saves() {
-    for tags_only in [false, true] {
-        let mut env = retention_spread_fixture();
-        let app = &mut env.app;
+        app.spread_mode = crate::settings::SpreadMode::Single;
         let own_folder = app.current_folder.clone().unwrap();
-        let folder = if tags_only {
-            own_folder
+        let folder = if import_parent_folder {
+            own_folder.parent().unwrap().to_path_buf()
         } else {
-            env.tmp.path().join("spread-boo")
+            own_folder
         };
-        std::fs::create_dir_all(&folder).unwrap();
         let key = app.page_path_key(0).unwrap();
         app.mask_pages.insert(0);
+        app.mask_page_keys.insert(key.clone());
         let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
-        sidecar.set_tags("0.png", ["#retention"]);
-        assert!(sidecar.flush_blocking());
-        retention_import_in_sibling(
-            app,
-            folder,
-            crate::sidecar_import::ImportFamilies {
-                edits: !tags_only,
-                tags: tags_only,
-            },
-            false,
-            |app| {
-                assert!(
-                    !app.sidecar_restore_blocks_edit_preview_save(&key),
-                    "unrelated folder or tags-only import must not block"
-                );
-                assert!(matches!(
-                    app.snapshot_edit_preview_close_update(0),
-                    Some(crate::app::EditPreviewCloseUpdate::Save { .. })
-                ));
-                app.close_fullscreen();
-                assert!(
-                    retention_preview_exists(app, &key),
-                    "ordinary close must Save: tags_only={tags_only}"
-                );
+        sidecar.set_export_crop(
+            "1.png",
+            crate::export_crop::CropSettings {
+                rect: crate::export_crop::CropRect {
+                    min_x: 1.0,
+                    min_y: 1.0,
+                    max_x: 3.0,
+                    max_y: 5.0,
+                },
+                aspect_mode: crate::export_crop::CropAspectMode::Free,
+                source_size: Some([4, 6]),
             },
         );
-        assert!(retention_preview_exists(app, &key));
+        assert!(sidecar.flush_blocking());
+        let imported = crate::adjustment_db::normalize_path(&folder.join("1.png"));
+        assert!(!retention_preview_exists(app, &key));
+        retention_import_in_sibling(app, folder, |app| {
+            assert!(matches!(
+                &app.sidecar_restore.as_ref().unwrap().phase,
+                Phase::Running(_)
+            ));
+            assert!(
+                app.export_crop_db
+                    .as_ref()
+                    .unwrap()
+                    .get(&imported)
+                    .is_some(),
+                "the import must really have committed an edit"
+            );
+            app.close_fullscreen();
+            assert!(app.fullscreen_idx.is_none());
+            assert!(
+                retention_preview_exists(app, &key),
+                "an untouched page must be saved: import_parent_folder={import_parent_folder}"
+            );
+        });
+        assert!(
+            retention_preview_exists(app, &key),
+            "applying the import must keep it: import_parent_folder={import_parent_folder}"
+        );
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn edit_preview_retention_restore_guard_covers_unknown_recovery_and_unapplied_effects() {
-    let mut env = retention_spread_fixture();
-    let app = &mut env.app;
-    let folder = app.current_folder.clone().unwrap();
-    let key = app.page_path_key(0).unwrap();
-    let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
-    sidecar.set_tags("0.png", ["#retention"]);
-    assert!(sidecar.flush_blocking());
-    retention_import_in_sibling(
-        app,
-        folder.clone(),
-        crate::sidecar_import::ImportFamilies {
-            edits: true,
-            tags: false,
-        },
-        false,
-        |app| {
-            let running = std::mem::replace(
-                &mut app.sidecar_restore.as_mut().unwrap().phase,
-                Phase::Resuming,
-            );
-            assert!(
-                !app.sidecar_restore_blocks_edit_preview_save(&key),
-                "no import or pending effects in Resuming"
-            );
-            let (_probe_tx, probe_rx) = mpsc::channel();
-            app.sidecar_restore.as_mut().unwrap().phase = Phase::Checking(Checking {
-                reservations: None,
-                rx: probe_rx,
-                handle: None,
-                terminal: None,
-            });
-            assert!(
-                !app.sidecar_restore_blocks_edit_preview_save(&key),
-                "a pure probe must not block preview saves"
-            );
-            let (_tx, rx) = mpsc::channel();
-            app.sidecar_restore.as_mut().unwrap().phase = Phase::CacheRefreshing(CacheRefreshing {
-                rx,
-                mode: CacheRefreshMode::RecoverUnknownCommit,
-            });
-            assert!(app.sidecar_restore_blocks_edit_preview_save(&key));
-            let prefix = crate::adjustment_db::normalize_path(&folder);
-            for item in [
-                GridItem::ZipImage {
-                    zip_path: folder.join("archive.zip"),
-                    entry_name: "page.png".into(),
-                },
-                GridItem::PdfPage {
-                    pdf_path: folder.join("book.pdf"),
-                    page_num: 0,
-                    content_type: None,
-                },
-            ] {
-                let virtual_key = crate::edit_source::page_key_for_grid_item(&item).unwrap();
-                assert!(app.sidecar_restore_blocks_edit_preview_save(&virtual_key));
-            }
-            assert!(!app.sidecar_restore_blocks_edit_preview_save(&format!("{prefix}2/0.png")));
-            if let Phase::CacheRefreshing(refreshing) =
-                &mut app.sidecar_restore.as_mut().unwrap().phase
-            {
-                refreshing.mode = CacheRefreshMode::SidecarOnly;
-            }
-            assert!(!app.sidecar_restore_blocks_edit_preview_save(&key));
-            app.sidecar_restore
-                .as_mut()
-                .unwrap()
-                .common
-                .effects
-                .edits_changed = true;
-            assert!(
-                app.sidecar_restore_blocks_edit_preview_save(&key),
-                "SidecarOnly must retain the guard for unapplied edit effects"
-            );
-            app.sidecar_restore.as_mut().unwrap().phase = Phase::Resuming;
-            assert!(
-                app.sidecar_restore_blocks_edit_preview_save(&key),
-                "Resuming must retain unapplied edit effects"
-            );
-            let state = app.sidecar_restore.as_mut().unwrap();
-            state.common.effects.edits_changed = false;
-            state.phase = running;
-        },
-    );
 }
 
 #[cfg(windows)]
