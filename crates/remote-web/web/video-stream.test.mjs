@@ -517,6 +517,197 @@ test("whole and section loop policies return to the PC-owned interval start", ()
   }), { kind: "loop", positionSecs: 42.5 });
 });
 
+// Frame-derived boundaries deliberately lose precision in a microsecond media clock.
+const roundedLoopStarts = [0, 301, 601, 901].map((frame) => frame * 1001 / 30000);
+
+function roundedLoopViewer(behavior = { kind: "loop", boundary_starts_secs: roundedLoopStarts }) {
+  let mediaTime = 0;
+  const seeks = [];
+  const actions = [];
+  const viewer = {
+    session: 12, generation: 7, destroyed: false, duration: 40,
+    timelineAnchor: { sourcePositionSecs: 0, mediaTimeSecs: 0 },
+    endBehavior: behavior, endPositionSample: null, endTransitionPending: false,
+    playRequested: true, abortController: { signal: null },
+    video: {
+      paused: false,
+      seekable: { length: 1, start: () => 0, end: () => 40 },
+      get currentTime() { return mediaTime; },
+      set currentTime(value) { mediaTime = Math.floor(value * 1e6) / 1e6; },
+    },
+    currentPosition: VideoStreamViewer.prototype.currentPosition,
+    handlePlaybackBoundary: VideoStreamViewer.prototype.handlePlaybackBoundary,
+    seekTo(target, preview) {
+      seeks.push(target);
+      return VideoStreamViewer.prototype.seekTo.call(this, target, preview);
+    },
+    finishSeekPreview() {}, updateProgress() {}, emitProgress() {},
+    transitionPlaybackControl() {}, playIfRequested: async () => {},
+    showOperationalError(error) { throw error; },
+    setPlaying: async (playing) => actions.push({ playing }),
+    dispatch: (requested) => actions.push(requested),
+  };
+  return { viewer, seeks, actions };
+}
+
+async function settleLoop(viewer) {
+  // Drain the seek/play/finally chain before delivering the post-seek media sample.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(viewer.endTransitionPending, false);
+}
+
+test("local section seek survives a rounded initial sample and loops the selected section", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  const [, , start, end] = roundedLoopStarts;
+  await viewer.seekTo(start);
+  assert.ok(viewer.currentPosition() < start);
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = start + 0.01;
+  viewer.handlePlaybackBoundary(false);
+  assert.deepEqual(seeks, [start], "must not loop the preceding section");
+  viewer.video.currentTime = end;
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [start, start]);
+});
+
+test("loop return survives rounded samples after pending clears for two laps", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  const [, , start, end] = roundedLoopStarts;
+  viewer.video.currentTime = start + 1;
+  viewer.endPositionSample = { generation: viewer.generation, positionSecs: viewer.currentPosition() };
+  for (let lap = 1; lap <= 2; lap += 1) {
+    viewer.video.currentTime = end;
+    viewer.handlePlaybackBoundary(false);
+    await settleLoop(viewer);
+    assert.ok(viewer.currentPosition() < start);
+    viewer.handlePlaybackBoundary(false);
+    viewer.video.currentTime = start + 0.01;
+    viewer.handlePlaybackBoundary(false);
+    assert.deepEqual(seeks, Array(lap).fill(start));
+  }
+});
+
+test("a backward seek replaces an unreached local target and loops its new section", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  const [, earlier, later] = roundedLoopStarts;
+  await viewer.seekTo(later);
+  viewer.handlePlaybackBoundary(false);
+  await viewer.seekTo(earlier);
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = earlier + 0.01;
+  viewer.handlePlaybackBoundary(false);
+  assert.deepEqual(seeks, [later, earlier]);
+  viewer.video.currentTime = later;
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [later, earlier, earlier]);
+});
+
+test("remote seek discards the local target even if the generation number is reused", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  await viewer.seekTo(roundedLoopStarts[2]);
+  const oldGeneration = viewer.generation;
+  viewer.video.seekable = { length: 0 };
+  viewer.beginSeekPreview = () => ({});
+  viewer.requestWithWaiting = (operation) => operation();
+  viewer.apiPostJson = async () => ({ generation: 8, playlist: "/stream/12/8" });
+  viewer.seekPreviewOwner = { bindGeneration() {} };
+  viewer.switchGeneration = async () => true;
+  await viewer.seekTo(0);
+  viewer.generation = oldGeneration;
+  viewer.video.seekable = { length: 1, start: () => 0, end: () => 40 };
+  viewer.video.currentTime = 1;
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = roundedLoopStarts[1];
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [roundedLoopStarts[2], 0, 0]);
+});
+
+test("start discards the local target when a new session reuses its generation", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  await viewer.seekTo(roundedLoopStarts[2]);
+  Object.assign(viewer, {
+    address: { path: "C:/movie.mp4" }, seekInput: {},
+    clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
+    updateAudioProcessing() {}, updateDiagnostics() {}, menuState: () => ({}),
+    menu: { setSession() {}, setMediaState() {} },
+    apiPostJson: async () => ({ session: 13, generation: 7, duration_secs: 40,
+      end_behavior: viewer.endBehavior, playlist: "/stream/13/7" }),
+    switchGeneration: async () => true,
+    announceAudioProcessingWarning() {}, schedulePoll() {},
+    syncHealthTelemetry() {}, captureVideoHealth() {},
+  });
+  await VideoStreamViewer.prototype.start.call(viewer);
+  viewer.video.currentTime = 1;
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = roundedLoopStarts[1];
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [roundedLoopStarts[2], 0]);
+});
+
+test("a different generation ignores an unreached local target", async () => {
+  const { viewer } = roundedLoopViewer();
+  await viewer.seekTo(roundedLoopStarts[2]);
+  viewer.generation += 1;
+  viewer.video.currentTime = 1;
+  viewer.handlePlaybackBoundary(false);
+  assert.equal(viewer.endPositionSample.positionSecs, 1);
+});
+
+test("reaching the target releases it before an external backward media seek", async () => {
+  const { viewer, seeks } = roundedLoopViewer();
+  const [, earlier, later] = roundedLoopStarts;
+  await viewer.seekTo(later);
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = later + 0.01;
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = earlier + 1;
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = later;
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [later, earlier]);
+});
+
+test("rounded local targets preserve whole loop, next, stop, EOF and paused rules", async () => {
+  for (const behavior of [
+    { kind: "loop", boundary_starts_secs: [0] },
+    { kind: "next", wrap: false }, { kind: "next", wrap: true }, { kind: "stop" },
+  ]) {
+    const { viewer, seeks, actions } = roundedLoopViewer(behavior);
+    await viewer.seekTo(roundedLoopStarts[2]);
+    viewer.handlePlaybackBoundary(false);
+    viewer.video.currentTime = roundedLoopStarts[2] + 1;
+    viewer.handlePlaybackBoundary(false);
+    assert.equal(seeks.length, 1);
+    assert.deepEqual(actions, []);
+    viewer.video.currentTime = viewer.duration;
+    viewer.handlePlaybackBoundary(true);
+    if (behavior.kind === "loop") {
+      await settleLoop(viewer);
+      assert.equal(seeks.at(-1), 0);
+    } else if (behavior.kind === "next") {
+      assert.deepEqual(actions, [{ name: CommandName.NEXT_PAGE, payload: { wrap: behavior.wrap } }]);
+    } else {
+      assert.deepEqual(actions, [{ playing: false }]);
+    }
+  }
+  const { viewer, seeks } = roundedLoopViewer();
+  await viewer.seekTo(roundedLoopStarts[2]);
+  viewer.video.paused = true;
+  viewer.playRequested = false;
+  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = roundedLoopStarts[3];
+  viewer.handlePlaybackBoundary(false);
+  assert.equal(seeks.length, 1);
+  viewer.handlePlaybackBoundary(true);
+  await settleLoop(viewer);
+  assert.equal(seeks.at(-1), roundedLoopStarts[2], "EOF keeps the previous interval rule");
+});
+
 test("hls.js starts at the requested generation origin and uses every buffer limit", () => {
   assert.deepEqual(hlsBufferConfig(60), {
     backBufferLength: 60,
