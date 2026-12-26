@@ -95233,12 +95233,16 @@ impl App {
     }
 
     /// Resolve pages in the projected context, including a tool's collapsed spread.
-    fn edit_preview_page_indices(&mut self, departing: Option<PageEditSpreadPivot>) -> Vec<usize> {
+    fn edit_preview_page_indices(&self, departing: Option<PageEditSpreadPivot>) -> Vec<usize> {
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
         let Some(current) = self.fullscreen_idx else {
             return Vec::new();
         };
         let contains_current = |pair: &(usize, usize)| pair.0 == current || pair.1 == current;
         let pair = departing
+            .filter(|_| self.page_edit_tools_owned_by_projected_context())
             .map(|pivot| pivot.pair)
             .filter(contains_current)
             .or_else(|| {
@@ -95264,9 +95268,24 @@ impl App {
                     .and_then(|pivot| pivot.pair())
                     .filter(contains_current)
             })
-            .or_else(|| match self.resolve_visible_spread_pair(current) {
-                crate::ui_fullscreen::SpreadPair::Double { left, right } => Some((left, right)),
-                crate::ui_fullscreen::SpreadPair::Single => None,
+            .or_else(|| {
+                if !self.viewer_unit_mode().is_spread() {
+                    return None;
+                }
+                self.fullscreen_page_layout
+                    .spread_pair()
+                    .filter(contains_current)
+                    .or_else(|| {
+                        match self
+                            .peek_spread_display_composition_for_anchor(current)?
+                            .spread_pair(self.viewer_unit_mode())
+                        {
+                            crate::ui_fullscreen::SpreadPair::Double { left, right } => {
+                                Some((left, right))
+                            }
+                            crate::ui_fullscreen::SpreadPair::Single => None,
+                        }
+                    })
             });
         let mut indices = Vec::with_capacity(3);
         if let Some((left, right)) = pair {
@@ -95286,6 +95305,14 @@ impl App {
         &mut self,
         departing: Option<PageEditSpreadPivot>,
     ) -> Vec<EditPreviewCloseUpdate> {
+        // Finish the live draft even with previews disabled, before resolving any pages.
+        if self.fullscreen_idx.is_some() {
+            self.finish_export_crop_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+            self.finish_sns_split_drag(crate::ui_crop::OverlayDragEnd::ModeExit);
+        }
+        if !self.settings.edit_preview_cache_enabled || self.edit_preview_cache.is_none() {
+            return Vec::new();
+        }
         self.edit_preview_page_indices(departing)
             .into_iter()
             .filter_map(|idx| self.snapshot_edit_preview_close_update(idx))
@@ -95362,7 +95389,20 @@ impl App {
         let layout_dims = matches!(self.items.get(idx), Some(GridItem::PdfPage { .. }))
             .then(|| self.page_dims_cache.get_layout(self.items_generation, idx))
             .flatten();
-        let crop = self.export_crop_rect_for_pixels(idx, pixels.resolution());
+        // Same basis as export_crop_rect_for_pixels, without adopting it: a grid preview
+        // must not write a crop row, and an unknown source size still bakes no crop.
+        let crop = self
+            .export_crop_page_settings
+            .get(&idx)
+            .copied()
+            .and_then(|settings| {
+                if settings.valid_source_size().is_some() {
+                    return Some(settings);
+                }
+                let source = self.canonical_source_dimensions(idx)?.as_size();
+                Some(settings.with_legacy_source_size(source))
+            })
+            .map(|settings| settings.scaled_to(pixels.resolution()).rect);
         let annotations = if let Some(objects) = annotation_objects {
             // fullscreen の comic 表示時に解決済みの FontSet を Arc clone する。close / page
             // navigation 境界で新しいフォント列挙やファイル読み込みを同期実行しない。
@@ -95458,23 +95498,32 @@ impl App {
     /// Remove every queued/materialized form of one grid thumbnail and make it
     /// eligible for a fresh LoadRequest on the next keep-range update.
     fn evict_thumbnail_for_reload(&mut self, idx: usize) {
-        self.thumbnail_standins.remove(idx);
-        self.invalidate_color_representative(idx);
+        self.evict_thumbnails_for_reload(&std::collections::HashSet::from([idx]));
+    }
+
+    fn evict_thumbnails_for_reload(&mut self, indices: &std::collections::HashSet<usize>) {
+        if indices.is_empty() {
+            return;
+        }
         for queue in [&self.reload_queue, &self.heavy_io_queue]
             .into_iter()
             .flatten()
         {
             if let Ok(mut pending) = queue.0.lock() {
-                pending.retain(|req| req.grid_index() != Some(idx));
+                pending.retain(|req| !req.grid_index().is_some_and(|idx| indices.contains(&idx)));
             }
         }
-        self.requested.remove(&idx);
-        self.thumb_pixels.remove(&idx);
-        self.thumb_edit_preview_layers.remove(&idx);
-        self.thumb_adjust_tex.remove(&idx);
-        self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
-        if let Some(state) = self.thumbnails.get_mut(idx) {
-            *state = ThumbnailState::Evicted;
+        for &idx in indices {
+            self.thumbnail_standins.remove(idx);
+            self.invalidate_color_representative(idx);
+            self.requested.remove(&idx);
+            self.thumb_pixels.remove(&idx);
+            self.thumb_edit_preview_layers.remove(&idx);
+            self.thumb_adjust_tex.remove(&idx);
+            self.idle_upgrade_cache_bypass_ineligible.remove(&idx);
+            if let Some(state) = self.thumbnails.get_mut(idx) {
+                *state = ThumbnailState::Evicted;
+            }
         }
     }
 
@@ -95585,13 +95634,28 @@ impl App {
                     self.clear_all_edit_preview_materializations();
                 }
                 crate::edit_preview_cache::EditPreviewEvent::ImportedInvalidated { item_keys } => {
+                    let keys: std::collections::HashSet<_> = item_keys.into_iter().collect();
                     self.for_each_edit_preview_context(|app| {
-                        for key in &item_keys {
-                            for idx in app.thumbnail_indices_for_edit_preview_key(key) {
-                                app.evict_thumbnail_for_reload(idx);
-                            }
-                            app.edit_preview_refresh_pending.remove(key);
-                        }
+                        let mut indices: std::collections::HashSet<_> = app
+                            .items
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(idx, item)| {
+                                (item.has_page_data()
+                                    && app
+                                        .page_path_key(idx)
+                                        .is_some_and(|key| keys.contains(&key)))
+                                .then_some(idx)
+                            })
+                            .collect();
+                        indices.extend(app.thumb_edit_preview_keys.iter().filter_map(
+                            |(&idx, key)| {
+                                (idx < app.items.len() && keys.contains(key)).then_some(idx)
+                            },
+                        ));
+                        app.evict_thumbnails_for_reload(&indices);
+                        app.edit_preview_refresh_pending
+                            .retain(|key, _| !keys.contains(key));
                     });
                 }
             }

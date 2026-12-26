@@ -317,28 +317,171 @@ fn retention_seed_partner_edit(app: &mut App) -> String {
     key
 }
 
+fn retention_prepare_preview_pair(app: &mut App, use_layout: bool) {
+    use crate::displayed_image_transform::{
+        DisplayedImageTransform, DisplayedImageTransformInput, FullscreenFitScaleLimits,
+        FullscreenPageLayoutKind, RectPixelFit, ResolvedDisplayPlacement,
+    };
+    use crate::fullscreen_specified_scale::FullscreenFitInput;
+    app.fullscreen_page_layout.clear();
+    if use_layout {
+        app.fullscreen_page_layout
+            .begin(FullscreenPageLayoutKind::Spread);
+        for page_idx in [0, 1] {
+            let transform = DisplayedImageTransform::resolve(DisplayedImageTransformInput {
+                page_idx,
+                viewport_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 60.0)),
+                source_size: egui::vec2(4.0, 6.0),
+                texture_size: egui::vec2(4.0, 6.0),
+                rotation: crate::rotation_db::Rotation::None,
+                mirror_x: false,
+                free_rotation_rad: 0.0,
+                content_bbox: None,
+                fit_mode: FullscreenFitInput::legacy(crate::settings::FullscreenFitMode::Page),
+                fit_scale_limits: FullscreenFitScaleLimits::default(),
+                pixels_per_point: 1.0,
+                placement: ResolvedDisplayPlacement::Normal { zoom_pan: None },
+                pixel_fit: RectPixelFit::Texels,
+            })
+            .unwrap();
+            app.fullscreen_page_layout.push(transform);
+        }
+        // Remove installed topology so only the displayed layout proves the pair.
+        app.viewer_navigation_caches.invalidate();
+        assert_eq!(app.fullscreen_page_layout.spread_pair(), Some((0, 1)));
+        assert!(app.peek_spread_display_composition_for_anchor(0).is_none());
+    } else {
+        assert!(app.fullscreen_page_layout.spread_pair().is_none());
+        assert_eq!(
+            app.peek_spread_display_composition_for_anchor(0)
+                .unwrap()
+                .navigation_pages(),
+            &[0, 1],
+            "the installed read-only composition must prove the partner"
+        );
+    }
+    assert_eq!(app.edit_preview_page_indices(None), vec![0, 1]);
+}
+
 #[test]
 fn edit_preview_retention_g1_close_saves_edited_spread_partner() {
-    let mut app = retention_spread_fixture();
-    let key = retention_seed_partner_edit(&mut app);
-    app.close_fullscreen();
-    assert!(app.fullscreen_idx.is_none(), "close must complete");
-    assert!(
-        retention_preview_exists(&app, &key),
-        "編集プレビューが無い: close saved only anchor 0, omitting edited partner 1"
-    );
+    for use_layout in [true, false] {
+        let mut app = retention_spread_fixture();
+        let key = retention_seed_partner_edit(&mut app);
+        retention_prepare_preview_pair(&mut app, use_layout);
+        app.close_fullscreen();
+        assert!(app.fullscreen_idx.is_none(), "close must complete");
+        assert!(
+            retention_preview_exists(&app, &key),
+            "編集プレビューが無い: close saved only anchor 0, omitting edited partner 1"
+        );
+    }
 }
 
 #[test]
 fn edit_preview_retention_g2_page_change_saves_edited_spread_partner() {
-    let mut app = retention_spread_fixture();
-    let key = retention_seed_partner_edit(&mut app);
-    app.open_fullscreen(2, crate::app::HistoryTrigger::UserChosen);
-    assert_eq!(app.fullscreen_idx, Some(2), "page change must complete");
+    for use_layout in [true, false] {
+        let mut app = retention_spread_fixture();
+        let key = retention_seed_partner_edit(&mut app);
+        retention_prepare_preview_pair(&mut app, use_layout);
+        app.open_fullscreen(2, crate::app::HistoryTrigger::UserChosen);
+        assert_eq!(app.fullscreen_idx, Some(2), "page change must complete");
+        assert!(
+            retention_preview_exists(&app, &key),
+            "編集プレビューが無い: page change saved only anchor 0, omitting edited partner 1"
+        );
+    }
+}
+
+#[test]
+fn edit_preview_retention_legacy_crop_with_canonical_dimensions_matches_export_without_adoption() {
+    use crate::export_crop::{CropAspectMode, CropRect, CropSettings};
+    for max in [[3.0, 5.0], [12.0, 18.0]] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = app.page_path_key(0).unwrap();
+        let settings = CropSettings {
+            rect: CropRect {
+                min_x: 1.0,
+                min_y: 1.0,
+                max_x: max[0],
+                max_y: max[1],
+            },
+            aspect_mode: CropAspectMode::Free,
+            source_size: None,
+        };
+        app.export_crop_page_settings.insert(0, settings);
+        app.export_crop_pages.insert(0);
+        let db_before = app.export_crop_db.as_ref().unwrap().get(&key);
+        app.edit_result_cache.insert(
+            app.current_edit_result_key(0),
+            crate::app::EditResultEntry::raster(
+                Arc::new(egui::ColorImage::filled([8, 12], egui::Color32::RED)),
+                None,
+            ),
+        );
+        assert_eq!(
+            app.canonical_source_dimensions(0).unwrap().as_size(),
+            [4, 6]
+        );
+        let Some(crate::app::EditPreviewCloseUpdate::Save { crop, .. }) =
+            app.snapshot_edit_preview_close_update(0)
+        else {
+            panic!("resident edited page must be saveable")
+        };
+        assert_eq!(app.export_crop_page_settings.get(&0), Some(&settings));
+        assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), db_before);
+        // Invoke the old, mutating export path only after proving snapshot did not adopt.
+        assert_eq!(crop, app.export_crop_rect_for_pixels(0, [8, 12]));
+    }
+}
+
+#[test]
+fn edit_preview_retention_legacy_crop_with_unknown_dimensions_stays_unbaked() {
+    use crate::export_crop::{CropAspectMode, CropRect, CropSettings};
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let settings = CropSettings {
+        rect: CropRect {
+            min_x: 1.0,
+            min_y: 1.0,
+            max_x: 3.0,
+            max_y: 5.0,
+        },
+        aspect_mode: CropAspectMode::Free,
+        source_size: None,
+    };
+    app.export_crop_page_settings.insert(0, settings);
+    app.export_crop_pages.insert(0);
+    // Only the edited result is resident; early raster dimensions are not a crop basis here.
+    app.fs_cache.remove(&0);
+    app.fs_early_dims.insert(0, [4, 6]);
+    assert!(app.canonical_source_dimensions(0).is_none());
+    assert!(app.resident_export_crop_source_size(0).is_some());
+    let Some(crate::app::EditPreviewCloseUpdate::Save { crop, .. }) =
+        app.snapshot_edit_preview_close_update(0)
+    else {
+        panic!("resident edited page must be saveable")
+    };
+    assert_eq!(crop, None);
+    assert_eq!(app.export_crop_page_settings.get(&0), Some(&settings));
+    assert_eq!(app.export_crop_rect_for_pixels(0, [4, 6]), None);
+}
+
+#[test]
+fn edit_preview_retention_unknown_spread_uses_current_without_preparing_topology() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    app.fullscreen_page_layout.clear();
+    app.viewer_navigation_caches.invalidate();
+    app.rotation_cache.clear();
+    assert!(app.peek_spread_display_composition_for_anchor(0).is_none());
+    assert_eq!(app.edit_preview_page_indices(None), vec![0]);
     assert!(
-        retention_preview_exists(&app, &key),
-        "編集プレビューが無い: page change saved only anchor 0, omitting edited partner 1"
+        app.rotation_cache.is_empty(),
+        "read-only selection must not hydrate rotations"
     );
+    assert!(app.peek_spread_display_composition_for_anchor(0).is_none());
 }
 
 #[test]
@@ -467,7 +610,7 @@ fn edit_preview_retention_g5_temporary_context_uses_only_its_own_pivots() {
     let sibling_items = app.items.clone();
     let sibling = app.build_window_context_for_test(1219, |mounted| {
         mounted.items = sibling_items;
-        mounted.fullscreen_idx = Some(0);
+        mounted.fullscreen_idx = Some(4);
         mounted.spread_mode = crate::settings::SpreadMode::Single;
         mounted.visible_indices = (0..6).collect();
         mounted.image_metas = vec![Some((1, 5)); 6];
@@ -506,19 +649,29 @@ fn edit_preview_retention_g5_temporary_context_uses_only_its_own_pivots() {
     app.text_spread_ctx = Some(foreground);
     app.fullscreen_idx = Some(0);
     app.spread_mode = crate::settings::SpreadMode::Ltr;
-    let forbidden_keys = [app.page_path_key(4).unwrap(), app.page_path_key(5).unwrap()];
+    let forbidden_key = app.page_path_key(5).unwrap();
     app.with_viewer_context(sibling, |mounted| {
         assert!(!mounted.page_edit_tools_owned_by_projected_context());
-        assert_eq!(mounted.edit_preview_page_indices(None), vec![0]);
+        assert_eq!(mounted.fullscreen_idx, Some(4));
+        assert_eq!(mounted.edit_preview_page_indices(None), vec![4]);
         mounted.local_adjust_spread_ctx =
             mounted.capture_local_page_edit_pivot(crate::app::PageEditSpreadPivot {
                 saved_mode: crate::settings::SpreadMode::Ltr,
                 pair: (2, 3),
                 navigation_anchor_idx: 2,
             });
-        assert_eq!(mounted.edit_preview_page_indices(None), vec![0]);
-        assert_eq!(mounted.edit_preview_page_indices(Some(foreground)), vec![0]);
+        assert_eq!(mounted.edit_preview_page_indices(None), vec![4]);
+        assert_eq!(mounted.edit_preview_page_indices(Some(foreground)), vec![4]);
+        // Current 4 overlaps the foreign pair (4,5): an owner bug would save 5.
+        mounted.cache_current_edit_preview_if_ready();
+        assert!(retention_preview_exists(
+            mounted,
+            &mounted.page_path_key(4).unwrap()
+        ));
+        assert!(!retention_preview_exists(mounted, &forbidden_key));
+        mounted.fullscreen_idx = Some(0);
         mounted.spread_mode = crate::settings::SpreadMode::Ltr;
+        mounted.spread_display_composition_for_anchor(0);
         assert_eq!(mounted.edit_preview_page_indices(None), vec![0, 1]);
         mounted.spread_mode = crate::settings::SpreadMode::Single;
         mounted.fullscreen_idx = None;
@@ -543,16 +696,14 @@ fn edit_preview_retention_g5_temporary_context_uses_only_its_own_pivots() {
     })
     .unwrap();
     assert_eq!(app.text_spread_ctx.unwrap().pair, foreground.pair);
-    for key in forbidden_keys {
-        assert!(
-            !retention_preview_exists(app, &key),
-            "foreground indices leaked into sibling save"
-        );
-    }
+    assert!(
+        !retention_preview_exists(app, &forbidden_key),
+        "foreground indices leaked into sibling save"
+    );
 }
 
 #[test]
-fn edit_preview_retention_g6_local_pending_edit_is_folded_before_preview_save() {
+fn edit_preview_retention_g6_fold_retires_pending_page_result_before_completed_partner_save() {
     let mut env = retention_spread_fixture();
     let app = &mut env.app;
     app.fullscreen_idx = Some(1);
@@ -599,8 +750,8 @@ fn edit_preview_retention_g6_local_pending_edit_is_folded_before_preview_save() 
             None,
         ),
     );
-    // Model a completed render of the live document, while its key-edit Undo/save
-    // session is still pending. Folding must not delete this preview after Save.
+    // The pending page's own resident result is retired by fold; only the completed
+    // partner may Save. A Save for this page cannot count as partner success.
     app.edit_result_cache.insert(
         app.current_edit_result_key(1),
         crate::app::EditResultEntry::raster(
@@ -625,9 +776,22 @@ fn edit_preview_retention_g6_local_pending_edit_is_folded_before_preview_save() 
     let mut invalidated = false;
     while let Ok(event) = app.edit_preview_cache.as_ref().unwrap().try_recv() {
         match event {
-            crate::edit_preview_cache::EditPreviewEvent::Saved { .. } => {
+            crate::edit_preview_cache::EditPreviewEvent::Saved { item_key }
+                if item_key == partner_key =>
+            {
                 assert!(invalidated, "pending fold must happen before Save");
                 saved = true;
+            }
+            crate::edit_preview_cache::EditPreviewEvent::Saved { item_key } if item_key == key => {
+                panic!("fold must retire the pending page's resident result")
+            }
+            crate::edit_preview_cache::EditPreviewEvent::Invalidated { item_key }
+                if item_key == partner_key =>
+            {
+                assert!(
+                    !saved,
+                    "completed partner must never be invalidated after Save"
+                );
             }
             crate::edit_preview_cache::EditPreviewEvent::Invalidated { item_key }
                 if item_key == key =>

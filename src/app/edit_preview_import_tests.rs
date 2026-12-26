@@ -216,38 +216,70 @@ fn assert_only_target_evicted(app: &App) {
 
 #[cfg(windows)]
 #[test]
-fn edit_preview_import_c_adjusted_preserves_preview_refreshes_pinned_in_every_context() {
-    let mut env = crate::app::tests::phase_c_support::setup_app();
-    let folder = env.tmp.path().join("book");
-    std::fs::create_dir_all(&folder).unwrap();
-    let key = crate::adjustment_db::normalize_path(&folder.join("page.png"));
-    seed_preview(&env, &key);
-    wait_idle(&env);
-    let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
-    let mut params = crate::adjustment::AdjustParams::default();
-    params.brightness = 0.25;
-    sidecar.set_adjust("page.png", params);
-    assert!(sidecar.flush_blocking());
-    let terminal = run_import(&mut env, folder);
-    assert!(terminal.warning.is_none(), "{:?}", terminal.warning);
-    assert_eq!(terminal.effects.edit_delta.adjusted, vec![key.clone()]);
-    assert!(preview_exists(&env, &key));
-    let ctx = egui::Context::default();
-    let app = &mut env.app;
-    loaded_context(app, &ctx, &key, true);
-    let first =
-        app.build_window_context_for_test(911, |owner| loaded_context(owner, &ctx, &key, true));
-    let second =
-        app.build_window_context_for_test(912, |owner| loaded_context(owner, &ctx, &key, true));
-    app.with_viewer_context(first, |mounted| {
-        mounted.apply_sidecar_restore_global_effects(terminal.effects);
-        assert_only_target_evicted(mounted);
-    })
-    .unwrap();
-    assert_only_target_evicted(app);
-    app.with_viewer_context(second, |owner| assert_only_target_evicted(owner))
+fn edit_preview_import_c_adjusted_preserves_preview_refreshes_regular_and_pinned_in_every_context()
+{
+    for parent in [false, true] {
+        let mut env = crate::app::tests::phase_c_support::setup_app();
+        let folder = env.tmp.path().join("book");
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = crate::adjustment_db::normalize_path(&folder.join("page.png"));
+        seed_preview(&env, &key);
+        wait_idle(&env);
+        let mut sidecar = crate::sidecar::SidecarFile::new(folder.clone());
+        let mut params = crate::adjustment::AdjustParams::default();
+        params.brightness = 0.25;
+        sidecar.set_adjust("page.png", params);
+        assert!(sidecar.flush_blocking());
+        let terminal = run_import(&mut env, folder);
+        assert!(terminal.warning.is_none(), "{:?}", terminal.warning);
+        assert_eq!(terminal.effects.edit_delta.adjusted, vec![key.clone()]);
+        assert!(preview_exists(&env, &key));
+        let ctx = egui::Context::default();
+        let app = &mut env.app;
+        let install = |owner: &mut App| {
+            loaded_context(owner, &ctx, &key, parent);
+            if !parent {
+                // Regular image cells resolve their page from items, without a pinned key.
+                owner.thumb_edit_preview_keys.clear();
+            }
+            for idx in 0..2 {
+                owner.thumb_adjust_tex.insert(
+                    idx,
+                    ctx.load_texture(
+                        format!("import-adjust-{idx}"),
+                        egui::ColorImage::filled([1, 1], egui::Color32::RED),
+                        Default::default(),
+                    ),
+                );
+            }
+        };
+        let assert_refreshed = |owner: &App| {
+            assert!(!owner.thumb_adjust_tex.contains_key(&0));
+            assert!(owner.thumb_adjust_tex.contains_key(&1));
+            if parent {
+                assert_only_target_evicted(owner);
+            } else {
+                assert!(
+                    owner
+                        .thumbnails
+                        .iter()
+                        .all(|thumb| matches!(thumb, ThumbnailState::Loaded { .. }))
+                );
+            }
+        };
+        install(app);
+        let first = app.build_window_context_for_test(911, |owner| install(owner));
+        let second = app.build_window_context_for_test(912, |owner| install(owner));
+        app.with_viewer_context(first, |mounted| {
+            mounted.apply_sidecar_restore_global_effects(terminal.effects);
+            assert_refreshed(mounted);
+        })
         .unwrap();
-    assert!(preview_exists(app, &key));
+        assert_refreshed(app);
+        app.with_viewer_context(second, |owner| assert_refreshed(owner))
+            .unwrap();
+        assert!(preview_exists(app, &key));
+    }
 }
 
 #[cfg(windows)]
@@ -360,8 +392,22 @@ fn edit_preview_import_f_disconnected_commit_clears_before_live_and_discarded_re
         drop(tx);
         state.phase = Phase::Running(Running { rx });
         app.sidecar_restore = Some(Box::new(state));
+        // Prevent the real cache worker from completing Clear. Clone the DB owner so
+        // holding its lock does not borrow App across the production polling path.
+        let preview_db = app.edit_preview_cache.as_ref().unwrap().db();
+        let clear_gate = preview_db.lock_for_test();
         let ctx = egui::Context::default();
         app.poll_sidecar_restore(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app
+            .edit_preview_cache
+            .as_ref()
+            .unwrap()
+            .has_pending_commands()
+        {
+            assert!(Instant::now() < deadline, "recovery did not queue Clear");
+            std::thread::yield_now();
+        }
         let state = app
             .sidecar_restore
             .as_mut()
@@ -369,6 +415,11 @@ fn edit_preview_import_f_disconnected_commit_clears_before_live_and_discarded_re
         let Phase::CacheRefreshing(refreshing) = &mut state.phase else {
             panic!("disconnection must start recovery: live={live}")
         };
+        assert!(
+            matches!(refreshing.rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "recovery completed while Clear was blocked: live={live}"
+        );
+        drop(clear_gate);
         let result = refreshing.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(
             !preview_exists(app, &key),

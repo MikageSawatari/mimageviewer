@@ -1838,7 +1838,9 @@ commit worker が ACK を待ってから Running の結果を返し、UI は再�
 空差分は何も消さず、adjusted は固定代表の補正更新へ渡す。probe で編集取り込みが必要なら
 サービス未取得時は開始しない。probe 後の sidecar 変更でサービス無しの編集差分が生じても
 panic せず、既存の Warning として通知する。
-通知の適用は mounted と at rest の全 context を既存 mount 境界で巡回し、該当ページだけを退去する。
+通知の適用は mounted と at rest の全 context を既存 mount 境界で巡回する。鍵の集合に対し
+各一覧・代表キーを一度ずつ走査し、対象番号を一括退去する。各読込キューの除外も一度だけ行う。
+adjusted は通常ページの補正済みテクスチャと固定代表を全 context で失効する。
 旧 epoch の後着サムネイルは既存受理境界で拒否する。独立した preview-clear phase は持たない。
 結果を返さない commit 停止だけは live / discarded とも復旧 worker が全件 clear の ACK を待つ。
 UI thread の待機は追加しない。commit 直後の強制終了や削除失敗は既定のまれな失敗の扱いとし、

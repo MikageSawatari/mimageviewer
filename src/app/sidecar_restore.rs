@@ -3780,8 +3780,9 @@ impl App {
             self.replace_rotation_page_owner(snapshot.rotated);
             self.export_crop_page_keys = snapshot.cropped;
         }
-        self.pinned_adjustment_refresh_keys
-            .extend(effects.edit_delta.adjusted.iter().cloned());
+        self.invalidate_thumb_adjust_for_page_keys(
+            &effects.edit_delta.adjusted.iter().cloned().collect(),
+        );
         self.reconcile_pinned_adjustment_refreshes();
         self.adjusted_page_keys.extend(effects.edit_delta.adjusted);
         self.mask_page_keys.extend(effects.edit_delta.masked);

@@ -1469,7 +1469,10 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 App 共通の編集ツール pivot は投影 context が所有するときだけ参照し、ローカル補正の pivot は
 context 所有のまま、見開き両ページを手放す境界で保存する。取り込みで増えた編集のプレビューだけを
 commit worker の ACK 前に削除し、通知を既存の mount 巡回で保持中の全 context へ適用する。
-adjusted の追加は全 context の固定代表の既存補正失効へ渡す。context の要求世代・取消・channel、
+adjusted の追加は全 context の通常ページ・固定代表の既存補正失効へ渡す。対象限定通知は
+鍵集合と各 context の一覧・代表キーを一度ずつ照合し、退去とキュー除外をまとめる。
+保存対象は保持レイアウト／読み取り専用構成から求め、DB 読み書きを起こさない。
+context の要求世代・取消・channel、
 viewport・foreground の所有権は変えない。症状を隠す reset や再描画ではなく、保存対象の欠落と
 永続共有キャッシュの不必要な全削除を所有境界で直す設計。ClaudeCode の設計に基づく実装差分であり、
 自動検証・独立実装レビュー・設計担当の検収・実機確認は未実施。

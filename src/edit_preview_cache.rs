@@ -281,6 +281,11 @@ impl EditPreviewCacheDb {
         self.epoch.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn lock_for_test(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
+    }
+
     /// page source の mtime + size が一致する WebP を `display_px` へ縮小して返す。
     /// 不一致・欠損・破損行はその場で掃除する。サムネイル worker からだけ
     /// 呼ばれるため、ファイル読み込みと Lanczos3 縮小で UI はブロックしない。
