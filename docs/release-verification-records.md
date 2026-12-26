@@ -14,6 +14,10 @@
 
 ## v6.7.0 (公開準備中)
 
+- **配布ビルド前の全体テスト (メイン PC、2026-12-27、`release/v6.7` @ `4e2e94ee4`)**: 2 回に分けて全部成功。1 回目の `test-full.ps1` は、clippy・警告・portable の検査・viewer context の監査を通過し、31,974 件中 31,971 件成功、3 件失敗 (2,106 秒) で止まった。
+  - 失敗は `susie_integration` の 3 件だけで、「no plugins loaded」。公開用の worktree に、git 管理外の試験用プラグイン (`testdata/susie-plugins/extracted/*.spi`) が無かったため。`testdata` を main の作業ツリーから足りない分だけ写した。追跡ファイルの差分は無し。
+  - 写した後に、統合テスト 539 件 (失敗した 3 件を含む) と、止まって流れなかった残りの段 (doctest、egui 297・epaint 112・egui-winit 86・egui-wgpu 58・eframe wgpu 70・glow 72 件) を同じ引数で流し、すべて成功。
+  - 新しい worktree で `test-full.ps1` を流す前に、`testdata` もそろえる。
 - **test-script 版の lib 全件 (メイン PC、2026-12-27、`release/v6.7` @ `4513003ac`)**: 公開前にだけ流す重いテストも含めて 29,640 件がすべて成功、164 件 skip (1,875 秒)。この後の変更は公開ページの文と写真だけ。
 - **検索の bench**: 流していない。v6.6.0 から `rust-toolchain.toml`・`vendor/tantivy`・索引のコードに変更が無いため (検索の変更は結果画面の `src/global_search_ui*` だけ)。
 - **最後に入れた 2 件と公開用の写真 (サブ PC2 の Claude、2026-12-27、`release/v6.7` @ `4513003ac` の dev 版 v670-t)**: 全項目が期待どおり。報告書は `C:\home\mimageviewer-subpc\v670-t\results\subpc2\report.md`。
