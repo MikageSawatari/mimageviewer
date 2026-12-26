@@ -3019,7 +3019,7 @@ fn video_panels_above_strip_1318_hover_edges_use_current_geometry() {
             assert!(o.last_drawn_preview_rect.is_none());
             assert!(o.pointer_over_scroll_panel(o.pointer_pos.unwrap()));
         }
-        // Sustain follows the shortened panel, including its existing margin.
+        // This point is also inside the legacy hover-sustain range.
         o.pointer_pos = Some(egui::pos2(panel.center().x, panel.bottom() - 1.0));
         o.update_side_panel_hover_latches();
         assert!([o.jump_panel_hover_latched, o.right_panel_hover_latched][usize::from(right)]);
@@ -3271,16 +3271,15 @@ fn video_panels_1318_native_mouse_frame(
 }
 
 #[test]
-fn video_panels_above_strip_1318_tall_strip_hover_sustains_but_never_opens_it() {
+fn video_panels_above_strip_1318_no_panel_tall_strip_uses_220pt_boundary() {
     let mut o = video_panels_1318_unlocked_mouse_fixture(320);
     for (pos, visible) in [
         ([640, 700], true),
-        ([640, 550], true),
-        ([640, 480], true),
-        ([640, 440], true),
-        ([640, 350], true),
-        ([640, 300], false),
+        ([640, 501], true),
+        ([640, 499], false),
         ([640, 440], false),
+        ([640, 350], false),
+        ([640, 501], true),
     ] {
         video_panels_1318_native_mouse_frame(&mut o, pos, visible);
         assert_eq!(o.side_panel_frame.visible, [false; 2]);
@@ -3300,33 +3299,6 @@ fn video_panels_above_strip_1318_default_strip_keeps_220pt_hover_boundary() {
     ] {
         video_panels_1318_native_mouse_frame(&mut o, pos, visible);
         assert_eq!(o.side_panel_frame.visible, [false; 2]);
-    }
-}
-
-#[test]
-fn video_panels_above_strip_1318_tall_strip_sustain_excludes_other_modes_and_external_drag() {
-    for mode in 0..4 {
-        let mut o = video_panels_1318_unlocked_mouse_fixture(320);
-        video_panels_1318_native_mouse_frame(&mut o, [640, 700], true);
-        match mode {
-            0 => o.set_audio_only(true),
-            1 => o.tile_overlay = Some(NativeOverlayTileOverlay::preparing()),
-            2 => {
-                o.navigation_preview = Some(NativeOverlayNavigationPreview {
-                    file_name: "next.mp4".into(),
-                    subtitle: String::new(),
-                    thumbnail: None,
-                })
-            }
-            _ => o.external_drag_in_progress = true,
-        }
-        o.push_native_event(NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent {
-            x: 640,
-            y: 440,
-            shift: false,
-            ctrl: false,
-        }));
-        assert!(!o.hud_visible(), "mode={mode}");
     }
 }
 
@@ -3445,5 +3417,205 @@ fn video_panels_above_strip_1318_bottom_wheel_and_strip_ends() {
                 .iter()
                 .any(|command| matches!(command, NativeOverlayCommand::StepSeekStripRange { .. }))
         );
+    }
+}
+
+#[test]
+fn video_panels_above_strip_1318_sustain_matches_v660_numeric_bounds() {
+    // Expected edges are literal v6.6.0 values, independent of geometry helpers.
+    // Each row contains show-bar and hide-bar bounds (left, right).
+    for (width, height, shown, hidden) in [
+        (
+            1280,
+            720,
+            [[-64., -8., 384., 718.], [786., -8., 1344., 718.]],
+            [[-64., -8., 384., 742.], [786., -8., 1344., 742.]],
+        ),
+        (
+            1920,
+            1080,
+            [[-96., -40., 416., 1110.], [1394., -40., 2016., 1110.]],
+            [[-96., -40., 416., 1134.], [1394., -40., 2016., 1134.]],
+        ),
+        (
+            640,
+            360,
+            [[-32., 24., 352., 328.], [288., 24., 672., 348.]],
+            [[-32., 24., 352., 350.], [288., 24., 672., 350.]],
+        ),
+        (
+            1280,
+            240,
+            [[-64., -8., 384., 360.], [786., -8., 1344., 380.]],
+            [[-64., -8., 384., 360.], [786., -8., 1344., 380.]],
+        ),
+    ] {
+        for strip_height in [36, 144, 320] {
+            for has_strip in [false, true] {
+                for hide_bar in [false, true] {
+                    let mut o = video_panels_1318_unlocked_mouse_fixture(strip_height);
+                    o.width = width;
+                    o.height = height;
+                    if !has_strip {
+                        o.seek_strip = None;
+                    }
+                    o.seek_bar_with_strip = if hide_bar {
+                        crate::settings::VideoSeekBarWithStrip::Hide
+                    } else {
+                        crate::settings::VideoSeekBarWithStrip::Show
+                    };
+                    // Hide applies only while a strip is present, as in v6.6.0.
+                    let expected = if hide_bar && has_strip { hidden } else { shown };
+                    for (actual, [x0, y0, x1, y1]) in
+                        o.side_panel_hover_sustain_rects().into_iter().zip(expected)
+                    {
+                        assert_eq!(
+                            actual,
+                            egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)),
+                            "{width}x{height} strip={has_strip}/{strip_height} hide={hide_bar}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn video_panels_above_strip_1318_short_top_locked_window_can_hide_bottom_hud() {
+    for strip_height in [224, 320] {
+        for y in [77, 100, 139] {
+            let mut o = video_panels_1318_unlocked_mouse_fixture(strip_height);
+            o.width = 640;
+            o.height = 360;
+            o.top_bar_locked = true;
+            video_panels_1318_native_mouse_frame(&mut o, [400, 350], true);
+            video_panels_1318_native_mouse_frame(&mut o, [400, y], false);
+            assert_eq!(o.side_panel_frame.visible, [false; 2]);
+        }
+    }
+}
+
+fn video_panels_1318_native_click(
+    o: &mut NativeEguiOverlayState,
+    pos: egui::Pos2,
+) -> Vec<NativeOverlayCommand> {
+    let mut commands = Vec::new();
+    for down in [true, false] {
+        o.push_native_event(NativeVideoWindowEvent::MouseButton(
+            crate::video::native_window::NativeVideoMouseButtonEvent {
+                receipt: crate::mouse_seek_debug::test_receipt(1),
+                owner: crate::video::native_window::test_mouse_input_owner(),
+                button: crate::video::native_window::NativeVideoMouseButton::Left,
+                down,
+                double_click: false,
+                x: pos.x as i32,
+                y: pos.y as i32,
+                shift: false,
+                ctrl: false,
+                #[cfg(feature = "test-script")]
+                smoke_metadata: None,
+            },
+        ));
+        let out = o.render_logical_once(false, true).unwrap();
+        commands.extend(out.commands);
+        crate::egui_output::discard_headless_output(out.full_output);
+    }
+    commands
+}
+
+#[test]
+fn video_panels_above_strip_1318_legacy_sustain_does_not_claim_panel_or_strip_input() {
+    for right in [false, true] {
+        for preview in [false, true] {
+            let mut o = video_panels_1318_unlocked_mouse_fixture(320);
+            o.seek_hover_preview_mode = if preview {
+                crate::settings::VideoSeekHoverPreviewMode::Always
+            } else {
+                crate::settings::VideoSeekHoverPreviewMode::Never
+            };
+            o.jump_entries = (0..100)
+                .map(|i| NativeOverlayJumpEntry {
+                    pts_secs: i as f64,
+                    kind: NativeOverlayTimelineMarkerKind::Bookmark,
+                    title: Some(format!("bookmark {i}")),
+                    bookmark_id: Some(i),
+                    thumbnail: None,
+                })
+                .collect();
+            o.video_metadata.as_mut().unwrap().description = Some("metadata\n".repeat(100));
+            let x = if right { 1100 } else { 100 };
+            video_panels_1318_native_mouse_frame(&mut o, [if right { 1279 } else { 1 }, 200], true);
+            let panel = o.side_panel_rects()[usize::from(right)];
+            let panel_pos = egui::pos2(x as f32, panel.bottom() - 10.0);
+            for _ in 0..3 {
+                video_panels_1318_native_mouse_frame(&mut o, [x, panel_pos.y as i32], true);
+            }
+            assert!(o.pointer_over_scroll_panel(panel_pos));
+            let expected_layer = scrub_keeps_panels_1253_layer(if right {
+                "native_video_metadata_panel"
+            } else {
+                "native_video_jump_panel"
+            });
+            assert_eq!(o.egui_ctx.layer_id_at(panel_pos), Some(expected_layer));
+            let panel_commands = video_panels_1318_native_click(&mut o, panel_pos);
+            assert!(
+                !panel_commands
+                    .iter()
+                    .any(|c| matches!(c, NativeOverlayCommand::CommitSeekStrip { .. }))
+            );
+            let offsets = |o: &NativeEguiOverlayState| {
+                o.egui_ctx.data(|data| {
+                    data.iter_temp_by_type::<egui::scroll_area::State>()
+                        .map(|s| s.clamped_offset().y)
+                        .sum::<f32>()
+                })
+            };
+            let before = offsets(&o);
+            let wheel = |p: egui::Pos2| crate::video::native_window::NativeVideoMouseWheelEvent {
+                delta: -120,
+                x: p.x as i32,
+                y: p.y as i32,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            };
+            o.push_native_wheel_event(wheel(panel_pos));
+            for _ in 0..4 {
+                let out = o.render_logical_once(false, true).unwrap();
+                assert!(
+                    !out.commands
+                        .iter()
+                        .any(|c| matches!(c, NativeOverlayCommand::StepSeekStripRange { .. }))
+                );
+                crate::egui_output::discard_headless_output(out.full_output);
+            }
+            assert!(offsets(&o) > before);
+            let strip_pos = egui::pos2(x as f32, 440.0);
+            assert!(o.side_panel_hover_sustain_rects()[usize::from(right)].contains(strip_pos));
+            assert!(!panel.contains(strip_pos));
+            video_panels_1318_native_mouse_frame(&mut o, [x, 440], true);
+            assert!(!o.pointer_over_scroll_panel(strip_pos));
+            assert_eq!(o.hover_preview_target_secs.is_some(), preview);
+            assert_eq!(
+                o.egui_ctx.layer_id_at(strip_pos),
+                Some(scrub_keeps_panels_1253_layer("native_video_seek_strip"))
+            );
+            o.push_native_wheel_event(wheel(strip_pos));
+            let out = o.render_logical_once(false, true).unwrap();
+            assert!(
+                out.commands
+                    .iter()
+                    .any(|c| matches!(c, NativeOverlayCommand::StepSeekStripRange { .. }))
+            );
+            crate::egui_output::discard_headless_output(out.full_output);
+            let commands = video_panels_1318_native_click(&mut o, strip_pos);
+            assert!(
+                commands
+                    .iter()
+                    .any(|c| matches!(c, NativeOverlayCommand::CommitSeekStrip { .. }))
+            );
+            assert!(!o.native_touch.chrome_latched());
+        }
     }
 }

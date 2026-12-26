@@ -2477,8 +2477,7 @@ fn native_bottom_popup_open(popup: PlaybackPopup, audio: bool, strip: bool) -> b
     popup.is_open() || audio || strip
 }
 
-// Legacy no-strip geometry used by existing tests.
-#[cfg(test)]
+// Panel geometry before the strip inset, also used for legacy hover sustain.
 fn native_scroll_panel_rects(size: egui::Vec2, bottom_bar_height: f32) -> [egui::Rect; 2] {
     [
         native_jump_panel_rect(size.y, bottom_bar_height),
@@ -13990,9 +13989,16 @@ impl NativeEguiOverlayState {
         }
         self.wheel_remainder = WheelRemainder::None;
 
-        let over_seek_strip = self
-            .visible_seek_strip_rect()
-            .is_some_and(|rect| rect.contains(pos));
+        let over_seek_strip = self.bottom_hud_visible
+            && self.seek_strip.is_some()
+            && self.tile_overlay.is_none()
+            && self
+                .seek_strip_layout(egui::vec2(
+                    self.width as f32 / pixels_per_point,
+                    self.height as f32 / pixels_per_point,
+                ))
+                .rect
+                .contains(pos);
         let region_owns_wheel = native_wheel_region_owns(
             over_seek_strip,
             over_scroll_panel,
@@ -15979,8 +15985,8 @@ impl NativeEguiOverlayState {
                 });
             }
         }
-        if let Some(rect) = self.visible_seek_strip_rect() {
-            regions.push(rect_to_px(rect));
+        if bottom_hud_visible && self.seek_strip.is_some() && !tile_overlay_visible {
+            regions.push(rect_to_px(seek_geometry.strip_layout.rect));
         }
 
         // T28: only the rectangle actually adopted by this drawing pass is valid.
@@ -16374,20 +16380,6 @@ impl NativeEguiOverlayState {
         Some(NativeWindowIntent::ClaimTextInputFocus)
     }
 
-    /// Strip bounds claimed by the last HUD visibility snapshot. Share this
-    /// predicate with wheel routing and HWND regions; this never opens a hidden HUD.
-    fn visible_seek_strip_rect(&self) -> Option<egui::Rect> {
-        (self.bottom_hud_visible && self.seek_strip.is_some() && self.tile_overlay.is_none()).then(
-            || {
-                self.seek_strip_layout(egui::vec2(
-                    self.width as f32 / self.pixels_per_point,
-                    self.height as f32 / self.pixels_per_point,
-                ))
-                .rect
-            },
-        )
-    }
-
     fn hud_visible(&self) -> bool {
         // メニューはボタンの上に出るので、HUD が引っ込むとメニューごと消える。
         if native_bottom_chrome_interaction_visible(
@@ -16397,19 +16389,6 @@ impl NativeEguiOverlayState {
             self.seek_row_gesture.is_some(),
             self.seek_strip_drag.is_some(),
         ) {
-            return true;
-        }
-        // Keep an already shown tall strip alive above the ordinary 220pt band.
-        // Audio/navigation retain their existing hover policy; external drags
-        // must not acquire this additional sustain path.
-        if !self.audio_only
-            && self.navigation_preview.is_none()
-            && !self.external_drag_in_progress
-            && self
-                .visible_seek_strip_rect()
-                .zip(self.visibility_hover_pos())
-                .is_some_and(|(rect, pos)| rect.contains(pos))
-        {
             return true;
         }
         let overlay_height_points = self.height as f32 / self.pixels_per_point;
@@ -16457,10 +16436,22 @@ impl NativeEguiOverlayState {
         self.vst3_panel.as_ref().is_some_and(|panel| panel.visible)
     }
 
+    fn side_panel_hover_sustain_rects(&self) -> [egui::Rect; 2] {
+        let size = egui::vec2(
+            self.width as f32 / self.pixels_per_point,
+            self.height as f32 / self.pixels_per_point,
+        );
+        let normal_bar_height = self.seek_geometry(size).normal_bar_height;
+        let margin = crate::ui_helpers::panel_hover_sustain_px(size.x);
+        // Hover sustain only: never use for clicks, wheels, painting or HUD regions.
+        // Keep the v6.6.0 range so moving from a panel into the strip preserves it.
+        native_scroll_panel_rects(size, normal_bar_height).map(|rect| rect.expand(margin))
+    }
+
     /// 左右パネルの端ホバー開閉ラッチをフレーム先頭で更新する (実機 FB 2026-07)。
     ///  - 開くトリガ = 画面端 5% (`panel_edge_trigger_px`) の細いストリップ。パネル幅ぶん
     ///    (右 430 / 左 320pt) の広い当たり判定は中央のクリックを食うため。
-    ///  - 維持 = 描画パネル矩形 + ヒステリシス余白 (`panel_hover_sustain_px`)。パネル内端を
+    ///  - 維持 = ストリップ高を引く前の欄矩形 + 余白 (`panel_hover_sustain_px`)。パネル内端を
     ///    わずかに越えても即閉じない (項目クリックへ移動する動線を確保)。
     /// egui / 音楽ビュー側の二段ラッチと同じモデル。`render_once` の先頭で 1 回だけ呼ぶ。
     fn update_side_panel_hover_latches(&mut self) {
@@ -16471,11 +16462,10 @@ impl NativeEguiOverlayState {
         }
         let overlay_width_points = self.width as f32 / self.pixels_per_point;
         let overlay_height_points = self.height as f32 / self.pixels_per_point;
-        let [left_panel, right_panel] = self.side_panel_rects();
+        let [left_sustain_rect, right_sustain_rect] = self.side_panel_hover_sustain_rects();
         let trigger = crate::ui_helpers::panel_edge_trigger_px(overlay_width_points);
-        let margin = crate::ui_helpers::panel_hover_sustain_px(overlay_width_points);
         // Opening stops above the bottom chrome even when the minimum panel
-        // height extends into it. Sustain still follows the painted panel.
+        // height extends into it. Sustain uses the v6.6.0 range.
         let hover_bottom =
             (overlay_height_points - self.side_panel_bottom_inset() - 2.0).max(native_panel_top());
         let in_band = |p: egui::Pos2| p.y >= 0.0 && p.y <= hover_bottom;
@@ -16486,7 +16476,7 @@ impl NativeEguiOverlayState {
         let right_sustain = self.right_panel_hover_latched
             && self
                 .pointer_pos
-                .is_some_and(|p| right_panel.expand(margin).contains(p));
+                .is_some_and(|p| right_sustain_rect.contains(p));
         self.right_panel_hover_latched =
             self.pointer_pos.is_some() && (right_open || right_sustain);
 
@@ -16496,7 +16486,7 @@ impl NativeEguiOverlayState {
         let left_sustain = self.jump_panel_hover_latched
             && self
                 .pointer_pos
-                .is_some_and(|p| left_panel.expand(margin).contains(p));
+                .is_some_and(|p| left_sustain_rect.contains(p));
         self.jump_panel_hover_latched = self.pointer_pos.is_some() && (left_open || left_sustain);
     }
 

@@ -832,8 +832,8 @@ un-hide して映像が出ている間は発火させる。新しい動画への
 見本が消えたら、固定した欄を前へ戻す (以前は欄が出直すときに前へ出ていた)。
 固定かつ可視の欄と見本が重なる部分は、ピン・しおりより先に左右別のクリック・ドラッグ判定を登録し、下の欄や動画へ抜かさない。
 ホイールは実描画の見本の矩形、および `layer_id_at` がストリップの層を返す位置では欄へ送らず、従来の動画・ストリップの経路へ渡す。
-§1.1318: `NativeEguiOverlayState::side_panel_rects` が解決済みストリップ高を除いた左右の矩形を描画・入力・ホバー維持へ渡す (最低高さ優先)。ホバー開始と現在章の帯は、最低高さを含まない `side_panel_bottom_inset` から求める。詳細: [backlog §1.1318](next-release-backlog.md)。
-§1.1318 追補: 前フレームで下HUDが表示されていたストリップの矩形内ではHUDを維持する (HUD入力範囲・ホイールと同じ `visible_seek_strip_rect` を使用)。隠れたストリップは開かず、音声・タイル・移動プレビュー・外部ドラッグは対象外。
+§1.1318: `NativeEguiOverlayState::side_panel_rects` が解決済みストリップ高を除いた左右の矩形を描画・クリック・ホイール・HUD入力範囲へ渡す (最低高さ優先)。ホバー開始と現在章の帯は、最低高さを含まない `side_panel_bottom_inset` から求める。詳細: [backlog §1.1318](next-release-backlog.md)。
+§1.1318 追補: ホバー維持だけは `side_panel_hover_sustain_rects` がv6.6.0の範囲 (ストリップ高を引かない欄矩形＋既存の余白) を返し、欄からストリップへ移動中の表示を保つ。HUD自体の220pt・タッチ・固定の規則は変えず、低い窓でも欄なしなら従来の範囲で隠れる。
 固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
 解除、window ごとに独立) は静止画と共通で、
 [fullscreen-side-panel-mode-plan.md §6.6](fullscreen-side-panel-mode-plan.md) を正本とする。
