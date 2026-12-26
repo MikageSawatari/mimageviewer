@@ -5,20 +5,6 @@ Status: 計画 v1（着手前レビュー用のドラフト）。
 `docs/comic-integration-plan.md` §0/§9 を踏襲）。仕上げの実機目視は **ユーザーが GUI で手作業**。
 対象ブランチ: `master`（lab を初回 `--no-ff` マージ。`crates/music-core` は本体の依存）。
 
-### シーク先の波形を中央に表示する (§1.1295、2026-12-26)
-
-- player の `playback_moves::PlaybackMoves` が位置移動とループ戻りを別々に数える。
-  timeline cache が描画時に比較し、現在の `marker_selection_position_secs()` へ一度だけ寄せる。
-  シーク元別の通知や移動先のコピーは持たない。
-- ループ戻りだけなら直前に描いた再生行が見えていて、戻り先が見えない場合だけ寄せる。
-  source 初期化時に現カウンターを記録し、既存の open・行秒数変更の中央寄せは維持する。
-  player の長さが不明でも解析の長さを使い、行秒数変更は従来どおりメタデータ前でも寄せる。
-- 有効な描画を終えるまでカウンターを消費しない。非表示・VST 表示中の移動や取消しも次の描画で拾う。
-  波形操作だけはシーク後の値まで同期して中央寄せを取り消す。別 source/context/player の状態は触らない。
-  シークバー上のホイール (§1.1263) はカーソル移動だけでカウンターを変えない。
-- 関連テスト: `music_timeline_center_tests`、`center_repeat_tests`、`seekbar_wheel_music_tests`、
-  実描画の行秒数変更・波形操作抑止のテスト。
-
 ラボ（`tools/music_lab` + `crates/music-core`、実装 Codex）で作った音声再生・解析・タイムライン
 表示機能を、本体 mImageViewer（`C:\home\mimageviewer`、master）へ統合する計画。
 
@@ -519,6 +505,26 @@ cargo fmt / fmt --check、通常 / portable core check、glyph lint（危険glyp
 最初のログ転送付き呼出しはPowerShellがcargo警告をエラーとして扱って停止したため、
 転送なしで再実行した。成功した最後の出力を`target/E-1357-fix2-build-dev.log`へ記録した。
 製品起動・実機操作・commitは行っていない。独立レビューと修正後の実機確認は引き継ぐ。
+
+#### §1.1295: シーク先の波形を中央に表示する (2026-12-26)
+
+- player の `playback_moves::PlaybackMoves` が位置移動とループ戻りを別々に数える。
+  timeline cache が描画時に比較し、現在の `marker_selection_position_secs()` へ一度だけ寄せる。
+  シーク元別の通知や移動先のコピーは持たない。
+- ループ戻りだけなら直前に描いた再生行が見えていて、戻り先が見えない場合だけ寄せる。
+  source 初期化時に現カウンターを記録し、行秒数変更の中央寄せは維持する。
+  player の長さが不明でも解析の長さを使い、行秒数変更は従来どおりメタデータ前でも寄せる。
+- 開いた時も再生位置へ一度だけ寄せる (v6.6.0 では、一覧の番号ごとに残る前のスクロール位置のままだった)。
+  同じファイルの開き直しも同じ。`ensure_music_analysis` は、`stream_index` 以外が同じ source なら
+  音声トラックの変更とみなし、寄せる印を新しく立てない (離れた行を見ている時に引き戻さない)。
+- 有効な描画を終えるまでカウンターを消費しない。非表示・VST 表示中の移動や取消しも次の描画で拾う。
+  波形操作だけはシーク後の値まで同期して中央寄せを取り消す。別 source/context/player の状態は触らない。
+  シークバー上のホイール (§1.1263) はカーソル移動だけでカウンターを変えない。
+- 既知の制限: player と事前の調べ (probe) の両方で長さが 0 のファイルで、解析がまだ届いていない先へ
+  シークすると、解析済みの最後の行へ寄せて終わり、解析が進んでも寄せ直さない。長さの分かるファイルでは、
+  行数を player の長さ (0 なら、解析結果より先に届く probe の長さ) から決めるので起きない。
+- 関連テスト: `music_timeline_track_change_1295_*`、`music_timeline_open_1295_*`、`music_timeline_center_tests`、
+  `center_repeat_tests`、`seekbar_wheel_music_tests`、実描画の行秒数変更・波形操作抑止のテスト。
 
 ### 5.5 右パネル / 左パネル
 - **右パネル**（D4）: `src/ui_metadata_panel.rs` の `draw_metadata_panel(...)`（:60）の item-kind
