@@ -312,13 +312,13 @@ pub struct CollectionSourceMigration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionSourceMigrationBatch {
     pub(super) migrations: Vec<CollectionSourceMigration>,
-    pub(super) collision: CollectionMigrationCollision,
+    pub(super) origin: CollectionMigrationOrigin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollectionMigrationCollision {
-    DropStationary,
-    KeepBoth,
+pub enum CollectionMigrationOrigin {
+    CurrentRename { renamed_at_ms: i64 },
+    Replay,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

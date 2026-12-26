@@ -47219,7 +47219,9 @@ mod favorite_adjustment_defaults_tests {
                     CollectionSourceMigrationScope::Tree,
                 )
             }),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
         client
@@ -47950,7 +47952,7 @@ mod favorite_adjustment_defaults_tests {
                 .iter()
                 .cloned()
                 .map(|mut job| {
-                    job.enqueued_this_session = false;
+                    job.enqueued_at_ms = None;
                     job
                 })
                 .collect::<Vec<_>>()

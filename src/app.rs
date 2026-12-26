@@ -57834,7 +57834,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
-        job.enqueued_this_session = true;
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57850,7 +57850,7 @@ impl App {
             return;
         };
         self.ensure_rename_migration_journal_loaded();
-        job.enqueued_this_session = true;
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -58012,13 +58012,13 @@ impl App {
             return;
         }
 
-        // A destination registration is stale only immediately after a current-session rename,
-        // with all earlier renames reflected. Recovery cannot establish that provenance.
-        let collision = if job.enqueued_this_session && self.rename_migration_boot_retry.is_empty()
-        {
-            crate::collection_store::CollectionMigrationCollision::DropStationary
-        } else {
-            crate::collection_store::CollectionMigrationCollision::KeepBoth
+        // Only a current rename with no earlier failed migration establishes provenance.
+        // Its admission time also excludes registrations created after that rename.
+        let origin = match job.enqueued_at_ms {
+            Some(renamed_at_ms) if self.rename_migration_boot_retry.is_empty() => {
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename { renamed_at_ms }
+            }
+            _ => crate::collection_store::CollectionMigrationOrigin::Replay,
         };
         let batch =
             match crate::collection_store::CollectionSourceMigrationBatch::from_trusted_paths(
@@ -58033,7 +58033,7 @@ impl App {
                         },
                     )
                 }),
-                collision,
+                origin,
             ) {
                 Ok(batch) => batch,
                 Err(error) => {
@@ -58242,6 +58242,12 @@ impl App {
                                 "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました ({} 件)",
                                 outcome.merged_entries
                             ));
+                        }
+                        if outcome.kept_entries > 0 {
+                            self.show_feedback_warning(
+                                "前に行った名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください"
+                                    .to_string(),
+                            );
                         }
                         self.persist_rename_migration_journal();
                     }

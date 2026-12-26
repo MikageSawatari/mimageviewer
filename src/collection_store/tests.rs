@@ -1019,7 +1019,9 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                     CollectionSourceMigrationScope::Tree,
                 )
                 .unwrap(),
-                crate::collection_store::CollectionMigrationCollision::DropStationary,
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                    renamed_at_ms: i64::MAX,
+                },
             )
             .unwrap();
         },
@@ -1046,7 +1048,9 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                         CollectionSourceMigrationScope::Exact,
                     )
                     .unwrap(),
-                    crate::collection_store::CollectionMigrationCollision::DropStationary,
+                    crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                        renamed_at_ms: i64::MAX,
+                    },
                 )
                 .unwrap();
             assert_eq!(outcome.updated_entries, 1);
@@ -1133,7 +1137,9 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Tree,
             )
             .unwrap(),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(migration.updated_entries, 0);
@@ -1146,7 +1152,9 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Exact,
             )
             .unwrap(),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(identity_migration.updated_entries, 0);
@@ -1893,7 +1901,9 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
     let outcome = db
         .migrate_sources(
             migration,
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 2);
@@ -1952,7 +1962,9 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
                 CollectionSourceMigrationScope::Exact,
             ),
         ],
-        crate::collection_store::CollectionMigrationCollision::DropStationary,
+        crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+            renamed_at_ms: i64::MAX,
+        },
     )
     .unwrap();
     let outcome = db.migrate_source_batch(batch).unwrap();
@@ -1983,7 +1995,9 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
                 CollectionSourceMigrationScope::Exact,
             ),
         ],
-        crate::collection_store::CollectionMigrationCollision::DropStationary,
+        crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+            renamed_at_ms: i64::MAX,
+        },
     )
     .unwrap();
     assert!(matches!(

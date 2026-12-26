@@ -3,20 +3,139 @@ use std::path::PathBuf;
 use super::db::CollectionStoreDb;
 use super::tests::{open_db, registration};
 use super::*;
-use CollectionMigrationCollision::{DropStationary, KeepBoth};
+use CollectionMigrationOrigin::{CurrentRename, Replay};
 use CollectionResolvedKind::{Folder, Image, Unresolved};
 use CollectionSourceMigrationScope::{Exact, Tree};
 
-fn keep_batch(mappings: &[(&str, &str)]) -> CollectionSourceMigrationBatch {
+fn replay_batch(mappings: &[(&str, &str)]) -> CollectionSourceMigrationBatch {
     CollectionSourceMigrationBatch::from_trusted_paths(
         mappings.iter().map(|(old, new)| (*old, *new, Exact)),
-        KeepBoth,
+        Replay,
     )
     .unwrap()
 }
 
 #[test]
-fn rename_merge_1228_keep_both_preserves_overlap_and_moves_other_collection() {
+fn rename_merge_1228_replay_without_overlap_moves_swap_and_shift() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "Replay without overlap",
+        &[
+            (r"C:\1.jpg", Image),
+            (r"C:\2.jpg", Image),
+            (r"C:\4.jpg", Image),
+            (r"C:\5.jpg", Image),
+        ],
+    );
+    let outcome = db
+        .migrate_source_batch(replay_batch(&[
+            (r"C:\1.jpg", r"C:\2.jpg"),
+            (r"C:\2.jpg", r"C:\1.jpg"),
+            (r"C:\4.jpg", r"C:\3.jpg"),
+            (r"C:\5.jpg", r"C:\4.jpg"),
+        ]))
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 4);
+    assert_eq!(outcome.kept_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    let after = db.snapshot(before.collection_id()).unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert_entries(
+        &after,
+        &[
+            (before.entries[0].id, r"C:\2.jpg", Image),
+            (before.entries[1].id, r"C:\1.jpg", Image),
+            (before.entries[2].id, r"C:\3.jpg", Image),
+            (before.entries[3].id, r"C:\4.jpg", Image),
+        ],
+    );
+}
+
+#[test]
+fn rename_merge_1228_current_rename_moves_only_entries_registered_at_or_before_admission() {
+    for created_at in [149_i64, 150, 151] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = open_db(&temp);
+        let before = seed(
+            &mut db,
+            "Time boundary",
+            &[(r"C:\A.jpg", Unresolved), (r"C:\B.jpg", Image)],
+        );
+        let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
+        conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE collection_entries SET created_at_ms = ?1 WHERE id = ?2",
+            rusqlite::params![created_at, before.entries[1].id.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+        let outcome = db
+            .migrate_source_batch(
+                CollectionSourceMigrationBatch::from_trusted_paths(
+                    [(r"C:\B.jpg", r"C:\A.jpg", Exact)],
+                    CurrentRename { renamed_at_ms: 150 },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let after = db.snapshot(before.collection_id()).unwrap();
+        assert_eq!(outcome.kept_entries, 0);
+        if created_at > 150 {
+            assert_eq!(after, before);
+            assert_eq!(outcome.updated_entries, 0);
+            assert_eq!(outcome.merged_entries, 0);
+        } else {
+            assert_eq!(outcome.updated_entries, 1);
+            assert_eq!(outcome.merged_entries, 1);
+            assert_eq!(after.revision(), before.revision() + 1);
+            assert_entries(&after, &[(before.entries[1].id, r"C:\A.jpg", Image)]);
+        }
+    }
+}
+
+#[test]
+fn rename_merge_1228_new_destination_registration_merges_with_older_moving_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "New destination",
+        &[(r"C:\A.jpg", Unresolved), (r"C:\B.jpg", Image)],
+    );
+    let conn = rusqlite::Connection::open(temp.path().join("collection.db")).unwrap();
+    conn.execute("UPDATE collection_entries SET created_at_ms = 100", [])
+        .unwrap();
+    conn.execute(
+        "UPDATE collection_entries SET created_at_ms = 200 WHERE id = ?1",
+        [before.entries[0].id.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+    let outcome = db
+        .migrate_source_batch(
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [
+                    (r"C:\B.jpg", r"C:\A.jpg", Exact),
+                    (r"C:\A.jpg", r"C:\Z.jpg", Exact),
+                ],
+                CurrentRename { renamed_at_ms: 150 },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 1);
+    assert_eq!(outcome.merged_entries, 1);
+    assert_entries(
+        &db.snapshot(before.collection_id()).unwrap(),
+        &[(before.entries[1].id, r"C:\A.jpg", Image)],
+    );
+}
+
+#[test]
+fn rename_merge_1228_replay_overlap_preserves_every_collection() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
     let overlap = seed(
@@ -27,22 +146,18 @@ fn rename_merge_1228_keep_both_preserves_overlap_and_moves_other_collection() {
     let other = seed(&mut db, "Other", &[(r"C:\2.jpg", Image)]);
     let overlap = db.snapshot(overlap.collection_id()).unwrap();
     let outcome = db
-        .migrate_source_batch(keep_batch(&[(r"C:\2.jpg", r"C:\1.jpg")]))
+        .migrate_source_batch(replay_batch(&[(r"C:\2.jpg", r"C:\1.jpg")]))
         .unwrap();
-    assert_eq!(outcome.updated_entries, 1);
-    assert_eq!(outcome.kept_entries, 1);
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.kept_entries, 2);
     assert_eq!(outcome.merged_entries, 0);
-    assert_eq!(outcome.affected.len(), 1);
-    let unchanged = db.snapshot(overlap.collection_id()).unwrap();
-    assert_eq!(unchanged.definition, overlap.definition);
-    assert_eq!(unchanged.entries, overlap.entries);
-    let moved = db.snapshot(other.collection_id()).unwrap();
-    assert_eq!(moved.revision(), other.revision() + 1);
-    assert_entries(&moved, &[(other.entries[0].id, r"C:\1.jpg", Image)]);
+    assert!(outcome.affected.is_empty());
+    assert_eq!(db.snapshot(overlap.collection_id()).unwrap(), overlap);
+    assert_eq!(db.snapshot(other.collection_id()).unwrap(), other);
 }
 
 #[test]
-fn rename_merge_1228_keep_both_propagates_blocking_through_shift_chain() {
+fn rename_merge_1228_replay_overlap_preserves_shift_chain() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
     let before = seed(
@@ -55,7 +170,7 @@ fn rename_merge_1228_keep_both_propagates_blocking_through_shift_chain() {
         ],
     );
     let outcome = db
-        .migrate_source_batch(keep_batch(&[
+        .migrate_source_batch(replay_batch(&[
             (r"C:\2.jpg", r"C:\1.jpg"),
             (r"C:\3.jpg", r"C:\2.jpg"),
         ]))
@@ -68,7 +183,7 @@ fn rename_merge_1228_keep_both_propagates_blocking_through_shift_chain() {
 }
 
 #[test]
-fn rename_merge_1228_keep_both_replay_of_committed_shift_does_not_delete() {
+fn rename_merge_1228_replay_of_committed_shift_does_not_change_registrations() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
     let before = seed(
@@ -80,11 +195,13 @@ fn rename_merge_1228_keep_both_replay_of_committed_shift_does_not_delete() {
             (r"C:\3.jpg", Image),
         ],
     );
-    let mut batch = keep_batch(&[(r"C:\2.jpg", r"C:\1.jpg"), (r"C:\3.jpg", r"C:\2.jpg")]);
-    batch.collision = DropStationary;
+    let mut batch = replay_batch(&[(r"C:\2.jpg", r"C:\1.jpg"), (r"C:\3.jpg", r"C:\2.jpg")]);
+    batch.origin = CurrentRename {
+        renamed_at_ms: i64::MAX,
+    };
     db.migrate_source_batch(batch.clone()).unwrap();
     let committed = db.snapshot(before.collection_id()).unwrap();
-    batch.collision = KeepBoth;
+    batch.origin = Replay;
     let outcome = db.migrate_source_batch(batch).unwrap();
     assert_eq!(outcome.kept_entries, 1);
     assert_eq!(outcome.updated_entries, 0);
@@ -93,7 +210,7 @@ fn rename_merge_1228_keep_both_replay_of_committed_shift_does_not_delete() {
 }
 
 #[test]
-fn rename_merge_1228_keep_both_moves_cycles_beside_blocked_chain() {
+fn rename_merge_1228_replay_overlap_preserves_cycles_and_chain() {
     let temp = tempfile::tempdir().unwrap();
     let mut db = open_db(&temp);
     let before = seed(
@@ -108,28 +225,18 @@ fn rename_merge_1228_keep_both_moves_cycles_beside_blocked_chain() {
         ],
     );
     let outcome = db
-        .migrate_source_batch(keep_batch(&[
+        .migrate_source_batch(replay_batch(&[
             (r"C:\1.jpg", r"C:\2.jpg"),
             (r"C:\2.jpg", r"C:\1.jpg"),
             (r"C:\4.jpg", r"C:\3.jpg"),
             (r"C:\5.jpg", r"C:\4.jpg"),
         ]))
         .unwrap();
-    assert_eq!(outcome.updated_entries, 2);
-    assert_eq!(outcome.kept_entries, 2);
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.kept_entries, 4);
     assert_eq!(outcome.merged_entries, 0);
-    let after = db.snapshot(before.collection_id()).unwrap();
-    assert_eq!(after.revision(), before.revision() + 1);
-    assert_entries(
-        &after,
-        &[
-            (before.entries[0].id, r"C:\2.jpg", Image),
-            (before.entries[1].id, r"C:\1.jpg", Image),
-            (before.entries[2].id, r"C:\3.jpg", Image),
-            (before.entries[3].id, r"C:\4.jpg", Image),
-            (before.entries[4].id, r"C:\5.jpg", Image),
-        ],
-    );
+    assert!(outcome.affected.is_empty());
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), before);
 }
 
 fn seed(
@@ -193,7 +300,9 @@ fn rename_merge_1228_exact_preserves_moving_identity_and_relative_order() {
             .migrate_source_batch(
                 CollectionSourceMigrationBatch::from_trusted_paths(
                     [(r"C:\002.jpg", r"C:\001.jpg", Exact)],
-                    crate::collection_store::CollectionMigrationCollision::DropStationary,
+                    crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                        renamed_at_ms: i64::MAX,
+                    },
                 )
                 .unwrap(),
             )
@@ -253,7 +362,9 @@ fn rename_merge_1228_exact_merges_in_two_collections_at_once() {
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\002.jpg", r"C:\001.jpg", Exact)
                 .unwrap(),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 2);
@@ -286,7 +397,9 @@ fn rename_merge_1228_tree_merges_root_and_child_but_keeps_unmatched_destination(
     let outcome = db
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\B", r"C:\A", Tree).unwrap(),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 3);
@@ -324,7 +437,9 @@ fn rename_merge_1228_book_page_shift_uses_original_sources_in_one_batch() {
                     (r"C:\Book\0002.jpg", r"C:\Book\0001.jpg", Exact),
                     (r"C:\Book\0003.jpg", r"C:\Book\0002.jpg", Exact),
                 ],
-                crate::collection_store::CollectionMigrationCollision::DropStationary,
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                    renamed_at_ms: i64::MAX,
+                },
             )
             .unwrap(),
         )
@@ -364,7 +479,9 @@ fn rename_merge_1228_swap_and_stale_destination_merge_share_one_batch() {
                     (r"C:\2.jpg", r"C:\1.jpg", Exact),
                     (r"C:\3.jpg", r"C:\4.jpg", Exact),
                 ],
-                crate::collection_store::CollectionMigrationCollision::DropStationary,
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                    renamed_at_ms: i64::MAX,
+                },
             )
             .unwrap(),
         )
@@ -385,7 +502,12 @@ fn rename_merge_1228_swap_and_stale_destination_merge_share_one_batch() {
 
 #[test]
 fn rename_merge_1228_duplicate_moving_sources_leave_all_collections_unchanged() {
-    for collision in [DropStationary, KeepBoth] {
+    for collision in [
+        CurrentRename {
+            renamed_at_ms: i64::MAX,
+        },
+        Replay,
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let mut db = open_db(&temp);
         let first = seed(&mut db, "Nonoverlapping", &[(r"C:\1.jpg", Image)]);
@@ -434,7 +556,9 @@ fn rename_merge_1228_unchanged_mapping_match_is_still_a_moving_source() {
                 (r"C:\1.jpg", r"C:\1.jpg", Exact),
                 (r"C:\2.jpg", r"C:\1.jpg", Exact),
             ],
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap(),
     );
@@ -448,7 +572,9 @@ fn rename_merge_1228_unchanged_mapping_match_is_still_a_moving_source() {
     let outcome = db
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\1.jpg", r"C:\1.jpg", Exact).unwrap(),
-            crate::collection_store::CollectionMigrationCollision::DropStationary,
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 0);

@@ -652,14 +652,14 @@ impl CollectionStoreClient {
     pub fn migrate_sources(
         &self,
         migration: CollectionSourceMigration,
-        collision: super::CollectionMigrationCollision,
+        origin: super::CollectionMigrationOrigin,
     ) -> Result<
         Receiver<Result<CollectionMigrationOutcome, CollectionStoreError>>,
         CollectionStoreError,
     > {
         self.request(|reply| Command::MigrateSources {
             migration,
-            collision,
+            origin,
             reply,
         })
     }
@@ -803,7 +803,7 @@ enum Command {
     },
     MigrateSources {
         migration: CollectionSourceMigration,
-        collision: super::CollectionMigrationCollision,
+        origin: super::CollectionMigrationOrigin,
         reply: Sender<Result<CollectionMigrationOutcome, CollectionStoreError>>,
     },
     MigrateSourceBatch {
@@ -1043,11 +1043,11 @@ fn process_command(
         }
         Command::MigrateSources {
             migration,
-            collision,
+            origin,
             reply,
         } => {
             let perf_start = crate::perf::is_enabled().then(std::time::Instant::now);
-            let result = db.migrate_sources(migration, collision);
+            let result = db.migrate_sources(migration, origin);
             collection_migration_perf_event(perf_start, 1, &result);
             mutated = db.take_last_mutation_applied();
             let _ = reply.send(result);

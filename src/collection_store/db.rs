@@ -164,7 +164,6 @@ struct PreparedMigration {
     guard: MutationGuard,
     previous_entries: Vec<CollectionEntry>,
     removals: Vec<(CollectionEntryId, CollectionId)>,
-    kept_entries: usize,
     replacements: Vec<(
         CollectionEntryId,
         CollectionId,
@@ -922,11 +921,11 @@ impl CollectionStoreDb {
     pub(super) fn migrate_sources(
         &mut self,
         migration: CollectionSourceMigration,
-        collision: super::CollectionMigrationCollision,
+        origin: super::CollectionMigrationOrigin,
     ) -> Result<CollectionMigrationOutcome, CollectionStoreError> {
         self.migrate_source_batch(CollectionSourceMigrationBatch {
             migrations: vec![migration],
-            collision,
+            origin,
         })
     }
 
@@ -942,9 +941,26 @@ impl CollectionStoreDb {
         let mut moving_keys: HashMap<CollectionId, HashSet<CollectionSourcePathKey>> =
             HashMap::new();
         let mut stationary_entries = Vec::new();
-        let mut blocked_keys = Vec::new();
+        let newer_entries = match batch.origin {
+            super::CollectionMigrationOrigin::CurrentRename { renamed_at_ms } => {
+                let mut statement =
+                    tx.prepare("SELECT id FROM collection_entries WHERE created_at_ms > ?1")?;
+                let newer = statement
+                    .query_map([renamed_at_ms], |row| {
+                        let id: String = row.get(0)?;
+                        Ok(CollectionEntryId::from_uuid(parse_uuid_sql(&id)?))
+                    })?
+                    .collect::<Result<HashSet<_>, _>>()?;
+                newer
+            }
+            super::CollectionMigrationOrigin::Replay => HashSet::new(),
+        };
 
         for entry in &entries {
+            if newer_entries.contains(&entry.id) {
+                stationary_entries.push(entry);
+                continue;
+            }
             let mut replacement = None;
             for migration in &batch.migrations {
                 let candidate = migration.replacement_for(&entry.source_path, &entry.source_key)?;
@@ -976,17 +992,15 @@ impl CollectionStoreDb {
                         replacement.key().clone(),
                         replacement.path().to_path_buf(),
                     ));
-                } else {
-                    blocked_keys.push((entry.collection_id, entry.source_key.clone()));
                 }
             } else {
                 stationary_entries.push(entry);
             }
         }
 
-        // DropStationary is for immediate renames: the destination file did not exist,
+        // CurrentRename is for immediate renames: the destination file did not exist,
         // so its stationary registration is stale and the same path needs only one entry.
-        let mut removals: Vec<_> = stationary_entries
+        let removals: Vec<_> = stationary_entries
             .iter()
             .filter(|entry| {
                 moving_keys
@@ -995,35 +1009,17 @@ impl CollectionStoreDb {
             })
             .map(|entry| (entry.id, entry.collection_id))
             .collect();
-        let mut kept_entries = 0;
-        if batch.collision == super::CollectionMigrationCollision::KeepBoth {
-            removals.clear();
-            blocked_keys.extend(
-                stationary_entries
-                    .iter()
-                    .map(|entry| (entry.collection_id, entry.source_key.clone())),
-            );
-            let original_keys: HashMap<_, _> = entries
-                .iter()
-                .map(|entry| (entry.id, entry.source_key.clone()))
-                .collect();
-            let mut waiting: HashMap<_, _> = replacements
-                .iter()
-                .map(|(id, collection, key, _)| {
-                    ((*collection, key.clone()), (*id, original_keys[id].clone()))
-                })
-                .collect();
-            let mut kept = HashSet::new();
-            // Each blocked destination visits its incoming mover once. Keeping that mover
-            // blocks its original key in turn; unblocked cycles never enter this worklist.
-            while let Some(blocked) = blocked_keys.pop() {
-                if let Some((id, original_key)) = waiting.remove(&blocked) {
-                    kept.insert(id);
-                    blocked_keys.push((blocked.0, original_key));
-                }
-            }
-            kept_entries = kept.len();
-            replacements.retain(|(id, _, _, _)| !kept.contains(id));
+        if batch.origin == super::CollectionMigrationOrigin::Replay && !removals.is_empty() {
+            // Recovery cannot identify which registrations still belong to the old files.
+            // Preserve every collection, including otherwise non-overlapping ones.
+            tx.commit()?;
+            return Ok(CollectionMigrationOutcome {
+                catalog_revision: guard.catalog_revision,
+                affected: Arc::from([]),
+                updated_entries: 0,
+                merged_entries: 0,
+                kept_entries: replacements.len(),
+            });
         }
         let prepared = if replacements.is_empty() && removals.is_empty() {
             PreparedMutation::NoOp(CollectionMigrationOutcome {
@@ -1031,7 +1027,7 @@ impl CollectionStoreDb {
                 affected: Arc::from([]),
                 updated_entries: 0,
                 merged_entries: 0,
-                kept_entries,
+                kept_entries: 0,
             })
         } else {
             PreparedMutation::Write(PreparedMigration {
@@ -1039,7 +1035,6 @@ impl CollectionStoreDb {
                 previous_entries: entries,
                 replacements,
                 removals,
-                kept_entries,
             })
         };
         tx.commit()?;
@@ -1108,7 +1103,7 @@ impl CollectionStoreDb {
                 affected: Arc::from(revisions),
                 updated_entries,
                 merged_entries: prepared.removals.len(),
-                kept_entries: prepared.kept_entries,
+                kept_entries: 0,
             })
         })
     }
@@ -1635,7 +1630,7 @@ fn checked_u64_sql(value: i64, column: usize) -> rusqlite::Result<u64> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
