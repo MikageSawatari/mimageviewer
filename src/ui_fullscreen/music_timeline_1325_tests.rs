@@ -103,6 +103,8 @@ fn music_timeline_window_1325_switch_and_return_center_once_playing_or_paused() 
         player.configure_native_timing_for_test(1800.0, 3600.0, playing, false);
         player.freeze_playback_position_for_test();
         assert_eq!(player.is_playing(), playing);
+        // The fixture skips ensure_music_analysis, which arms centering on open.
+        app.music_timeline_reanchor_playhead_once = true;
         music_centered_1325(&mut app, &ctx, fullscreen);
         music_browse_1325(&mut app, &ctx, fullscreen);
         for (viewport, position) in [
@@ -128,6 +130,8 @@ fn music_timeline_window_1325_switch_and_return_center_once_playing_or_paused() 
 fn music_timeline_window_1325_analysis_arrives_after_switch() {
     let _input = crate::key_input::lock_test_input();
     let (mut app, ctx) = fixture();
+    // The fixture skips ensure_music_analysis, which arms centering on open.
+    app.music_timeline_reanchor_playhead_once = true;
     music_centered_1325(&mut app, &ctx, egui::ViewportId::ROOT);
     let analysis = app.music_analysis.take().unwrap();
     let second = egui::ViewportId::from_hash_of("analysis-1325");
@@ -186,4 +190,17 @@ fn music_timeline_window_1325_same_owner_layout_and_track_preserve_browsing() {
     assert_eq!(app.music_timeline_last_scroll_id, id);
     music_centered_1325(&mut app, &ctx, viewport);
     assert_eq!(app.music_timeline_last_scroll_id, id);
+}
+
+#[test]
+fn music_timeline_window_1325_first_draw_is_not_an_owner_change() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = fixture();
+    assert!(app.music_timeline_last_scroll_id.is_none());
+    app.music_timeline_programmatic_scroll_until = None;
+    let size = egui::vec2(820.0, 600.0);
+    music_frame_1325(&mut app, &ctx, egui::ViewportId::ROOT, size).unwrap();
+    assert!(app.music_timeline_last_scroll_id.is_some());
+    assert!(!app.music_timeline_reanchor_playhead_once);
+    assert!(app.music_timeline_programmatic_scroll_until.is_none());
 }

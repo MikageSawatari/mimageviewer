@@ -69779,9 +69779,13 @@ impl App {
             // ScrollArea は salt を IdSalt で包んでから ID を作るので、同じ形で計算する。
             let timeline_salt = ("music_timeline", fs_idx);
             let timeline_id = child.make_persistent_id(egui::IdSalt::new(timeline_salt));
-            if self.music_timeline_last_scroll_id != Some(timeline_id) {
+            // 最初の描画は交代ではない。開いた時の中央寄せは ensure_music_analysis が受け持つ。
+            if self
+                .music_timeline_last_scroll_id
+                .replace(timeline_id)
+                .is_some_and(|last| last != timeline_id)
+            {
                 self.music_timeline_reanchor_playhead_once = true;
-                self.music_timeline_last_scroll_id = Some(timeline_id);
             }
             // Sample movements only when metadata is ready; row reanchoring keeps its baseline behavior.
             let center_sample = self.music_timeline_center_sample(
