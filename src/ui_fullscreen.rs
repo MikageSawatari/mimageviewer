@@ -69775,6 +69775,13 @@ impl App {
             crate::os_theme::apply_dark_ui(&mut child);
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
+            // ScrollArea と同じ保存 ID で、スクロール位置の所有者の交代だけを検出する。
+            let timeline_salt = ("music_timeline", fs_idx);
+            let timeline_id = child.make_persistent_id(timeline_salt);
+            if self.music_timeline_last_scroll_id != Some(timeline_id) {
+                self.music_timeline_reanchor_playhead_once = true;
+                self.music_timeline_last_scroll_id = Some(timeline_id);
+            }
             // Sample movements only when metadata is ready; row reanchoring keeps its baseline behavior.
             let center_sample = self.music_timeline_center_sample(
                 fs_idx,
@@ -69799,7 +69806,7 @@ impl App {
                     ..Default::default()
                 })
                 .auto_shrink([false, false])
-                .id_salt(("music_timeline", fs_idx))
+                .id_salt(timeline_salt)
                 .show(&mut child, |ui| {
                     #[cfg(test)]
                     {
@@ -69858,6 +69865,7 @@ impl App {
                         centered_now = true;
                     }
                 });
+            debug_assert_eq!(sa_output.id, timeline_id);
             if outcome.seek_request.is_none()
                 && let Some((moves, _)) = center_sample
             {
@@ -116947,6 +116955,9 @@ mod music_overflow_tests {
         music_switch_track_1295(&mut app, &path);
         music_assert_centered_once_1295(&mut app, &ctx, 1800.0);
     }
+
+    // Keep the viewport regression cases beside the open/track ownership cases.
+    include!("ui_fullscreen/music_timeline_1325_tests.rs");
 
     fn fixture() -> (crate::app::AppTestEnvForTest, egui::Context) {
         let mut app = crate::app::setup_app_for_test();
