@@ -570,6 +570,75 @@ async function settleLoop(viewer) {
   assert.equal(viewer.endTransitionPending, false);
 }
 
+function enableRemoteLoopSeek(viewer) {
+  viewer.video.seekable = { length: 0 };
+  viewer.beginSeekPreview = () => ({});
+  viewer.requestWithWaiting = (operation) => operation();
+  viewer.apiPostJson = async () => ({ generation: viewer.generation + 1, playlist: "/stream/seek" });
+  viewer.seekPreviewOwner = { bindGeneration() {} };
+  viewer.switchGeneration = async () => true;
+}
+
+for (const route of ["local", "remote"]) {
+  for (const start of [0, 10, 20]) {
+    test(`${route} seek just before ${start + 10} loops from its first boundary-crossing sample`, async () => {
+      const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+      if (route === "remote") enableRemoteLoopSeek(viewer);
+      const target = start + 9.99;
+      await viewer.seekTo(target);
+      viewer.video.currentTime = route === "remote" ? 0.02 : start + 10.01;
+      viewer.handlePlaybackBoundary(false);
+      await settleLoop(viewer);
+      assert.deepEqual(seeks, [target, start]);
+    });
+  }
+  for (const start of [0, 10, 20, 30]) {
+    test(`${route} seek near section ${start} end uses the target interval at first EOF`, async () => {
+      const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+      if (route === "remote") enableRemoteLoopSeek(viewer);
+      const target = start + 9.99;
+      await viewer.seekTo(target);
+      const position = Math.min(40, start + 10.01);
+      viewer.video.currentTime = route === "remote" ? position - target : position;
+      viewer.handlePlaybackBoundary(true);
+      await settleLoop(viewer);
+      assert.deepEqual(seeks, [target, start]);
+    });
+  }
+}
+
+test("HLS waiting clears an unreached seek target before forcing the same generation", async () => {
+  const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+  await viewer.seekTo(20.1234567);
+  viewer.handlePlaybackBoundary(false);
+  assert.ok(viewer.seekTargetSample);
+  const target = { session: viewer.session, generation: viewer.generation, url: "/stream/current" };
+  const switches = [];
+  Object.assign(viewer, {
+    hls: {}, hlsErrorTelemetryAt: new Map(),
+    playbackLayerDiagnostics: () => ({}), recordPlaybackIssue() {}, showNotice() {},
+    generationSwitch: { currentTarget: () => target },
+    switchGeneration: async (next, options) => {
+      switches.push({ next, options, seekTarget: viewer.seekTargetSample });
+      viewer.video.currentTime = 0;
+    },
+  });
+  VideoStreamViewer.prototype.onHlsError.call(viewer, viewer.hls, {
+    type: "networkError", details: "fragLoadError", fatal: false, response: { code: 503 },
+  });
+  assert.equal(switches.length, 1);
+  assert.equal(switches[0].next, target);
+  assert.equal(switches[0].options.force, true);
+  assert.equal(switches[0].seekTarget, null);
+  assert.equal(viewer.seekTargetSample, null);
+  viewer.handlePlaybackBoundary(false);
+  assert.equal(viewer.endPositionSample.positionSecs, 0);
+  viewer.video.currentTime = 10.01;
+  viewer.handlePlaybackBoundary(false);
+  await settleLoop(viewer);
+  assert.deepEqual(seeks, [20.1234567, 0]);
+});
+
 test("local section seek survives a rounded initial sample and loops the selected section", async () => {
   const { viewer, seeks } = roundedLoopViewer();
   const [, , start, end] = roundedLoopStarts;
@@ -778,8 +847,7 @@ test("rounded local targets preserve whole loop, next, stop, EOF and paused rule
   viewer.video.paused = true;
   viewer.playRequested = false;
   viewer.handlePlaybackBoundary(false);
-  viewer.video.currentTime = roundedLoopStarts[3];
-  viewer.handlePlaybackBoundary(false);
+  viewer.video.currentTime = roundedLoopStarts[3] + 0.01;
   assert.equal(seeks.length, 1);
   viewer.handlePlaybackBoundary(true);
   await settleLoop(viewer);
