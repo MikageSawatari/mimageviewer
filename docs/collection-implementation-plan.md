@@ -814,7 +814,7 @@ viewer-context 境界へ collection surface を追加する。
   journal writer / workerでI/Oし、UI threadで待たない。actor Ready前 / Busy / Unavailableはsource operationを
   巻き戻さずjournalに保持する。actor persistence failureは旧collection参照を勝手に消さず、missing表示と
   errorを残して次回起動へ渡す。付け替え先と同じ参照が動いていない項目として残っている場合は失敗にせず、§1.1228のとおり
-  そのcollectionだけで1つにまとめる ([collection-rename-merge-plan.md](collection-rename-merge-plan.md))。journal自体の保存失敗は後述のbounded自動retryとexit final attemptへ渡し、
+  1つにまとめるか、どのcollectionも変えずに終える ([collection-rename-merge-plan.md](collection-rename-merge-plan.md))。journal自体の保存失敗は後述のbounded自動retryとexit final attemptへ渡し、
   恒久障害を次boot回復可能または保存成功と偽らない。generic metadata migrationが終わってもcollection stage未ACKなら
   durable entryを消さない。完全な現在queue snapshotの保存成功ACKを各stageの開始条件にし、保存失敗時は
   exact failed snapshotとApp queueを保持して100ms / 1s / 4sのbounded async retryを行う。retryはその時点の
