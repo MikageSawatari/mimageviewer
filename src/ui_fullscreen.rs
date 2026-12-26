@@ -116960,6 +116960,8 @@ mod music_overflow_tests {
         let mut player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.into());
         player.set_opened_audio_stream_for_test(2, 1);
         player.set_opened_audio_stream_for_test(1, 1);
+        // A real audio file: a track switch reads the audio clock, not a displayed frame.
+        player.set_has_video_for_test(false);
         player.set_duration_for_test(3600.0);
         player.set_position_for_test(position);
         app.fs_cache.insert(
