@@ -3885,7 +3885,7 @@ UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` dead
 
 ### 区間リピートの所有 (§1.1290)
 
-`VideoPlayer` が `LoopSectionState { section, requested }` を 1 つ所有する。
+`VideoPlayer` が `LoopSectionState { section, requested, moves, loop_returns }` を 1 つ所有する。
 動画・音楽の apply と境界 tick は `resolve_loop_section` を共用し、EOF の戻り先も
 その区間の start を `loop_target_secs` に設定する。`last_loop_pos` は A-B の跨ぎの
 基準だけを持ち、区間リピートでは参照しない。F12 の付け替え用 map は増やさない。
@@ -3896,8 +3896,12 @@ UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` dead
 - `relocate` は requested を記録し、target が保持区間の start と等しい場合だけ区間を残す。
   音声トラック、インターレース解除、DSP の受け渡し等の位置を変えない内部 seek
   (Normalize / Seek / Dsp / AudioTrack) は両方を維持する。User / Loop / Transport は位置を
-  動かす依頼として `SeekOrigin::relocates_position` で共通分類する。コマ送りは両方を消す。
-- 選択位置は `max(user_seek_base_secs(), requested)`。現在 serial の seek が中断されたら
+  動かす依頼として `SeekOrigin::relocates_position` で共通分類する。コマ送りは両方を消し、
+  着地待ちの resolve は区間を保存しない。位置を変えない seek の入口では、直前 serial が
+  中断済みなら共通処理で requested と区間を捨ててから新しい serial へ進める。
+- 選択位置の基準は保留中のシーク目標、DSP が保持する位置、現在の時計の順で選び、
+  requested との大きい方を使う。最初の絵の表示回数は待たない。native 描画も同じ基準を使う。
+  現在 serial の seek が中断されたら
   requested は使わない。`resolve` は残っていた requested と section を 1 回だけ捨て、
   今の位置から選び直す。requested が無ければ区間を保つ。
 - `resolve(starts, base, interrupted)` は start が 0 または starts の要素、end が
@@ -3905,11 +3909,14 @@ UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` dead
   印の追加・削除や遅いチャプター到着も同じ規則で扱う。Off / Full / 印なし /
   A-B Active / 連続再生は区間だけを消す。
 - 動画と音楽の終点判定は `tick_loop_section_boundary` に集約した。再生中で end があり、
+  player が着地済み (保留目標・DSP のシーク・clock の seeking が無い) と判定し、
   選択位置 p が `p >= end - 0.020 && p > start` なら start へ戻す。次の起床時刻も p と end
-  から求める。停止中の tick や coalesce 待ちで前の表示位置を新しい区間の判定に使わない。
+  から求める。着地待ちは出力消費による解除を既存 HUD と同じ 50 ms 間隔でも確認する。
   A-B 用の基準には毎回 (cur, serial) を記録する。
-- EOF の残り 1 秒未満を 0.0 に戻す規則は維持し、その場合は `relocate(0.0)` する。
-  EOF の実際の戻りは `tick_with_loop_return` の通知で音楽タイムラインへ渡す。
+- 保留を取り消す処理は、実際に捨てた場合だけ requested を今の serial の last_issued へ
+  戻し、区間を捨てる。新しいシークで置き換える処理は保留だけを捨て、新しい requested を保つ。
+- relocate は通常の移動を moves、Loop の戻りを loop_returns に数える。EOF の 2 経路も
+  Loop として数える。残り 1 秒未満を 0.0 へ戻す規則は維持する。波形は描画時に回数を比較する。
 
 ジャンプ一覧と今の印の帯も同じ選択位置を使う。native 描画スレッドには source ごとに
 同じ状態の読み取り口を渡し、表示時計・シークバーの実位置とは分ける。

@@ -7805,7 +7805,6 @@ impl App {
         // (= 新位置の chapter/bookmark 開始秒に揃える)。
         self.apply_loop_mode_to_player(fs_idx);
         if did_seek {
-            self.music_timeline_center_user_seek(fs_idx, target_secs);
             self.maybe_start_normalize_scan_for_play_intent(fs_idx);
         }
     }
@@ -7905,7 +7904,6 @@ impl App {
             false
         };
         if did_seek {
-            self.music_timeline_center_user_seek(fs_idx, 0.0);
             self.mark_native_video_hud_activity(ctx);
             // 0 への seek は loop_target も chapter/bookmark の最初の区間に揃える
             self.apply_loop_mode_to_player(fs_idx);
@@ -13690,7 +13688,6 @@ impl App {
                         );
                     }
                     if surface == Native {
-                        self.music_timeline_center_user_seek(fs_idx, 0.0);
                         self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                     }
                 }
@@ -15335,7 +15332,6 @@ impl App {
                     );
                 }
                 // CH/BM ループ中ならマーカージャンプ後に loop_target を更新
-                self.music_timeline_center_user_seek(fs_idx, marker.pts);
                 self.apply_loop_mode_to_player(fs_idx);
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                 let direction = if next { "次の" } else { "前の" };
@@ -15376,7 +15372,6 @@ impl App {
                         crate::video::SeekOrigin::User,
                     );
                 }
-                self.music_timeline_center_user_seek(fs_idx, 0.0);
                 self.apply_loop_mode_to_player(fs_idx);
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);
                 // native presenter 経路では overlay 上にトーストを出す (= HUD と整合)
@@ -16973,12 +16968,6 @@ impl App {
             ),
             _ => return,
         };
-        if outcome == crate::video::RelativeSeekOutcome::Seeked {
-            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                let target = player.user_seek_base_secs();
-                self.music_timeline_center_user_seek(fs_idx, target);
-            }
-        }
         let hint = match outcome {
             crate::video::RelativeSeekOutcome::Seeked => {
                 self.maybe_start_normalize_scan_for_play_intent(fs_idx);

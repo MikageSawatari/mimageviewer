@@ -69337,7 +69337,7 @@ impl App {
             return false;
         }
         self.music_timeline_row_secs = new_secs;
-        self.music_timeline_center = Some(crate::ui_music_timeline::MusicTimelineCenter::Playhead);
+        self.music_timeline_reanchor_playhead_once = true;
         true
     }
 
@@ -69938,12 +69938,13 @@ impl App {
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
             // Keep open/resume centering pending until player metadata is published.
-            let center_offset = self.music_timeline_center_offset(
+            let center_sample = self.music_timeline_center_sample(
                 fs_idx,
                 timeline_dur,
                 row_secs,
                 timeline_rect.height(),
             );
+            let center_offset = center_sample.and_then(|(_, offset)| offset);
             let now = std::time::Instant::now();
             let auto_scroll = self
                 .music_timeline_scroll_cooldown_until
@@ -70019,6 +70020,11 @@ impl App {
                         centered_now = true;
                     }
                 });
+            if outcome.seek_request.is_none()
+                && let Some((moves, _)) = center_sample
+            {
+                self.music_timeline_consume_sample(fs_idx, moves);
+            }
             #[cfg(test)]
             if let Some(mut probe) = pan_probe {
                 probe.manual_scroll = outcome.manual_scroll;
@@ -116860,26 +116866,76 @@ mod music_overflow_tests {
     }
 
     #[test]
+    fn music_timeline_blocked_waveform_drag_does_not_consume_moves_or_open_reanchor() {
+        let (mut app, ctx) = fixture();
+        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        let (_, graph, clip, _, _) = ctx
+            .data(|data| {
+                data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32, f32)>(egui::Id::unique(
+                    "music_click_1211_timeline_geometry",
+                ))
+            })
+            .unwrap();
+        let start = egui::pos2(graph.left() + 100.0, graph.top() + 10.0);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            egui::Modifiers::NONE,
+        );
+        app.music_seek_to(0, 1800.0);
+        app.music_timeline_reanchor_playhead_once = true;
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        let moves = player.loop_section_moves();
+        let serial = player.current_seek_serial();
+        // The active waveform drag crosses the overlaid up button: seek is discarded there.
+        let blocked = egui::pos2(clip.right() - 29.0, clip.top() + 23.0);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(blocked)],
+            egui::Modifiers::NONE,
+        );
+        assert!(app.music_timeline_reanchor_playhead_once);
+        let sample = app
+            .music_timeline_center_sample(0, 3600.0, 30.0, clip.height())
+            .unwrap();
+        assert_eq!(sample.0, moves);
+        assert!(sample.1.is_some());
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        assert_eq!(player.current_seek_serial(), serial);
+    }
+
+    #[test]
     fn music_timeline_center_row_duration_and_seek_render_once() {
         let (mut app, ctx) = fixture();
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
         assert!(app.set_music_timeline_row_secs_from_input(15.0));
-        assert_eq!(
-            app.music_timeline_center,
-            Some(crate::ui_music_timeline::MusicTimelineCenter::Playhead)
-        );
+        assert!(app.music_timeline_reanchor_playhead_once);
         app.music_seek_to(0, 1800.0);
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
-        assert_eq!(app.music_timeline_center, None);
+        assert!(!app.music_timeline_reanchor_playhead_once);
         // egui applies the scroll target at the start of the following pass.
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
         let first_offset = app.music_timeline_last_scroll_offset;
         assert!(first_offset > 0.0);
         frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
-        assert_eq!(app.music_timeline_center, None);
+        assert!(!app.music_timeline_reanchor_playhead_once);
         assert!((app.music_timeline_last_scroll_offset - first_offset).abs() < 1.0);
         assert!(!app.set_music_timeline_row_secs_from_input(15.0));
-        assert_eq!(app.music_timeline_center, None);
+        assert!(!app.music_timeline_reanchor_playhead_once);
     }
 
     fn fixture() -> (crate::app::AppTestEnvForTest, egui::Context) {

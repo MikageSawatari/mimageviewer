@@ -77,13 +77,6 @@ pub const MUSIC_VIEW_BG: egui::Color32 = egui::Color32::from_gray(18);
 
 // ── row raster cache + worker ──
 
-/// One-shot waveform centering. Position retains the requested seek while the clock catches up.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum MusicTimelineCenter {
-    Playhead,
-    Position(f64),
-}
-
 #[derive(Clone, Copy)]
 struct MusicTimelineDrawnView {
     graph: egui::Rect,
@@ -116,6 +109,7 @@ impl MusicTimelineDrawnView {
 pub struct TimelineTextureCache {
     key: Option<TimelineTextureCacheKey>,
     last_drawn_view: Option<MusicTimelineDrawnView>,
+    seen_moves: crate::video::loop_section::LoopSectionMoves,
     rows: Vec<Option<TimelineRowTexture>>,
     pending: Vec<Option<TimelinePendingRow>>,
     row_versions: Vec<u64>,
@@ -204,9 +198,20 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
-    pub(crate) fn repeat_return_needs_center(&self, target: f64) -> bool {
-        self.last_drawn_view
-            .is_some_and(|view| view.repeat_return_needs_center(target))
+    pub(crate) fn note_moves(&mut self, moves: crate::video::loop_section::LoopSectionMoves) {
+        self.seen_moves = moves;
+    }
+
+    pub(crate) fn needs_move_center(
+        &self,
+        moves: crate::video::loop_section::LoopSectionMoves,
+        target: f64,
+    ) -> bool {
+        moves.moves != self.seen_moves.moves
+            || (moves.loop_returns != self.seen_moves.loop_returns
+                && self
+                    .last_drawn_view
+                    .is_some_and(|view| view.repeat_return_needs_center(target)))
     }
 
     /// Seed PNG fixtures with the production row rasterizer after the actual
@@ -269,6 +274,7 @@ impl TimelineTextureCache {
         self.row_versions.clear();
         self.last_analysis_version = 0;
         self.last_drawn_view = None;
+        self.seen_moves = Default::default();
     }
 
     /// 解析結果の版数が変わったら（progressive partial → 成長 / partial → final）、
@@ -4036,8 +4042,35 @@ mod center_repeat_tests {
         assert!(!browsing.repeat_return_needs_center(315.0));
         let mut cache = TimelineTextureCache::default();
         cache.last_drawn_view = Some(view);
-        assert!(cache.repeat_return_needs_center(0.0));
+        assert!(cache.needs_move_center(
+            crate::video::loop_section::LoopSectionMoves {
+                moves: 0,
+                loop_returns: 1
+            },
+            0.0
+        ));
+        let loop_move = crate::video::loop_section::LoopSectionMoves {
+            moves: 0,
+            loop_returns: 1,
+        };
+        cache.note_moves(loop_move);
+        assert!(!cache.needs_move_center(loop_move, 0.0));
+        cache.last_drawn_view = Some(browsing);
+        let another_loop = crate::video::loop_section::LoopSectionMoves {
+            moves: 0,
+            loop_returns: 2,
+        };
+        assert!(!cache.needs_move_center(another_loop, 0.0));
+        cache.note_moves(another_loop);
+        let ordinary_and_loop = crate::video::loop_section::LoopSectionMoves {
+            moves: 1,
+            loop_returns: 3,
+        };
+        assert!(cache.needs_move_center(ordinary_and_loop, 0.0));
+        cache.note_moves(ordinary_and_loop);
+        assert!(!cache.needs_move_center(ordinary_and_loop, 0.0));
         cache.clear();
-        assert!(!cache.repeat_return_needs_center(0.0));
+        assert!(!cache.needs_move_center(loop_move, 0.0));
+        assert!(cache.needs_move_center(ordinary_and_loop, 0.0));
     }
 }

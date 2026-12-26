@@ -1280,59 +1280,36 @@ impl App {
     /// timeline クリック / コマンド翻訳)。seek 後にブックマーク区間ループの `loop_target_secs`
     /// を再計算するため `apply_music_loop_mode` を必ず通す (旧区間の target 残留を防ぐ、Codex P2)。
     pub(crate) fn music_seek_to(&mut self, fs_idx: usize, secs: f64) {
-        self.music_seek_to_with_center(fs_idx, secs, true);
-    }
-
-    /// Waveform gestures retain their pressed position and cancel older centering requests.
-    pub(crate) fn music_seek_waveform(&mut self, fs_idx: usize, secs: f64) {
-        self.music_seek_to_with_center(fs_idx, secs, false);
-    }
-
-    fn music_seek_to_with_center(&mut self, fs_idx: usize, secs: f64, center: bool) {
-        let owns_center = self.music_timeline_can_publish(fs_idx);
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-            let target = player.clamp_seek_target(secs);
             player.seek(
-                target,
+                secs,
                 crate::video::SeekPlayback::PreserveIntent,
                 crate::video::SeekOrigin::User,
             );
-            if owns_center {
-                self.music_timeline_center = center.then_some(
-                    crate::ui_music_timeline::MusicTimelineCenter::Position(target),
-                );
-            }
         }
         self.apply_music_loop_mode(fs_idx);
     }
 
-    /// Existing display state belongs to its exact analysis source, including context/player.
-    /// Before a source is established, open/resume may still queue the first request.
-    fn music_timeline_can_publish(&self, fs_idx: usize) -> bool {
-        self.music_analysis_source.is_none() || self.music_timeline_is_current_source(fs_idx)
-    }
-
-    /// Native music/VST transports also publish the exact request without changing their routing.
-    pub(crate) fn music_timeline_center_user_seek(&mut self, fs_idx: usize, target: f64) {
-        if self.fs_music_source_for_idx(fs_idx).is_some()
-            && self.music_timeline_can_publish(fs_idx)
+    /// A direct waveform gesture acknowledges all moves through its own resulting seek.
+    pub(crate) fn music_seek_waveform(&mut self, fs_idx: usize, secs: f64) {
+        self.music_seek_to(fs_idx, secs);
+        if self.music_timeline_is_current_source(fs_idx)
             && let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx)
         {
-            self.music_timeline_center =
-                Some(crate::ui_music_timeline::MusicTimelineCenter::Position(
-                    player.clamp_seek_target(target),
-                ));
+            self.music_timeline_cache
+                .note_moves(player.loop_section_moves());
+            self.music_timeline_reanchor_playhead_once = false;
         }
     }
 
-    pub(crate) fn music_timeline_center_offset(
-        &mut self,
+    /// Sample without consuming: hidden views, invalid layout and waveform gestures keep backlog.
+    pub(crate) fn music_timeline_center_sample(
+        &self,
         fs_idx: usize,
         duration: f64,
         row_secs: f64,
         viewport_h: f32,
-    ) -> Option<f32> {
-        let request = self.music_timeline_center?;
+    ) -> Option<(crate::video::loop_section::LoopSectionMoves, Option<f32>)> {
         if !self.music_timeline_is_current_source(fs_idx) {
             return None;
         }
@@ -1342,25 +1319,24 @@ impl App {
         if player.info().is_none() || player.duration() <= 0.0 {
             return None;
         }
-        let target = match request {
-            crate::ui_music_timeline::MusicTimelineCenter::Playhead => player.user_seek_base_secs(),
-            crate::ui_music_timeline::MusicTimelineCenter::Position(target) => target,
-        };
+        let moves = player.loop_section_moves();
+        let position = player.marker_selection_position_secs();
         let offset = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
-            target, duration, row_secs, viewport_h,
+            position, duration, row_secs, viewport_h,
         )?;
-        self.music_timeline_center = None;
-        Some(offset)
+        let center = self.music_timeline_reanchor_playhead_once
+            || self.music_timeline_cache.needs_move_center(moves, position);
+        Some((moves, center.then_some(offset)))
     }
 
-    /// Repeat follows only the last drawn playhead; browsing another row stays in place.
-    pub(crate) fn music_timeline_center_repeat_return(&mut self, fs_idx: usize, target: f64) {
-        if self.music_timeline_is_current_source(fs_idx)
-            && self.music_timeline_cache.repeat_return_needs_center(target)
-        {
-            self.music_timeline_center = Some(
-                crate::ui_music_timeline::MusicTimelineCenter::Position(target),
-            );
+    pub(crate) fn music_timeline_consume_sample(
+        &mut self,
+        fs_idx: usize,
+        moves: crate::video::loop_section::LoopSectionMoves,
+    ) {
+        if self.music_timeline_is_current_source(fs_idx) {
+            self.music_timeline_cache.note_moves(moves);
+            self.music_timeline_reanchor_playhead_once = false;
         }
     }
 
@@ -1385,17 +1361,12 @@ impl App {
     /// 共通実体。明示的な再生開始として seek する。先に内部 Play を送ると
     /// EOF が Seeking へ進んでしまい、UserPlay の登録境界を失うため送らない。
     pub(crate) fn music_seek_start(&mut self, fs_idx: usize) {
-        let owns_center = self.music_timeline_can_publish(fs_idx);
         if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
             player.seek(
                 0.0,
                 crate::video::SeekPlayback::StartPlayback,
                 crate::video::SeekOrigin::User,
             );
-            if owns_center {
-                self.music_timeline_center =
-                    Some(crate::ui_music_timeline::MusicTimelineCenter::Position(0.0));
-            }
         }
         self.apply_music_loop_mode(fs_idx);
     }
@@ -7127,6 +7098,7 @@ mod seekbar_wheel_music_tests {
         player.set_duration_for_test(600.0);
         player.set_position_for_test(50.0);
         let serial = player.current_seek_serial();
+        let initial_moves = player.loop_section_moves();
         app.fs_cache.insert(
             0,
             FsCacheEntry::Video {
@@ -7136,13 +7108,8 @@ mod seekbar_wheel_music_tests {
         );
         let ctx = egui::Context::default();
         crate::ui_fonts::configure_fonts(&ctx);
-        for pending in [
-            None,
-            Some(crate::ui_music_timeline::MusicTimelineCenter::Position(
-                400.0,
-            )),
-        ] {
-            app.music_timeline_center = pending;
+        for pending in [false, true] {
+            app.music_timeline_reanchor_playhead_once = pending;
             let (moves, remaining) = run(
                 &mut app,
                 &ctx,
@@ -7155,11 +7122,12 @@ mod seekbar_wheel_music_tests {
             );
             assert!(!moves.is_empty());
             assert_eq!(remaining, 0);
-            assert_eq!(app.music_timeline_center, pending);
+            assert_eq!(app.music_timeline_reanchor_playhead_once, pending);
             let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
                 panic!()
             };
             assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.loop_section_moves(), initial_moves);
             assert_eq!(player.user_seek_base_secs(), 50.0);
         }
     }
@@ -7609,7 +7577,6 @@ mod seekbar_wheel_music_tests {
 #[cfg(all(test, windows))]
 mod music_timeline_center_tests {
     use super::*;
-    use crate::ui_music_timeline::MusicTimelineCenter::{Playhead, Position};
 
     fn fixture(ready: bool) -> crate::app::AppTestEnvForTest {
         let mut app = crate::app::setup_app_for_test();
@@ -7648,10 +7615,160 @@ mod music_timeline_center_tests {
         app
     }
 
+    fn sample(app: &App) -> (crate::video::loop_section::LoopSectionMoves, Option<f32>) {
+        app.music_timeline_center_sample(0, 600.0, 30.0, 300.0)
+            .unwrap()
+    }
+
+    fn consume(app: &mut App) {
+        let (moves, _) = sample(app);
+        app.music_timeline_consume_sample(0, moves);
+    }
+
     #[test]
-    fn music_timeline_foreign_publishers_preserve_existing_source_request() {
+    fn music_timeline_move_counters_center_clamped_request_once() {
+        let mut app = fixture(true);
+        for (request, expected) in [(400.0, 400.0), (-4.0, 0.0), (999.0, 599.9)] {
+            app.music_seek_to(0, request);
+            let expected_offset =
+                crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+                    expected, 600.0, 30.0, 300.0,
+                )
+                .unwrap();
+            assert_eq!(sample(&app).1, Some(expected_offset));
+            consume(&mut app);
+            assert_eq!(sample(&app).1, None);
+        }
+    }
+
+    #[test]
+    fn music_timeline_move_counters_accumulate_relative_seeks() {
+        let mut app = fixture(true);
+        app.music_seek_relative(0, 100.0);
+        app.music_seek_relative(0, 100.0);
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        assert_eq!(player.marker_selection_position_secs(), 250.0);
+        assert_eq!(sample(&app).0.moves, 2);
+        assert!(sample(&app).1.is_some());
+        app.music_seek_relative(0, 900.0);
+        assert_eq!(
+            sample(&app).1,
+            crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+                599.9, 600.0, 30.0, 300.0
+            )
+        );
+    }
+
+    #[test]
+    fn music_timeline_waveform_syncs_postseek_and_clears_open_backlog() {
+        let mut app = fixture(true);
+        app.music_seek_to(0, 400.0);
+        app.music_timeline_reanchor_playhead_once = true;
+        app.music_seek_waveform(0, 90.0);
+        assert!(!app.music_timeline_reanchor_playhead_once);
+        assert_eq!(sample(&app).1, None);
+        app.music_seek_start(0);
+        assert_eq!(sample(&app).1, Some(0.0));
+    }
+
+    #[test]
+    fn music_timeline_hidden_vst_and_future_transport_callbacks_need_no_publishers() {
+        let mut app = fixture(true);
+        consume(&mut app);
+        // No waveform drawing while a hidden/VST view is active: direct transport seeks accumulate.
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        player.seek(
+            180.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+        player.seek(
+            420.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Transport),
+        );
+        assert_eq!(sample(&app).0.moves, 2);
+        assert!(sample(&app).1.is_some());
+        // Previewing a blocked waveform frame does not acknowledge either movement.
+        assert_eq!(sample(&app), sample(&app));
+        consume(&mut app);
+        assert_eq!(sample(&app).1, None);
+    }
+
+    #[test]
+    fn music_timeline_hidden_seek_centers_current_clock_without_displayed_frame_progress() {
+        let mut app = fixture(true);
+        consume(&mut app);
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        let displayed = player.displayed_frame_seq();
+        // The waveform stays hidden through seek completion and later audio clock progression.
+        player.seek(
+            420.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::User,
+        );
+        player.complete_seek_for_test(420.0);
+        player.consume_post_seek_output_for_test();
+        player.set_frozen_position_for_test(450.0);
+        assert_eq!(player.displayed_frame_seq(), displayed);
+        assert_eq!(player.marker_selection_position_secs(), 450.0);
+        let (_, offset) = sample(&app);
+        let current = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+            450.0, 600.0, 30.0, 300.0,
+        );
+        let old_target = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+            420.0, 600.0, 30.0, 300.0,
+        );
+        assert_ne!(current, old_target);
+        assert_eq!(offset, current);
+        consume(&mut app);
+        assert_eq!(sample(&app).1, None);
+    }
+
+    #[test]
+    fn music_timeline_source_baseline_acknowledges_old_loops_and_open_uses_current_position() {
+        let mut app = fixture(true);
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get(&0).unwrap() else {
+            panic!()
+        };
+        player.seek(
+            90.0,
+            crate::video::SeekPlayback::PreserveIntent,
+            crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Loop),
+        );
+        player.complete_seek_for_test(90.0);
+        player.consume_post_seek_output_for_test();
+        player.set_frozen_position_for_test(450.0);
+        let moves = player.loop_section_moves();
+        assert_eq!(moves.loop_returns, 1);
+        // Match the new-analysis-source baseline, then the separate open reanchor.
+        app.music_timeline_cache.clear();
+        app.music_timeline_cache.note_moves(moves);
+        assert_eq!(sample(&app).1, None);
+        app.music_timeline_reanchor_playhead_once = true;
+        assert_eq!(
+            sample(&app).1,
+            crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
+                450.0, 600.0, 30.0, 300.0,
+            )
+        );
+        consume(&mut app);
+        assert_eq!(sample(&app).1, None);
+    }
+
+    #[test]
+    fn music_timeline_counters_require_same_context_player_and_source() {
         for foreign in ["context", "player", "index"] {
             let mut app = fixture(true);
+            app.music_seek_to(0, 400.0);
+            app.music_timeline_reanchor_playhead_once = true;
+            let original = app.music_analysis_source.clone();
             let source = app.music_analysis_source.as_mut().unwrap();
             match foreign {
                 "context" => source.owner_context_id = crate::app::ViewerContextId::for_test(999),
@@ -7659,115 +7776,49 @@ mod music_timeline_center_tests {
                 "index" => source.fs_idx = 999,
                 _ => unreachable!(),
             }
-            let pending = Some(Position(400.0));
-            app.music_timeline_center = pending;
-            app.music_timeline_center_user_seek(0, 90.0);
-            assert_eq!(
-                app.music_timeline_center, pending,
-                "{foreign}: native/bookmark"
+            assert!(
+                app.music_timeline_center_sample(0, 600.0, 30.0, 300.0)
+                    .is_none()
             );
-            app.music_seek_to(0, 120.0);
-            assert_eq!(app.music_timeline_center, pending, "{foreign}: seek");
+            app.music_seek_to(0, 90.0);
             app.music_seek_waveform(0, 180.0);
-            assert_eq!(app.music_timeline_center, pending, "{foreign}: waveform");
             app.music_seek_start(0);
-            assert_eq!(app.music_timeline_center, pending, "{foreign}: start");
-        }
-        let mut app = fixture(true);
-        app.music_analysis_source = None;
-        app.music_timeline_center = Some(Playhead);
-        app.music_timeline_center_user_seek(0, 90.0);
-        assert_eq!(app.music_timeline_center, Some(Position(90.0)));
-    }
-
-    #[test]
-    fn music_timeline_center_requires_same_context_player_and_source() {
-        let mut app = fixture(true);
-        assert!(app.music_timeline_is_current_source(0));
-        app.music_timeline_center = Some(Position(400.0));
-        let source = app.music_analysis_source.as_mut().unwrap();
-        source.owner_context_id = crate::app::ViewerContextId::for_test(999);
-        assert!(!app.music_timeline_is_current_source(0));
-        assert_eq!(
-            app.music_timeline_center_offset(0, 600.0, 30.0, 300.0),
-            None
-        );
-        assert_eq!(app.music_timeline_center, Some(Position(400.0)));
-        let id = app.projected_viewer_context_id_for_test();
-        let source = app.music_analysis_source.as_mut().unwrap();
-        source.owner_context_id = id;
-        source.player_addr = 0;
-        assert!(!app.music_timeline_is_current_source(0));
-        assert_eq!(
-            app.music_timeline_center_offset(0, 600.0, 30.0, 300.0),
-            None
-        );
-    }
-
-    #[test]
-    fn music_timeline_center_uses_requested_target_and_clamps() {
-        let mut app = fixture(true);
-        for (request, expected) in [(400.0, 400.0), (-4.0, 0.0), (999.0, 599.9)] {
-            app.music_seek_to(0, request);
-            assert_eq!(app.music_timeline_center, Some(Position(expected)));
-            let wanted = crate::ui_music_timeline::music_timeline_playhead_center_scroll_offset(
-                expected, 600.0, 30.0, 300.0,
-            )
-            .unwrap();
-            assert_eq!(
-                app.music_timeline_center_offset(0, 600.0, 30.0, 300.0),
-                Some(wanted)
-            );
-            assert_eq!(app.music_timeline_center, None);
+            app.music_timeline_consume_sample(0, Default::default());
+            assert!(app.music_timeline_reanchor_playhead_once);
+            app.music_analysis_source = original;
+            assert!(sample(&app).1.is_some());
         }
     }
 
     #[test]
-    fn music_timeline_center_relative_seeks_accumulate_pending_target() {
-        let mut app = fixture(true);
-        app.music_seek_relative(0, 100.0);
-        app.music_seek_relative(0, 100.0);
-        assert_eq!(app.music_timeline_center, Some(Position(250.0)));
-        app.music_seek_relative(0, 900.0);
-        assert_eq!(app.music_timeline_center, Some(Position(599.9)));
-    }
-
-    #[test]
-    fn music_timeline_center_waveform_cancels_pending_and_start_centers() {
+    fn music_timeline_moves_wait_for_metadata_layout_and_new_source_baseline() {
         let mut app = fixture(true);
         app.music_seek_to(0, 400.0);
-        app.music_seek_waveform(0, 90.0);
-        assert_eq!(app.music_timeline_center, None);
-        app.music_timeline_center = Some(Playhead);
-        app.music_seek_waveform(0, 120.0);
-        assert_eq!(app.music_timeline_center, None);
-        app.music_seek_start(0);
-        assert_eq!(app.music_timeline_center, Some(Position(0.0)));
-    }
-
-    #[test]
-    fn music_timeline_center_waits_for_metadata_and_valid_layout() {
-        let mut app = fixture(false);
-        app.music_timeline_center = Some(Playhead);
-        assert_eq!(
-            app.music_timeline_center_offset(0, 600.0, 30.0, 300.0),
-            None
-        );
-        assert_eq!(app.music_timeline_center, Some(Playhead));
-        // The test environment holds a process-wide lock, so release it before the next one.
-        drop(app);
-        // A ready stream retains the same pending request; no timer or retry is involved.
-        let mut app = fixture(true);
-        app.music_timeline_center = Some(Playhead);
-        assert_eq!(app.music_timeline_center_offset(0, 600.0, 30.0, 0.0), None);
-        assert_eq!(app.music_timeline_center, Some(Playhead));
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&0).unwrap() else {
+            panic!()
+        };
+        player.set_duration_for_test(0.0);
         assert!(
-            app.music_timeline_center_offset(0, 600.0, 30.0, 300.0)
-                .is_some()
+            app.music_timeline_center_sample(0, 600.0, 30.0, 300.0)
+                .is_none()
         );
-        assert_eq!(app.music_timeline_center, None);
-        app.music_timeline_center = Some(Position(400.0));
+        let FsCacheEntry::Video { player, .. } = app.fs_cache.get_mut(&0).unwrap() else {
+            panic!()
+        };
+        player.set_duration_for_test(600.0);
+        assert!(
+            app.music_timeline_center_sample(0, 600.0, 30.0, 0.0)
+                .is_none()
+        );
+        assert!(sample(&app).1.is_some());
+        let (moves, _) = sample(&app);
+        app.music_timeline_cache.clear();
+        app.music_timeline_cache.note_moves(moves);
+        assert_eq!(sample(&app).1, None);
+        app.music_timeline_reanchor_playhead_once = true;
+        assert!(sample(&app).1.is_some());
+        consume(&mut app);
         app.clear_music_view_state();
-        assert_eq!(app.music_timeline_center, None);
+        assert!(!app.music_timeline_reanchor_playhead_once);
     }
 }

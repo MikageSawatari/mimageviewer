@@ -439,3 +439,103 @@ fn loop_section_1290_user_seek_landing_past_end_returns_to_requested_section() {
         );
     }
 }
+
+#[test]
+fn loop_section_1290_audio_clock_progress_repeats_without_display_sequence_progress() {
+    for route in [Route::VideoBookmark, Route::VideoAudio, Route::Music] {
+        let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0], 15.0);
+        let player = app.fs_video_player(idx).unwrap();
+        let displayed = player.displayed_frame_seq();
+        let returns = player.loop_section_moves().loop_returns;
+        for cycle in 1..=2 {
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_frozen_position_for_test(19.99);
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.loop_section_moves().loop_returns, returns + cycle);
+            player.complete_seek_for_test(9.9997);
+            player.consume_post_seek_output_for_test();
+            player.set_frozen_position_for_test(9.9997);
+            assert!(player.loop_section_boundary_ready());
+            tick(&mut app, idx, route);
+            app.fs_video_player(idx)
+                .unwrap()
+                .set_frozen_position_for_test(10.05);
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.loop_target_secs(), 10.0);
+            assert_eq!(player.loop_section_moves().loop_returns, returns + cycle);
+            assert_eq!(player.displayed_frame_seq(), displayed);
+        }
+    }
+}
+
+#[test]
+fn loop_section_1290_seek_within_boundary_margin_waits_for_first_landing() {
+    for route in [
+        Route::VideoBookmark,
+        Route::VideoChapter,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0], 15.0);
+        let player = app.fs_video_player(idx).unwrap();
+        let returns = player.loop_section_moves().loop_returns;
+        player.seek(19.99, SeekPlayback::StartPlayback, SeekOrigin::User);
+        apply(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        // Decoder readiness can precede output consumption. The clock override
+        // still owns the request, so these ticks must not emit a repeat seek.
+        player.complete_seek_for_test(19.995);
+        let serial = player.current_seek_serial();
+        assert!(!player.loop_section_boundary_ready());
+        for _ in 0..2 {
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.current_seek_serial(), serial);
+            assert_eq!(player.loop_section_moves().loop_returns, returns);
+        }
+        let player = app.fs_video_player(idx).unwrap();
+        player.consume_post_seek_output_for_test();
+        player.set_frozen_position_for_test(19.995);
+        assert!(player.loop_section_boundary_ready());
+        tick(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.loop_section_moves().loop_returns, returns + 1);
+        assert_eq!(player.loop_target_secs(), 10.0);
+    }
+}
+
+#[test]
+fn loop_section_1290_frame_step_two_prelanding_ticks_do_not_pin_old_interval() {
+    for route in [Route::VideoBookmark, Route::VideoChapter] {
+        for (base, direction, landed, expected) in [(9.98, 1, 10.02, 10.0), (10.0, -1, 9.96, 0.0)] {
+            let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0], base);
+            let player = app.fs_video_player(idx).unwrap();
+            player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            player.set_position_for_test(base);
+            player.set_last_displayed_pts_for_test(base);
+            player.step_frame(direction);
+            let serial = player.current_seek_serial();
+            let returns = player.loop_section_moves().loop_returns;
+            for _ in 0..2 {
+                apply(&mut app, idx, route);
+                tick(&mut app, idx, route);
+                assert_eq!(
+                    app.fs_video_player(idx).unwrap().current_seek_serial(),
+                    serial
+                );
+            }
+            app.fs_video_player(idx)
+                .unwrap()
+                .complete_frame_step_for_test(base, landed);
+            apply(&mut app, idx, route);
+            tick(&mut app, idx, route);
+            let player = app.fs_video_player(idx).unwrap();
+            assert_eq!(player.loop_target_secs(), expected);
+            assert_eq!(player.loop_section_moves().loop_returns, returns);
+            assert!(!player.is_playing());
+        }
+    }
+}

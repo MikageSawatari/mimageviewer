@@ -20953,9 +20953,9 @@ pub struct App {
     /// に適用してからクリアする。↓↑ をファイル移動に使うため (動画と統一)、タイムライン縦
     /// スクロールはこのボタン + ホイール + ドラッグで行う。
     pub(crate) music_timeline_scroll_req: f32,
-    /// 明示 seek は要求先、行秒数変更・open はメタデータ到着後の再生位置へ一度だけ寄せる。
-    /// 波形とメタデータを描画できるまで保持する。通常の追従・手動閲覧とは独立の要求。
-    pub(crate) music_timeline_center: Option<crate::ui_music_timeline::MusicTimelineCenter>,
+    /// 行秒数変更・open の一度だけの中央寄せ。波形とメタデータを描画できるまで保持する。
+    /// 通常の位置移動は player の移動カウンターを timeline cache で比較する。
+    pub(crate) music_timeline_reanchor_playhead_once: bool,
     /// 下段スペクトラム (Inc 4) 用の全尺デコード PCM。解析ワーカーが追送し、UI が再生位置
     /// 周辺 ±1 秒を切り出して `SpectrumAnalyzer` に食わせる。開くファイルが変わったら破棄。
     pub(crate) music_pcm: Option<std::sync::Arc<crate::ui_music_spectrum::MusicPcm>>,
@@ -23974,7 +23974,7 @@ impl App {
             music_timeline_last_scroll_offset: 0.0,
             music_timeline_programmatic_scroll_until: None,
             music_timeline_scroll_req: 0.0,
-            music_timeline_center: None,
+            music_timeline_reanchor_playhead_once: false,
             music_pcm: None,
             music_spectrum: Box::new(crate::ui_music_spectrum::MusicSpectrumState::default()),
             music_probe: None,
@@ -61668,7 +61668,6 @@ impl App {
             player.position(),
             player.current_seek_serial()
         ));
-        self.music_timeline_center_user_seek(idx, target);
         if self
             .bookmark_open_pending
             .as_deref()
@@ -89467,7 +89466,11 @@ impl App {
         // ▲▼ ボタンの保留スクロール量は前ファイル向けなので破棄する (Codex P3: クリック直後に
         // 別ファイルへ移動すると古い delta が次のタイムラインに適用されてしまう)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_center = Some(crate::ui_music_timeline::MusicTimelineCenter::Playhead);
+        self.music_timeline_reanchor_playhead_once = true;
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            self.music_timeline_cache
+                .note_moves(player.loop_section_moves());
+        }
         self.set_music_analysis(None);
         self.music_bass = None;
         self.music_pcm = None;
@@ -89875,7 +89878,7 @@ impl App {
         self.music_analysis_source = None;
         // ▲▼ ボタンの保留スクロール量も teardown で破棄する (Codex P3、上記 path 変更と同じ理由)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_center = None;
+        self.music_timeline_reanchor_playhead_once = false;
         self.music_timeline_scroll_cooldown_until = None;
         self.music_timeline_last_scroll_offset = 0.0;
         self.music_timeline_programmatic_scroll_until = None;
@@ -111864,8 +111867,16 @@ impl App {
         self.last_loop_pos.insert(fs_idx, (cur, serial));
         let section = section?;
         let end = section.end?;
+        let ready = self.fs_cache.get(&fs_idx).is_some_and(|entry| match entry {
+            FsCacheEntry::Video { player, .. } => player.loop_section_boundary_ready(),
+            _ => false,
+        });
+        if !ready {
+            // Output consumption can clear the seek override after the readiness event.
+            // Keep the existing native preparing/HUD cadence until that clear is observed.
+            return Some(std::time::Duration::from_millis(50));
+        }
         if position >= end - 0.020 && position > section.start {
-            self.music_timeline_center_repeat_return(fs_idx, section.start);
             if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
                 player.seek(
                     section.start,
@@ -112293,7 +112304,6 @@ impl App {
             Video,
         }
         let mut continuous_eof_events: Vec<(usize, u64, ContinuousEofKind)> = Vec::new();
-        let mut loop_returns = Vec::new();
         for (idx, entry) in self.fs_cache.iter_mut() {
             if let FsCacheEntry::Video { player, .. } = entry {
                 #[cfg(windows)]
@@ -112393,9 +112403,7 @@ impl App {
                 ));
                 #[cfg(windows)]
                 player.bind_playback_viewer_context(playback_viewer_context);
-                if let Some(d) =
-                    player.tick_with_loop_return(ctx, |target| loop_returns.push((*idx, target)))
-                {
+                if let Some(d) = player.tick(ctx) {
                     merge_repaint_deadline(&mut next_repaint, Some(d));
                 }
                 if let Some(choice) = player.take_confirmed_audio_track_choice() {
@@ -112512,9 +112520,6 @@ impl App {
                     continuous_eof_events.push((*idx, player.current_seek_serial(), kind));
                 }
             }
-        }
-        for (idx, target) in loop_returns {
-            self.music_timeline_center_repeat_return(idx, target);
         }
 
         #[cfg(windows)]

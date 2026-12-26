@@ -7,29 +7,20 @@ Status: 計画 v1（着手前レビュー用のドラフト）。
 
 ### シーク先の波形を中央に表示する (§1.1295、2026-12-26)
 
-- `music_timeline_center: Option<MusicTimelineCenter>` が一度だけ寄せる要求を所有する。
-  `Position(f64)` は transport に渡したクランプ後の要求先を保持し、古い再生時計で寄せない。
-  行秒数変更と解析 source の open/reopen は `Playhead` を保留し、player metadata と描画領域が
-  揃ってから `user_seek_base_secs()` で位置を決める。通常の追従・手動閲覧の規則は維持する。
-- シークバー、頭出し、左右キー、マーカー J/K、ブックマーク、ゲームパッド、共通の相対シークは
-  music seek helper を使う。波形クリック・ドラッグだけは `music_seek_waveform` を明示し、
-  前の中央寄せ要求も取り消す。シークバー上のホイール (§1.1263) はカーソル移動だけで、seek も
-  中央寄せ要求も発行しない。波形上のホイール・パン・▲▼は従来の手動閲覧として扱う。
-- 繰り返しの戻りは、最後に描いた再生位置の行が見えており、戻り先の行が見えていない場合に
-  限って寄せる。最後に描いた geometry は timeline cache に所属し、source 変更・close 時の
-  `clear` で破棄する。source の context/player identity が一致する場合だけ参照する。
-- 同一ファイルの resume、動画から音声モードへの切り替え、ブックマークから開く経路も対象。
-  source がまだ無い間は消費しない。source 切り替えは `Playhead` に置き換えるため、新しい
-  player の未完了 seek/resume の要求先を使い、古い source の絶対位置を持ち込まない。
-  native VST 表示中のシークバー・頭出し・相対シークも音楽モードなら中央寄せを保留する。
-- 簡素化: 新しい非同期 worker、タイマー、モーダルは不要。既存の描画開始時に一度だけ
-  ScrollArea の offset を指定する。通常の毎フレーム中央固定は追加しない。
-- `music_*` の描画状態は既存どおり App-global であり、bundle へ新しい状態は追加しない。
-  source identity は既存の context/player/load/track 単位で照合する。
-  seek の要求を書き込む側も、既存 source と同じ所有者かを確認する。別 context の native 操作や
-  波形操作は、その source の中央寄せ要求を上書き・取消ししない。source 未確立時の要求は
-  受付け、実際の source を確立するときに open/resume の `Playhead` に置き換える。
-  viewer_context_audit の registry API・bundle transfer は変更しない。
+- player の `LoopSectionMoves` は通常の位置移動とループ戻りを別々に数える。
+  timeline cache が最後に消費した値を保持し、描画時に比較する。シーク元ごとの中央寄せ通知や
+  移動先のコピーは持たず、現在の `marker_selection_position_secs()` を使う。
+- 通常移動は一度だけ中央へ寄せる。ループ戻りだけなら、直前に描いた再生行が見えていて
+  戻り先が見えない場合だけ寄せる。手動閲覧中に画面外の再生行へ引き戻す規則は追加しない。
+- source を確立したときに現カウンターで初期化し、open/resume・行秒数変更だけ既存の
+  `music_timeline_reanchor_playhead_once` を保留する。metadata・描画領域が有効で、波形シークの
+  ない描画を終えるまでカウンターを消費しない。非表示中や VST 表示中の移動も次の描画で拾う。
+- 波形クリック・ドラッグはシーク後のカウンターまで同期し、保留中の移動も含めて中央寄せを
+  取り消す。別 source/context/player の波形操作は cache や保留を変更しない。
+  シークバー上のホイール (§1.1263) はカーソル移動だけで、移動カウンターを変えない。
+- cache と直前描画の geometry は source 変更・close 時に破棄する。消費時も既存の
+  context/player/load/track の source identity を照合する。App の追加 pending や callback、
+  worker・タイマー・モーダル、registry API・bundle transfer の変更は不要。
 - 関連テストは
   `music_timeline_center_tests`、`center_repeat_tests`、既存の `seekbar_wheel_music_tests`。
 
