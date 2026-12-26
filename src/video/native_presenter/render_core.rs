@@ -3278,6 +3278,7 @@ struct NativeEguiOverlayState {
     wants_pointer_input: bool,
     wants_keyboard_input: bool,
     video_position_secs: f64,
+    marker_selection_position_secs: f64,
     video_duration_secs: f64,
     video_is_playing: bool,
     video_volume: f64,
@@ -10836,6 +10837,7 @@ impl NativeRenderCore {
     pub fn update_overlay_video_state(
         &mut self,
         position_secs: f64,
+        marker_selection_position_secs: f64,
         duration_secs: f64,
         is_playing: bool,
         volume: f64,
@@ -10849,6 +10851,7 @@ impl NativeRenderCore {
         if let Some(overlay) = self.egui_overlay.as_mut() {
             overlay.update_video_state(
                 position_secs,
+                marker_selection_position_secs,
                 duration_secs,
                 is_playing,
                 volume,
@@ -11294,6 +11297,7 @@ impl NativeRenderCore {
     pub fn tick_overlay_video_state(
         &mut self,
         position_secs: f64,
+        marker_selection_position_secs: f64,
         duration_secs: f64,
         is_playing: bool,
         volume: f64,
@@ -11309,6 +11313,7 @@ impl NativeRenderCore {
                 overlay.wants_periodic_tick() || overlay.repaint_due(Instant::now());
             overlay.update_video_state(
                 position_secs,
+                marker_selection_position_secs,
                 duration_secs,
                 is_playing,
                 volume,
@@ -12051,6 +12056,7 @@ mod cvd_tests {
                     overlay.bottom_lock = BottomBarLock::BarOnly;
                     overlay.video_duration_secs = 100.0;
                     overlay.video_position_secs = 5.0;
+                    overlay.marker_selection_position_secs = 5.0;
                     overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
                     overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
                     if let Some(right) = side {
@@ -12176,6 +12182,7 @@ mod cvd_tests {
                 overlay.bottom_lock = BottomBarLock::BarOnly;
                 overlay.video_duration_secs = 100.0;
                 overlay.video_position_secs = 5.0;
+                overlay.marker_selection_position_secs = 5.0;
                 overlay.side_panel_mode = FsSidePanelMode::ClickToShow;
                 overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
                 overlay.left_panel_open = crate::ui_helpers::MetadataPanelOpenState::ByPointer;
@@ -13015,6 +13022,7 @@ impl NativeEguiOverlayState {
             wants_pointer_input: false,
             wants_keyboard_input: false,
             video_position_secs: 0.0,
+            marker_selection_position_secs: 0.0,
             video_duration_secs: 0.0,
             video_is_playing: false,
             video_volume: 1.0,
@@ -14433,6 +14441,7 @@ impl NativeEguiOverlayState {
     fn update_video_state(
         &mut self,
         position_secs: f64,
+        marker_selection_position_secs: f64,
         duration_secs: f64,
         is_playing: bool,
         volume: f64,
@@ -14444,12 +14453,15 @@ impl NativeEguiOverlayState {
         seek_serial: u64,
     ) {
         let position_secs = finite_nonnegative(position_secs);
+        let marker_selection_position_secs = finite_nonnegative(marker_selection_position_secs);
         let duration_secs = finite_nonnegative(duration_secs);
         let volume = finite_video_volume(volume);
         let playback_speed = crate::video::clock::clamp_playback_speed(playback_speed);
         let now = Instant::now();
         let duration_changed = (self.video_duration_secs - duration_secs).abs() > 0.001;
         let position_changed = (self.video_position_secs - position_secs).abs() >= 0.25;
+        let marker_selection_changed =
+            !is_playing && self.marker_selection_position_secs != marker_selection_position_secs;
         let playing_changed = self.video_is_playing != is_playing;
         let volume_changed = (self.video_volume - volume).abs() >= 0.005;
         let muted_changed = self.video_muted != muted;
@@ -14469,6 +14481,7 @@ impl NativeEguiOverlayState {
             }
         }
         self.video_position_secs = position_secs;
+        self.marker_selection_position_secs = marker_selection_position_secs;
         self.video_duration_secs = duration_secs;
         self.video_is_playing = is_playing;
         self.video_volume = volume;
@@ -14495,6 +14508,7 @@ impl NativeEguiOverlayState {
         }
         if duration_changed
             || position_changed
+            || marker_selection_changed
             || playing_changed
             || volume_changed
             || muted_changed
@@ -17692,6 +17706,7 @@ impl NativeEguiOverlayState {
                         overlay_height_points,
                         bottom_bar_height,
                         position_secs,
+                        self.marker_selection_position_secs,
                         &jump_entries,
                         &jump_texture_ids,
                         shortcut_labels,
@@ -17818,8 +17833,10 @@ impl NativeEguiOverlayState {
                 // 詳細は `find_now_playing_marker` の doc を参照。
                 if bottom_hud_visible
                     && jump_panel_visible_for_banner
-                    && let Some(now_marker) =
-                        super::overlay_draw::find_now_playing_marker(&jump_entries, position_secs)
+                    && let Some(now_marker) = super::overlay_draw::find_now_playing_marker(
+                        &jump_entries,
+                        self.marker_selection_position_secs,
+                    )
                 {
                     let (kind_label, kind_color) = match now_marker.kind {
                         NativeOverlayTimelineMarkerKind::Bookmark => {
@@ -22371,6 +22388,50 @@ mod chrome_suppression_interaction_tests {
     mod transcript_native_tests {
         use super::*;
 
+        #[test]
+        fn marker_selection_position_updates_without_moving_display_position() {
+            let (mut overlay, _) = fixture(false);
+            overlay.update_video_state(
+                9.9997, 9.9997, 600.0, false, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            overlay.dirty = false;
+            overlay.update_video_state(
+                9.9997, 10.0, 600.0, false, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            assert_eq!(overlay.video_position_secs, 9.9997);
+            assert_eq!(overlay.marker_selection_position_secs, 10.0);
+            assert!(
+                overlay.dirty,
+                "crossing a marker boundary under 0.25s must repaint"
+            );
+        }
+
+        #[test]
+        fn playing_marker_selection_position_keeps_position_repaint_threshold() {
+            let (mut overlay, _) = fixture(false);
+            overlay.update_video_state(
+                9.9997, 9.9997, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            overlay.dirty = false;
+            overlay.update_video_state(
+                9.9997, 10.0, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            assert_eq!(overlay.marker_selection_position_secs, 10.0);
+            assert!(
+                !overlay.dirty,
+                "marker-only changes must not force repaint during playback"
+            );
+            overlay
+                .update_video_state(10.1, 10.1, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            assert!(
+                !overlay.dirty,
+                "position changes under 0.25s retain existing throttling"
+            );
+            overlay
+                .update_video_state(10.4, 10.4, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            assert!(overlay.dirty, "position changes over 0.25s must repaint");
+        }
+
         fn overlay_with_transcript(position: f64) -> NativeEguiOverlayState {
             let (mut overlay, _) = fixture(false);
             // 実際のnative contextと同じキーボードzoom設定で検査する。
@@ -22378,7 +22439,9 @@ mod chrome_suppression_interaction_tests {
             overlay
                 .egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
-            overlay.update_video_state(position, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            overlay.update_video_state(
+                position, position, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
             overlay.transcript_snapshot = crate::transcript_display::TranscriptSnapshot {
                 key: "recreated.mp4".into(),
                 state: crate::transcript_display::TranscriptDataState::Available,
@@ -22543,7 +22606,9 @@ mod chrome_suppression_interaction_tests {
                     .is_none()
             );
             // 非表示中に進んだ位置を通常のcontrols経路で受ける。
-            overlay.update_video_state(399.5, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            overlay.update_video_state(
+                399.5, 399.5, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
             pointer(&mut overlay, egui::pos2(2.0, 300.0));
             frame(&mut overlay);
             assert!(overlay.jump_panel_visible);
@@ -24952,6 +25017,7 @@ mod chrome_suppression_interaction_tests {
         let (mut overlay, _) = fixture(false);
         overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
         overlay.video_position_secs = 5.0;
+        overlay.marker_selection_position_secs = 5.0;
         overlay.video_duration_secs = 30.0;
         overlay.resize_dimensions(543, 360);
         let mut output = frame(&mut overlay);
@@ -25601,6 +25667,7 @@ mod chrome_suppression_interaction_tests {
         overlay.first_frame_presented = true;
         overlay.video_duration_secs = 600.0;
         overlay.video_position_secs = 150.0;
+        overlay.marker_selection_position_secs = 150.0;
         if strip {
             overlay.set_seek_strip(
                 Some(NativeOverlaySeekStrip {

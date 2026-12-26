@@ -3862,9 +3862,9 @@ Chapter/Bookmark を Full に降格する (= 再生挙動だけ Full と等価�
 
 ループ復帰 seek 先は `VideoPlayer::loop_target_bits: AtomicU64` (秒、`f64::to_bits`) に持つ。
 `EngineActor::OpenOptions.loop_enabled` は触らず、EOF 経路は `VideoPlayer::tick` 側で
-`loop_target_secs()` → `clamp_seek_target` → `clock.request_seek` の順で呼ぶ。
+`loop_target_secs()` → `clamp_loop_seek_target` → `clock.request_seek` の順で呼ぶ。
 入力サニタイズ (NaN/inf/負値) は setter で済ませ、duration クランプは EOF 直前に既存の
-`clamp_seek_target` を経由する。
+`clamp_loop_seek_target` を経由する。
 
 CH/BM ループは「次境界の手前で現区間の開始へ seek」を `tick_native_video_loop_boundary`
 (`app/native_video.rs`) が `poll_video` Phase 3 (= native_events 反映後) で行う。判定は
@@ -3883,6 +3883,25 @@ Phase 2 で `handle_native_video_output_event` (= 入力イベント反映)、�
 XButton の context-owned hold を tickし、Phase 3 で `tick_native_video_loop_boundary` (= 境界 tick)。
 UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` deadlineへ合流する。順序は P2/P3を
 入れ替えると serial guardが直近 seekを検出できないため固定。
+
+### ループの位置と波形の移動回数 (§1.1290 / §1.1295)
+
+`loop_position_secs()` は、今の serial と一致し中断されていない `last_issued` の目標と時計の
+大きい方を返す。区間や requested は保存しない。動画・音楽の apply と境界 tick に使い、
+A-B の間は、停止中の baseline も含めて実位置だけを使う。
+
+`marker_selection_position_secs()` は保留中の目標、DSP の保持位置、ループ位置の順で選ぶ。
+一覧の印と波形の中央寄せに使う。native は `user_seek_coalesce` の Arc だけを共有し、保留目標か
+同じループ位置の規則を使う。DSP は渡さず、印だけで再生中の毎コマの描き直しを起こさない。
+
+`PlaybackMoves` は通常の移動とループ戻りを別々に数える。保留を実際に捨てた時も通常の移動を
+1 回数える。波形は source ごとの seen と比較して描画時の選択位置へ 1 回寄せ、波形の直接操作は
+回数を消費する。通常の移動は metadata を待ち、長さは player・probe・解析の順に使う。行秒数変更の
+一度だけの中央寄せは従来の描画条件を保つ。開いた時も一度だけ寄せ、音声トラックの変更では寄せない。
+
+- v6.6.0 と同じ動き: 着地が次の区間まで行き過ぎた時は次の区間になる (とても短い区間だけ)。
+- v6.6.0 と同じ動き: ブックマークの位置ちょうどで止めたまま音声トラックなどを変えると、1 つ前の区間になり得る。
+- v6.6.0 と同じ動き: コマ送りで境目を越え、その絵が出る前に再生を再開すると、1 つ前の区間の先頭へ戻り得る。
 
 ### A-B リピート (§1.1143)
 

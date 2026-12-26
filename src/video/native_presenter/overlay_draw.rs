@@ -455,6 +455,7 @@ mod transcript_tab_tests {
                         650.0,
                         64.0,
                         0.0,
+                        0.0,
                         &[],
                         &HashMap::new(),
                         None,
@@ -505,6 +506,7 @@ pub(super) fn draw_native_video_left_panel(
     overlay_height_points: f32,
     bottom_bar_height: f32,
     position_secs: f64,
+    marker_selection_position_secs: f64,
     entries: &[NativeOverlayJumpEntry],
     jump_texture_ids: &HashMap<usize, egui::TextureId>,
     shortcut_labels: Option<&NativeOverlayShortcutLabels>,
@@ -653,6 +655,7 @@ pub(super) fn draw_native_video_left_panel(
                     &VIDEO_JUMP_PANEL_OPTIONS,
                     0.0,
                     position_secs,
+                    marker_selection_position_secs,
                     entries,
                     jump_texture_ids,
                     shortcut_labels,
@@ -1174,6 +1177,7 @@ pub(crate) fn draw_native_jump_panel_body(
     opts: &NativeJumpPanelOptions,
     header_trailing_reserved: f32,
     position_secs: f64,
+    marker_selection_position_secs: f64,
     entries: &[NativeOverlayJumpEntry],
     jump_texture_ids: &HashMap<usize, egui::TextureId>,
     shortcut_labels: Option<&NativeOverlayShortcutLabels>,
@@ -1291,6 +1295,16 @@ pub(crate) fn draw_native_jump_panel_body(
         commands.push(NativeOverlayCommand::AddBookmarkCurrent);
     }
 
+    let active_bookmark = find_active_jump_row(
+        entries,
+        marker_selection_position_secs,
+        NativeOverlayTimelineMarkerKind::Bookmark,
+    );
+    let active_chapter = find_active_jump_row(
+        entries,
+        marker_selection_position_secs,
+        NativeOverlayTimelineMarkerKind::Chapter,
+    );
     let content_rect = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 34.0), rect.max);
     let mut content_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1360,6 +1374,7 @@ pub(crate) fn draw_native_jump_panel_body(
                         idx,
                         entry,
                         &time_text,
+                        active_bookmark == Some(idx) || active_chapter == Some(idx),
                         opts.show_thumbnails,
                         jump_texture_ids,
                         bookmark_title_edit,
@@ -1377,6 +1392,7 @@ pub(super) fn draw_native_jump_row(
     idx: usize,
     entry: &NativeOverlayJumpEntry,
     time_text: &str,
+    active: bool,
     show_thumbnail: bool,
     jump_texture_ids: &HashMap<usize, egui::TextureId>,
     bookmark_title_edit: &mut Option<NativeBookmarkTitleEdit>,
@@ -1428,11 +1444,23 @@ pub(super) fn draw_native_jump_row(
         let (row_rect, resp) =
             ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::click());
         let painter = ui.painter().clone();
+        if active {
+            painter.rect_filled(row_rect, 3.0, ui.visuals().selection.bg_fill);
+        }
         if resp.hovered() {
             painter.rect_filled(
                 row_rect,
                 4.0,
                 egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            );
+        }
+        if active {
+            painter.line_segment(
+                [
+                    row_rect.left_top() + egui::vec2(1.0, 3.0),
+                    row_rect.left_bottom() + egui::vec2(1.0, -3.0),
+                ],
+                egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
             );
         }
         if show_thumbnail {
@@ -7548,6 +7576,24 @@ pub(super) fn timeline_markers_match(
             .all(|(a, b)| a.kind == b.kind && (a.pts_secs - b.pts_secs).abs() <= f64::EPSILON)
 }
 
+// Select a single interval row per kind, using the last list entry to break ties.
+// Pins represent frames and never own an active interval.
+fn find_active_jump_row(
+    entries: &[NativeOverlayJumpEntry],
+    position_secs: f64,
+    kind: NativeOverlayTimelineMarkerKind,
+) -> Option<usize> {
+    if kind == NativeOverlayTimelineMarkerKind::Pin {
+        return None;
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.kind == kind && entry.pts_secs <= position_secs)
+        .max_by(|(_, a), (_, b)| a.pts_secs.total_cmp(&b.pts_secs))
+        .map(|(idx, _)| idx)
+}
+
 /// 現在再生位置の **直前にある最後のチャプター/ブックマーク** を返す。
 ///
 /// 「現在再生中」の判定基準: `entry.pts_secs <= position_secs` を満たすマーカー群から
@@ -9136,6 +9182,127 @@ pub(crate) mod tests {
         layout.expect("the native top bar must publish its drawn layout")
     }
 
+    fn native_jump_active_row_harness(
+        dark: bool,
+        strong: bool,
+    ) -> egui_kittest::Harness<'static, ()> {
+        let entries = vec![
+            entry(2.0, NativeOverlayTimelineMarkerKind::Pin, "Pinned frame"),
+            entry(
+                5.0,
+                NativeOverlayTimelineMarkerKind::Bookmark,
+                "Opening bookmark",
+            ),
+            entry(
+                20.0,
+                NativeOverlayTimelineMarkerKind::Bookmark,
+                "Next bookmark",
+            ),
+            entry(
+                0.0,
+                NativeOverlayTimelineMarkerKind::Chapter,
+                "Opening chapter",
+            ),
+            entry(
+                30.0,
+                NativeOverlayTimelineMarkerKind::Chapter,
+                "Next chapter",
+            ),
+        ];
+        let metadata = test_overlay_metadata(
+            "Jump list selection".into(),
+            Ok(crate::video::spherical_metadata::VideoPanoramaTrigger::Auto),
+        );
+        crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(640.0, 720.0))
+            .build_ui_state(
+                move |root_ui, _| {
+                    crate::test_ui::full_viewport_ui(root_ui, |root_ui| {
+                        let ctx = root_ui.ctx().clone();
+                        crate::os_theme::apply_resolved_with_contrast(
+                            &ctx,
+                            if dark {
+                                crate::os_theme::ResolvedTheme::Dark
+                            } else {
+                                crate::os_theme::ResolvedTheme::Light
+                            },
+                            if strong {
+                                crate::settings::TextContrast::Strong
+                            } else {
+                                crate::settings::TextContrast::Standard
+                            },
+                        );
+                        root_ui.painter().rect_filled(
+                            ctx.content_rect(),
+                            0.0,
+                            ctx.global_style().visuals.panel_fill,
+                        );
+                        let main_color = ctx.global_style().visuals.text_color();
+                        crate::os_theme::with_dark_context_style(&ctx, || {
+                            draw_native_video_left_panel(
+                            &ctx, 720.0, 64.0, 10.0, 10.0, &entries, &HashMap::new(), None,
+                            &mut None, &mut None, &mut NativeVideoLeftPanelTab::Jump,
+                            &crate::transcript_display::TranscriptSnapshot::default(),
+                            &mut crate::transcript_panel::TranscriptPanelState::default(),
+                            &mut NativeVideoAdjustmentTab::ColorTone,
+                            &mut crate::creative_lut::VideoAdjustments::default(),
+                            &mut crate::settings::VideoScaleFilter::OsDefault, &mut 0, None,
+                            &mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
+                            &super::super::NativeVideoAnime4kStatus::Waiting, &[], &[],
+                            &mut Vec::new(), true, false, false, false, None,
+                        );
+                            draw_native_metadata_panel(
+                                &ctx,
+                                640.0,
+                                720.0,
+                                64.0,
+                                &metadata,
+                                &crate::transcript_display::TranscriptSnapshot::default(),
+                                &mut false,
+                                &mut String::new(),
+                                &mut false,
+                                &mut None,
+                                &mut Vec::new(),
+                                &mut false,
+                                false,
+                                false,
+                                &mut Vec::new(),
+                                true,
+                                false,
+                                false,
+                                None,
+                            );
+                        });
+                        assert_eq!(ctx.global_style().visuals.dark_mode, dark);
+                        assert_eq!(ctx.global_style().visuals.text_color(), main_color);
+                    });
+                },
+                (),
+            )
+    }
+
+    #[test]
+    fn native_jump_active_row_dark() {
+        let mut harness = native_jump_active_row_harness(true, false);
+        harness.run_steps(8);
+        harness.snapshot("native_jump_active_row_dark");
+    }
+
+    #[test]
+    fn native_jump_active_row_light() {
+        let mut harness = native_jump_active_row_harness(false, false);
+        harness.run_steps(8);
+        harness.snapshot("native_jump_active_row_light");
+    }
+
+    #[test]
+    fn native_jump_active_row_high_contrast() {
+        let mut harness = native_jump_active_row_harness(false, true);
+        harness.run_steps(8);
+        harness.snapshot("native_jump_active_row_high_contrast");
+    }
+
     fn native_transcript_composite_harness(
         dark: bool,
         missing: bool,
@@ -9170,7 +9337,7 @@ pub(crate) mod tests {
                 let main_text_color = ctx.global_style().visuals.text_color();
                 // native の独立した暗色 Context を、実 window を作らず同じ描画関数で再現する。
                 crate::os_theme::with_dark_context_style(&ctx,|| {
-                    draw_native_video_left_panel(&ctx,650.0,64.0,1.5,&[],&HashMap::new(),None,&mut None,&mut None,
+                    draw_native_video_left_panel(&ctx,650.0,64.0,1.5,1.5,&[],&HashMap::new(),None,&mut None,&mut None,
                         &mut NativeVideoLeftPanelTab::Transcript,&snapshot,state,&mut NativeVideoAdjustmentTab::ColorTone,
                         &mut crate::creative_lut::VideoAdjustments::default(),&mut crate::settings::VideoScaleFilter::OsDefault,
                         &mut 0,None,&mut crate::video::anime4k_policy::VideoAnime4kBudgetPreset::default(),
@@ -10101,6 +10268,7 @@ pub(crate) mod tests {
                         650.0,
                         crate::video::native_presenter::HUD_BOTTOM_HEIGHT,
                         0.0,
+                        0.0,
                         &entries,
                         &jump_texture_ids,
                         None,
@@ -10210,6 +10378,146 @@ pub(crate) mod tests {
 
     /// 通常 case: チャプター/ブックマーク混在で、現在位置 30 秒の直前にあるのは
     /// 25 秒の Chapter (= pts 最大)。
+    #[test]
+    fn active_jump_row_keeps_text_positions_and_row_geometry() {
+        fn render(active: bool, thumbnail: bool) -> (egui::Rect, Vec<egui::Pos2>, usize) {
+            let ctx = egui::Context::default();
+            crate::ui_fonts::configure_fonts(&ctx);
+            let mut geometry = egui::Rect::NOTHING;
+            let mut selection_fills = 0;
+            let output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                ..Default::default()
+            }, |ui| {
+                crate::os_theme::apply_dark_ui(ui);
+                draw_native_jump_row(ui, 0,
+                    &entry(10.0, NativeOverlayTimelineMarkerKind::Bookmark, "A long bookmark title that wraps across several lines without moving the row"),
+                    "00:10", active, thumbnail, &HashMap::new(), &mut None, &mut Vec::new());
+                geometry = ui.min_rect();
+            });
+            let selection_color =
+                crate::os_theme::dark_visuals(crate::settings::TextContrast::Standard)
+                    .selection
+                    .bg_fill;
+            let text_positions = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.pos),
+                    egui::Shape::Rect(rect) => {
+                        if rect.fill == selection_color {
+                            selection_fills += 1;
+                        }
+                        None
+                    }
+                    _ => None,
+                })
+                .collect();
+            crate::egui_output::discard_headless_output(output);
+            (geometry, text_positions, selection_fills)
+        }
+        for thumbnail in [true, false] {
+            let inactive = render(false, thumbnail);
+            let active = render(true, thumbnail);
+            assert_eq!(inactive.0, active.0);
+            assert_eq!(inactive.1, active.1);
+            assert!(!active.1.is_empty());
+            assert_eq!(inactive.2, 0);
+            assert_eq!(active.2, 1);
+        }
+    }
+
+    #[test]
+    fn active_jump_rows_track_independent_intervals_and_exact_boundaries() {
+        use NativeOverlayTimelineMarkerKind::{Bookmark, Chapter, Pin};
+        // Intentionally mixed and unsorted: selection depends on time, not section order.
+        let entries = vec![
+            entry(20.0, Bookmark, "B2"),
+            entry(5.0, Chapter, "C1"),
+            entry(10.0, Bookmark, "B1"),
+            entry(15.0, Chapter, "C2"),
+            entry(25.0, Pin, "Pin"),
+        ];
+        for (position, bookmark, chapter) in [
+            (0.0, None, None),
+            (5.0, None, Some(1)),
+            (9.9997, None, Some(1)),
+            (10.0, Some(2), Some(1)),
+            (14.9997, Some(2), Some(1)),
+            (15.0, Some(2), Some(3)),
+            (20.0, Some(0), Some(3)),
+            (100.0, Some(0), Some(3)),
+        ] {
+            assert_eq!(find_active_jump_row(&entries, position, Bookmark), bookmark);
+            assert_eq!(find_active_jump_row(&entries, position, Chapter), chapter);
+            assert_eq!(find_active_jump_row(&entries, position, Pin), None);
+        }
+        assert!(find_active_jump_row(&[], 10.0, Bookmark).is_none());
+        assert!(find_active_jump_row(&entries[4..], 100.0, Chapter).is_none());
+    }
+
+    #[test]
+    fn active_jump_rows_select_one_tied_entry_per_kind() {
+        use NativeOverlayTimelineMarkerKind::{Bookmark, Chapter};
+        let entries = vec![
+            entry(10.0, Bookmark, "B1"),
+            entry(10.0, Chapter, "C1"),
+            entry(10.0, Bookmark, "B2"),
+            entry(10.0, Chapter, "C2"),
+        ];
+        assert_eq!(find_active_jump_row(&entries, 10.0, Bookmark), Some(2));
+        assert_eq!(find_active_jump_row(&entries, 10.0, Chapter), Some(3));
+    }
+
+    #[test]
+    fn active_jump_rows_and_now_playing_use_requested_position_during_preroll() {
+        use NativeOverlayTimelineMarkerKind::{Bookmark, Chapter};
+        let entries = vec![
+            entry(0.0, Bookmark, "B1"),
+            entry(10.0, Bookmark, "B2"),
+            entry(0.0, Chapter, "C1"),
+            entry(10.0, Chapter, "C2"),
+        ];
+        let clock =
+            crate::video::clock::AvClock::new(1.0, Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        clock.set_paused_position(9.9997);
+        clock.request_seek(9.9997);
+        let state = crate::video::UserSeekCoalesceState {
+            last_issued: Some(crate::video::IssuedUserSeek {
+                target_secs: 10.0,
+                serial: clock.current_seek_serial(),
+                at: std::time::Instant::now(),
+                displayed_seq: 0,
+            }),
+            ..Default::default()
+        };
+        let requested_position = crate::video::loop_selection_position(&clock, &state);
+        assert_eq!(
+            find_active_jump_row(&entries, requested_position, Bookmark),
+            Some(1)
+        );
+        assert_eq!(
+            find_active_jump_row(&entries, requested_position, Chapter),
+            Some(3)
+        );
+        assert_eq!(
+            find_now_playing_marker(&entries, requested_position)
+                .unwrap()
+                .pts_secs,
+            10.0
+        );
+        clock.mark_seek_interrupted(clock.current_seek_serial());
+        let interrupted_position = crate::video::loop_selection_position(&clock, &state);
+        assert_eq!(
+            find_active_jump_row(&entries, interrupted_position, Bookmark),
+            Some(0)
+        );
+        assert_eq!(
+            find_active_jump_row(&entries, interrupted_position, Chapter),
+            Some(2)
+        );
+    }
+
     #[test]
     fn find_now_playing_returns_latest_marker_before_position() {
         let entries = vec![

@@ -16255,6 +16255,16 @@ pub(crate) struct MusicAnalysisSource {
     pub(crate) stream_index: usize,
 }
 
+impl MusicAnalysisSource {
+    fn same_media_instance(&self, other: &Self) -> bool {
+        self.owner_context_id == other.owner_context_id
+            && self.fs_idx == other.fs_idx
+            && self.player_addr == other.player_addr
+            && self.load_seq == other.load_seq
+            && self.path == other.path
+    }
+}
+
 /// in-memory LRU に載せる曲数の上限 (件数)。
 pub(crate) const MUSIC_ANALYSIS_LRU_MAX: usize = 6;
 /// in-memory LRU に載せる bin 総数の予算。長尺 1 曲 (数時間コンサート ~67 万 bin) が 1 つ入る
@@ -20953,9 +20963,8 @@ pub struct App {
     /// に適用してからクリアする。↓↑ をファイル移動に使うため (動画と統一)、タイムライン縦
     /// スクロールはこのボタン + ホイール + ドラッグで行う。
     pub(crate) music_timeline_scroll_req: f32,
-    /// Row 秒数の変更直後に、再生カーソル行が画面内に入るよう 1 回だけ ScrollArea を寄せる。
-    /// Row ± / Ctrl+ホイールは描画タイミングが異なるため、次の timeline 描画で消費する one-shot
-    /// にする。通常の追従・手動スクロール cooldown はこのフラグでは変更しない。
+    /// 行秒数変更・open の一度だけの中央寄せ。波形の描画領域が有効になるまで保持する。
+    /// 通常の位置移動は player の移動カウンターを timeline cache で比較する。
     pub(crate) music_timeline_reanchor_playhead_once: bool,
     /// 下段スペクトラム (Inc 4) 用の全尺デコード PCM。解析ワーカーが追送し、UI が再生位置
     /// 周辺 ±1 秒を切り出して `SpectrumAnalyzer` に食わせる。開くファイルが変わったら破棄。
@@ -89528,6 +89537,11 @@ impl App {
             return; // 同じ player / source / applied track: worker と結果を保持。
         }
 
+        let same_media_instance = self
+            .music_analysis_source
+            .as_ref()
+            .is_some_and(|current| current.same_media_instance(&source));
+
         // ── player / source / applied track が変わった: 旧状態を全て捨てる ──
         self.cancel_music_analysis();
         self.music_timeline_cache.clear();
@@ -89539,7 +89553,13 @@ impl App {
         // ▲▼ ボタンの保留スクロール量は前ファイル向けなので破棄する (Codex P3: クリック直後に
         // 別ファイルへ移動すると古い delta が次のタイムラインに適用されてしまう)。
         self.music_timeline_scroll_req = 0.0;
-        self.music_timeline_reanchor_playhead_once = false;
+        if !same_media_instance {
+            self.music_timeline_reanchor_playhead_once = true;
+        }
+        if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+            self.music_timeline_cache
+                .note_moves(player.playback_moves());
+        }
         self.set_music_analysis(None);
         self.music_bass = None;
         self.music_pcm = None;
@@ -89638,6 +89658,26 @@ impl App {
                 self.music_analysis_error = Some("解析ワーカーを起動できませんでした".to_string());
             }
         }
+    }
+
+    pub(crate) fn music_timeline_owns_source(&self, fs_idx: usize) -> bool {
+        let Some(source) = self.music_analysis_source.as_ref() else {
+            return self.fullscreen_idx == Some(fs_idx);
+        };
+        let Some(FsCacheEntry::Video { player, load_seq }) = self.fs_cache.get(&fs_idx) else {
+            return false;
+        };
+        source.owner_context_id == self.projected_viewer_context_id()
+            && source.fs_idx == fs_idx
+            && source.player_addr == player.as_ref() as *const crate::video::VideoPlayer as usize
+            && source.load_seq == *load_seq
+            && source.path == *player.path()
+    }
+
+    pub(crate) fn music_timeline_is_current_source(&self, fs_idx: usize) -> bool {
+        self.music_analysis_source.is_some()
+            && self.music_analysis_source_for_player(fs_idx).as_ref()
+                == self.music_analysis_source.as_ref()
     }
 
     fn music_analysis_source_for_player(&self, fs_idx: usize) -> Option<MusicAnalysisSource> {
@@ -111834,8 +111874,8 @@ impl App {
         let eff = crate::settings::effective_loop_mode(display_mode, false, has_bm);
         let (seek_base, pos, serial) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
-                player.user_seek_base_secs(),
-                player.position_secs(),
+                player.marker_selection_position_secs(),
+                player.loop_position_secs(),
                 player.current_seek_serial(),
             ),
             _ => return,
@@ -111873,9 +111913,16 @@ impl App {
         if self.video_continuous_mode.is_enabled() {
             return None;
         }
+        // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
+        let ab = self.player_ab_repeat(fs_idx);
+        let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
         let (cur, serial, is_playing, speed) = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => (
-                player.position_secs(),
+                if ab_active {
+                    player.position_secs()
+                } else {
+                    player.loop_position_secs()
+                },
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
@@ -111886,7 +111933,7 @@ impl App {
             self.last_loop_pos.insert(fs_idx, (cur, serial));
             return None;
         }
-        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+        if let crate::video::AbRepeatState::Active { a, b } = ab {
             return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
         }
         let starts = self.music_bookmark_starts_for(fs_idx);
