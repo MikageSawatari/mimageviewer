@@ -2364,15 +2364,10 @@ export class VideoStreamViewer {
     this.codecs = String(started.codec ?? "");
     this.updateAudioProcessing(started.audio_processing, false);
     this.endBehavior = started.end_behavior ?? { kind: "stop" };
-    this.endPositionSample = null;
     this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
-    this.timelineAnchor = {
-      sourcePositionSecs: Math.max(0, Number(started.source_origin_secs) || 0),
-      mediaTimeSecs: 0,
-    };
-    this.timelineAnchorGeneration = this.generation;
+    this.setTimelineAnchor(this.generation, Math.max(0, Number(started.source_origin_secs) || 0));
     this.updateDiagnostics(started);
     this.menu.setMediaState(this.menuState());
 
@@ -2390,8 +2385,7 @@ export class VideoStreamViewer {
         ));
         this.generation = sought.generation;
         playlistUrl = sought.playlist;
-        this.timelineAnchor.sourcePositionSecs = startSeekTarget;
-        this.timelineAnchorGeneration = this.generation;
+        this.setTimelineAnchor(this.generation, startSeekTarget);
       } catch (error) {
         if (error?.name === "AbortError" || this.destroyed) return;
         this.showOperationalError(error, "同じ位置から再開できませんでした");
@@ -2875,7 +2869,6 @@ export class VideoStreamViewer {
       .then(() => this.playIfRequested())
       .catch((error) => this.showOperationalError(error, "ループ再生を続けられませんでした"))
       .finally(() => {
-        this.endPositionSample = null;
         this.endTransitionPending = false;
       });
   }
@@ -3163,15 +3156,7 @@ export class VideoStreamViewer {
     }
     this.generation = sought.generation;
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
-    this.timelineAnchor = {
-      sourcePositionSecs: plan.positionSecs,
-      mediaTimeSecs: 0,
-    };
-    this.timelineAnchorGeneration = sought.generation;
-    this.seekTargetSample = {
-      generation: sought.generation,
-      positionSecs: plan.positionSecs,
-    };
+    this.setTimelineAnchor(sought.generation, plan.positionSecs);
     try {
       const attached = await this.switchGeneration({
         session: this.session,
@@ -3296,6 +3281,13 @@ export class VideoStreamViewer {
     await this.refreshGeneration();
   }
 
+  setTimelineAnchor(generation, sourcePositionSecs) {
+    this.timelineAnchor = { sourcePositionSecs, mediaTimeSecs: 0 };
+    this.timelineAnchorGeneration = generation;
+    // A new generation starts at its origin, which is its first previous position.
+    this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
+  }
+
   applyServerState(mediaState) {
     this.lastState = mediaState;
     if (typeof mediaState.has_video === "boolean") this.setHasVideo(mediaState.has_video);
@@ -3328,11 +3320,11 @@ export class VideoStreamViewer {
         stateGeneration: mediaState.generation,
       })
     ) {
-      this.timelineAnchor = videoTimelineAnchor({
+      const anchor = videoTimelineAnchor({
         sourceOriginSecs: mediaState.source_origin_secs,
         durationSecs: this.duration,
       });
-      this.timelineAnchorGeneration = mediaState.generation;
+      this.setTimelineAnchor(mediaState.generation, anchor.sourcePositionSecs);
     }
     this.updateProgress();
     this.updateDiagnostics(mediaState);
