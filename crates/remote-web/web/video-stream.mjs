@@ -2695,6 +2695,7 @@ export class VideoStreamViewer {
         this.showNotice(decision.message, "waiting");
         const target = this.generationSwitch.currentTarget();
         if (target) {
+          this.seekTargetSample = null;
           this.switchGeneration(target, {
             force: true,
             initialRetryDelayMs: decision.retryDelayMs,
@@ -2826,6 +2827,11 @@ export class VideoStreamViewer {
 
   handlePlaybackBoundary(ended) {
     if (this.destroyed || this.endTransitionPending) return;
+    const previous = this.endPositionSample?.generation === this.generation
+      ? this.endPositionSample.positionSecs
+      : this.seekTargetSample?.generation === this.generation
+        ? this.seekTargetSample.positionSecs
+        : null;
     let position = this.currentPosition();
     if (this.seekTargetSample?.generation === this.generation) {
       const target = this.seekTargetSample.positionSecs;
@@ -2833,9 +2839,6 @@ export class VideoStreamViewer {
       if (position >= target) this.seekTargetSample = null;
       position = Math.max(position, target);
     }
-    const previous = this.endPositionSample?.generation === this.generation
-      ? this.endPositionSample.positionSecs
-      : null;
     this.endPositionSample = {
       generation: this.generation,
       positionSecs: position,
@@ -3165,6 +3168,10 @@ export class VideoStreamViewer {
       mediaTimeSecs: 0,
     };
     this.timelineAnchorGeneration = sought.generation;
+    this.seekTargetSample = {
+      generation: sought.generation,
+      positionSecs: plan.positionSecs,
+    };
     try {
       const attached = await this.switchGeneration({
         session: this.session,
