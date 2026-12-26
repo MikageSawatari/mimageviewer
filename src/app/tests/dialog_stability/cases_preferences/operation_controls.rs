@@ -67,6 +67,13 @@ pub(super) fn augment(case: &mut Case) {
                     .map(|v| v.label())
                     .collect(),
             ));
+            case.choices.push(values(
+                "シークバーの上のホイール",
+                crate::ui_dialogs::preferences::SEEKBAR_WHEEL_DIRECTION_CHOICES
+                    .iter()
+                    .map(|(_, label)| *label)
+                    .collect(),
+            ));
         }
         "operation_customize_commands" | "operation_customize_keyboard" => {
             // preferences.rs:5412: command context filter is local UI state.

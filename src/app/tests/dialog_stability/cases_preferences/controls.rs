@@ -229,7 +229,7 @@ pub(super) fn for_page(page: PreferencesPage) -> Vec<Choice> {
             ));
             result.push(combo(
                 "シークバーの上のホイール",
-                crate::ui_dialogs::preferences::operation_customize::controls::SEEKBAR_WHEEL_DIRECTION_CHOICES
+                crate::ui_dialogs::preferences::SEEKBAR_WHEEL_DIRECTION_CHOICES
                     .iter()
                     .map(|(_, label)| (*label).to_owned()),
             ));

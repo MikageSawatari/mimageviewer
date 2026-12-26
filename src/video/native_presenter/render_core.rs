@@ -25588,7 +25588,6 @@ mod chrome_suppression_interaction_tests {
                     }
                     "ring_picker" => {
                         state.ring_picker_overlay = Some(NativeOverlayRingPicker {
-                            style: NativeOverlayRingPickerStyle::Picker,
                             title: String::new(),
                             rows: Vec::new(),
                             selected_row: None,

@@ -2840,13 +2840,16 @@ pub(super) fn page_mouse_gesture_bindings(
     mouse_gesture_context_editor(ui, state, context);
 }
 
+pub(crate) const SEEKBAR_WHEEL_DIRECTION_CHOICES: [(bool, &str); 2] =
+    [(false, "上へ回すと右"), (true, "上へ回すと左")];
+
 pub(super) fn draw_video_normal_wheel_action_settings(
     ui: &mut egui::Ui,
     settings: &mut crate::settings::Settings,
 ) {
     let label = ui.label(egui::RichText::new("動画・音声の通常ホイール").strong());
     let wheel_action = &mut settings.ring_shortcuts.video_normal_wheel_action;
-    egui::ComboBox::from_id_salt("video_normal_wheel_action")
+    let combo = egui::ComboBox::from_id_salt("video_normal_wheel_action")
         .width(260.0)
         .selected_text(wheel_action.label())
         .show_ui(ui, |ui| {
@@ -2856,6 +2859,9 @@ pub(super) fn draw_video_normal_wheel_action_settings(
         })
         .response
         .labelled_by(label.id);
+    crate::ui_helpers::set_accessibility_label_with(&combo, || {
+        "動画・音声の通常ホイール".to_owned()
+    });
     if *wheel_action == crate::ring_shortcut::VideoNormalWheelActionId::Seek {
         for (label, seconds) in [
             (
@@ -2883,7 +2889,37 @@ pub(super) fn draw_video_normal_wheel_action_settings(
         }
         ui.small("下へ回すと進み、上へ回すと戻ります。Shift や Ctrl を押したホイールは今までどおりです。");
     }
-    ui.small("端パネル、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。");
+    ui.small("端パネル、シークバー、シークストリップ、360度表示、拡大表示、タイル表示が使うホイールはこの割り当ての対象外です。");
+    ui.add_space(8.0);
+    let label = ui.label(egui::RichText::new("シークバーの上のホイール").strong());
+    let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
+    let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
+        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
+        .show_ui(ui, |ui| {
+            for (direction, label) in SEEKBAR_WHEEL_DIRECTION_CHOICES {
+                ui.selectable_value(reverse, direction, label);
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    crate::ui_helpers::set_accessibility_label_with(&combo, || {
+        "シークバーの上のホイール".to_owned()
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("1 回で動く幅:");
+        ui.add(
+            egui::DragValue::new(&mut settings.ring_shortcuts.seekbar_wheel_pixels)
+                .range(
+                    crate::ring_shortcut::SEEKBAR_WHEEL_MIN_PIXELS
+                        ..=crate::ring_shortcut::SEEKBAR_WHEEL_MAX_PIXELS,
+                )
+                .clamp_existing_to_range(false)
+                .suffix(" ピクセル"),
+        )
+        .labelled_by(label.id);
+    });
+    ui.small("シークバーの上でホイールを回すと、マウスのカーソルが左右に動きます。クリックすると、その位置へ移ります。Shift を押すと 2 倍、Ctrl を押すと 1 ピクセルずつ動きます。");
+    ui.small("シークバーの上では、ホイールで前後のファイルへは移れません。");
 }
 
 pub(super) fn page_mouse_buttons(ui: &mut egui::Ui, state: &mut PreferencesState) {

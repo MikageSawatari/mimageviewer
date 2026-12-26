@@ -85,7 +85,7 @@ fn seekbar_wheel_edit_commit_and_cursor_effect_in_both_dialogs() {
                     if preferences {
                         draw_video_normal_wheel_action_settings(ui, &mut state.settings);
                     } else {
-                        operation_customize::controls::page_mouse_buttons(ui, state);
+                        pages::page_mouse_buttons(ui, state);
                     }
                 },
                 state,
@@ -202,7 +202,7 @@ mod gpu_tests {
                     if preferences {
                         pages::page_video(ui, state);
                     } else {
-                        operation_customize::controls::page_mouse_buttons(ui, state);
+                        pages::page_mouse_buttons(ui, state);
                     }
                 },
                 state,

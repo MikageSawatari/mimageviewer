@@ -202,6 +202,8 @@ pub fn draw_folder_cell_background_settings_snapshot_fixture(ui: &mut egui::Ui) 
     settings.folder_cell_background.enabled = true;
     folder_background::draw_settings(ui, &mut settings);
 }
+#[cfg(test)]
+pub(crate) use self::pages::SEEKBAR_WHEEL_DIRECTION_CHOICES;
 use self::pages::*;
 use self::search_index::{PrefSearchEntry, search_preferences};
 use self::transfer::PreferencesTransferFeedback;
