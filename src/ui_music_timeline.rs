@@ -853,16 +853,17 @@ pub fn draw_music_timeline(
         );
     }
     #[cfg(test)]
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(
-            egui::Id::unique("music_timeline_primary_seek_probe"),
-            (
-                response.is_pointer_button_down_on(),
-                response.dragged_by(egui::PointerButton::Primary),
-                seek_request,
-            ),
-        )
-    });
+    {
+        // `Response` also locks the context, so read it before entering `data_mut`.
+        let probe = (
+            response.is_pointer_button_down_on(),
+            response.dragged_by(egui::PointerButton::Primary),
+            seek_request,
+        );
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique("music_timeline_primary_seek_probe"), probe)
+        });
+    }
     let background_clicked = response.clicked()
         && response.interact_pointer_pos().is_some()
         && seek_request.is_none()

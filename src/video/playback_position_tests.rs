@@ -82,7 +82,7 @@ fn playback_position_1290_pause_cancels_pending25_and_keeps_issued5() {
         assert_eq!(player.marker_selection_position_secs(), 25.0);
         let before = player.playback_moves();
         if toggle {
-            player.toggle_play_with_origin(PlaybackStartOrigin::UserPlay);
+            player.toggle_play();
         } else {
             player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
         }
@@ -214,7 +214,7 @@ fn playback_position_1290_replay_and_frame_step_counter_classification() {
         player.mark_eof_for_test(30.0);
         let before = player.playback_moves();
         if toggle {
-            player.toggle_play_with_origin(PlaybackStartOrigin::UserPlay);
+            player.toggle_play();
         } else {
             player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
         }
