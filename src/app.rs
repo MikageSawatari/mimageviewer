@@ -20962,6 +20962,8 @@ pub struct App {
     /// ▲▼ボタンでもない offset 変化) を検出してクールダウンを張るのに使う。プログラム起因
     /// (追従 `scroll_to_rect` / ▲▼ の `scroll_with_delta`) の変化は除外する。
     pub(crate) music_timeline_last_scroll_offset: f32,
+    /// 最後に描いた波形の ScrollArea ID。曲・トラック変更や close では消さない。
+    pub(crate) music_timeline_last_scroll_id: Option<egui::Id>,
     /// プログラム起因スクロール (追従 / ▲▼) を発行した猶予期限。egui は `ScrollAnimation::none`
     /// でも offset 反映が発行フレーム〜次フレームに跨り得るため、この期間 (150ms) は offset 変化を
     /// scrollbar ドラッグと誤検出しない (Codex P2、追従の stop-start 退行防止)。`None` = 猶予なし。
@@ -20971,7 +20973,8 @@ pub struct App {
     /// に適用してからクリアする。↓↑ をファイル移動に使うため (動画と統一)、タイムライン縦
     /// スクロールはこのボタン + ホイール + ドラッグで行う。
     pub(crate) music_timeline_scroll_req: f32,
-    /// 行秒数変更・open の一度だけの中央寄せ。波形の描画領域が有効になるまで保持する。
+    /// 行秒数変更・open・波形の保存 ID 変更の一度だけの中央寄せ。
+    /// 波形の描画領域が有効になるまで保持する。
     /// 通常の位置移動は player の移動カウンターを timeline cache で比較する。
     pub(crate) music_timeline_reanchor_playhead_once: bool,
     /// 下段スペクトラム (Inc 4) 用の全尺デコード PCM。解析ワーカーが追送し、UI が再生位置
@@ -23990,6 +23993,7 @@ impl App {
             music_timeline_row_secs: crate::ui_music_timeline::MUSIC_ROW_SECS_DEFAULT,
             music_timeline_scroll_cooldown_until: None,
             music_timeline_last_scroll_offset: 0.0,
+            music_timeline_last_scroll_id: None,
             music_timeline_programmatic_scroll_until: None,
             music_timeline_scroll_req: 0.0,
             music_timeline_reanchor_playhead_once: false,
