@@ -69938,8 +69938,9 @@ impl App {
             let row_secs = self.music_timeline_row_secs;
             let analysis_version = self.music_analysis_version;
             // ScrollArea と同じ保存 ID で、スクロール位置の所有者の交代だけを検出する。
+            // ScrollArea は salt を IdSalt で包んでから ID を作るので、同じ形で計算する。
             let timeline_salt = ("music_timeline", fs_idx);
-            let timeline_id = child.make_persistent_id(timeline_salt);
+            let timeline_id = child.make_persistent_id(egui::IdSalt::new(timeline_salt));
             if self.music_timeline_last_scroll_id != Some(timeline_id) {
                 self.music_timeline_reanchor_playhead_once = true;
                 self.music_timeline_last_scroll_id = Some(timeline_id);
