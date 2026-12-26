@@ -14894,6 +14894,98 @@ mod tests {
     }
 
     #[test]
+    fn rename_merge_1228_shell_rename_merges_after_generic_stage() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        // Use the fixture's initialized stores for the real generic migration worker.
+        let data_dir = app.tmp.path().to_path_buf();
+        let old = data_dir.join("002.jpg");
+        let new = data_dir.join("001.jpg");
+        let middle = data_dir.join("A.jpg");
+        std::fs::write(&old, b"renamed image").unwrap();
+        std::fs::write(&middle, b"unrelated image").unwrap();
+        let before = collection_with_sources(
+            &client,
+            &[
+                (new.clone(), CollectionResolvedKind::Unresolved),
+                (middle.clone(), CollectionResolvedKind::Image),
+                (old.clone(), CollectionResolvedKind::Image),
+            ],
+        );
+        std::fs::rename(&old, &new).unwrap();
+        app.rename_migration_data_dir_override = Some(data_dir.clone());
+        app.spawn_rename_key_migration_with_memory_adoption(
+            old,
+            new.clone(),
+            crate::collection_store::CollectionSourceMigrationScope::Exact,
+            Vec::new(),
+            true,
+        );
+        let admitted_job = app
+            .rename_migration_queue
+            .front()
+            .or_else(|| match &app.rename_migration_in_flight {
+                Some(crate::app::RenameMigrationInFlight::Generic { job, .. }) => Some(job),
+                _ => None,
+            })
+            .expect("Shell rename starts with a generic job");
+        assert!(admitted_job.generic_pending);
+        assert!(admitted_job.enqueued_this_session);
+        assert!(admitted_job.shell_memory_adopted);
+
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "generic migration did not finish"
+            );
+            app.poll_rename_migration_pending(&ctx);
+            assert!(app.fs_feedback_toast.as_ref().is_none_or(|(text, _, _)| {
+                !text.contains("失敗") && !text.contains("次回起動")
+            }));
+            let collection_job = match &app.rename_migration_in_flight {
+                Some(crate::app::RenameMigrationInFlight::Collection { job, .. }) => Some(job),
+                _ => app
+                    .rename_migration_queue
+                    .front()
+                    .filter(|job| !job.generic_pending),
+            };
+            if let Some(job) = collection_job {
+                assert!(!job.generic_pending);
+                assert!(
+                    job.enqueued_this_session,
+                    "generic completion must preserve provenance"
+                );
+                assert!(job.shell_memory_adopted);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        settle_rename_merge_1228(&mut app, &data_dir, true);
+        let after = recv(client.load_collection(before.collection_id()).unwrap());
+        assert_eq!(after.revision(), before.revision() + 1);
+        assert_eq!(after.entries.len(), 2);
+        assert_eq!(after.entries[0].id, before.entries[1].id);
+        assert_eq!(after.entries[0].source_path, middle);
+        assert_eq!(
+            after.entries[0].resolved_kind,
+            CollectionResolvedKind::Image
+        );
+        assert_eq!(after.entries[0].manual_position, 0);
+        assert_eq!(after.entries[1].id, before.entries[2].id);
+        assert_eq!(after.entries[1].source_path, new);
+        assert_eq!(
+            after.entries[1].resolved_kind,
+            CollectionResolvedKind::Image
+        );
+        assert_eq!(after.entries[1].manual_position, 1);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
     fn rename_merge_1228_exit_drain_merges_without_showing_notification() {
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
         let temp = tempfile::tempdir().unwrap();
