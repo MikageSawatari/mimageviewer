@@ -3868,8 +3868,7 @@ Chapter/Bookmark を Full に降格する (= 再生挙動だけ Full と等価�
 
 CH/BM ループは「次境界の手前で現区間の開始へ seek」を `tick_native_video_loop_boundary`
 (`app/native_video.rs`) が `poll_video` Phase 3 (= native_events 反映後) で行う。判定は
-player が保持する区間を引数にした純関数 `decide_boundary_action` (`settings.rs`) に委譲する。
-serial 変更時の基準は要求位置、同じ serial の後退は基準だけを更新する。詳細は次節。
+player が保持する区間の終点と選択位置を比較する。`decide_boundary_action` は A-B 用に残す。
 境界 Vec は
 `boundary_starts_from_chapters` (`video/decoder.rs`) /
 `boundary_starts_from_bookmarks` (`video_bookmarks.rs`) で finite + nonneg + sort + dedup
@@ -3882,31 +3881,33 @@ serial 変更時の基準は要求位置、同じ serial の後退は基準だ�
 Phase 2 で `handle_native_video_output_event` (= 入力イベント反映)、その event batch 後に標準 raw
 XButton の context-owned hold を tickし、Phase 3 で `tick_native_video_loop_boundary` (= 境界 tick)。
 UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` deadlineへ合流する。順序は P2/P3を
-入れ替えると serial guardが直近 seekを検出できないため固定。
+入れ替えると入力直後の選択位置を境界判定へ渡せないため固定。
 
 ### 区間リピートの所有 (§1.1290)
 
 `VideoPlayer` が `LoopSectionState { section, requested }` を 1 つ所有する。
 動画・音楽の apply と境界 tick は `resolve_loop_section` を共用し、EOF の戻り先も
-その区間の start を `loop_target_secs` に設定する。`last_loop_pos` は境界を越えたかの
-基準だけを持ち、そこから区間を選び直さない。F12 の付け替え用 map は増やさない。
+その区間の start を `loop_target_secs` に設定する。`last_loop_pos` は A-B の跨ぎの
+基準だけを持ち、区間リピートでは参照しない。F12 の付け替え用 map は増やさない。
 
 - 位置を変える seek / immediate / relative / paused / with-play-state、Remote seek、
   終了後の再生し直し、続きからの再開、EOF の 2 経路は、実際に使う clamp 後の位置で
   `relocate` する。coalesce や DSP 待ちより前の依頼時に記録する。
 - `relocate` は requested を記録し、target が保持区間の start と等しい場合だけ区間を残す。
   音声トラック、インターレース解除、DSP の受け渡し等の位置を変えない内部 seek
-  (`SeekOrigin::Internal` の Loop 以外) は両方を維持する。コマ送りは両方を消す。
+  (Normalize / Seek / Dsp / AudioTrack) は両方を維持する。User / Loop / Transport は位置を
+  動かす依頼として `SeekOrigin::relocates_position` で共通分類する。コマ送りは両方を消す。
 - 選択位置は `max(user_seek_base_secs(), requested)`。現在 serial の seek が中断されたら
-  requested は使わない。これは許容幅ではなく、頼んだ位置から前へ進む再生の下限である。
-- `resolve(starts, base)` は start が 0 または starts の要素、end が
+  requested は使わない。`resolve` は残っていた requested と section を 1 回だけ捨て、
+  今の位置から選び直す。requested が無ければ区間を保つ。
+- `resolve(starts, base, interrupted)` は start が 0 または starts の要素、end が
   `first_boundary_after(start)` と一致する間、保持区間を返す。不一致なら base から選ぶ。
   印の追加・削除や遅いチャプター到着も同じ規則で扱う。Off / Full / 印なし /
   A-B Active / 連続再生は区間だけを消す。
-- 動画と音楽の境界判定は `tick_loop_section_boundary` に集約した。
-  serial 変更時は requested (使えなければ cur) を跨ぎの基準にして、最初の着地で
-  区間の終わりを越えた場合も既存の `decide_boundary_action` へ渡す。同じ serial の
-  後退は基準だけを更新する。次の起床時刻も保持区間の end から計算する。
+- 動画と音楽の終点判定は `tick_loop_section_boundary` に集約した。再生中で end があり、
+  選択位置 p が `p >= end - 0.020 && p > start` なら start へ戻す。次の起床時刻も p と end
+  から求める。停止中の tick や coalesce 待ちで前の表示位置を新しい区間の判定に使わない。
+  A-B 用の基準には毎回 (cur, serial) を記録する。
 - EOF の残り 1 秒未満を 0.0 に戻す規則は維持し、その場合は `relocate(0.0)` する。
   EOF の実際の戻りは `tick_with_loop_return` の通知で音楽タイムラインへ渡す。
 

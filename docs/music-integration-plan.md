@@ -30,7 +30,7 @@ Status: 計画 v1（着手前レビュー用のドラフト）。
   波形操作は、その source の中央寄せ要求を上書き・取消ししない。source 未確立時の要求は
   受付け、実際の source を確立するときに open/resume の `Playhead` に置き換える。
   viewer_context_audit の registry API・bundle transfer は変更しない。
-- 自動検証・実機確認は実装後の担当へ引き継ぐ。追加テストは
+- 関連テストは
   `music_timeline_center_tests`、`center_repeat_tests`、既存の `seekbar_wheel_music_tests`。
 
 ラボ（`tools/music_lab` + `crates/music-core`、実装 Codex）で作った音声再生・解析・タイムライン

@@ -14461,7 +14461,7 @@ impl NativeEguiOverlayState {
         let duration_changed = (self.video_duration_secs - duration_secs).abs() > 0.001;
         let position_changed = (self.video_position_secs - position_secs).abs() >= 0.25;
         let marker_selection_changed =
-            self.marker_selection_position_secs != marker_selection_position_secs;
+            !is_playing && self.marker_selection_position_secs != marker_selection_position_secs;
         let playing_changed = self.video_is_playing != is_playing;
         let volume_changed = (self.video_volume - volume).abs() >= 0.005;
         let muted_changed = self.video_muted != muted;
@@ -22404,6 +22404,32 @@ mod chrome_suppression_interaction_tests {
                 overlay.dirty,
                 "crossing a marker boundary under 0.25s must repaint"
             );
+        }
+
+        #[test]
+        fn playing_marker_selection_position_keeps_position_repaint_threshold() {
+            let (mut overlay, _) = fixture(false);
+            overlay.update_video_state(
+                9.9997, 9.9997, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            overlay.dirty = false;
+            overlay.update_video_state(
+                9.9997, 10.0, 600.0, true, 1.0, false, 0, 1.0, false, false, 0,
+            );
+            assert_eq!(overlay.marker_selection_position_secs, 10.0);
+            assert!(
+                !overlay.dirty,
+                "marker-only changes must not force repaint during playback"
+            );
+            overlay
+                .update_video_state(10.1, 10.1, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            assert!(
+                !overlay.dirty,
+                "position changes under 0.25s retain existing throttling"
+            );
+            overlay
+                .update_video_state(10.4, 10.4, 600.0, true, 1.0, false, 0, 1.0, false, false, 0);
+            assert!(overlay.dirty, "position changes over 0.25s must repaint");
         }
 
         fn overlay_with_transcript(position: f64) -> NativeEguiOverlayState {

@@ -111794,7 +111794,7 @@ impl App {
         self.last_loop_pos.insert(fs_idx, (pos, serial));
     }
 
-    /// 音声のブックマーク区間ループの境界跨ぎ tick (映像 `tick_native_video_loop_boundary` の
+    /// 音声のブックマーク区間ループの終点判定 tick (映像 `tick_native_video_loop_boundary` の
     /// 音声版)。`poll_video` の入力反映後に呼ぶ。音声はチャプター無しなので Bookmark モード
     /// のみ実効。一時停止 / scrub 中は baseline のみ更新して誤爆 seek を防ぐ。cfg 不問
     /// (音声は egui 経路なので非 Windows でも動く)。
@@ -111818,14 +111818,14 @@ impl App {
         )
     }
 
-    /// Video and music share the interval owner and crossing baseline contract.
+    /// Video and music share the interval owner and endpoint contract.
     pub(crate) fn tick_loop_section_boundary(
         &mut self,
         fs_idx: usize,
         starts: &[f64],
     ) -> Option<std::time::Duration> {
         let ab = self.player_ab_repeat(fs_idx);
-        let (cur, serial, playing, speed, requested, section) = {
+        let (cur, serial, playing, speed, position, section) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return None;
             };
@@ -111846,7 +111846,7 @@ impl App {
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
-                player.loop_requested_position_secs(),
+                player.marker_selection_position_secs(),
                 section,
             )
         };
@@ -111854,64 +111854,27 @@ impl App {
             return None;
         }
         if !playing {
-            let changed = self
-                .last_loop_pos
-                .get(&fs_idx)
-                .is_none_or(|(_, previous_serial)| *previous_serial != serial);
-            let baseline = if changed && !matches!(ab, crate::video::AbRepeatState::Active { .. }) {
-                requested.unwrap_or(cur)
-            } else {
-                cur
-            };
-            self.last_loop_pos.insert(fs_idx, (baseline, serial));
+            self.last_loop_pos.insert(fs_idx, (cur, serial));
             return None;
         }
         if let crate::video::AbRepeatState::Active { a, b } = ab {
             return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
         }
+        // Only A-B consumes this baseline. Section repeat uses its fixed endpoint.
+        self.last_loop_pos.insert(fs_idx, (cur, serial));
         let section = section?;
-        let (mut prev_pos, mut prev_serial) = self
-            .last_loop_pos
-            .get(&fs_idx)
-            .copied()
-            .unwrap_or((cur, serial));
-        if prev_serial != serial {
-            // The first post-seek frame can already cross the selected end.
-            prev_pos = requested.unwrap_or(cur);
-            prev_serial = serial;
+        let end = section.end?;
+        if position >= end - 0.020 && position > section.start {
+            self.music_timeline_center_repeat_return(fs_idx, section.start);
+            if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
+                player.seek(
+                    section.start,
+                    crate::video::SeekPlayback::StartPlayback,
+                    crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Loop),
+                );
+            }
         }
-        let schedule_from = match crate::settings::decide_boundary_action(
-            prev_pos,
-            prev_serial,
-            cur,
-            serial,
-            section.start,
-            section.end,
-            0.020,
-        ) {
-            crate::settings::BoundaryDecision::Loop { seek_to } => {
-                self.music_timeline_center_repeat_return(fs_idx, seek_to);
-                if let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) {
-                    player.seek(
-                        seek_to,
-                        crate::video::SeekPlayback::StartPlayback,
-                        crate::video::SeekOrigin::Internal(
-                            crate::video::InternalContinuation::Loop,
-                        ),
-                    );
-                }
-                self.last_loop_pos.insert(fs_idx, (seek_to, serial));
-                seek_to
-            }
-            crate::settings::BoundaryDecision::BaselineUpdate
-            | crate::settings::BoundaryDecision::Continue => {
-                self.last_loop_pos.insert(fs_idx, (cur, serial));
-                cur
-            }
-        };
-        section
-            .end
-            .and_then(|boundary| playback_position_deadline(schedule_from, boundary, speed))
+        playback_position_deadline(position, end, speed)
     }
 
     /// 音楽ビューのループモード切替 (L キー / HUD ループボタン)。共有 `video_loop_mode` を

@@ -8019,20 +8019,18 @@ pub fn first_boundary_after(starts: &[f64], v: f64) -> Option<f64> {
     starts.iter().copied().find(|s| *s > v)
 }
 
-/// 境界 tick の判定結果。`tick_native_video_loop_boundary` から呼ばれる純関数。
+/// A-B 境界 tick の判定結果。固定した章・ブックマーク区間の終点判定には使わない。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BoundaryDecision {
-    /// serial 変化 / 巻き戻り → seek を起こさず baseline (last_loop_pos と
-    /// loop_target_secs) を更新するだけ。
+    /// serial 変化 / 巻き戻り → seek を起こさず last_loop_pos の基準だけを更新する。
     BaselineUpdate,
-    /// 境界跨ぎ → `seek_to` (= prev_pos が属する区間の開始秒) へ seek。
+    /// 境界跨ぎ → `seek_to` (= A) へ seek。
     Loop { seek_to: f64 },
     /// 何もしない (= まだ境界手前)。
     Continue,
 }
 
-/// 境界 tick の判定純関数。`prev_pos` 側の区間で `prev_start` / `next_boundary`
-/// を計算する前提 (= 跨いだ瞬間 cur が次区間に入っていても見逃さない)。
+/// A-B 境界 tick の判定純関数。`prev_start` は A、`next_boundary` は B を渡す。
 ///
 /// `tol` は境界手前の小マージン (フレーム間隔吸収用、20ms 程度)。`prev_pos < boundary`
 /// は厳密判定 (左辺は tol 引かない) — `prev_pos=9.99`, `boundary=10.00` で `prev_pos < boundary - tol`

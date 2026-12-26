@@ -1,9 +1,75 @@
-// Included as a child of native_video::configurable_video_seek_dispatch_tests.
-// These regressions deliberately use pre-1290 helpers and production apply/tick
-// entry points, so reverting the implementation still leaves runnable tests.
+// Regression module alongside native_video transport tests.
+// These regressions use production apply/tick entry points and model displayed
+// output separately from decoder readiness.
+use super::configurable_video_seek_dispatch_tests::setup_seek_app;
 use super::*;
 use crate::settings::VideoLoopMode;
 use crate::video::{InternalContinuation, PlaybackStartOrigin, SeekOrigin, SeekPlayback};
+
+#[test]
+fn loop_section_1290_late_paused_landing_returns_after_two_paused_ticks() {
+    for route in [
+        Route::VideoBookmark,
+        Route::VideoChapter,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0], 15.0);
+        let player = app.fs_video_player(idx).unwrap();
+        player.seek_paused(19.96);
+        apply(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        player.complete_seek_for_test(20.2);
+        player.consume_post_seek_output_for_test();
+        player.present_position_for_test(20.2);
+        assert!(!player.is_playing());
+        let serial = player.current_seek_serial();
+        tick(&mut app, idx, route);
+        tick(&mut app, idx, route);
+        assert_eq!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
+        app.fs_video_player(idx).unwrap().set_playing(true);
+        assert!(app.fs_video_player(idx).unwrap().is_playing());
+        tick(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        assert_ne!(player.current_seek_serial(), serial);
+        assert_eq!(player.user_seek_base_secs(), 10.0);
+    }
+}
+
+#[test]
+fn loop_section_1290_coalesced_seek_does_not_use_previous_position_for_endpoint() {
+    for route in [
+        Route::VideoBookmark,
+        Route::VideoChapter,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
+        let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0, 30.0], 15.0);
+        let player = app.fs_video_player(idx).unwrap();
+        player.seek(25.0, SeekPlayback::StartPlayback, SeekOrigin::User);
+        // Actor readiness is published before output consumes the seek override.
+        player.complete_seek_for_test(25.0);
+        let serial = player.current_seek_serial();
+        player.seek(5.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+        assert_eq!(
+            player.current_seek_serial(),
+            serial,
+            "second seek must be coalesced"
+        );
+        assert!(player.is_playing());
+        assert_eq!(player.position_secs(), 25.0);
+        assert_eq!(player.user_seek_base_secs(), 5.0);
+        apply(&mut app, idx, route);
+        tick(&mut app, idx, route);
+        let player = app.fs_video_player(idx).unwrap();
+        assert_eq!(player.current_seek_serial(), serial);
+        assert_eq!(player.user_seek_base_secs(), 5.0);
+        assert_eq!(player.loop_target_secs(), 0.0);
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Route {
@@ -75,7 +141,7 @@ fn tick(app: &mut App, idx: usize, route: Route) -> Option<std::time::Duration> 
 
 fn position(app: &App, idx: usize, pts: f64) {
     let player = app.fs_video_player(idx).unwrap();
-    player.set_frozen_position_for_test(pts);
+    player.present_position_for_test(pts);
     assert_eq!(player.position_secs(), pts);
 }
 
@@ -83,7 +149,7 @@ fn land_seek(app: &App, idx: usize, pts: f64) {
     let player = app.fs_video_player(idx).unwrap();
     player.complete_seek_for_test(pts);
     player.consume_post_seek_output_for_test();
-    player.set_frozen_position_for_test(pts);
+    player.present_position_for_test(pts);
     assert!(
         player.is_playing(),
         "fixture must exercise playing boundary tick"
@@ -280,9 +346,9 @@ fn loop_section_1290_marker_changes_and_mode_disable_reselect_without_old_sectio
         app.settings.video_loop_mode = VideoLoopMode::Off;
         apply(&mut app, idx, route);
         assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 0.0);
-        app.fs_video_player(idx).unwrap().seek(
-            5.0, SeekPlayback::StartPlayback, SeekOrigin::User,
-        );
+        app.fs_video_player(idx)
+            .unwrap()
+            .seek(5.0, SeekPlayback::StartPlayback, SeekOrigin::User);
         land_seek(&app, idx, 5.0);
         app.settings.video_loop_mode = if matches!(route, Route::VideoChapter) {
             VideoLoopMode::Chapter
@@ -350,16 +416,26 @@ fn loop_section_1290_second_player_has_independent_selection_and_seek_serial() {
 
 #[test]
 fn loop_section_1290_user_seek_landing_past_end_returns_to_requested_section() {
-    for route in [Route::VideoBookmark, Route::VideoChapter, Route::VideoAudio, Route::Music] {
+    for route in [
+        Route::VideoBookmark,
+        Route::VideoChapter,
+        Route::VideoAudio,
+        Route::Music,
+    ] {
         let (mut app, idx) = fixture(route, &[0.0, 10.0, 20.0], 5.0);
         app.fs_video_player(idx).unwrap().seek(
-            19.9997, SeekPlayback::StartPlayback, SeekOrigin::User,
+            19.9997,
+            SeekPlayback::StartPlayback,
+            SeekOrigin::User,
         );
         apply(&mut app, idx, route);
         land_seek(&app, idx, 20.0001);
         let serial = app.fs_video_player(idx).unwrap().current_seek_serial();
         tick(&mut app, idx, route);
         assert_eq!(app.fs_video_player(idx).unwrap().loop_target_secs(), 10.0);
-        assert_ne!(app.fs_video_player(idx).unwrap().current_seek_serial(), serial);
+        assert_ne!(
+            app.fs_video_player(idx).unwrap().current_seek_serial(),
+            serial
+        );
     }
 }

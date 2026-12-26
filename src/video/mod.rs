@@ -142,6 +142,22 @@ pub enum SeekOrigin {
     Internal(InternalContinuation),
 }
 
+impl SeekOrigin {
+    /// Position-changing navigation retires the selection; configuration reseeks preserve it.
+    fn relocates_position(self) -> bool {
+        match self {
+            Self::User => true,
+            Self::Internal(continuation) => match continuation {
+                InternalContinuation::Loop | InternalContinuation::Transport => true,
+                InternalContinuation::Normalize
+                | InternalContinuation::Seek
+                | InternalContinuation::Dsp
+                | InternalContinuation::AudioTrack => false,
+            },
+        }
+    }
+}
+
 /// Position changes preserve transport intent; explicit play commands start playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeekPlayback {
@@ -12265,6 +12281,13 @@ impl VideoPlayer {
     }
 
     #[cfg(test)]
+    pub(crate) fn present_position_for_test(&self, position_secs: f64) {
+        self.set_last_displayed_pts_for_test(position_secs);
+        self.displayed_frame_seq.fetch_add(1, Ordering::Release);
+        self.set_frozen_position_for_test(position_secs);
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_now_playing_metadata_for_test(
         &mut self,
         title: Option<&str>,
@@ -14348,21 +14371,17 @@ impl VideoPlayer {
             .selection_position(base, interrupted)
     }
 
-    pub(crate) fn loop_requested_position_secs(&self) -> Option<f64> {
-        if self.clock.seek_was_interrupted(self.current_seek_serial()) {
-            None
-        } else {
-            self.loop_section.lock().unwrap().requested
-        }
-    }
-
     pub(crate) fn clear_loop_section(&self) {
         self.loop_section.lock().unwrap().clear_section();
     }
 
     pub(crate) fn resolve_loop_section(&self, starts: &[f64]) -> loop_section::LoopSection {
         let base = self.marker_selection_position_secs();
-        self.loop_section.lock().unwrap().resolve(starts, base)
+        let interrupted = self.clock.seek_was_interrupted(self.current_seek_serial());
+        self.loop_section
+            .lock()
+            .unwrap()
+            .resolve(starts, base, interrupted)
     }
 
     fn issue_user_seek_locked(
@@ -14458,10 +14477,7 @@ impl VideoPlayer {
         }
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
-        if matches!(
-            origin,
-            SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Loop)
-        ) {
+        if origin.relocates_position() {
             self.relocate_loop_section(clamped);
         }
         #[cfg(windows)]
@@ -14508,10 +14524,7 @@ impl VideoPlayer {
         }
         self.clear_frame_step_target();
         let clamped = self.clamp_seek_target(target_secs);
-        if matches!(
-            origin,
-            SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Loop)
-        ) {
+        if origin.relocates_position() {
             self.relocate_loop_section(clamped);
         }
         #[cfg(windows)]
@@ -17096,13 +17109,11 @@ fn dummy_video_rx() -> crossbeam_channel::Receiver<VideoFrame> {
 }
 
 #[cfg(test)]
+#[path = "loop_section_player_tests.rs"]
+mod loop_section_player_tests;
+
+#[cfg(test)]
 mod tests {
-    mod loop_section_player_tests {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/video/loop_section_player_tests.rs"
-        ));
-    }
     use super::SeekPlayback;
     fn loading_resume_player(
         resume: crate::settings::VideoResumePosition,

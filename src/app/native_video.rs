@@ -8128,10 +8128,10 @@ impl App {
         self.last_loop_pos.insert(fs_idx, (pos, serial));
     }
 
-    /// 動画再生中、CH/BM ループモード時に「次境界跨ぎ」を検出してループ seek を発行する。
+    /// 動画再生中、CH/BM の保持区間の終点に届いたらループ seek を発行する。
     /// `poll_video` の Phase 3 (= native_events 反映後) から fs_idx ごとに呼ぶ。
     ///
-    /// 区間は player が保持し、serial が変わったときの跨ぎの基準は要求位置から取る。
+    /// 判定位置は player の選択位置を使い、coalesce 待ちの旧表示位置は使わない。
     pub(crate) fn tick_native_video_loop_boundary(
         &mut self,
         fs_idx: usize,
@@ -16553,7 +16553,7 @@ impl App {
             player.seek(
                 pos,
                 crate::video::SeekPlayback::StartPlayback,
-                crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Transport),
+                crate::video::SeekOrigin::Internal(crate::video::InternalContinuation::Seek),
             );
             if let Some(config) = config {
                 match player.attach_native_output_from_config(config) {
@@ -19252,14 +19252,11 @@ mod close_return_target_admission_tests {
 }
 
 #[cfg(all(test, windows))]
-mod configurable_video_seek_dispatch_tests {
-    mod loop_section_regression_tests {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/app/loop_section_regression_tests.rs"
-        ));
-    }
+#[path = "loop_section_regression_tests.rs"]
+mod loop_section_regression_tests;
 
+#[cfg(all(test, windows))]
+mod configurable_video_seek_dispatch_tests {
     use super::*;
 
     fn enable_native_seek_script(app: &mut App, idx: usize) {
@@ -20440,7 +20437,7 @@ mod configurable_video_seek_dispatch_tests {
         }
     }
 
-    fn setup_seek_app() -> (crate::app::AppTestEnvForTest, usize) {
+    pub(super) fn setup_seek_app() -> (crate::app::AppTestEnvForTest, usize) {
         let mut app = crate::app::setup_app_for_test();
         app.settings.video_seek_small_secs = 3;
         app.settings.video_seek_medium_secs = 17;
