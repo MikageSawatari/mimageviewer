@@ -204,3 +204,44 @@ fn music_timeline_window_1325_first_draw_is_not_an_owner_change() {
     assert!(!app.music_timeline_reanchor_playhead_once);
     assert!(app.music_timeline_programmatic_scroll_until.is_none());
 }
+
+#[test]
+fn music_timeline_window_1325_foreign_draw_keeps_the_owner_state() {
+    let _input = crate::key_input::lock_test_input();
+    let (mut app, ctx) = fixture();
+    let path = app.tmp.path().join("owner-1325.flac");
+    music_media_1295(&mut app, &path, 1800.0, 1);
+    music_analysis_result_1295(&mut app, &path);
+    let owner = egui::ViewportId::ROOT;
+    let size = egui::vec2(820.0, 600.0);
+    music_centered_1325(&mut app, &ctx, owner);
+    let id = app.music_timeline_last_scroll_id;
+    let browsed = music_browse_1325(&mut app, &ctx, owner);
+
+    // Another context draws before its own audio track is applied, so production
+    // ensure keeps the owner's analysis on display instead of clearing it.
+    let source = app.music_analysis_source.clone();
+    let mut parked = source.clone().unwrap();
+    parked.owner_context_id = crate::app::ViewerContextId::for_test(999);
+    app.music_analysis_source = Some(parked);
+    let other = crate::video::VideoPlayer::stream_ready_disconnected_for_test(path.clone());
+    assert!(other.applied_audio_stream_index().is_none());
+    let owner_entry = app.fs_cache.insert(
+        0,
+        FsCacheEntry::Video {
+            player: Box::new(other),
+            load_seq: 2,
+        },
+    );
+    let foreign = egui::ViewportId::from_hash_of("foreign-1325");
+    music_frame_1325(&mut app, &ctx, foreign, size).expect("the kept analysis must be drawn");
+    assert!(app.music_analysis.is_some());
+    assert_eq!(app.music_timeline_last_scroll_id, id);
+    assert!(!app.music_timeline_reanchor_playhead_once);
+
+    app.music_analysis_source = source;
+    app.fs_cache.insert(0, owner_entry.unwrap());
+    let probe = music_frame_1325(&mut app, &ctx, owner, size).unwrap();
+    assert!((probe.offset.y - browsed).abs() < 1.0);
+    assert!(!app.music_timeline_reanchor_playhead_once);
+}
