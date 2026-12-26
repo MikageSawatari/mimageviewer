@@ -13990,16 +13990,9 @@ impl NativeEguiOverlayState {
         }
         self.wheel_remainder = WheelRemainder::None;
 
-        let over_seek_strip = self.bottom_hud_visible
-            && self.seek_strip.is_some()
-            && self.tile_overlay.is_none()
-            && self
-                .seek_strip_layout(egui::vec2(
-                    self.width as f32 / pixels_per_point,
-                    self.height as f32 / pixels_per_point,
-                ))
-                .rect
-                .contains(pos);
+        let over_seek_strip = self
+            .visible_seek_strip_rect()
+            .is_some_and(|rect| rect.contains(pos));
         let region_owns_wheel = native_wheel_region_owns(
             over_seek_strip,
             over_scroll_panel,
@@ -15986,8 +15979,8 @@ impl NativeEguiOverlayState {
                 });
             }
         }
-        if bottom_hud_visible && self.seek_strip.is_some() && !tile_overlay_visible {
-            regions.push(rect_to_px(seek_geometry.strip_layout.rect));
+        if let Some(rect) = self.visible_seek_strip_rect() {
+            regions.push(rect_to_px(rect));
         }
 
         // T28: only the rectangle actually adopted by this drawing pass is valid.
@@ -16381,6 +16374,20 @@ impl NativeEguiOverlayState {
         Some(NativeWindowIntent::ClaimTextInputFocus)
     }
 
+    /// Strip bounds claimed by the last HUD visibility snapshot. Share this
+    /// predicate with wheel routing and HWND regions; this never opens a hidden HUD.
+    fn visible_seek_strip_rect(&self) -> Option<egui::Rect> {
+        (self.bottom_hud_visible && self.seek_strip.is_some() && self.tile_overlay.is_none()).then(
+            || {
+                self.seek_strip_layout(egui::vec2(
+                    self.width as f32 / self.pixels_per_point,
+                    self.height as f32 / self.pixels_per_point,
+                ))
+                .rect
+            },
+        )
+    }
+
     fn hud_visible(&self) -> bool {
         // メニューはボタンの上に出るので、HUD が引っ込むとメニューごと消える。
         if native_bottom_chrome_interaction_visible(
@@ -16390,6 +16397,19 @@ impl NativeEguiOverlayState {
             self.seek_row_gesture.is_some(),
             self.seek_strip_drag.is_some(),
         ) {
+            return true;
+        }
+        // Keep an already shown tall strip alive above the ordinary 220pt band.
+        // Audio/navigation retain their existing hover policy; external drags
+        // must not acquire this additional sustain path.
+        if !self.audio_only
+            && self.navigation_preview.is_none()
+            && !self.external_drag_in_progress
+            && self
+                .visible_seek_strip_rect()
+                .zip(self.visibility_hover_pos())
+                .is_some_and(|(rect, pos)| rect.contains(pos))
+        {
             return true;
         }
         let overlay_height_points = self.height as f32 / self.pixels_per_point;
@@ -17863,7 +17883,7 @@ impl NativeEguiOverlayState {
                         - side_panel_bottom_inset
                         - banner_height
                         - banner_gap)
-                        .max(0.0);
+                        .max(native_panel_top());
                     // 左パネル幅の右端から 12pt 右、シークバー直上に配置。
                     // ユーザー案の図 (左パネル + 動画 + シークバー上にバナー) に合わせる。
                     let banner_x = native_jump_panel_width() + 12.0;

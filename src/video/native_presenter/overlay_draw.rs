@@ -7448,7 +7448,7 @@ pub(super) fn native_jump_panel_rect(
     bottom_bar_height: f32,
 ) -> egui::Rect {
     let top = native_panel_top();
-    // パネル底辺 = 解決済みの通常バー上端 - 2pt の隙間。
+    // パネル底辺 = 受け取った占有高 (下バーとストリップ) の上端 - 2pt の隙間。
     // 呼び出し側で解決済みの下バーとストリップの占有高を受け取る。
     let panel_h = (overlay_height_points - top - (bottom_bar_height + 2.0)).max(240.0);
     egui::Rect::from_min_size(

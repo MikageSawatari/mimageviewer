@@ -3184,6 +3184,182 @@ fn video_panels_above_strip_1318_painted_banner_clears_bottom_chrome() {
 }
 
 #[test]
+fn video_panels_above_strip_1318_mouse_crosses_tall_strip_from_either_panel() {
+    for right in [false, true] {
+        let mut o = video_panels_1318_unlocked_mouse_fixture(320);
+        let path = if right {
+            [
+                [1279, 200],
+                [1180, 270],
+                [1100, 330],
+                [800, 350],
+                [800, 400],
+                [800, 440],
+                [800, 480],
+            ]
+        } else {
+            [
+                [1, 200],
+                [100, 270],
+                [100, 330],
+                [350, 350],
+                [350, 400],
+                [350, 440],
+                [350, 480],
+            ]
+        };
+        for (step, pos) in path.into_iter().enumerate() {
+            video_panels_1318_native_mouse_frame(&mut o, pos, true);
+            if step == 0 {
+                assert!(o.side_panel_frame.visible[usize::from(right)]);
+            }
+            if step >= 3 {
+                o.push_native_wheel_event(
+                    crate::video::native_window::NativeVideoMouseWheelEvent {
+                        delta: -120,
+                        x: pos[0],
+                        y: pos[1],
+                        shift: false,
+                        ctrl: false,
+                        alt: false,
+                    },
+                );
+                let out = o.render_logical_once(false, true).unwrap();
+                assert!(out.draw_facts.strip);
+                assert!(out.commands.iter().any(|command| matches!(
+                    command,
+                    NativeOverlayCommand::StepSeekStripRange { .. }
+                )));
+                crate::egui_output::discard_headless_output(out.full_output);
+            }
+        }
+    }
+}
+
+fn video_panels_1318_unlocked_mouse_fixture(height: u32) -> NativeEguiOverlayState {
+    let mut o = strip_fixture();
+    o.left_panel_locked = false;
+    o.info_panel_locked = false;
+    o.bottom_lock = BottomBarLock::None;
+    o.top_bar_locked = false;
+    o.side_panel_mode = FsSidePanelMode::Hover;
+    o.seek_strip_height = crate::video::seek_strip_layout::SeekStripHeight::Maximum;
+    o.seek_strip_height_values.maximum = height;
+    o.seek_bar_with_strip = crate::settings::VideoSeekBarWithStrip::Show;
+    o.bottom_hud_visible = false;
+    assert!(!o.native_touch.chrome_latched());
+    o
+}
+
+fn video_panels_1318_native_mouse_frame(
+    o: &mut NativeEguiOverlayState,
+    pos: [i32; 2],
+    visible: bool,
+) {
+    // The production native MouseMove route, with no touch latch or synthetic hover assignment.
+    o.push_native_event(NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent {
+        x: pos[0],
+        y: pos[1],
+        shift: false,
+        ctrl: false,
+    }));
+    let out = o.render_logical_once(false, true).unwrap();
+    assert_eq!(out.draw_facts.strip, visible, "pointer={pos:?}");
+    assert_eq!(o.bottom_hud_visible, visible, "pointer={pos:?}");
+    assert!(!o.native_touch.chrome_latched());
+    crate::egui_output::discard_headless_output(out.full_output);
+}
+
+#[test]
+fn video_panels_above_strip_1318_tall_strip_hover_sustains_but_never_opens_it() {
+    let mut o = video_panels_1318_unlocked_mouse_fixture(320);
+    for (pos, visible) in [
+        ([640, 700], true),
+        ([640, 550], true),
+        ([640, 480], true),
+        ([640, 440], true),
+        ([640, 350], true),
+        ([640, 300], false),
+        ([640, 440], false),
+    ] {
+        video_panels_1318_native_mouse_frame(&mut o, pos, visible);
+        assert_eq!(o.side_panel_frame.visible, [false; 2]);
+    }
+}
+
+#[test]
+fn video_panels_above_strip_1318_default_strip_keeps_220pt_hover_boundary() {
+    let mut o = video_panels_1318_unlocked_mouse_fixture(144);
+    for (pos, visible) in [
+        ([640, 700], true),
+        ([640, 514], true),
+        ([640, 501], true),
+        ([640, 499], false),
+        ([640, 480], false),
+        ([640, 501], true),
+    ] {
+        video_panels_1318_native_mouse_frame(&mut o, pos, visible);
+        assert_eq!(o.side_panel_frame.visible, [false; 2]);
+    }
+}
+
+#[test]
+fn video_panels_above_strip_1318_tall_strip_sustain_excludes_other_modes_and_external_drag() {
+    for mode in 0..4 {
+        let mut o = video_panels_1318_unlocked_mouse_fixture(320);
+        video_panels_1318_native_mouse_frame(&mut o, [640, 700], true);
+        match mode {
+            0 => o.set_audio_only(true),
+            1 => o.tile_overlay = Some(NativeOverlayTileOverlay::preparing()),
+            2 => {
+                o.navigation_preview = Some(NativeOverlayNavigationPreview {
+                    file_name: "next.mp4".into(),
+                    subtitle: String::new(),
+                    thumbnail: None,
+                })
+            }
+            _ => o.external_drag_in_progress = true,
+        }
+        o.push_native_event(NativeVideoWindowEvent::MouseMove(NativeVideoMouseEvent {
+            x: 640,
+            y: 440,
+            shift: false,
+            ctrl: false,
+        }));
+        assert!(!o.hud_visible(), "mode={mode}");
+    }
+}
+
+#[test]
+fn video_panels_above_strip_1318_tall_strip_banner_starts_below_top_bar() {
+    let mut o = video_panels_1318_unlocked_mouse_fixture(320);
+    o.width = 640;
+    o.height = 360;
+    o.left_panel_locked = true;
+    o.marker_selection_position_secs = 5.0;
+    o.jump_entries = vec![NativeOverlayJumpEntry {
+        pts_secs: 1.0,
+        kind: NativeOverlayTimelineMarkerKind::Chapter,
+        title: Some("Current chapter".into()),
+        bookmark_id: None,
+        thumbnail: None,
+    }];
+    let mut top_bar = None;
+    for _ in 0..4 {
+        let out = o.render_logical_once(false, true).unwrap();
+        assert!(out.draw_facts.strip);
+        top_bar = out.draw_facts.top_rect;
+        crate::egui_output::discard_headless_output(out.full_output);
+    }
+    let banner = o
+        .egui_ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("native_video_now_playing_banner")))
+        .expect("production chapter banner");
+    assert!(banner.top() >= native_panel_top(), "{banner:?}");
+    assert!(banner.top() > top_bar.expect("production top bar").bottom());
+}
+
+#[test]
 fn video_panels_above_strip_1318_bottom_wheel_and_strip_ends() {
     use crate::video::native_window::NativeVideoMouseWheelEvent;
     for right in [false, true] {
