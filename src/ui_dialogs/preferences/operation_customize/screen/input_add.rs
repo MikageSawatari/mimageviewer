@@ -1,7 +1,6 @@
 use super::*;
 pub(super) fn screens(ui: &mut egui::Ui, settings: &Settings, a: &mut InputAdd) {
-    let linked = assignment::linked_page(settings, a.selected.as_ref(), &action(&a.target), a.kind)
-        && a.available.contains(&Screen::PageOverview);
+    let linked = assignment::linked_page(settings, a.selected.as_ref(), &action(&a.target), a.kind);
     let label_width = ui
         .painter()
         .layout_no_wrap(
@@ -12,8 +11,15 @@ pub(super) fn screens(ui: &mut egui::Ui, settings: &Settings, a: &mut InputAdd) 
         .size()
         .x
         .ceil();
+    let height = screens_height(ui, a);
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().floor(), height));
+    let mut block = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     for primary in [true, false] {
-        ui.horizontal_wrapped(|ui| {
+        block.horizontal_wrapped(|ui| {
             if primary {
                 wrapped_label(ui, label_width, "使う画面:");
             } else {
@@ -22,9 +28,9 @@ pub(super) fn screens(ui: &mut egui::Ui, settings: &Settings, a: &mut InputAdd) 
             for &screen in a.available.iter().filter(|s| !s.is_added() == primary) {
                 let mut checked = a.screens.contains(&screen);
                 let caption = if screen == Screen::Image {
-                    assignment::image_name(linked)
-                } else if screen == Screen::PageOverview && linked {
-                    "ページ一覧だけ別に決める"
+                    linked.image(a.screens.contains(&Screen::Image))
+                } else if screen == Screen::PageOverview {
+                    linked.page()
                 } else {
                     screen.label()
                 };
@@ -154,15 +160,59 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, a: &mut InputAdd) {
 }
 
 pub(super) fn screens_height(ui: &egui::Ui, a: &InputAdd) -> f32 {
-    let rows = if a.available.iter().filter(|s| s.is_added()).count() > 4 {
-        3.0
-    } else {
-        2.0
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.into(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            .ceil()
     };
-    rows * (ui
+    let gap = ui.spacing().item_spacing.x;
+    let width = ui.available_width().floor();
+    let height = ui
         .spacing()
         .interact_size
         .y
-        .max(ui.text_style_height(&egui::TextStyle::Body))
-        + ui.spacing().item_spacing.y)
+        .max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y)
+        .ceil();
+    let mut maximum = 2;
+    for linked in [false, true] {
+        for page in [
+            "ページ一覧",
+            "ページ一覧だけ別に決める",
+            "ページ一覧 (戻る・進むは画像と連動しません)",
+            "ページ一覧 (別に決めてあります)",
+        ] {
+            let mut total = 0;
+            for primary in [true, false] {
+                let mut rows = 1;
+                let mut x = measure("使う画面:") + gap;
+                for &screen in a.available.iter().filter(|s| !s.is_added() == primary) {
+                    let caption = if screen == Screen::Image {
+                        assignment::image_name(linked)
+                    } else if screen == Screen::PageOverview {
+                        page
+                    } else {
+                        screen.label()
+                    };
+                    let w = measure(caption)
+                        + ui.spacing().icon_width
+                        + gap
+                        + 2.0 * ui.spacing().button_padding.x;
+                    if x + w > width {
+                        rows += 1;
+                        x = 0.0;
+                    }
+                    x += w + gap;
+                }
+                total += rows;
+            }
+            maximum = maximum.max(total);
+        }
+    }
+    maximum as f32 * height + (maximum - 1) as f32 * ui.spacing().item_spacing.y
 }

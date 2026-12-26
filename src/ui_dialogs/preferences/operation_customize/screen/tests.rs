@@ -1785,3 +1785,6 @@ pub(super) fn common_edit_action() -> RingActionId {
         })
         .expect("one operation must work on every edit screen")
 }
+
+#[path = "tests_settings.rs"]
+mod settings_tests;

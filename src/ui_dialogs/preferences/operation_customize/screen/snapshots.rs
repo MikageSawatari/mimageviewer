@@ -13,6 +13,9 @@ impl OperationScreenSnapshot {
         if scene.starts_with("input_") {
             return super::input::snapshot(scene);
         }
+        if scene.starts_with("settings_") {
+            return super::settings_page::snapshot(scene);
+        }
         let mut settings = Settings::default();
         let own = KeyAction::GridMinimizeWindow;
         let key = Chord::key(crate::keymap::KeyName::F13);
@@ -155,7 +158,14 @@ impl OperationScreenSnapshot {
         if visual
             && matches!(
                 scene,
-                "detail" | "button" | "button_after" | "draw_before" | "draw_after" | "draw_used"
+                "detail"
+                    | "button"
+                    | "button_after"
+                    | "button_linked"
+                    | "button_separate"
+                    | "draw_before"
+                    | "draw_after"
+                    | "draw_used"
             )
         {
             settings
@@ -201,12 +211,41 @@ impl OperationScreenSnapshot {
                 .set_right_drag_mode(RightDragContext::Grid, RightDragMode::MouseGesture);
             state.selected = Some(target.clone());
             if scene.starts_with("button") {
+                if scene == "button_linked" || scene == "button_separate" {
+                    settings.ring_shortcuts = change::calculate(
+                        &settings.ring_shortcuts,
+                        &change::Request::Assign(vec![change::Assignment {
+                            destination: change::Destination::Screen(Screen::Image),
+                            input: change::Input::Button(MouseButtonSlot::Middle),
+                            choice: change::Choice::None,
+                        }]),
+                        OPEN,
+                    )
+                    .unwrap()
+                    .settings;
+                }
                 let mut a = add(
                     &settings,
                     &state,
                     &target,
                     route::AssignmentInput::MouseButton,
                 );
+                if scene == "button_linked" || scene == "button_separate" {
+                    a.selected = Some(change::Input::Button(MouseButtonSlot::Middle));
+                }
+                if scene == "button_separate" {
+                    settings.ring_shortcuts = change::calculate(
+                        &settings.ring_shortcuts,
+                        &change::Request::Assign(vec![change::Assignment {
+                            destination: change::Destination::Screen(Screen::PageOverview),
+                            input: change::Input::Button(MouseButtonSlot::Middle),
+                            choice: change::Choice::Action(RingActionId::ToggleDetachedViewer),
+                        }]),
+                        OPEN,
+                    )
+                    .unwrap()
+                    .settings;
+                }
                 if scene == "button_after" {
                     a.selected = Some(change::Input::Button(MouseButtonSlot::Back));
                 }

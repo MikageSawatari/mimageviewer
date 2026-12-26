@@ -18,6 +18,7 @@ mod input;
 mod input_add;
 mod input_windows;
 mod key_pick;
+mod settings_page;
 mod state;
 mod table;
 mod windows;
@@ -76,48 +77,61 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
             }
             ui.separator();
             let available = ui.available_rect_before_wrap();
-            let right_width = if state.tab == Tab::Operations {
-                (available.width() * 0.36).clamp(380.0, 500.0).floor()
+            if state.tab == Tab::Settings {
+                let mut body = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(available)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                if settings_page::draw(&mut body, settings, state) {
+                    result = Outcome::Share;
+                }
             } else {
-                available.width()
-                    - (available.width() - 730.0 - 64.0)
-                        .clamp(260.0, 380.0)
-                        .floor()
-                    - 24.0
-            };
-            let split = available.right() - right_width - 12.0;
-            let left_rect = egui::Rect::from_min_max(
-                available.min,
-                egui::pos2(split - 12.0, available.bottom()),
-            );
-            let right_rect =
-                egui::Rect::from_min_max(egui::pos2(split + 12.0, available.top()), available.max);
-            ui.painter().line_segment(
-                [
-                    egui::pos2(split, available.top()),
-                    egui::pos2(split, available.bottom()),
-                ],
-                ui.visuals().widgets.noninteractive.bg_stroke,
-            );
-            let mut left = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(left_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            if state.tab == Tab::Operations {
-                table::draw(&mut left, settings, state);
-            } else {
-                input::selector(&mut left, settings, state);
-            }
-            let mut right = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(right_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            if state.tab == Tab::Operations {
-                detail::draw(&mut right, settings, state);
-            } else {
-                input::detail(&mut right, settings, state);
+                let right_width = if state.tab == Tab::Operations {
+                    (available.width() * 0.36).clamp(380.0, 500.0).floor()
+                } else {
+                    available.width()
+                        - (available.width() - 730.0 - 64.0)
+                            .clamp(260.0, 380.0)
+                            .floor()
+                        - 24.0
+                };
+                let split = available.right() - right_width - 12.0;
+                let left_rect = egui::Rect::from_min_max(
+                    available.min,
+                    egui::pos2(split - 12.0, available.bottom()),
+                );
+                let right_rect = egui::Rect::from_min_max(
+                    egui::pos2(split + 12.0, available.top()),
+                    available.max,
+                );
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(split, available.top()),
+                        egui::pos2(split, available.bottom()),
+                    ],
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                let mut left = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                if state.tab == Tab::Operations {
+                    table::draw(&mut left, settings, state);
+                } else {
+                    input::selector(&mut left, settings, state);
+                }
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                if state.tab == Tab::Operations {
+                    detail::draw(&mut right, settings, state);
+                } else {
+                    input::detail(&mut right, settings, state);
+                }
             }
             let mut band = ui.new_child(
                 egui::UiBuilder::new()
@@ -150,8 +164,12 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
                         state.selected.clone().map(Reveal::Operation)
                     };
                 }
-                ui.add_enabled(false, egui::Button::new("動きの設定"))
-                    .on_disabled_hover_text("動きの設定の画面");
+                if ui
+                    .add(egui::Button::new("動きの設定").selected(state.tab == Tab::Settings))
+                    .clicked()
+                {
+                    state.tab = Tab::Settings;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if windows::activated(&ui.button("保存して閉じる"), command) {
                         result = Outcome::Save;
@@ -189,6 +207,18 @@ pub(crate) fn apply(settings: &mut Settings, state: &mut State, request: &change
         settings.ring_shortcuts = result.settings;
         state.changed();
     }
+}
+// Measure the same Button font, padding, and interactive minimum as the widget.
+fn button_size(ui: &egui::Ui, text: &str) -> egui::Vec2 {
+    let text = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    (text.size() + 2.0 * ui.spacing().button_padding)
+        .max(ui.spacing().interact_size)
+        .ceil()
 }
 // Reserve a column without centering its contents. Measure this pass's text,
 // then paint the same galley in a top-down child at the reserved left edge.

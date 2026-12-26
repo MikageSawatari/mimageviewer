@@ -162,6 +162,7 @@ pub(super) fn show(
             (600.0, 400.0, 120.0)
         }
         SmallWindow::GestureDraw(_) => (600.0, 470.0, 150.0),
+        SmallWindow::Confirm(Confirm::Reset(_)) => (720.0, 0.0, 0.0),
         SmallWindow::Confirm(Confirm::Discard) => (560.0, 0.0, 20.0),
         SmallWindow::Confirm(Confirm::Remove(_)) => (560.0, 0.0, 0.0),
         SmallWindow::ActionPick(d) => (
@@ -216,6 +217,8 @@ pub(super) fn show(
                 removal_rows(s, request)
             } else if let SmallWindow::Confirm(Confirm::Change { request, .. }) = &small {
                 input_windows::change_rows(s, request)
+            } else if let SmallWindow::Confirm(Confirm::Reset(d)) = &small {
+                d.rows.clone()
             } else {
                 Vec::new()
             };
@@ -370,6 +373,9 @@ pub(super) fn show(
                             ui.label(input_windows::DELETE_HELP);
                         }
                     }
+                    SmallWindow::Confirm(Confirm::Reset(_)) => {
+                        removal_table(ui, &removal);
+                    }
                     SmallWindow::Confirm(Confirm::Discard) => {
                         ui.label("保存していない変更を捨てます。");
                     }
@@ -446,6 +452,10 @@ pub(super) fn show(
                             close = true;
                         }
                     }
+                    SmallWindow::Confirm(Confirm::Reset(d)) => {
+                        settings_page::commit(s, state, d);
+                        close = true;
+                    }
                     SmallWindow::Confirm(Confirm::Discard) => {
                         outcome = Some(Outcome::Discard);
                         close = true;
@@ -509,6 +519,22 @@ fn show_diff_inner(
             }
             for c in &diff.saved {
                 let name = match c.destination {
+                    change::Destination::Screen(Screen::Image) if !inherited => {
+                        let linked = assignment::linked_page(
+                            s,
+                            Some(&c.input),
+                            &model::resolved(
+                                &diff.settings,
+                                Screen::Image,
+                                &input::as_model(&c.input),
+                                OPEN,
+                            )
+                            .action,
+                            c.input.kind(),
+                        );
+                        let page_write = matches!(&request,change::Request::Assign(a) if a.iter().any(|a|a.destination==change::Destination::Screen(Screen::PageOverview)));
+                        linked.image(!page_write)
+                    }
                     change::Destination::Screen(s) => s.label(),
                     change::Destination::EditCommon => "編集画面で共通",
                 };
@@ -612,6 +638,7 @@ fn value(
 pub(super) fn can_accept(small: &SmallWindow, s: &Settings) -> bool {
     match small {
         SmallWindow::None => false,
+        SmallWindow::Confirm(Confirm::Reset(d)) => d.changed,
         SmallWindow::Confirm(Confirm::Discard) => true,
         SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
             crate::keymap::parse_operation_chord(k.key_text()).is_ok()
@@ -687,6 +714,12 @@ fn title(small: &SmallWindow, settings: &Settings) -> String {
             }
         }
         SmallWindow::GestureDraw(g) => format!("「{}」のジェスチャを追加", label(&g.add.target)),
+        SmallWindow::Confirm(Confirm::Reset(d)) => if d.keys_only {
+            "すべてのキーを戻しますか"
+        } else {
+            "操作の設定をすべて戻しますか"
+        }
+        .into(),
         SmallWindow::Confirm(Confirm::Discard) => "変更を捨てて閉じますか".into(),
         SmallWindow::Confirm(Confirm::Remove(change::Request::Assign(a))) => format!(
             "{}の割り当てを外しますか",
@@ -711,12 +744,7 @@ fn title(small: &SmallWindow, settings: &Settings) -> String {
                             )
                             .action
                         };
-                        assignment::image_name(assignment::linked_page(
-                            settings,
-                            Some(i),
-                            &action,
-                            i.kind(),
-                        ))
+                        assignment::linked_page(settings, Some(i), &action, i.kind()).image(true)
                     }
                     model::CandidateTarget::Screen(s) => s.label(),
                     model::CandidateTarget::EditCommon => "編集画面で共通",
@@ -832,6 +860,7 @@ pub(super) fn accept_label(small: &SmallWindow) -> &'static str {
             ..
         }) => "削除",
         SmallWindow::Confirm(Confirm::Change { .. }) => "戻す",
+        SmallWindow::Confirm(Confirm::Reset(_)) => "戻す",
         SmallWindow::Confirm(Confirm::Discard) => "捨てて閉じる",
         SmallWindow::Confirm(_) => "外す",
         _ => "追加",
@@ -874,8 +903,25 @@ fn removal_rows(s: &Settings, r: &change::Request) -> Vec<(String, String)> {
     }
     rows
 }
-fn removal_row_height(ui: &egui::Ui, left: &str, text: &str, width: f32) -> f32 {
-    let right = (width - 100.0 - ui.spacing().item_spacing.x).floor();
+fn removal_name_width(ui: &egui::Ui, rows: &[(String, String)], width: f32) -> f32 {
+    rows.iter()
+        .map(|(name, _)| {
+            egui::WidgetText::from(name.as_str())
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Body,
+                )
+                .size()
+                .x
+                .ceil()
+        })
+        .fold(0.0, f32::max)
+        .min((width * 0.5).floor())
+}
+fn removal_row_height(ui: &egui::Ui, left: &str, text: &str, width: f32, name_width: f32) -> f32 {
+    let right = (width - name_width - ui.spacing().item_spacing.x).floor();
     let height = |text: &str, width| {
         egui::WidgetText::from(text)
             .into_galley(
@@ -888,19 +934,21 @@ fn removal_row_height(ui: &egui::Ui, left: &str, text: &str, width: f32) -> f32 
             .y
             .ceil()
     };
-    height(left, 100.0).max(height(text, right))
+    height(left, name_width).max(height(text, right))
 }
 fn removal_height(ui: &egui::Ui, rows: &[(String, String)], width: f32) -> f32 {
+    let name_width = removal_name_width(ui, rows, width);
     rows.iter()
-        .map(|(left, text)| removal_row_height(ui, left, text, width))
+        .map(|(left, text)| removal_row_height(ui, left, text, width, name_width))
         .sum::<f32>()
         + ui.spacing().item_spacing.y * rows.len().saturating_sub(1) as f32
         + 2.0
 }
 fn removal_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
     let width = ui.available_width().floor();
+    let name_width = removal_name_width(ui, rows, width);
     for (i, (screen, text)) in rows.iter().enumerate() {
-        let height = removal_row_height(ui, screen, text, width);
+        let height = removal_row_height(ui, screen, text, width, name_width);
         let (_, rect) = ui.allocate_space(egui::vec2(width, height));
         // A horizontal scope assumes an interactive minimum row height. Use
         // the measured rectangle directly so measurement and painting agree.
@@ -909,7 +957,7 @@ fn removal_table(ui: &mut egui::Ui, rows: &[(String, String)]) {
                 .max_rect(rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Min)),
         );
-        wrapped_label(&mut row, 100.0, screen.as_str());
+        wrapped_label(&mut row, name_width, screen.as_str());
         let remaining = row.available_width().floor();
         wrapped_label(&mut row, remaining, text.as_str());
         if i == 0 {

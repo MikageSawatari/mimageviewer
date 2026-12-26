@@ -308,7 +308,7 @@ fn auto_tag_view_menu_small_window() {
                             delta: egui::vec2(0.0, -10000.0),
                             modifiers: egui::Modifiers::NONE,
                             phase: egui::TouchPhase::Move,
-                            source: egui::MouseWheelSource::Unknown,
+                            source: egui::MouseWheelSource::Wheel,
                         });
                         // Let the real wheel smoothing tail finish before the
                         // shared snapshot helper's short idle-settle check.
@@ -2018,7 +2018,7 @@ fn depth_parallax_panel_small_viewport_reaches_every_control_and_keeps_header_fo
                 delta: egui::vec2(0.0, -100000.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Unknown,
+                source: egui::MouseWheelSource::Wheel,
             });
             harness.run_steps(40);
             let after = harness.state().layout.unwrap();
@@ -2038,7 +2038,7 @@ fn depth_parallax_panel_small_viewport_reaches_every_control_and_keeps_header_fo
                 delta: egui::vec2(0., 100000.),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Unknown,
+                source: egui::MouseWheelSource::Wheel,
             });
             harness.run_steps(40);
         }
@@ -2072,7 +2072,7 @@ fn depth_parallax_panel_small_viewport_reaches_every_control_and_keeps_header_fo
                     ),
                     modifiers: egui::Modifiers::NONE,
                     phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Unknown,
+                    source: egui::MouseWheelSource::Wheel,
                 });
                 harness.run_steps(20);
             }
@@ -2184,7 +2184,7 @@ fn depth_export_small_viewport_keeps_actions_visible_and_reaches_settings() {
                         delta: egui::vec2(0.0, -100000.0),
                         modifiers: egui::Modifiers::NONE,
                         phase: egui::TouchPhase::Move,
-                        source: egui::MouseWheelSource::Unknown,
+                        source: egui::MouseWheelSource::Wheel,
                     });
                     harness.run_steps(40);
                     let response = harness.state().response.as_ref().unwrap();
@@ -7651,6 +7651,10 @@ fn operation_screen_snapshot(name: &str, scene: &str, size: egui::Vec2, scale: f
             fixture.draw(ui.ctx());
         }, fixture);
     h.run_steps(12);
+    if scene=="settings_bottom" {
+        h.event(egui::Event::PointerMoved(egui::pos2(size.x*0.6,size.y*0.6)));h.run_steps(1);
+        h.event(egui::Event::MouseWheel {unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.0,-5000.0),modifiers:egui::Modifiers::NONE,phase:egui::TouchPhase::Move,source:egui::MouseWheelSource::Wheel});h.run_steps(4);
+    }
     h.snapshot(name);
 }
 
@@ -8000,3 +8004,30 @@ fn operation_screen_input_gesture_light() {
         "operation_screen_input_gesture_light", "input_gesture", egui::vec2(1400.0, 900.0), 1.0, true,
     );
 }
+
+#[test]
+fn operation_screen_settings_dark() { operation_screen_snapshot("operation_screen_settings_dark","settings_top",egui::vec2(1400.0,900.0),1.0,false); }
+
+#[test]
+fn operation_screen_settings_light() { operation_screen_snapshot("operation_screen_settings_light","settings_top",egui::vec2(1400.0,900.0),1.0,true); }
+
+#[test]
+fn operation_screen_settings_small() { operation_screen_snapshot("operation_screen_settings_small","settings_top",egui::vec2(1093.0,614.0),1.0,false); }
+
+#[test]
+fn operation_screen_settings_200() { operation_screen_snapshot("operation_screen_settings_200","settings_top",egui::vec2(960.0,540.0),2.0,false); }
+
+#[test]
+fn operation_screen_settings_bottom() { operation_screen_snapshot("operation_screen_settings_bottom","settings_bottom",egui::vec2(1093.0,614.0),1.0,false); }
+
+#[test]
+fn operation_screen_settings_reset_keys_dark() { operation_screen_snapshot("operation_screen_settings_reset_keys_dark","settings_reset_keys",egui::vec2(1400.0,900.0),1.0,false); }
+
+#[test]
+fn operation_screen_settings_reset_all_dark() { operation_screen_snapshot("operation_screen_settings_reset_all_dark","settings_reset_all",egui::vec2(1400.0,900.0),1.0,false); }
+
+#[test]
+fn operation_screen_button_linked_dark() { operation_screen_snapshot("operation_screen_button_linked_dark","button_linked",egui::vec2(1400.0,900.0),1.0,false); }
+
+#[test]
+fn operation_screen_button_separate_dark() { operation_screen_snapshot("operation_screen_button_separate_dark","button_separate",egui::vec2(1400.0,900.0),1.0,false); }

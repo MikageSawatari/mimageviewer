@@ -212,28 +212,56 @@ pub(super) fn linked_page(
     input: Option<&change::Input>,
     action: &RingActionId,
     kind: route::AssignmentInput,
-) -> bool {
+) -> PageLink {
     if input.is_some_and(|i| {
         matches!(
             i,
             change::Input::Button(MouseButtonSlot::Back | MouseButtonSlot::Forward)
         )
     }) {
-        return false;
+        return PageLink::IndependentInput;
     }
+    let Some(input) = input else {
+        return PageLink::Unselected;
+    };
     let route = route::inherited_route(
         &route::canonical(action.clone(), Screen::PageOverview, kind),
         Screen::PageOverview,
         kind,
         OPEN,
     );
-    route.execution.is_ok()
-        && route.selectable.is_ok()
-        && input.is_none_or(|i| {
-            change::saved_value(
-                &s.ring_shortcuts,
-                change::Destination::Screen(Screen::PageOverview),
-                i,
-            ) == change::SavedValue::Absent
-        })
+    if route.execution.is_ok() && route.selectable.is_ok() {
+        if change::saved_value(
+            &s.ring_shortcuts,
+            change::Destination::Screen(Screen::PageOverview),
+            input,
+        ) != change::SavedValue::Absent
+        {
+            return PageLink::Separate;
+        }
+        PageLink::Linked
+    } else {
+        PageLink::Unavailable
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PageLink {
+    Unselected,
+    Linked,
+    IndependentInput,
+    Separate,
+    Unavailable,
+}
+impl PageLink {
+    pub fn image(self, changes_image: bool) -> &'static str {
+        image_name(self == Self::Linked && changes_image)
+    }
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Linked => "ページ一覧だけ別に決める",
+            Self::IndependentInput => "ページ一覧 (戻る・進むは画像と連動しません)",
+            Self::Separate => "ページ一覧 (別に決めてあります)",
+            Self::Unselected | Self::Unavailable => "ページ一覧",
+        }
+    }
 }

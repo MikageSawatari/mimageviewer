@@ -84,6 +84,13 @@ pub(super) fn finish_gesture(s: &mut Settings, state: &mut State, g: &GestureDra
     state.reveal = Some(Reveal::Input(state.input.clone()));
 }
 pub(super) fn right_drag(ui: &mut egui::Ui, values: &mut [(RightDragContext, RightDragMode)]) {
+    right_drag_table(ui, values, None);
+}
+pub(super) fn right_drag_table(
+    ui: &mut egui::Ui,
+    values: &mut [(RightDragContext, RightDragMode)],
+    mut settings: Option<&mut RingShortcutSettings>,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label("全部の画面を");
         for mode in [
@@ -103,21 +110,48 @@ pub(super) fn right_drag(ui: &mut egui::Ui, values: &mut [(RightDragContext, Rig
             }
         }
     });
-    ui.label("編集画面はリングを使えないので変わりません");
+    ui.weak("編集画面はリングを使えないので変わりません");
+    let sizes = [
+        RightDragMode::Disabled,
+        RightDragMode::MouseGesture,
+        RightDragMode::RingShortcut,
+    ]
+    .map(|mode| button_size(ui, input::mode_name(&mode)));
+    let mode_width =
+        sizes.iter().map(|size| size.x).sum::<f32>() + 2.0 * ui.spacing().item_spacing.x;
+    let mode_height = sizes.iter().map(|size| size.y).fold(0.0, f32::max);
+    ui.horizontal(|ui| {
+        wrapped_label(ui, 130.0, "画面");
+        wrapped_label(ui, mode_width, "右ドラッグ");
+        if settings.is_some() {
+            ui.label("短い右クリック");
+        }
+    });
     ui.separator();
     for (context, value) in values.iter_mut() {
         ui.horizontal_wrapped(|ui| {
             wrapped_label(ui, 130.0, input::context_name(*context));
-            for mode in [
+            let (_, rect) = ui.allocate_space(egui::vec2(mode_width, mode_height));
+            let mut buttons = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            for (index, mode) in [
                 RightDragMode::Disabled,
                 RightDragMode::MouseGesture,
                 RightDragMode::RingShortcut,
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let enabled =
                     *context != RightDragContext::EditMode || mode != RightDragMode::RingShortcut;
-                let response = ui.add_enabled(
+                let response = buttons.add_enabled(
                     enabled,
-                    egui::Button::new(input::mode_name(&mode)).selected(*value == mode),
+                    egui::Button::new(input::mode_name(&mode))
+                        .min_size(sizes[index])
+                        .selected(*value == mode),
                 );
                 super::super::access(
                     &response,
@@ -134,9 +168,29 @@ pub(super) fn right_drag(ui: &mut egui::Ui, values: &mut [(RightDragContext, Rig
                     *value = mode;
                 }
             }
+            if let Some(s) = settings.as_deref_mut() {
+                match context {
+                    RightDragContext::ImageFullscreen | RightDragContext::VideoFullscreen => {
+                        controls::viewer_short_right_click_combo(ui, s, *context)
+                    }
+                    RightDragContext::Grid => {
+                        ui.label("右クリックメニュー (固定)");
+                    }
+                    RightDragContext::EditMode => {
+                        ui.label(if *value == RightDragMode::Disabled {
+                            "消しゴム・隠蔽加工の確定"
+                        } else {
+                            "使いません"
+                        });
+                    }
+                }
+            }
         });
     }
-    ui.label("編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません");
+    ui.weak("編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません");
+    if settings.is_some() {
+        ui.weak("画像と動画・音声で、右ドラッグを未使用、短い右クリックを「何もしない」にしても、長押しのメニューは使えます");
+    }
 }
 pub(super) fn change_rows(s: &Settings, request: &change::Request) -> Vec<(String, String)> {
     let Ok(diff) = change::calculate(&s.ring_shortcuts, request, OPEN) else {

@@ -261,7 +261,7 @@ fn operation_screen_input_linked_page_cases() {
             f.state.changed();
         }
         h.run_steps(3);
-        let linked = !independent && accepted;
+        let linked = selected && !independent && accepted;
         assert!(
             h.query_all_by_label(assignment::image_name(linked))
                 .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
@@ -280,7 +280,7 @@ fn operation_screen_input_linked_page_cases() {
                     selected.then_some(&input),
                     &RingActionId::ToggleDetachedViewer,
                     input.kind()
-                ),
+                ) == assignment::PageLink::Linked,
                 linked
             );
         }

@@ -20,6 +20,7 @@ impl Filters {
 pub(crate) enum Tab {
     Operations,
     Input,
+    Settings,
 }
 pub(crate) enum Reveal {
     Operation(Target),
@@ -63,6 +64,9 @@ impl State {
         self.initial.keymap != s.keymap
             || self.initial.ring_shortcuts != s.ring_shortcuts
             || self.initial.gamepad_enabled != s.gamepad_enabled
+            || self.initial.fullscreen_primary_click != s.fullscreen_primary_click
+            || self.initial.menu_layout != s.menu_layout
+            || self.initial.context_menu_layout != s.context_menu_layout
     }
 }
 pub(crate) enum SmallWindow {
@@ -165,6 +169,7 @@ pub(crate) struct GestureDraw {
     pub replace: bool,
 }
 pub(crate) enum Confirm {
+    Reset(std::sync::Arc<super::settings_page::ResetDraft>),
     Discard,
     Remove(change::Request),
     Change {
@@ -173,6 +178,7 @@ pub(crate) enum Confirm {
     },
 }
 pub(crate) struct Cache {
+    pub resets: [std::sync::Arc<super::settings_page::ResetDraft>; 2],
     pub input_summaries: std::collections::HashMap<String, String>,
     pub patterns: Vec<Vec<MouseGestureDirection>>,
     pub rows: std::sync::Arc<Vec<super::super::by_operation::Row>>,
@@ -219,6 +225,10 @@ pub(crate) fn cache(s: &Settings, state: &mut State) {
         let patterns = change::gesture_patterns(&s.ring_shortcuts, OPEN);
         let input_summaries = super::input::summaries(s, &patterns);
         state.cache = Some(Cache {
+            resets: [
+                std::sync::Arc::new(super::settings_page::reset(s, true)),
+                std::sync::Arc::new(super::settings_page::reset(s, false)),
+            ],
             patterns,
             input_summaries,
             rows,
