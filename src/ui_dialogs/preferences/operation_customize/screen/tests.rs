@@ -4,7 +4,10 @@ macro_rules! harness {
     ($scene:expr,$size:expr,$scale:expr) => {{
         let fixture = snapshots::OperationScreenSnapshot::new($scene);
         let mut h = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_context_setup(|ctx| {
+                crate::ui_fonts::configure_fonts(ctx);
+                crate::ime_focus::install_ime_input_policy(ctx);
+            })
             .with_size($size)
             .with_pixels_per_point($scale)
             .build_ui_state(
@@ -573,7 +576,7 @@ fn operation_screen_actual_cross_removes_one_saved_owner_without_reviving_a_fall
         f.settings.ring_shortcuts = initial;
         f.state.changed();
         f.state.selected = Some(row_owner::target(&candidate, screen));
-        f.state.reveal = f.state.selected.clone();
+        f.state.reveal = f.state.selected.clone().map(Reveal::Operation);
     }
     h.run_steps(4);
     let name = format!(
@@ -620,7 +623,7 @@ fn operation_screen_multi_owner_cross_is_confirmed_and_common_gestures_have_one_
         .settings;
         f.state.changed();
         f.state.selected = Some(Target::Key(KeyAction::FsMinimizeWindow));
-        f.state.reveal = f.state.selected.clone();
+        f.state.reveal = f.state.selected.clone().map(Reveal::Operation);
     }
     h.run_steps(4);
     let before = h.state().0.settings.ring_shortcuts.clone();
@@ -649,27 +652,7 @@ fn operation_screen_multi_owner_cross_is_confirmed_and_common_gestures_have_one_
             RingActionId::None
         );
     }
-    let common_action = KeyAction::all()
-        .iter()
-        .map(|&key| {
-            route::canonical(
-                RingActionId::Key(key),
-                Screen::Erase,
-                route::AssignmentInput::Gesture,
-            )
-        })
-        .find(|action| {
-            *action != RingActionId::None
-                && Screen::all().filter(|s| s.is_edit()).all(|screen| {
-                    row_owner::accepts(
-                        &row_owner::target(action, Screen::Erase),
-                        screen,
-                        route::AssignmentInput::Gesture,
-                        OPEN,
-                    )
-                })
-        })
-        .expect("one operation must work on every edit screen");
+    let common_action = common_edit_action();
     {
         let f = &mut h.state_mut().0;
         f.settings.ring_shortcuts = change::calculate(
@@ -685,7 +668,7 @@ fn operation_screen_multi_owner_cross_is_confirmed_and_common_gestures_have_one_
         .settings;
         f.state.changed();
         f.state.selected = Some(row_owner::target(&common_action, Screen::Erase));
-        f.state.reveal = f.state.selected.clone();
+        f.state.reveal = f.state.selected.clone().map(Reveal::Operation);
     }
     h.run_steps(4);
     let common = format!(
@@ -1175,7 +1158,7 @@ fn operation_screen_image_inheritance_and_explicit_page_owner_are_distinguished_
             .unwrap()
             .settings;
             f.state.selected = Some(target.clone());
-            f.state.reveal = f.state.selected.clone();
+            f.state.reveal = f.state.selected.clone().map(Reveal::Operation);
             f.state.changed();
         }
         h.run_steps(4);
@@ -1561,10 +1544,10 @@ fn operation_screen_reason_rows_keep_saved_owners_together_and_crosses_local() {
 fn operation_screen_family_empty_counts_and_gesture_result_lines_are_painted() {
     let h = harness!("family", egui::vec2(1400.0, 900.0), 1.0);
     assert!(!h.output().shapes.iter().any(
-        |s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.job.text.contains("0 番号"))
+        |s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.job.text.contains("0 個"))
     ));
     assert!(h.output().shapes.iter().any(
-        |s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.job.text.contains("番号"))
+        |s| matches!(&s.shape, egui::epaint::Shape::Text(t) if t.galley.job.text.contains("2 個"))
     ));
     for (size, scale) in [
         (egui::vec2(1093.0, 614.0), 1.0),
@@ -1587,14 +1570,17 @@ fn operation_screen_family_empty_counts_and_gesture_result_lines_are_painted() {
             assert!(h.ctx.content_rect().contains_rect(rect));
             assert!(rect.bottom() < bottom);
         }
-        let inherited = h
-            .get_by_label(&format!(
+        // The linked screen is said by the check itself, so the result does not repeat it.
+        assert!(
+            h.query_by_label(&format!(
                 "{}も同じに変わります",
                 Screen::PageOverview.label()
             ))
-            .rect();
-        assert!(inherited.bottom() < bottom);
-        assert!(h.ctx.content_rect().contains_rect(inherited));
+            .is_none()
+        );
+        let linked = h.get_by_label("画像 (ページ一覧も同じ)").rect();
+        assert!(linked.bottom() < bottom);
+        assert!(h.ctx.content_rect().contains_rect(linked));
     }
 }
 
@@ -1763,4 +1749,39 @@ fn operation_screen_clear_filters_disabled_state_keeps_its_position() {
             .is_disabled()
     );
     assert_eq!(h.get_by_label("絞り込みを消す").rect(), rect);
+}
+
+#[path = "tests_stage3.rs"]
+mod stage3;
+
+pub(crate) fn typing_input_fields() {
+    stage3::typing_fields();
+}
+pub(crate) fn stage3_contract() {
+    stage3::operation_screen_input_tabs_and_new_shapes_preserve_saved_values();
+    stage3::operation_screen_input_confirm_right_drag_and_inspect_own_their_decisions();
+}
+
+pub(super) fn common_edit_action() -> RingActionId {
+    KeyAction::all()
+        .iter()
+        .map(|&key| {
+            route::canonical(
+                RingActionId::Key(key),
+                Screen::Erase,
+                route::AssignmentInput::Gesture,
+            )
+        })
+        .find(|action| {
+            *action != RingActionId::None
+                && Screen::all().filter(|s| s.is_edit()).all(|screen| {
+                    row_owner::accepts(
+                        &row_owner::target(action, Screen::Erase),
+                        screen,
+                        route::AssignmentInput::Gesture,
+                        OPEN,
+                    )
+                })
+        })
+        .expect("one operation must work on every edit screen")
 }

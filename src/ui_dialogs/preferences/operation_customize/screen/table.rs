@@ -209,7 +209,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
     super::super::access(&header_response, "操作の一覧の見出し");
     super::super::paint_cells(ui, header_rect, &header, false, true);
     let content_width = super::super::scroll_content_width(ui);
-    let reveal = state.reveal.as_ref().and_then(|target| {
+    let reveal = state.revealed_operation().and_then(|target| {
         entries.iter().position(|entry| match entry {
             super::super::families::Entry::Action(n) => visible[*n].target == *target,
             super::super::families::Entry::Family { members, .. } => {
@@ -271,7 +271,7 @@ fn draw_row(
         if count == 0 {
             "-".into()
         } else {
-            format!("{count} 番号")
+            format!("{count} 個")
         }
     };
     let keys = if group {
@@ -402,6 +402,30 @@ fn draw_row(
             ui.visuals().text_color(),
         );
     }
+    if group {
+        let numbers: Vec<_> = members
+            .iter()
+            .filter_map(|&n| {
+                if let Target::Key(k) = visible[n].target {
+                    let family = crate::keymap::operation_family(k)?;
+                    let index = crate::keymap::OPERATION_FAMILIES[family]
+                        .actions
+                        .iter()
+                        .position(|a| *a == k)?;
+                    (!visible[n].keys.is_empty()
+                        || !visible[n].mouse.is_empty()
+                        || !visible[n].gestures.is_empty()
+                        || !visible[n].ring.is_empty())
+                    .then_some((index + 1).to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        response
+            .clone()
+            .on_hover_text(format!("割り当てのある番号: {}", numbers.join("、")));
+    }
     response.clone().on_hover_text(format!(
         "{title}\nキー: {keys}\nマウス: {}\n{}\n{}",
         full_groups(&row.mouse),
@@ -413,7 +437,7 @@ fn draw_row(
     }
     if members
         .iter()
-        .any(|&n| state.reveal.as_ref() == Some(&visible[n].target))
+        .any(|&n| state.revealed_operation() == Some(&visible[n].target))
     {
         response.scroll_to_me(Some(egui::Align::Center));
         state.reveal = None;

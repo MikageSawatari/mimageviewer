@@ -410,3 +410,8 @@ fn dialog_stability_operation_screen_modal_ownership() {
 fn dialog_stability_operation_screen_layout_contract() {
     crate::ui_dialogs::preferences::operation_customize::screen::layout_contract();
 }
+
+#[test]
+fn dialog_stability_operation_screen_input_contract() {
+    crate::ui_dialogs::preferences::operation_customize::screen::stage3_contract();
+}

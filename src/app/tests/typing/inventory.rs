@@ -43,6 +43,12 @@ const fn exempt(
 // address field. Their separate adapters exercise its callers through App frames.
 const INPUT_TESTS: &[Entry] = &[
     tested(
+        "src/ui_dialogs/preferences/operation_customize/screen/action_pick.rs",
+        "&mut d.search",
+        1,
+        "typing_operation_screen_input_fields",
+    ),
+    tested(
         "src/ui_dialogs/preferences/operation_customize/screen/table.rs",
         "&mut state.filters.name",
         1,
@@ -1018,4 +1024,9 @@ fn typing_singleline_helpers_have_exactly_one_test_or_reason() {
 #[test]
 fn typing_operation_screen_fields() {
     crate::ui_dialogs::preferences::operation_customize::screen::typing_fields();
+}
+
+#[test]
+fn typing_operation_screen_input_fields() {
+    crate::ui_dialogs::preferences::operation_customize::screen::typing_input_fields();
 }

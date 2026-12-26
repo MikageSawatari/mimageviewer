@@ -16,17 +16,38 @@ impl Filters {
             && self.assignment == AssignmentFilter::All
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Operations,
+    Input,
+}
+pub(crate) enum Reveal {
+    Operation(Target),
+    Input(model::Input),
+}
 pub(crate) struct State {
+    pub tab: Tab,
+    pub input: model::Input,
+    pub inspected: Option<Chord>,
     pub selected: Option<Target>,
     pub filters: Filters,
     pub small: SmallWindow,
-    pub reveal: Option<Target>,
+    pub reveal: Option<Reveal>,
     pub(crate) cache: Option<Cache>,
     pub(crate) initial: OperationCustomizeBundle,
 }
 impl State {
+    pub(super) fn revealed_operation(&self) -> Option<&Target> {
+        match &self.reveal {
+            Some(Reveal::Operation(target)) => Some(target),
+            _ => None,
+        }
+    }
     pub fn new(settings: &Settings) -> Self {
         Self {
+            tab: Tab::Operations,
+            input: model::Input::Button(MouseButtonSlot::Back),
+            inspected: None,
             selected: None,
             filters: Filters::default(),
             small: SmallWindow::None,
@@ -50,13 +71,21 @@ pub(crate) enum SmallWindow {
     InputAdd(InputAdd),
     GestureDraw(GestureDraw),
     Confirm(Confirm),
+    ActionPick(super::action_pick::Draft),
+    RightDrag(Vec<(RightDragContext, RightDragMode)>),
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum EntryMode {
     Capture,
     Text,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum KeyPurpose {
+    Assign,
+    Inspect,
+}
 pub(crate) struct KeyPick {
+    pub purpose: KeyPurpose,
     pub action: KeyAction,
     pub mode: EntryMode,
     pub value: KeyValue,
@@ -72,6 +101,7 @@ pub(crate) enum KeyValue {
 impl KeyPick {
     pub fn new(action: KeyAction) -> Self {
         Self {
+            purpose: KeyPurpose::Assign,
             action,
             mode: EntryMode::Capture,
             value: KeyValue::Chosen(String::new()),
@@ -122,7 +152,13 @@ pub(crate) struct InputAdd {
     pub available: Vec<Screen>,
     pub selected: Option<change::Input>,
 }
+pub(crate) enum GestureUse {
+    Assign,
+    New,
+    Redraw(Vec<MouseGestureDirection>),
+}
 pub(crate) struct GestureDraw {
+    pub purpose: GestureUse,
     pub add: InputAdd,
     pub points: Vec<egui::Pos2>,
     pub pattern: Vec<MouseGestureDirection>,
@@ -131,8 +167,14 @@ pub(crate) struct GestureDraw {
 pub(crate) enum Confirm {
     Discard,
     Remove(change::Request),
+    Change {
+        title: String,
+        request: change::Request,
+    },
 }
 pub(crate) struct Cache {
+    pub input_summaries: std::collections::HashMap<String, String>,
+    pub patterns: Vec<Vec<MouseGestureDirection>>,
     pub rows: std::sync::Arc<Vec<super::super::by_operation::Row>>,
     pub categories: Vec<&'static str>,
     pub overlaps: std::sync::Arc<std::collections::HashMap<(KeyAction, Chord), String>>,
@@ -174,7 +216,11 @@ pub(crate) fn cache(s: &Settings, state: &mut State) {
             .iter()
             .flat_map(|&a| keymap.effective_chords(a))
             .collect();
+        let patterns = change::gesture_patterns(&s.ring_shortcuts, OPEN);
+        let input_summaries = super::input::summaries(s, &patterns);
         state.cache = Some(Cache {
+            patterns,
+            input_summaries,
             rows,
             categories,
             overlaps: std::sync::Arc::new(overlaps),

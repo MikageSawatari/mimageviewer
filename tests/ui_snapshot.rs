@@ -7635,10 +7635,23 @@ operation_customize_shot!(operation_customize_ux_script_overlap,"ux_script_overl
 operation_customize_shot!(operation_customize_ux_right_drag_choice_small,"ux_right_drag_choice",1093.0,614.0,1.0,false);
 operation_customize_shot!(operation_customize_ux_inactive_table_small,"ux_inactive_table",1093.0,614.0,1.0,false);
 
-fn operation_screen_snapshot(name:&str,scene:&str,size:egui::Vec2,scale:f32,light:bool){
- let fixture=mimageviewer::OperationScreenSnapshot::new(&format!("visual_{scene}"));
- let mut h=test_ui::builder().with_size(size).with_pixels_per_point(scale).with_context_setup(install_app_fonts).build_ui_state(move |ui,fixture|{mimageviewer::os_theme::apply_resolved(ui.ctx(),if light{mimageviewer::os_theme::ResolvedTheme::Light}else{mimageviewer::os_theme::ResolvedTheme::Dark});fixture.draw(ui.ctx());},fixture);
- h.run_steps(12);h.snapshot(name);
+fn operation_screen_snapshot(name: &str, scene: &str, size: egui::Vec2, scale: f32, light: bool) {
+    let fixture = mimageviewer::OperationScreenSnapshot::new(&format!("visual_{scene}"));
+    let mut h = test_ui::builder().with_size(size).with_pixels_per_point(scale)
+        .with_context_setup(|ctx| {
+            install_app_fonts(ctx);
+            mimageviewer::OperationScreenSnapshot::install_input_policy(ctx);
+        })
+        .build_ui_state(move |ui, fixture| {
+            mimageviewer::os_theme::apply_resolved(ui.ctx(), if light {
+                mimageviewer::os_theme::ResolvedTheme::Light
+            } else {
+                mimageviewer::os_theme::ResolvedTheme::Dark
+            });
+            fixture.draw(ui.ctx());
+        }, fixture);
+    h.run_steps(12);
+    h.snapshot(name);
 }
 
 #[test]
@@ -7777,3 +7790,213 @@ fn operation_screen_family_light(){operation_screen_snapshot("operation_screen_f
 
 #[test]
 fn operation_screen_key_overlap_light() { operation_screen_snapshot("operation_screen_key_overlap_light", "key_overlap", egui::vec2(1400.0,900.0),1.0,true); }
+
+#[test]
+fn operation_screen_input_gesture_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_gesture_dark", "input_gesture", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_gesture_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_gesture_small", "input_gesture", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_gesture_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_gesture_200", "input_gesture", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_ring_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_ring_dark", "input_ring", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_ring_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_ring_small", "input_ring", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_ring_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_ring_200", "input_ring", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_mouse_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_mouse_dark", "input_mouse", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_before_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_before_dark", "input_keyboard", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_before_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_before_small", "input_keyboard", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_before_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_before_200", "input_keyboard", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_overlap_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_overlap_dark", "input_keyboard_overlap", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_overlap_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_overlap_small", "input_keyboard_overlap", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_keyboard_overlap_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_keyboard_overlap_200", "input_keyboard_overlap", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pad_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_pad_dark", "input_pad", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_single_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_single_dark", "input_pick_single", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_single_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_single_small", "input_pick_single", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_single_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_single_200", "input_pick_single", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_group_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_group_dark", "input_pick_group", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_group_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_group_small", "input_pick_group", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_pick_group_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_pick_group_200", "input_pick_group", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_key_add_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_key_add_dark", "input_key_add", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_key_add_small() {
+    operation_screen_snapshot(
+        "operation_screen_input_key_add_small", "input_key_add", egui::vec2(1093.0, 614.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_key_add_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_key_add_200", "input_key_add", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_new_shape_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_new_shape_dark", "input_new_shape", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_redraw_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_redraw_dark", "input_redraw", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_delete_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_delete_dark", "input_delete", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_reset_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_reset_dark", "input_reset", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_right_drag_dark() {
+    operation_screen_snapshot(
+        "operation_screen_input_right_drag_dark", "input_right_drag", egui::vec2(1400.0, 900.0), 1.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_right_drag_200() {
+    operation_screen_snapshot(
+        "operation_screen_input_right_drag_200", "input_right_drag", egui::vec2(960.0, 540.0), 2.0, false,
+    );
+}
+
+#[test]
+fn operation_screen_input_gesture_light() {
+    operation_screen_snapshot(
+        "operation_screen_input_gesture_light", "input_gesture", egui::vec2(1400.0, 900.0), 1.0, true,
+    );
+}

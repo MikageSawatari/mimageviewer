@@ -1746,30 +1746,33 @@ pub(crate) fn gamepad_layout_preview(ui: &mut egui::Ui, context: RingShortcutCon
         ui.label(egui::RichText::new("ゲームパッド固定ボタン").strong());
         ui.small("固定ボタンは既定動作で使い、下の X+方向リングだけ編集できます。");
         ui.add_space(4.0);
-        let width = ui.available_width();
-        let gap = ui.spacing().item_spacing.x;
-        let columns = (((width + gap) / (268.0 + gap)).floor() as usize).clamp(1, 3);
-        let cell_width = point_width((width - gap * (columns - 1) as f32) / columns as f32, false);
-        for first in (0..3).step_by(columns) {
-            ui.horizontal_top(|ui| {
-                for index in first..(first + columns).min(3) {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(cell_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(cell_width);
-                            match index {
-                                0 => gamepad_preview_navigation(ui, context),
-                                1 => gamepad_preview_picker(ui, context),
-                                2 => gamepad_preview_actions(ui, context),
-                                _ => unreachable!(),
-                            }
-                        },
-                    );
-                }
-            });
-        }
+        gamepad_layout_contents(ui, context);
     });
+}
+pub(crate) fn gamepad_layout_contents(ui: &mut egui::Ui, context: RingShortcutContext) {
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let columns = (((width + gap) / (268.0 + gap)).floor() as usize).clamp(1, 3);
+    let cell_width = point_width((width - gap * (columns - 1) as f32) / columns as f32, false);
+    for first in (0..3).step_by(columns) {
+        ui.horizontal_top(|ui| {
+            for index in first..(first + columns).min(3) {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(cell_width, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(cell_width);
+                        match index {
+                            0 => gamepad_preview_navigation(ui, context),
+                            1 => gamepad_preview_picker(ui, context),
+                            2 => gamepad_preview_actions(ui, context),
+                            _ => unreachable!(),
+                        }
+                    },
+                );
+            }
+        });
+    }
 }
 
 fn gamepad_preview_navigation(ui: &mut egui::Ui, context: RingShortcutContext) {

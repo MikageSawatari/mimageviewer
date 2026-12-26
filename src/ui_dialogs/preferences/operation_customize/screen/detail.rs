@@ -251,6 +251,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                         let a = add(s, state, &target, kind);
                         state.small = if kind == route::AssignmentInput::Gesture {
                             SmallWindow::GestureDraw(GestureDraw {
+                                purpose: GestureUse::Assign,
                                 add: a,
                                 points: vec![],
                                 pattern: vec![],

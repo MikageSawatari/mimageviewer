@@ -1,20 +1,45 @@
 use super::*;
-pub(super) fn screens(ui: &mut egui::Ui, a: &mut InputAdd) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label("使う画面:");
-        for &s in &a.available {
-            let mut selected = a.screens.contains(&s);
-            if ui.checkbox(&mut selected, s.label()).changed() {
-                if selected {
-                    a.screens.push(s);
-                    a.screens
-                        .sort_by_key(|s| Screen::all().position(|v| v == *s));
+pub(super) fn screens(ui: &mut egui::Ui, settings: &Settings, a: &mut InputAdd) {
+    let linked = assignment::linked_page(settings, a.selected.as_ref(), &action(&a.target), a.kind)
+        && a.available.contains(&Screen::PageOverview);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(
+            "使う画面:".into(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        .ceil();
+    for primary in [true, false] {
+        ui.horizontal_wrapped(|ui| {
+            if primary {
+                wrapped_label(ui, label_width, "使う画面:");
+            } else {
+                ui.allocate_space(egui::vec2(label_width, ui.spacing().interact_size.y));
+            }
+            for &screen in a.available.iter().filter(|s| !s.is_added() == primary) {
+                let mut checked = a.screens.contains(&screen);
+                let caption = if screen == Screen::Image {
+                    assignment::image_name(linked)
+                } else if screen == Screen::PageOverview && linked {
+                    "ページ一覧だけ別に決める"
                 } else {
-                    a.screens.retain(|v| *v != s);
+                    screen.label()
+                };
+                if ui.checkbox(&mut checked, caption).changed() {
+                    if checked {
+                        a.screens.push(screen);
+                    } else {
+                        a.screens.retain(|s| *s != screen);
+                    }
                 }
             }
-        }
-    });
+        });
+    }
+    a.screens
+        .sort_by_key(|s| Screen::all().position(|x| x == *s));
     for &screen in &a.screens {
         let route = route::assigned_route(
             &route::canonical(action(&a.target), screen, a.kind),
@@ -34,7 +59,7 @@ pub(super) fn screens(ui: &mut egui::Ui, a: &mut InputAdd) {
     }
 }
 pub(super) fn body(ui: &mut egui::Ui, s: &Settings, a: &mut InputAdd) {
-    screens(ui, a);
+    screens(ui, s, a);
     let values = if a.kind == route::AssignmentInput::Ring {
         RingDirection::all()
             .iter()
@@ -126,4 +151,18 @@ pub(super) fn body(ui: &mut egui::Ui, s: &Settings, a: &mut InputAdd) {
             a.selected = Some(input);
         }
     }
+}
+
+pub(super) fn screens_height(ui: &egui::Ui, a: &InputAdd) -> f32 {
+    let rows = if a.available.iter().filter(|s| s.is_added()).count() > 4 {
+        3.0
+    } else {
+        2.0
+    };
+    rows * (ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body))
+        + ui.spacing().item_spacing.y)
 }

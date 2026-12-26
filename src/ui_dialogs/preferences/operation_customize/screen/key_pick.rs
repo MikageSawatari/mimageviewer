@@ -78,6 +78,16 @@ pub(super) fn body(ui: &mut egui::Ui, used: &std::collections::HashSet<Chord>, k
                     .clicked()
                 {
                     k.modifiers[i] = !k.modifiers[i];
+                    if k.purpose == KeyPurpose::Inspect {
+                        k.select(
+                            ["Ctrl", "Shift", "Alt"]
+                                .into_iter()
+                                .zip(k.modifiers)
+                                .filter_map(|(s, on)| on.then_some(s))
+                                .collect::<Vec<_>>()
+                                .join("+"),
+                        );
+                    }
                 }
             }
             let modifiers = ["Ctrl", "Shift", "Alt"]
@@ -322,6 +332,31 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
             if let Some(e) = &addition.blocked_peer {
                 ui.label(error(e));
             }
+        }
+    }
+}
+
+pub(super) fn inspect_result(ui: &mut egui::Ui, map: &Keymap, k: &KeyPick) {
+    if let KeyValue::Rejected(message) = &k.value {
+        ui.label(message);
+        return;
+    }
+    if k.key_text().is_empty() {
+        ui.label("キーを選んでください");
+        return;
+    }
+    match crate::keymap::parse_operation_chord(k.key_text()) {
+        Ok(chord) => {
+            let owners = controls::actions_for_chord(map, chord, None);
+            if owners.is_empty() {
+                ui.label("今はどの操作にも使われていません");
+            }
+            for a in owners {
+                ui.label(controls::contextual_key_action_label(a));
+            }
+        }
+        Err(e) => {
+            ui.label(controls::key_input_error_message(&e));
         }
     }
 }

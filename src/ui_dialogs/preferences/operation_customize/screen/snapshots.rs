@@ -4,9 +4,15 @@ pub struct OperationScreenSnapshot {
     pub(crate) state: State,
 }
 impl OperationScreenSnapshot {
+    pub fn install_input_policy(ctx: &egui::Context) {
+        crate::ime_focus::install_ime_input_policy(ctx);
+    }
     pub fn new(scene: &str) -> Self {
         let visual = scene.starts_with("visual_");
         let scene = scene.strip_prefix("visual_").unwrap_or(scene);
+        if scene.starts_with("input_") {
+            return super::input::snapshot(scene);
+        }
         let mut settings = Settings::default();
         let own = KeyAction::GridMinimizeWindow;
         let key = Chord::key(crate::keymap::KeyName::F13);
@@ -124,6 +130,7 @@ impl OperationScreenSnapshot {
             };
             a.selected = (!pattern.is_empty()).then(|| change::Input::Gesture(pattern.clone()));
             state.small = SmallWindow::GestureDraw(GestureDraw {
+                purpose: GestureUse::Assign,
                 add: a,
                 points: preview_points(&pattern),
                 pattern,
@@ -213,7 +220,7 @@ impl OperationScreenSnapshot {
             }
         }
         state.initial = OperationCustomizeBundle::from_settings(&settings);
-        state.reveal = state.selected.clone();
+        state.reveal = state.selected.clone().map(Reveal::Operation);
         Self { settings, state }
     }
     pub fn draw(&mut self, ctx: &egui::Context) {

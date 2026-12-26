@@ -69,6 +69,24 @@ pub(super) fn keyboard(ctx: &egui::Context, small: &mut SmallWindow) -> Command 
     let capture = matches!(small,SmallWindow::KeyPick(k) if k.mode==EntryMode::Capture && (k.display().is_empty() || !enter));
     if capture {
         if let SmallWindow::KeyPick(k) = small {
+            if k.purpose == KeyPurpose::Inspect {
+                if capture_modifier(ctx, k) {
+                    return Command::None;
+                }
+                let mods = ctx.input(|i| [i.modifiers.ctrl, i.modifiers.shift, i.modifiers.alt]);
+                if mods != k.modifiers && mods.iter().any(|v| *v) {
+                    k.modifiers = mods;
+                    k.select(
+                        ["Ctrl", "Shift", "Alt"]
+                            .into_iter()
+                            .zip(mods)
+                            .filter_map(|(s, on)| on.then_some(s))
+                            .collect::<Vec<_>>()
+                            .join("+"),
+                    );
+                    return Command::None;
+                }
+            }
             if k.action.binding_policy() == crate::keymap::BindingPolicy::SingleModifier {
                 if capture_modifier(ctx, k) {
                     return Command::None;
@@ -122,6 +140,7 @@ pub(super) fn show(
         return None;
     }
     let used = state.cache.as_ref().unwrap().used.clone();
+    let keymap = state.cache.as_ref().unwrap().keymap.clone();
     let mut small = std::mem::replace(&mut state.small, SmallWindow::None);
     let mut outcome = None;
     let mut close = false;
@@ -131,14 +150,34 @@ pub(super) fn show(
             640.0,
             if a.kind == route::AssignmentInput::Ring {
                 470.0
+            } else if a.available.iter().any(|s| s.is_edit()) {
+                450.0
             } else {
-                320.0
+                370.0
             },
             80.0,
         ),
+        SmallWindow::GestureDraw(g) if matches!(g.purpose, GestureUse::New) => (600.0, 350.0, 80.0),
+        SmallWindow::GestureDraw(g) if matches!(g.purpose, GestureUse::Redraw(_)) => {
+            (600.0, 400.0, 120.0)
+        }
         SmallWindow::GestureDraw(_) => (600.0, 470.0, 150.0),
         SmallWindow::Confirm(Confirm::Discard) => (560.0, 0.0, 20.0),
         SmallWindow::Confirm(Confirm::Remove(_)) => (560.0, 0.0, 0.0),
+        SmallWindow::ActionPick(d) => (
+            880.0,
+            760.0,
+            if matches!(
+                d.usage,
+                action_pick::Use::Assignment(model::CandidateTarget::Grouped, _)
+            ) {
+                80.0
+            } else {
+                60.0
+            },
+        ),
+        SmallWindow::RightDrag(_) => (720.0, 325.0, 25.0),
+        SmallWindow::Confirm(Confirm::Change { .. }) => (560.0, 0.0, 0.0),
         SmallWindow::None => unreachable!("handled before drawing the modal"),
     };
     // Kind widths include the frame. Leave 12 points outside its border.
@@ -161,7 +200,7 @@ pub(super) fn show(
                         + 2.0 * ui.spacing().button_padding.y,
                 )
                 .ceil();
-            let title = title(&small);
+            let title = title(&small, s);
             let heading_height = ui
                 .painter()
                 .layout(
@@ -175,6 +214,8 @@ pub(super) fn show(
                 .ceil();
             let removal = if let SmallWindow::Confirm(Confirm::Remove(request)) = &small {
                 removal_rows(s, request)
+            } else if let SmallWindow::Confirm(Confirm::Change { request, .. }) = &small {
+                input_windows::change_rows(s, request)
             } else {
                 Vec::new()
             };
@@ -183,6 +224,27 @@ pub(super) fn show(
             } else {
                 let width = (content_width - ui.spacing().scroll.allocated_width()).floor();
                 removal_height(ui, &removal, width)
+                    + if matches!(
+                        &small,
+                        SmallWindow::Confirm(Confirm::Change {
+                            request: change::Request::DeleteGesture(_),
+                            ..
+                        })
+                    ) {
+                        ui.painter()
+                            .layout(
+                                input_windows::DELETE_HELP.into(),
+                                egui::TextStyle::Body.resolve(ui.style()),
+                                ui.visuals().text_color(),
+                                width,
+                            )
+                            .size()
+                            .y
+                            .ceil()
+                            + ui.spacing().item_spacing.y
+                    } else {
+                        0.0
+                    }
             };
             let desired_height = if matches!(small, SmallWindow::Confirm(_)) {
                 heading_height + 8.0 + result_height + 12.0 + action_height
@@ -225,18 +287,28 @@ pub(super) fn show(
                         .max_rect(body_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                scroll(
-                    &mut body,
-                    "operation_screen_small_body",
-                    body_rect.height(),
-                    |ui| match &mut small {
-                        SmallWindow::KeyPick(k) => key_pick::body(ui, &used, k),
-                        SmallWindow::InputAdd(a) => input_add::body(ui, s, a),
-                        SmallWindow::GestureDraw(g) => gesture::body(ui, g),
-                        SmallWindow::Confirm(_) => {}
-                        SmallWindow::None => {}
-                    },
-                );
+                if let SmallWindow::ActionPick(d) = &mut small {
+                    action_pick::body(&mut body, s, d, body_rect.height());
+                } else {
+                    scroll(
+                        &mut body,
+                        "operation_screen_small_body",
+                        body_rect.height(),
+                        |ui| match &mut small {
+                            SmallWindow::KeyPick(k) => key_pick::body(ui, &used, k),
+                            SmallWindow::InputAdd(a) => input_add::body(ui, s, a),
+                            SmallWindow::GestureDraw(g) => {
+                                gesture::body(ui, s, g, body_rect.height())
+                            }
+                            SmallWindow::ActionPick(d) => {
+                                action_pick::body(ui, s, d, body_rect.height())
+                            }
+                            SmallWindow::RightDrag(values) => input_windows::right_drag(ui, values),
+                            SmallWindow::Confirm(_) => {}
+                            SmallWindow::None => {}
+                        },
+                    );
+                }
             }
             let mut result_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -249,6 +321,9 @@ pub(super) fn show(
                 "operation_screen_small_result",
                 result_rect.height(),
                 |ui| match &mut small {
+                    SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
+                        key_pick::inspect_result(ui, &keymap, k);
+                    }
                     SmallWindow::KeyPick(k) => {
                         key_pick::result(ui, s, k);
                     }
@@ -256,12 +331,44 @@ pub(super) fn show(
                         if let Some(message) = input_add_prompt(a) {
                             ui.label(message);
                         } else {
-                            let _ = show_diff(ui, s, request(a));
+                            let _ = show_diff_inner(ui, s, request(a), false, false);
                         }
                     }
                     SmallWindow::GestureDraw(g) => {
-                        gesture::result(ui, s, g);
-                        let _ = show_diff(ui, s, request(&g.add));
+                        if !matches!(g.purpose, GestureUse::Redraw(_)) {
+                            gesture::result(ui, s, g);
+                        }
+                        if matches!(g.purpose, GestureUse::Assign) {
+                            let _ = show_diff_inner(ui, s, request(&g.add), false, false);
+                        } else if let Some(message) = input_windows::gesture_reason(s, g) {
+                            ui.label(message);
+                        } else if let Some(request) = input_windows::gesture_request(g) {
+                            let _ = show_diff(ui, s, Some(request));
+                        } else {
+                            ui.label("この形を選ぶと、操作を選んで登録できます");
+                        }
+                        if matches!(g.purpose, GestureUse::Redraw(_)) {
+                            gesture::result(ui, s, g);
+                        }
+                    }
+                    SmallWindow::ActionPick(d) => action_pick::result(ui, s, d),
+                    SmallWindow::RightDrag(values) => {
+                        ui.label(
+                            if values
+                                .iter()
+                                .any(|(c, v)| s.ring_shortcuts.right_drag_mode(*c) != *v)
+                            {
+                                "変更は決めるまで保存されません"
+                            } else {
+                                "変わりません (今の設定と同じです)"
+                            },
+                        );
+                    }
+                    SmallWindow::Confirm(Confirm::Change { request, .. }) => {
+                        removal_table(ui, &removal);
+                        if matches!(request, change::Request::DeleteGesture(_)) {
+                            ui.label(input_windows::DELETE_HELP);
+                        }
                     }
                     SmallWindow::Confirm(Confirm::Discard) => {
                         ui.label("保存していない変更を捨てます。");
@@ -280,7 +387,13 @@ pub(super) fn show(
             );
             let accept_button = buttons
                 .add_enabled(eligible, egui::Button::new(accept_label(&small)))
-                .on_disabled_hover_text(disabled_reason(&small));
+                .on_disabled_hover_text(match &small {
+                    SmallWindow::ActionPick(d) => action_pick::reason(s, d).unwrap_or_default(),
+                    SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
+                        input_windows::gesture_reason(s, g).unwrap_or_default()
+                    }
+                    _ => disabled_reason(&small),
+                });
             let accept = activated(&accept_button, command)
                 || eligible && matches!(command, Command::Accept);
             let cancel = activated(&buttons.button("やめる"), command);
@@ -289,6 +402,29 @@ pub(super) fn show(
                 close = true;
             } else if accept {
                 match &small {
+                    SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
+                        state.inspected = crate::keymap::parse_operation_chord(k.key_text()).ok();
+                        close = true;
+                    }
+                    SmallWindow::ActionPick(d) => {
+                        action_pick::accept(s, state, d);
+                        close = true;
+                    }
+                    SmallWindow::RightDrag(values) => {
+                        for (c, v) in values {
+                            s.ring_shortcuts.set_right_drag_mode(*c, v.clone());
+                        }
+                        state.changed();
+                        close = true;
+                    }
+                    SmallWindow::Confirm(Confirm::Change { request, .. }) => {
+                        input_windows::finish_change(s, state, request);
+                        close = true;
+                    }
+                    SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
+                        input_windows::finish_gesture(s, state, g);
+                        close = true;
+                    }
                     SmallWindow::KeyPick(k) => {
                         if let Ok(value) =
                             change::add_key(&s.keymap, k.action, k.key_text(), k.remove_peers)
@@ -328,7 +464,23 @@ pub(super) fn show(
     }
     outcome
 }
-fn show_diff(ui: &mut egui::Ui, s: &Settings, request: Option<change::Request>) -> bool {
+pub(super) fn show_diff(ui: &mut egui::Ui, s: &Settings, request: Option<change::Request>) -> bool {
+    show_diff_inner(ui, s, request, true, false)
+}
+pub(super) fn action_diff(
+    ui: &mut egui::Ui,
+    s: &Settings,
+    request: Option<change::Request>,
+) -> bool {
+    show_diff_inner(ui, s, request, true, true)
+}
+fn show_diff_inner(
+    ui: &mut egui::Ui,
+    s: &Settings,
+    request: Option<change::Request>,
+    inherited: bool,
+    notes: bool,
+) -> bool {
     let Some(request) = request else {
         ui.label("使う画面と入力を選んでください");
         return false;
@@ -360,16 +512,51 @@ fn show_diff(ui: &mut egui::Ui, s: &Settings, request: Option<change::Request>) 
                     change::Destination::Screen(s) => s.label(),
                     change::Destination::EditCommon => "編集画面で共通",
                 };
+                let note = if notes {
+                    match c.destination {
+                        change::Destination::Screen(screen) => assignment::reason_for(
+                            &diff.settings,
+                            s.gamepad_enabled,
+                            screen,
+                            &input::as_model(&c.input),
+                            ui.available_width() >= 730.0,
+                        ),
+                        change::Destination::EditCommon => assignment::mode_reason(
+                            &s.ring_shortcuts.right_drag_mode(RightDragContext::EditMode),
+                            c.input.kind(),
+                            s.gamepad_enabled,
+                            ui.available_width() >= 730.0,
+                        ),
+                    }
+                } else {
+                    None
+                };
                 ui.label(format!(
-                    "{}: {} → {}",
+                    "{}: {} → {}{}",
                     name,
                     value(&s.ring_shortcuts, &c.input, &c.before, c.destination),
-                    value(&diff.settings, &c.input, &c.after, c.destination)
+                    value(&diff.settings, &c.input, &c.after, c.destination),
+                    note.map_or_else(String::new, |text| format!(" {text}")),
                 ));
             }
             for c in &diff.screens {
-                if c.inherited {
-                    ui.label(format!("{}も同じに変わります", c.screen.label()));
+                if inherited && c.inherited {
+                    let note = if notes {
+                        assignment::reason_for(
+                            &diff.settings,
+                            s.gamepad_enabled,
+                            c.screen,
+                            &input::as_model(&c.input),
+                            ui.available_width() >= 730.0,
+                        )
+                    } else {
+                        None
+                    };
+                    ui.label(format!(
+                        "{}も同じに変わります{}",
+                        c.screen.label(),
+                        note.map_or_else(String::new, |text| format!(" {text}"))
+                    ));
                 }
             }
             !diff.saved.is_empty()
@@ -426,6 +613,19 @@ pub(super) fn can_accept(small: &SmallWindow, s: &Settings) -> bool {
     match small {
         SmallWindow::None => false,
         SmallWindow::Confirm(Confirm::Discard) => true,
+        SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
+            crate::keymap::parse_operation_chord(k.key_text()).is_ok()
+        }
+        SmallWindow::ActionPick(d) => action_pick::reason(s, d).is_none(),
+        SmallWindow::RightDrag(values) => values
+            .iter()
+            .any(|(c, v)| s.ring_shortcuts.right_drag_mode(*c) != *v),
+        SmallWindow::Confirm(Confirm::Change { request, .. }) => {
+            change::calculate(&s.ring_shortcuts, request, OPEN).is_ok_and(|d| !d.saved.is_empty())
+        }
+        SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
+            input_windows::gesture_reason(s, g).is_none()
+        }
         SmallWindow::KeyPick(k) => {
             !matches!(k.value, KeyValue::Rejected(_))
                 && !k
@@ -455,9 +655,15 @@ pub(super) fn can_accept(small: &SmallWindow, s: &Settings) -> bool {
     }
 }
 
-fn title(small: &SmallWindow) -> String {
+fn title(small: &SmallWindow, settings: &Settings) -> String {
     match small {
-        SmallWindow::KeyPick(k) => format!("「{}」にキーを追加", row_owner::key_label(k.action)),
+        SmallWindow::KeyPick(k) => {
+            if k.purpose == KeyPurpose::Inspect {
+                "キーを選ぶ".into()
+            } else {
+                format!("「{}」にキーを追加", row_owner::key_label(k.action))
+            }
+        }
         SmallWindow::InputAdd(a) => format!(
             "「{}」に{}を追加",
             label(&a.target),
@@ -467,6 +673,19 @@ fn title(small: &SmallWindow) -> String {
                 "マウスのボタン"
             }
         ),
+        SmallWindow::GestureDraw(g) if matches!(g.purpose, GestureUse::New) => {
+            "新しい形を描く".into()
+        }
+        SmallWindow::GestureDraw(g) if matches!(g.purpose, GestureUse::Redraw(_)) => {
+            if let GestureUse::Redraw(from) = &g.purpose {
+                format!(
+                    "ジェスチャ {} を描き直す",
+                    format_mouse_gesture_pattern(from)
+                )
+            } else {
+                unreachable!()
+            }
+        }
         SmallWindow::GestureDraw(g) => format!("「{}」のジェスチャを追加", label(&g.add.target)),
         SmallWindow::Confirm(Confirm::Discard) => "変更を捨てて閉じますか".into(),
         SmallWindow::Confirm(Confirm::Remove(change::Request::Assign(a))) => format!(
@@ -474,6 +693,39 @@ fn title(small: &SmallWindow) -> String {
             a.first().map(|a| input_name(&a.input)).unwrap_or_default()
         ),
         SmallWindow::Confirm(Confirm::Remove(_)) => "割り当てを外しますか".into(),
+        SmallWindow::ActionPick(d) => match &d.usage {
+            action_pick::Use::Key(c) => format!("{} に操作を追加", c.display_name()),
+            action_pick::Use::Assignment(t, i) => format!(
+                "{} / {} の操作を選ぶ",
+                match t {
+                    model::CandidateTarget::Grouped => "一覧・画像・動画",
+                    model::CandidateTarget::Screen(Screen::Image) => {
+                        let action = if let Some(change::Choice::Action(a)) = &d.choice {
+                            a.clone()
+                        } else {
+                            model::resolved(
+                                &settings.ring_shortcuts,
+                                Screen::Image,
+                                &input::as_model(i),
+                                OPEN,
+                            )
+                            .action
+                        };
+                        assignment::image_name(assignment::linked_page(
+                            settings,
+                            Some(i),
+                            &action,
+                            i.kind(),
+                        ))
+                    }
+                    model::CandidateTarget::Screen(s) => s.label(),
+                    model::CandidateTarget::EditCommon => "編集画面で共通",
+                },
+                input::as_model(i).label()
+            ),
+        },
+        SmallWindow::RightDrag(_) => "右ドラッグの使い方".into(),
+        SmallWindow::Confirm(Confirm::Change { title, .. }) => title.clone(),
         SmallWindow::None => String::new(),
     }
 }
@@ -517,6 +769,22 @@ fn capture_modifier(ctx: &egui::Context, k: &mut KeyPick) -> bool {
 
 fn disabled_reason(small: &SmallWindow) -> String {
     match small {
+        SmallWindow::GestureDraw(g) if !matches!(g.purpose, GestureUse::Assign) => {
+            "形を選んでください".into()
+        }
+        SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => {
+            if let KeyValue::Rejected(message) = &k.value {
+                return message.clone();
+            }
+            if k.key_text().is_empty() {
+                "キーを選んでください".into()
+            } else {
+                crate::keymap::parse_operation_chord(k.key_text())
+                    .err()
+                    .map(|e| controls::key_input_error_message(&e).to_string())
+                    .unwrap_or_default()
+            }
+        }
         SmallWindow::KeyPick(k) => {
             if let KeyValue::Rejected(message) = &k.value {
                 return message.clone();
@@ -555,6 +823,15 @@ pub(super) fn activated(response: &egui::Response, command: Command) -> bool {
 
 pub(super) fn accept_label(small: &SmallWindow) -> &'static str {
     match small {
+        SmallWindow::KeyPick(k) if k.purpose == KeyPurpose::Inspect => "選ぶ",
+        SmallWindow::ActionPick(d) if matches!(d.usage, action_pick::Use::Key(_)) => "追加",
+        SmallWindow::ActionPick(_) | SmallWindow::RightDrag(_) => "変更",
+        SmallWindow::GestureDraw(g) if matches!(g.purpose, GestureUse::Redraw(_)) => "変更",
+        SmallWindow::Confirm(Confirm::Change {
+            request: change::Request::DeleteGesture(_),
+            ..
+        }) => "削除",
+        SmallWindow::Confirm(Confirm::Change { .. }) => "戻す",
         SmallWindow::Confirm(Confirm::Discard) => "捨てて閉じる",
         SmallWindow::Confirm(_) => "外す",
         _ => "追加",

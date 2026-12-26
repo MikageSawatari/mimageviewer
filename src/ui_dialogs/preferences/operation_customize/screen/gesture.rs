@@ -11,7 +11,8 @@ pub(super) fn occupied(s: &Settings, g: &GestureDraw) -> bool {
     })
 }
 
-pub(super) fn body(ui: &mut egui::Ui, g: &mut GestureDraw) {
+pub(super) fn body(ui: &mut egui::Ui, s: &Settings, g: &mut GestureDraw, body_height: f32) {
+    let top = ui.cursor().min.y;
     let instruction =
         "枠の中で、右ボタンを押したまま動かします (8 動作まで)。描き直すと置き換わります。";
     let mut font = egui::TextStyle::Body.resolve(ui.style());
@@ -26,11 +27,20 @@ pub(super) fn body(ui: &mut egui::Ui, g: &mut GestureDraw) {
             .wrap_mode(egui::TextWrapMode::Extend),
     );
 
+    let screens = if matches!(g.purpose, GestureUse::Assign) {
+        input_add::screens_height(ui, &g.add)
+    } else {
+        0.0
+    };
+    let consumed = ui.cursor().min.y - top;
+    let drawing_height = (body_height
+        - consumed
+        - screens
+        - ui.text_style_height(&egui::TextStyle::Body)
+        - 3.0 * ui.spacing().item_spacing.y)
+        .clamp(70.0, 150.0);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width().floor(),
-            (ui.available_height() - 70.0).clamp(70.0, 150.0),
-        ),
+        egui::vec2(ui.available_width().floor(), drawing_height),
         egui::Sense::drag(),
     );
     super::super::access(&response, "ジェスチャを描く枠");
@@ -98,7 +108,9 @@ pub(super) fn body(ui: &mut egui::Ui, g: &mut GestureDraw) {
         "描いた形: {}",
         format_mouse_gesture_pattern(&g.pattern)
     ));
-    input_add::screens(ui, &mut g.add);
+    if matches!(g.purpose, GestureUse::Assign) {
+        input_add::screens(ui, s, &mut g.add);
+    }
     if g.pattern.is_empty() {
         if !g.points.is_empty() {
             ui.label("短すぎます。もう少し長く描いてください。");
@@ -113,7 +125,12 @@ pub(super) fn body(ui: &mut egui::Ui, g: &mut GestureDraw) {
 }
 
 pub(super) fn result(ui: &mut egui::Ui, s: &Settings, g: &mut GestureDraw) {
-    if occupied(s, g) {
+    if matches!(g.purpose, GestureUse::Redraw(_)) {
+        ui.label(
+            "1 つの画面だけ形を変える時は、新しい形を追加し、元の形をその画面で「なし」にします",
+        );
+    }
+    if matches!(g.purpose, GestureUse::Assign) && occupied(s, g) {
         ui.horizontal(|ui| {
             ui.label(format!(
                 "{} はもう使っています。",

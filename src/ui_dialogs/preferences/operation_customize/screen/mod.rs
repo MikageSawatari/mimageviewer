@@ -1,4 +1,4 @@
-//! §1.1319 stage 2. This entry is used only by tests and snapshot fixtures until stage 4.
+//! §1.1319 stages 2–3. This entry is used only by tests and snapshot fixtures until stage 4.
 #![allow(dead_code)] // §1.1319 段4の切り替えで外す。
 use super::{PreferencesState, change, controls, model, row_owner};
 use crate::{
@@ -10,10 +10,13 @@ use crate::{
 };
 use controls::OperationOverviewTarget as Target;
 use eframe::egui;
+mod action_pick;
 mod assignment;
 mod detail;
 mod gesture;
+mod input;
 mod input_add;
+mod input_windows;
 mod key_pick;
 mod state;
 mod table;
@@ -28,14 +31,15 @@ pub(crate) enum Outcome {
     Share,
 }
 pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut State) -> Outcome {
-    crate::ime_focus::install_ime_input_policy(ctx);
     cache(settings, state);
     let blocked = !matches!(state.small, SmallWindow::None);
     let mut result = Outcome::None;
     // Snapshot the owner before drawing. Newly opened windows cannot consume the
     // key that activated their parent, and a closing frame remains disabled.
     if let SmallWindow::KeyPick(k) = &mut state.small {
-        key_preview(settings, k);
+        if k.purpose == KeyPurpose::Assign {
+            key_preview(settings, k);
+        }
     }
     let accept_before = windows::can_accept(&state.small, settings);
     let mut command = windows::keyboard(ctx, &mut state.small);
@@ -72,7 +76,15 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
             }
             ui.separator();
             let available = ui.available_rect_before_wrap();
-            let right_width = (available.width() * 0.36).clamp(380.0, 500.0).floor();
+            let right_width = if state.tab == Tab::Operations {
+                (available.width() * 0.36).clamp(380.0, 500.0).floor()
+            } else {
+                available.width()
+                    - (available.width() - 730.0 - 64.0)
+                        .clamp(260.0, 380.0)
+                        .floor()
+                    - 24.0
+            };
             let split = available.right() - right_width - 12.0;
             let left_rect = egui::Rect::from_min_max(
                 available.min,
@@ -92,13 +104,21 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
                     .max_rect(left_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            table::draw(&mut left, settings, state);
+            if state.tab == Tab::Operations {
+                table::draw(&mut left, settings, state);
+            } else {
+                input::selector(&mut left, settings, state);
+            }
             let mut right = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(right_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             );
-            detail::draw(&mut right, settings, state);
+            if state.tab == Tab::Operations {
+                detail::draw(&mut right, settings, state);
+            } else {
+                input::detail(&mut right, settings, state);
+            }
             let mut band = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(header_rect)
@@ -110,9 +130,26 @@ pub(crate) fn show(ctx: &egui::Context, settings: &mut Settings, state: &mut Sta
             let ui = &mut band;
             ui.horizontal(|ui| {
                 ui.heading("操作カスタマイズ");
-                let _ = ui.selectable_label(true, "操作から探す");
-                ui.add_enabled(false, egui::Button::new("入力から決める"))
-                    .on_disabled_hover_text("入力から決めるの画面");
+                let previous = state.tab;
+                if ui
+                    .add(egui::Button::new("操作から探す").selected(state.tab == Tab::Operations))
+                    .clicked()
+                {
+                    state.tab = Tab::Operations;
+                }
+                if ui
+                    .add(egui::Button::new("入力から決める").selected(state.tab == Tab::Input))
+                    .clicked()
+                {
+                    state.tab = Tab::Input;
+                }
+                if previous != state.tab {
+                    state.reveal = if state.tab == Tab::Input {
+                        Some(Reveal::Input(state.input.clone()))
+                    } else {
+                        state.selected.clone().map(Reveal::Operation)
+                    };
+                }
                 ui.add_enabled(false, egui::Button::new("動きの設定"))
                     .on_disabled_hover_text("動きの設定の画面");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -175,16 +212,19 @@ fn wrapped_label(
     child.add(egui::Label::new(galley))
 }
 fn open_action(state: &mut State, action: KeyAction) {
+    state.tab = Tab::Operations;
     state.filters = Filters::default();
     state.selected = Some(Target::Key(action));
-    state.reveal = state.selected.clone();
+    state.reveal = state.selected.clone().map(Reveal::Operation);
 }
 pub mod snapshots;
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::{assert_dialog_ownership, typing_fields};
+pub(crate) use tests::{
+    assert_dialog_ownership, stage3_contract, typing_fields, typing_input_fields,
+};
 
 pub(super) fn scroll<R>(
     ui: &mut egui::Ui,

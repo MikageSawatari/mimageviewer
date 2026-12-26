@@ -95,7 +95,7 @@ pub(super) fn screens(row: &Row) -> String {
                     .destinations
                     .contains(&change::Destination::Screen(Screen::PageOverview))
             {
-                Some("画像 (ページ一覧も同じ)".into())
+                Some(image_name(true).into())
             } else if screen == Screen::PageOverview
                 && !row
                     .destinations
@@ -115,7 +115,16 @@ pub(super) fn reason(
     input: &model::Input,
     wide: bool,
 ) -> Option<String> {
-    if model::resolved(&s.ring_shortcuts, screen, input, OPEN)
+    reason_for(&s.ring_shortcuts, s.gamepad_enabled, screen, input, wide)
+}
+pub(super) fn reason_for(
+    settings: &RingShortcutSettings,
+    gamepad_enabled: bool,
+    screen: Screen,
+    input: &model::Input,
+    wide: bool,
+) -> Option<String> {
+    if model::resolved(settings, screen, input, OPEN)
         .unavailable_message(screen, input.kind(), OPEN)
         .is_some()
     {
@@ -128,15 +137,24 @@ pub(super) fn reason(
     if screen.is_edit() && kind == route::AssignmentInput::Ring {
         return Some("リングは使えません".into());
     }
-    let mode = s
-        .ring_shortcuts
-        .right_drag_mode(super::super::right_drag::right_drag_context(screen));
+    let mode = settings.right_drag_mode(super::super::right_drag::right_drag_context(screen));
+    mode_reason(&mode, kind, gamepad_enabled, wide)
+}
+pub(super) fn mode_reason(
+    mode: &RightDragMode,
+    kind: route::AssignmentInput,
+    pad: bool,
+    wide: bool,
+) -> Option<String> {
+    if kind == route::AssignmentInput::MouseButton {
+        return None;
+    }
     let wanted = if kind == route::AssignmentInput::Gesture {
         RightDragMode::MouseGesture
     } else {
         RightDragMode::RingShortcut
     };
-    if mode == wanted {
+    if *mode == wanted {
         return None;
     }
     let short = match mode {
@@ -147,12 +165,75 @@ pub(super) fn reason(
     if !wide {
         return Some(short.into());
     }
-    let place = if kind == route::AssignmentInput::Ring
-        && super::super::right_drag::input_works(s, screen, kind)
-    {
+    let place = if kind == route::AssignmentInput::Ring && pad {
         "パッドでは使えます"
     } else {
         "動きの設定で変更可"
     };
     Some(format!("{short}（{place}）"))
+}
+pub(super) fn note_width(
+    ui: &egui::Ui,
+    kind: route::AssignmentInput,
+    pad: bool,
+    wide: bool,
+) -> f32 {
+    [
+        RightDragMode::Disabled,
+        RightDragMode::MouseGesture,
+        RightDragMode::RingShortcut,
+    ]
+    .iter()
+    .filter_map(|m| mode_reason(m, kind, pad, wide))
+    .chain(std::iter::once("この画面では使えません".into()))
+    .map(|text| {
+        ui.painter()
+            .layout_no_wrap(
+                text,
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x
+            .ceil()
+    })
+    .fold(0.0, f32::max)
+}
+
+pub(super) fn image_name(linked: bool) -> &'static str {
+    if linked {
+        "画像 (ページ一覧も同じ)"
+    } else {
+        "画像"
+    }
+}
+pub(super) fn linked_page(
+    s: &Settings,
+    input: Option<&change::Input>,
+    action: &RingActionId,
+    kind: route::AssignmentInput,
+) -> bool {
+    if input.is_some_and(|i| {
+        matches!(
+            i,
+            change::Input::Button(MouseButtonSlot::Back | MouseButtonSlot::Forward)
+        )
+    }) {
+        return false;
+    }
+    let route = route::inherited_route(
+        &route::canonical(action.clone(), Screen::PageOverview, kind),
+        Screen::PageOverview,
+        kind,
+        OPEN,
+    );
+    route.execution.is_ok()
+        && route.selectable.is_ok()
+        && input.is_none_or(|i| {
+            change::saved_value(
+                &s.ring_shortcuts,
+                change::Destination::Screen(Screen::PageOverview),
+                i,
+            ) == change::SavedValue::Absent
+        })
 }
