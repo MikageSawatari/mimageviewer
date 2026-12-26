@@ -210,8 +210,8 @@ export function videoEndDecision({
   if (!ended && !playing) return { kind: "continue" };
 
   const position = Math.max(0, Number(positionSecs) || 0);
+  const previous = previousPositionSecs == null ? NaN : Number(previousPositionSecs);
   if (ended) {
-    const previous = Number(previousPositionSecs);
     const intervalPosition = Number.isFinite(previous) && previous <= position
       ? previous
       : position;
@@ -220,7 +220,6 @@ export function videoEndDecision({
       positionSecs: videoLoopInterval(behavior, intervalPosition).start,
     };
   }
-  const previous = Number(previousPositionSecs);
   if (!Number.isFinite(previous) || position < previous || position <= previous + 1.0e-9) {
     return { kind: "continue" };
   }
@@ -1826,6 +1825,7 @@ export class VideoStreamViewer {
     this.seekThumbnailClear = Promise.resolve();
     this.endBehavior = { kind: "stop" };
     this.endPositionSample = null;
+    this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.remoteSessionState = { blocksInteraction: false };
     this.remoteSessionResume = null;
@@ -2364,14 +2364,10 @@ export class VideoStreamViewer {
     this.codecs = String(started.codec ?? "");
     this.updateAudioProcessing(started.audio_processing, false);
     this.endBehavior = started.end_behavior ?? { kind: "stop" };
-    this.endPositionSample = null;
+    this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
-    this.timelineAnchor = {
-      sourcePositionSecs: Math.max(0, Number(started.source_origin_secs) || 0),
-      mediaTimeSecs: 0,
-    };
-    this.timelineAnchorGeneration = this.generation;
+    this.setTimelineAnchor(this.generation, Math.max(0, Number(started.source_origin_secs) || 0));
     this.updateDiagnostics(started);
     this.menu.setMediaState(this.menuState());
 
@@ -2389,8 +2385,7 @@ export class VideoStreamViewer {
         ));
         this.generation = sought.generation;
         playlistUrl = sought.playlist;
-        this.timelineAnchor.sourcePositionSecs = startSeekTarget;
-        this.timelineAnchorGeneration = this.generation;
+        this.setTimelineAnchor(this.generation, startSeekTarget);
       } catch (error) {
         if (error?.name === "AbortError" || this.destroyed) return;
         this.showOperationalError(error, "同じ位置から再開できませんでした");
@@ -2694,6 +2689,7 @@ export class VideoStreamViewer {
         this.showNotice(decision.message, "waiting");
         const target = this.generationSwitch.currentTarget();
         if (target) {
+          this.seekTargetSample = null;
           this.switchGeneration(target, {
             force: true,
             initialRetryDelayMs: decision.retryDelayMs,
@@ -2825,10 +2821,18 @@ export class VideoStreamViewer {
 
   handlePlaybackBoundary(ended) {
     if (this.destroyed || this.endTransitionPending) return;
-    const position = this.currentPosition();
     const previous = this.endPositionSample?.generation === this.generation
       ? this.endPositionSample.positionSecs
-      : null;
+      : this.seekTargetSample?.generation === this.generation
+        ? this.seekTargetSample.positionSecs
+        : null;
+    let position = this.currentPosition();
+    if (this.seekTargetSample?.generation === this.generation) {
+      const target = this.seekTargetSample.positionSecs;
+      // Protect only boundary decisions from media-clock rounding after a local seek.
+      if (position >= target) this.seekTargetSample = null;
+      position = Math.max(position, target);
+    }
     this.endPositionSample = {
       generation: this.generation,
       positionSecs: position,
@@ -2865,7 +2869,6 @@ export class VideoStreamViewer {
       .then(() => this.playIfRequested())
       .catch((error) => this.showOperationalError(error, "ループ再生を続けられませんでした"))
       .finally(() => {
-        this.endPositionSample = null;
         this.endTransitionPending = false;
       });
   }
@@ -3111,6 +3114,7 @@ export class VideoStreamViewer {
     // Browser equivalent of the PC player's seek-serial baseline reset: a paused/manual
     // seek across a chapter boundary is not normal playback crossing that boundary.
     this.endPositionSample = null;
+    this.seekTargetSample = null;
     const plan = videoSeekPlan({
       targetPositionSecs,
       durationSecs: this.duration,
@@ -3119,6 +3123,10 @@ export class VideoStreamViewer {
       seekableRanges: seekableRanges(this.video),
     });
     if (plan.kind === "local") {
+      this.seekTargetSample = {
+        generation: this.generation,
+        positionSecs: plan.positionSecs,
+      };
       this.video.currentTime = plan.mediaTimeSecs;
       this.finishSeekPreview(previewRequest);
       this.updateProgress();
@@ -3148,11 +3156,7 @@ export class VideoStreamViewer {
     }
     this.generation = sought.generation;
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
-    this.timelineAnchor = {
-      sourcePositionSecs: plan.positionSecs,
-      mediaTimeSecs: 0,
-    };
-    this.timelineAnchorGeneration = sought.generation;
+    this.setTimelineAnchor(sought.generation, plan.positionSecs);
     try {
       const attached = await this.switchGeneration({
         session: this.session,
@@ -3277,6 +3281,13 @@ export class VideoStreamViewer {
     await this.refreshGeneration();
   }
 
+  setTimelineAnchor(generation, sourcePositionSecs) {
+    this.timelineAnchor = { sourcePositionSecs, mediaTimeSecs: 0 };
+    this.timelineAnchorGeneration = generation;
+    // A new generation starts at its origin, which is its first previous position.
+    this.endPositionSample = { generation, positionSecs: sourcePositionSecs };
+  }
+
   applyServerState(mediaState) {
     this.lastState = mediaState;
     if (typeof mediaState.has_video === "boolean") this.setHasVideo(mediaState.has_video);
@@ -3309,11 +3320,11 @@ export class VideoStreamViewer {
         stateGeneration: mediaState.generation,
       })
     ) {
-      this.timelineAnchor = videoTimelineAnchor({
+      const anchor = videoTimelineAnchor({
         sourceOriginSecs: mediaState.source_origin_secs,
         durationSecs: this.duration,
       });
-      this.timelineAnchorGeneration = mediaState.generation;
+      this.setTimelineAnchor(mediaState.generation, anchor.sourcePositionSecs);
     }
     this.updateProgress();
     this.updateDiagnostics(mediaState);
