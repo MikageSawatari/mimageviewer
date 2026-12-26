@@ -3566,7 +3566,7 @@ fn compose_book_page_with_cancel(
         {
             match crate::export_crop::CropDb::open_at(db_path) {
                 Ok(db) => {
-                    if let Err(error) = db.set(page_key, resolved) {
+                    if let Err(error) = db.adopt_source_size(page_key, crop, resolved) {
                         crate::logger::log(format!(
                             "books: failed to adopt legacy crop source size key={page_key} error={error}"
                         ));
