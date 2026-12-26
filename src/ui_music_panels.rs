@@ -1340,6 +1340,7 @@ impl App {
         }
     }
 
+    /// 相対シーク (現在位置 + delta を [0, duration] にクランプして seek)。←→ シークキーの実体で、
     /// 動画 `seek_relative` の音声版。seek 後のループ target 再計算のため `music_seek_to` に集約する。
     pub(crate) fn music_seek_relative(&mut self, fs_idx: usize, delta_secs: f64) {
         let (pos, dur) = match self.fs_cache.get(&fs_idx) {

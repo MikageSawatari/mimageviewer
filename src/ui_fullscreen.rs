@@ -116868,7 +116868,9 @@ mod music_overflow_tests {
     #[test]
     fn music_timeline_blocked_waveform_drag_does_not_consume_moves_or_open_reanchor() {
         let (mut app, ctx) = fixture();
-        frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new(), egui::Modifiers::NONE);
+        }
         let (_, graph, clip, _, _) = ctx
             .data(|data| {
                 data.get_temp::<(egui::Rect, egui::Rect, egui::Rect, f32, f32)>(egui::Id::unique(

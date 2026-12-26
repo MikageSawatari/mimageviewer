@@ -323,7 +323,7 @@ fn loop_section_1290_explicit_eof_replay_counts_move_without_loop_return() {
         assert!(player.is_at_eof());
         let before = player.loop_section_moves();
         if toggle {
-            player.toggle_play_with_origin(PlaybackStartOrigin::UserPlay);
+            player.toggle_play();
         } else {
             player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
         }
