@@ -210,8 +210,8 @@ export function videoEndDecision({
   if (!ended && !playing) return { kind: "continue" };
 
   const position = Math.max(0, Number(positionSecs) || 0);
+  const previous = previousPositionSecs == null ? NaN : Number(previousPositionSecs);
   if (ended) {
-    const previous = Number(previousPositionSecs);
     const intervalPosition = Number.isFinite(previous) && previous <= position
       ? previous
       : position;
@@ -220,7 +220,6 @@ export function videoEndDecision({
       positionSecs: videoLoopInterval(behavior, intervalPosition).start,
     };
   }
-  const previous = Number(previousPositionSecs);
   if (!Number.isFinite(previous) || position < previous || position <= previous + 1.0e-9) {
     return { kind: "continue" };
   }
@@ -1826,6 +1825,7 @@ export class VideoStreamViewer {
     this.seekThumbnailClear = Promise.resolve();
     this.endBehavior = { kind: "stop" };
     this.endPositionSample = null;
+    this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.remoteSessionState = { blocksInteraction: false };
     this.remoteSessionResume = null;
@@ -2365,6 +2365,7 @@ export class VideoStreamViewer {
     this.updateAudioProcessing(started.audio_processing, false);
     this.endBehavior = started.end_behavior ?? { kind: "stop" };
     this.endPositionSample = null;
+    this.seekTargetSample = null;
     this.endTransitionPending = false;
     this.seekInput.max = String(this.duration);
     this.timelineAnchor = {
@@ -2825,7 +2826,13 @@ export class VideoStreamViewer {
 
   handlePlaybackBoundary(ended) {
     if (this.destroyed || this.endTransitionPending) return;
-    const position = this.currentPosition();
+    let position = this.currentPosition();
+    if (this.seekTargetSample?.generation === this.generation) {
+      const target = this.seekTargetSample.positionSecs;
+      // Protect only boundary decisions from media-clock rounding after a local seek.
+      if (position >= target) this.seekTargetSample = null;
+      position = Math.max(position, target);
+    }
     const previous = this.endPositionSample?.generation === this.generation
       ? this.endPositionSample.positionSecs
       : null;
@@ -3111,6 +3118,7 @@ export class VideoStreamViewer {
     // Browser equivalent of the PC player's seek-serial baseline reset: a paused/manual
     // seek across a chapter boundary is not normal playback crossing that boundary.
     this.endPositionSample = null;
+    this.seekTargetSample = null;
     const plan = videoSeekPlan({
       targetPositionSecs,
       durationSecs: this.duration,
@@ -3119,6 +3127,10 @@ export class VideoStreamViewer {
       seekableRanges: seekableRanges(this.video),
     });
     if (plan.kind === "local") {
+      this.seekTargetSample = {
+        generation: this.generation,
+        positionSecs: plan.positionSecs,
+      };
       this.video.currentTime = plan.mediaTimeSecs;
       this.finishSeekPreview(previewRequest);
       this.updateProgress();

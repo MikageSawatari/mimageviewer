@@ -503,6 +503,10 @@ thumbnail を含めない。
   Full は 0 秒、Chapter / Bookmark は現在区間の開始へ戻る。区間データが無い Chapter /
   Bookmark は本体と同じく Full へ降格する。スライドショーの終端動作は静止画専用で動画には
   適用しない。次動画は Web の既存 `renderVideoViewer` → `VideoStreamViewer.start` 経路で開く
+  - 前回位置が無い (`null` / `undefined`) 時は通常の境界判定を見送り、EOF は今の位置で区間を選ぶ (§1.1323)。数値の 0 は前回位置として扱う。
+  - local シークは `currentTime` 代入前に世代と目標を保持し、終端判定と前回位置の記録だけ「今の位置と目標の大きい方」を使う。区間は保存せず、許容幅は変えない。
+    目標は次のシーク・start・到達時に消し、世代が違えば使わない。ループ帰還の完了時には消さない。
+    表示・進捗送信・画質や音声トラック切替の位置は従来どおり。Node テストで確認、ブラウザは未確認。
 - clockless worker は generation 開始 (origin / 先読み目標)、最初の映像 PTS、EOF から Finishing
   への遷移、先読み満杯の park / resume、最終 fragment 公開と ended、停止理由
   (complete / cancel / error) を `remote-stream clockless ...` の通常ログへ残す
