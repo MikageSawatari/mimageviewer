@@ -724,7 +724,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
                             align_wrapping_content(ui);
                             ui.set_min_width(ui.available_width());
-                            ui.weak("操作を選ぶと、ここで割り当てを変えられます");
+                            ui.weak("操作を選ぶと、ここで割り当てを変えられます。表の薄い割り当ては、今の右ドラッグなどの設定では働きません");
                         });
                     }
                 })
@@ -1298,7 +1298,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
             let mut gesture_removals = Vec::new();
             let mut addition = None;
             let mut draw_new = false;
-            edit_row(
+            let columns = edit_row(
                 ui,
                 title,
                 title != "ジェスチャ",
@@ -1472,9 +1472,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                                                 crate::ring_shortcut::RightDragMode::MouseGesture
                                             } else {
                                                 crate::ring_shortcut::RightDragMode::RingShortcut
-                                            },
-                                            false,
-                                        );
+                                            });
                                     }
                                     if kind == route::AssignmentInput::Gesture
                                         && ui
@@ -1610,7 +1608,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                 route::AssignmentInput::Gesture | route::AssignmentInput::Ring
             ) {
                 let screens = assigned_screens;
-                right_drag_status(
+                right_drag::compact_right_drag_status(
                     ui,
                     state,
                     &screens,
@@ -1619,7 +1617,7 @@ fn editor(ui: &mut egui::Ui, state: &mut PreferencesState, target: &Target) {
                     } else {
                         crate::ring_shortcut::RightDragMode::RingShortcut
                     },
-                    true,
+                    columns,
                 );
             }
             for (s, input) in removal {
@@ -1770,13 +1768,18 @@ fn assignment_rows(
     result
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EditColumns {
+    pub name_width: f32,
+    pub gap: f32,
+}
 fn edit_row(
     ui: &mut egui::Ui,
     title: &str,
     stripe: bool,
     values: impl FnOnce(&mut egui::Ui),
     add: impl FnOnce(&mut egui::Ui),
-) {
+) -> EditColumns {
     let width = ui.available_width();
     let gap = point_width(6.0_f32.min(width / 2.0), false);
     let add_width = point_width(114.0_f32.min(width - 2.0 * gap), false);
@@ -1826,6 +1829,7 @@ fn edit_row(
             ),
         );
     }
+    EditColumns { name_width, gap }
 }
 
 #[cfg(test)]

@@ -852,15 +852,18 @@ pub(crate) fn contents(
 pub(super) fn overlap_messages(
     keymap: &crate::keymap::Keymap,
     conflicts: &[crate::keymap::BindingConflict],
-) -> std::collections::HashMap<KeyAction, String> {
-    let actions: HashSet<_> = conflicts
+) -> std::collections::HashMap<(KeyAction, crate::keymap::Chord), String> {
+    let targets: HashSet<_> = conflicts
         .iter()
-        .flat_map(|c| std::iter::once(c.action).chain(c.other_action))
+        .flat_map(|c| {
+            std::iter::once((c.action, c.chord)).chain(c.other_action.map(|a| (a, c.chord)))
+        })
         .collect();
-    actions
+    targets
         .into_iter()
-        .filter_map(|action| {
-            key_status::overlap_message(keymap, conflicts, action).map(|message| (action, message))
+        .filter_map(|(action, chord)| {
+            key_status::overlap_message(keymap, conflicts, action, chord)
+                .map(|m| ((action, chord), m))
         })
         .collect()
 }

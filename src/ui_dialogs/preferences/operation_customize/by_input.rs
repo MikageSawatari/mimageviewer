@@ -456,7 +456,6 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state,
                 &[screen],
                 crate::ring_shortcut::RightDragMode::MouseGesture,
-                false,
             );
             if screen.is_added() {
                 screen_gestures(ui, state, screen);
@@ -475,7 +474,6 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state,
                 &[Screen::Crop],
                 crate::ring_shortcut::RightDragMode::MouseGesture,
-                false,
             );
             let target = input.candidate_target(state.operation_view.input_screen);
             let action = state
@@ -498,7 +496,6 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
                 state,
                 &[Screen::Crop],
                 crate::ring_shortcut::RightDragMode::MouseGesture,
-                false,
             );
             gesture_profile(ui, state, RightDragContext::EditMode);
             return;
@@ -609,8 +606,14 @@ fn right(ui: &mut egui::Ui, state: &mut PreferencesState) {
         } else {
             crate::ring_shortcut::RightDragMode::MouseGesture
         };
-        right_drag_status(ui, state, &screens, mode, false);
-        if matches!(input, Input::Ring(_)) && !state.settings.gamepad_enabled {
+        right_drag_status(ui, state, &screens, mode);
+        if matches!(input, Input::Ring(_))
+            && !state.settings.gamepad_enabled
+            && !state
+                .operation_view
+                .input_screen
+                .is_some_and(|s| s.is_edit())
+        {
             ui.small("ゲームパッドは無効です。動きの設定で有効にできます。");
         }
     }
@@ -1310,7 +1313,7 @@ pub(super) fn key_assignments(
         let cache = state.command_keymap();
         let messages: Vec<_> = actions
             .iter()
-            .filter_map(|a| cache.overlap_messages.get(a))
+            .filter_map(|a| cache.overlap_messages.get(&(*a, chord)))
             .collect();
         if let Some(first) = messages.first() {
             ui.label(if messages.iter().all(|m| m == first) {

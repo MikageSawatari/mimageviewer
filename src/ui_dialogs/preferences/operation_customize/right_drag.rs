@@ -19,9 +19,8 @@ pub(super) fn right_drag_status(
     state: &mut PreferencesState,
     screens: &[Screen],
     wanted: RightDragMode,
-    compact: bool,
 ) {
-    right_drag_status_for_selection(ui, state, screens, screens, wanted, compact);
+    right_drag_status_for_selection(ui, state, screens, screens, wanted);
 }
 
 /// This is availability of the assigned input; routing still checks the action.
@@ -54,6 +53,9 @@ pub(super) fn input_reason(
     screen: Screen,
     kind: route::AssignmentInput,
 ) -> Option<String> {
+    if screen.is_edit() && kind == route::AssignmentInput::Ring {
+        return Some("編集画面ではリングを使いません".into());
+    }
     if kind == route::AssignmentInput::MouseButton {
         return None;
     }
@@ -88,7 +90,6 @@ pub(super) fn right_drag_status_for_selection(
     screens: &[Screen],
     selected: &[Screen],
     wanted: RightDragMode,
-    compact: bool,
 ) {
     let contexts: Vec<_> = RightDragContext::all()
         .iter()
@@ -146,7 +147,7 @@ pub(super) fn right_drag_status_for_selection(
         if pad && !gesture && used != total {
             message.push_str(" (パッドの X+方向では使えます)");
         }
-        if !compact && used != total {
+        if used != total {
             message.push_str(&format!("。下で「{purpose}」を選ぶと使えます"));
             if conflict {
                 message.push_str(&format!(
@@ -166,34 +167,12 @@ pub(super) fn right_drag_status_for_selection(
     let messages: Vec<_> = (0..3)
         .flat_map(|used| [false, true].map(|conflict| make_message(used, 2, conflict, pad)))
         .collect();
-    let status_width = if compact {
-        point_width(
-            messages
-                .iter()
-                .map(|text| {
-                    ui.painter()
-                        .layout_no_wrap(text.clone(), font.clone(), ui.visuals().text_color())
-                        .size()
-                        .x
-                })
-                .fold(0.0, f32::max),
-            true,
-        )
-        .min(width)
-    } else {
-        width
-    };
     let height = point_width(
         messages
             .iter()
             .map(|text| {
                 ui.painter()
-                    .layout(
-                        text.clone(),
-                        font.clone(),
-                        ui.visuals().text_color(),
-                        status_width,
-                    )
+                    .layout(text.clone(), font.clone(), ui.visuals().text_color(), width)
                     .size()
                     .y
             })
@@ -202,6 +181,7 @@ pub(super) fn right_drag_status_for_selection(
     );
     let unavailable = selected
         .iter()
+        .filter(|&&s| contexts.contains(&right_drag_context(s)))
         .any(|&screen| !input_works(&state.settings, screen, kind));
     let color = if unavailable {
         ui.visuals().warn_fg_color
@@ -237,17 +217,23 @@ pub(super) fn right_drag_status_for_selection(
         (RightDragMode::MouseGesture, "ジェスチャ"),
         (RightDragMode::RingShortcut, "リング"),
     ];
+    let button_font = egui::TextStyle::Button.resolve(ui.style());
+    let measure_button = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.into(), button_font.clone(), ui.visuals().text_color())
+            .size()
+    };
     let button_width = point_width(
         choices
             .iter()
-            .map(|(_, n)| measure(n).x)
+            .map(|(_, n)| measure_button(n).x)
             .fold(0.0, f32::max)
             + 2.0 * ui.spacing().button_padding.x,
         true,
     );
     let row_height = (choices
         .iter()
-        .map(|(_, n)| measure(n).y)
+        .map(|(_, n)| measure_button(n).y)
         .fold(0.0, f32::max)
         + 2.0 * ui.spacing().button_padding.y)
         .max(ui.spacing().interact_size.y);
@@ -260,7 +246,7 @@ pub(super) fn right_drag_status_for_selection(
     });
     let spacing = ui.spacing().item_spacing.x;
     let draw_status = |ui: &mut egui::Ui| {
-        let (_, rect) = ui.allocate_space(egui::vec2(status_width, height.max(row_height)));
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height.max(row_height)));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -269,11 +255,6 @@ pub(super) fn right_drag_status_for_selection(
         child.add(egui::Label::new(egui::RichText::new(&text).color(color)).wrap());
     };
     let mut draw_group = |ui: &mut egui::Ui, index: usize| {
-        let name_width = if compact {
-            natural_name_widths[index]
-        } else {
-            name_width
-        };
         let group_width =
             point_width(name_width + 3.0 * button_width + 3.0 * spacing, true).min(width);
         let (_, rect) = ui.allocate_space(egui::vec2(group_width, row_height));
@@ -338,19 +319,9 @@ pub(super) fn right_drag_status_for_selection(
             }
         }
     };
-    if compact {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = spacing.max(16.0);
-            draw_status(ui);
-            for index in 0..contexts.len() {
-                draw_group(ui, index);
-            }
-        });
-    } else {
-        draw_status(ui);
-        for index in 0..contexts.len() {
-            ui.horizontal(|ui| draw_group(ui, index));
-        }
+    draw_status(ui);
+    for index in 0..contexts.len() {
+        ui.horizontal(|ui| draw_group(ui, index));
     }
     if contexts.contains(&RightDragContext::EditMode) {
         ui.add_visible(
@@ -359,5 +330,186 @@ pub(super) fn right_drag_status_for_selection(
                 "編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません",
             ),
         );
+    }
+}
+
+pub(super) fn compact_right_drag_status(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    screens: &[Screen],
+    wanted: RightDragMode,
+    columns: by_operation::EditColumns,
+) {
+    let contexts: Vec<_> = RightDragContext::all()
+        .iter()
+        .copied()
+        .filter(|c| {
+            !(wanted == RightDragMode::RingShortcut && *c == RightDragContext::EditMode)
+                && screens.iter().any(|&s| right_drag_context(s) == *c)
+        })
+        .collect();
+    if contexts.is_empty() {
+        return;
+    }
+    let names: Vec<_> = contexts
+        .iter()
+        .map(|&c| {
+            if c == RightDragContext::EditMode {
+                "編集画面"
+            } else if c == RightDragContext::ImageFullscreen
+                && state.assignment_screens.contains(&Screen::PageOverview)
+            {
+                "画像・ページ一覧"
+            } else {
+                c.label()
+            }
+        })
+        .collect();
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let button = egui::TextStyle::Button.resolve(ui.style());
+    let measure = |text: &str, font: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color())
+            .size()
+    };
+    let choices = [
+        (RightDragMode::Disabled, "未使用"),
+        (RightDragMode::MouseGesture, "ジェスチャ"),
+        (RightDragMode::RingShortcut, "リング"),
+    ];
+    let name_width = point_width(
+        names
+            .iter()
+            .map(|n| measure(n, &body).x)
+            .fold(0.0, f32::max),
+        true,
+    );
+    let widths: Vec<_> = choices
+        .iter()
+        .map(|(_, n)| {
+            point_width(
+                measure(n, &button).x + 2.0 * ui.spacing().button_padding.x,
+                true,
+            )
+        })
+        .collect();
+    let height = choices
+        .iter()
+        .map(|(_, n)| measure(n, &button).y + 2.0 * ui.spacing().button_padding.y)
+        .fold(ui.spacing().interact_size.y, f32::max)
+        .max(measure("右ドラッグの設定", &body).y);
+    let width = point_width(ui.available_width(), false);
+    let available = (width - columns.name_width - columns.gap).max(0.0);
+    let spacing = ui.spacing().item_spacing.x;
+    let pad = wanted == RightDragMode::RingShortcut && state.settings.gamepad_enabled;
+    let long = if pad {
+        "(パッドの X+方向だけで使えます)"
+    } else {
+        "(働きません)"
+    };
+    let full = point_width(measure(long, &body).x, true);
+    let status = if name_width + widths.iter().sum::<f32>() + 4.0 * spacing + full <= available {
+        long
+    } else if pad {
+        "(X+方向のみ)"
+    } else {
+        long
+    };
+    let status_width = point_width(measure(status, &body).x, true);
+    let factor = ((available - status_width - 4.0 * spacing).max(0.0)
+        / (name_width + widths.iter().sum::<f32>()))
+    .min(1.0);
+    let name_width = point_width(name_width * factor, false);
+    let kind = if wanted == RightDragMode::MouseGesture {
+        route::AssignmentInput::Gesture
+    } else {
+        route::AssignmentInput::Ring
+    };
+    for (index, &context) in contexts.iter().enumerate() {
+        let (_, rect) = ui.allocate_space(egui::vec2(width, height));
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        left_centered_label(
+            &mut row,
+            egui::vec2(columns.name_width, height),
+            egui::Label::new(if index == 0 {
+                "右ドラッグの設定"
+            } else {
+                ""
+            })
+            .truncate(),
+        );
+        let value_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + columns.name_width + columns.gap, rect.top()),
+            rect.max,
+        );
+        let mut values = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(value_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        left_centered_label(
+            &mut values,
+            egui::vec2(name_width, height),
+            egui::Label::new(names[index]).truncate(),
+        )
+        .on_hover_text(names[index]);
+        for (i, (mode, label)) in choices.iter().enumerate() {
+            let (_, button_rect) =
+                values.allocate_space(egui::vec2(point_width(widths[i] * factor, false), height));
+            let mut button_ui = values.new_child(egui::UiBuilder::new().max_rect(button_rect));
+            if state.operation_edit.proposal().is_some()
+                || (context == RightDragContext::EditMode && *mode == RightDragMode::RingShortcut)
+            {
+                button_ui.disable();
+            }
+            let current = state.settings.ring_shortcuts.right_drag_mode(context);
+            let r = button_ui.put(
+                button_rect,
+                egui::Button::new(*label)
+                    .selected(current == *mode)
+                    .truncate()
+                    .frame(true),
+            );
+            access(&r, format!("{} / 右ドラッグ: {}", names[index], label));
+            let clicked = r.clicked();
+            r.on_hover_text(*label).on_disabled_hover_text(
+                if context == RightDragContext::EditMode && *mode == RightDragMode::RingShortcut {
+                    "編集画面ではリングを使いません"
+                } else {
+                    *label
+                },
+            );
+            if clicked && current != *mode {
+                state.operation_view.peer_notice = None;
+                state
+                    .settings
+                    .ring_shortcuts
+                    .set_right_drag_mode(context, mode.clone());
+            }
+        }
+        let current = state.settings.ring_shortcuts.right_drag_mode(context);
+        let screen = screens
+            .iter()
+            .copied()
+            .find(|&s| right_drag_context(s) == context)
+            .unwrap();
+        let inactive = current != wanted;
+        let color = if input_works(&state.settings, screen, kind) {
+            values.visuals().text_color()
+        } else {
+            values.visuals().warn_fg_color
+        };
+        left_centered_label(
+            &mut values,
+            egui::vec2(status_width, height),
+            egui::Label::new(egui::RichText::new(if inactive { status } else { "" }).color(color)),
+        );
+    }
+    if contexts.contains(&RightDragContext::EditMode) {
+        ui.label("編集画面でジェスチャに使うと、消しゴム・隠蔽加工では右クリックで確定できません");
     }
 }

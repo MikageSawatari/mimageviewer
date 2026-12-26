@@ -76,7 +76,8 @@ fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_emp
             .iter()
             .filter(|(t, r)| {
                 r.top() > top
-                    && (t.starts_with("右ドラッグでは働きません")
+                    && (t == "右ドラッグの設定"
+                        || t.starts_with("右ドラッグでは働きません")
                         || t == "右ドラッグで使えます"
                         || t == "右ドラッグで働かない画面があります"
                         || t.starts_with("リング ("))
@@ -7266,7 +7267,7 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                 .with_pixels_per_point(scale)
                 .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
             h.run();
-            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます。表の薄い割り当ては、今の右ドラッグなどの設定では働きません");
             if position == 3 {
                 // Some heights end exactly between rows, so scroll until a row is cut.
                 let list = operation_list_editor_layout(&h.ctx).0;
@@ -7329,7 +7330,7 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                 assert_eq!(h.get_by_label("  OK  ").rect(), ok);
                 assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
                 assert!(
-                    h.query_by_label("操作を選ぶと、ここで割り当てを変えられます")
+                    h.query_by_label("操作を選ぶと、ここで割り当てを変えられます。表の薄い割り当ては、今の右ドラッグなどの設定では働きません")
                         .is_none()
                 );
                 let s = h.state().operation_customize_state.as_ref().unwrap();
@@ -7354,7 +7355,7 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
                     .is_none()
             );
             assert_eq!(h.query_all_by_label_contains("操作を選ぶ:").count(), 0);
-            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます。表の薄い割り当ては、今の右ドラッグなどの設定では働きません");
             let empty = operation_list_editor_layout(&h.ctx);
             assert_eq!(empty.0, before.0);
             assert_eq!(empty.1, before.1);
@@ -7363,7 +7364,7 @@ fn reserved_editor_keeps_clicked_top_middle_bottom_and_partial_rows_in_place() {
             let cleared = operation_list_editor_layout(&h.ctx);
             assert_eq!(cleared.0, before.0);
             assert_eq!(cleared.1, before.1);
-            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます");
+            h.get_by_label("操作を選ぶと、ここで割り当てを変えられます。表の薄い割り当ては、今の右ドラッグなどの設定では働きません");
             assert!(
                 h.query_all_by_label_contains("操作を選ぶ:")
                     .next()
@@ -10804,7 +10805,7 @@ fn ux_mixed_right_drag_status_reports_partial_availability_and_switches_independ
 }
 
 #[test]
-fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_default_window() {
+fn ux_compact_right_drag_setting_and_status_share_the_assignment_value_row() {
     use crate::ring_shortcut::RightDragMode as M;
     use egui_kittest::kittest::Queryable;
     for mode in [M::Disabled, M::RingShortcut, M::MouseGesture] {
@@ -10830,18 +10831,16 @@ fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_defaul
         h.get_by_label(button).scroll_to_me();
         h.run_steps(8);
         let rect = h.get_by_label(button).rect();
-        let status = if mode == M::MouseGesture {
-            "右ドラッグで使えます"
+        let heading = h.get_by_label("右ドラッグの設定").rect();
+        assert!((heading.center().y - rect.center().y).abs() <= 1.0);
+        if mode == M::MouseGesture {
+            assert!(h.query_by_label("(働きません)").is_none());
         } else {
-            "右ドラッグでは働きません"
-        };
-        let labels: Vec<_> = h.get_all_by_label(status).map(|n| n.rect()).collect();
-        assert!(
-            labels
-                .iter()
-                .any(|r| (r.top() - rect.top()).abs() <= 6.0 && r.right() <= rect.left()),
-            "{mode:?}: {labels:?} vs {rect:?}"
-        );
+            let status = h.get_by_label("(働きません)").rect();
+            assert!(
+                (status.center().y - rect.center().y).abs() <= 1.0 && status.left() > rect.right()
+            );
+        }
     }
 }
 
@@ -12205,7 +12204,7 @@ fn ux_peer_removes_only_the_exact_peer_chord_and_preserves_the_current_buffer() 
         );
         let notice = s.operation_view.peer_notice.as_ref().unwrap();
         assert!(notice.contains("F13"));
-        assert_eq!(notice.contains("のキーは無くなりました"), last);
+        assert_eq!(notice.contains("残りのキーはありません"), last);
         assert!(h.query_by_label(notice).is_some());
         assert!(h.query_by_label(&label).is_none());
         h.run_steps(12);
@@ -12909,12 +12908,10 @@ fn ux_operation_status_scene_shows_both_gesture_and_ring_states() {
         .ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
         .unwrap();
-    for name in ["右ドラッグでは働きません", "右ドラッグで使えます"] {
-        assert!(
-            viewport.contains_rect(h.get_by_label(name).rect()),
-            "both states in the editor viewport: {name}"
-        );
-    }
+    let headings: Vec<_> = h.query_all_by_label("右ドラッグの設定").collect();
+    assert_eq!(headings.len(), 2);
+    assert!(headings.iter().all(|n| viewport.contains_rect(n.rect())));
+    assert!(viewport.contains_rect(h.get_by_label("(働きません)").rect()));
     for (label, selected) in [
         ("一覧 / 右ドラッグ: ジェスチャ", false),
         ("一覧 / 右ドラッグ: リング", true),
@@ -13223,7 +13220,7 @@ fn ux_partial_overlap_notice_does_not_offer_removal_of_an_unowned_chord() {
     };
     s.command_keymap_cache = Some(std::sync::Arc::new(super::super::CommandKeymapCache {
         overlap_messages: std::collections::HashMap::from([(
-            own,
+            (own, Chord::key(KeyName::F24)),
             key_status::OVERLAP_MESSAGE.to_owned(),
         )]),
         revision: s.operation_revision(),
@@ -13422,9 +13419,9 @@ fn ux_script_overlap_uses_dispatch_order_and_refuses_a_third_operation_or_fixed_
         .find(|k| [own, peer].contains(k))
         .unwrap();
     assert_eq!(
-        key_status::overlap_message(&map, &conflicts, own),
+        key_status::overlap_message(&map, &conflicts, own, Chord::key(KeyName::F13)),
         Some(format!(
-            "一覧では『{}』が動きます",
+            "一覧では『{}』が優先されます",
             controls::contextual_key_action_label(winner)
         ))
     );
@@ -13433,7 +13430,13 @@ fn ux_script_overlap_uses_dispatch_order_and_refuses_a_third_operation_or_fixed_
         .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
     let map = Keymap::for_assignment_preview(&s.settings.keymap);
     assert_eq!(
-        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own).as_deref(),
+        key_status::overlap_message(
+            &map,
+            &map.presented_binding_conflicts(),
+            own,
+            Chord::key(KeyName::F13)
+        )
+        .as_deref(),
         Some(key_status::OVERLAP_MESSAGE)
     );
     for key in [own, peer] {
@@ -13443,7 +13446,13 @@ fn ux_script_overlap_uses_dispatch_order_and_refuses_a_third_operation_or_fixed_
     }
     let map = Keymap::for_assignment_preview(&s.settings.keymap);
     assert_eq!(
-        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own).as_deref(),
+        key_status::overlap_message(
+            &map,
+            &map.presented_binding_conflicts(),
+            own,
+            Chord::key(KeyName::Esc)
+        )
+        .as_deref(),
         Some(key_status::OVERLAP_MESSAGE)
     );
 }
@@ -13459,7 +13468,7 @@ fn ux_removing_the_last_peer_key_names_the_operation_in_the_notice() {
     assert_eq!(
         s.operation_view.peer_notice,
         Some(format!(
-            "F13 を外しました。『{}』のキーは無くなりました",
+            "『{}』から F13 を外しました。残りのキーはありません",
             controls::contextual_key_action_label(peer)
         ))
     );
@@ -13509,7 +13518,8 @@ fn ux_script_overlap_checks_default_third_bindings_too() {
         key_status::overlap_message(
             &map,
             &map.presented_binding_conflicts(),
-            KeyAction::GridScriptSlot1
+            KeyAction::GridScriptSlot1,
+            chord
         )
         .as_deref(),
         Some(key_status::OVERLAP_MESSAGE)
@@ -13608,7 +13618,7 @@ fn ux_script_overlap_message_is_shown_once_in_each_assignment_view() {
         }
         let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
         let message = format!(
-            "一覧では『{}』が動きます",
+            "一覧では『{}』が優先されます",
             controls::contextual_key_action_label(KeyAction::GridScriptSlot1)
         );
         assert_eq!(h.query_all_by_label(&message).count(), 1);
@@ -13645,9 +13655,14 @@ fn ux_global_script_pair_uses_contextual_names_without_a_leading_screen() {
     }
     let map = Keymap::for_assignment_preview(&s.settings.keymap);
     assert_eq!(
-        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own),
+        key_status::overlap_message(
+            &map,
+            &map.presented_binding_conflicts(),
+            own,
+            Chord::key(KeyName::F13)
+        ),
         Some(format!(
-            "『{}』が動きます",
+            "『{}』が優先されます",
             controls::contextual_key_action_label(own)
         ))
     );
@@ -13658,7 +13673,7 @@ fn ux_overlap_explanation_follows_the_last_peer_row() {
     let s = snapshots::OperationCustomizeSnapshot::new("ux_script_overlap").into_state();
     let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
     let message = format!(
-        "一覧では『{}』が動きます",
+        "一覧では『{}』が優先されます",
         controls::contextual_key_action_label(KeyAction::GridScriptSlot1)
     );
     let bottom = h
@@ -13671,4 +13686,230 @@ fn ux_overlap_explanation_follows_the_last_peer_row() {
     h.run_steps(8);
     let peer = controls::contextual_key_action_label(KeyAction::ScriptSlot1);
     assert!(h.get_by_label(&message).rect().top() >= h.get_by_label(&peer).rect().bottom());
+}
+
+#[test]
+fn ux_input_overlap_message_only_describes_the_visible_chord() {
+    use egui_kittest::kittest::Queryable;
+    for key in [KeyName::F13, KeyName::F14] {
+        let mut s = state();
+        s.operation_tab = OperationCustomizeTab::Input;
+        s.operation_view.input = Input::Keyboard;
+        s.operation_view.key_input = Chord::key(key).display_name();
+        s.settings.keymap.set_override_chords(
+            KeyAction::ScriptSlot1,
+            vec![Chord::key(KeyName::F13), Chord::key(KeyName::F14)],
+        );
+        s.settings
+            .keymap
+            .set_override_chords(KeyAction::GridScriptSlot2, vec![Chord::key(KeyName::F13)]);
+        let h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let message = format!(
+            "一覧では『{}』が優先されます",
+            controls::contextual_key_action_label(KeyAction::GridScriptSlot2)
+        );
+        assert_eq!(h.query_by_label(&message).is_some(), key == KeyName::F13);
+        assert!(h.query_by_label(key_status::OVERLAP_MESSAGE).is_none());
+    }
+}
+#[test]
+fn ux_preview_overlap_text_follows_the_draft_and_invalid_input_uses_saved_fallback() {
+    use egui_kittest::kittest::Queryable;
+    for initial in [KeyName::F13, KeyName::F15] {
+        let own = KeyAction::ScriptSlot1;
+        let mut s = state();
+        for (action, key) in [
+            (own, initial),
+            (KeyAction::GridScriptSlot1, KeyName::F13),
+            (KeyAction::GridScriptSlot2, KeyName::F14),
+        ] {
+            s.settings
+                .keymap
+                .set_override_chords(action, vec![Chord::key(key)]);
+        }
+        s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(own));
+        by_operation::select_targets(&mut s, &controls::OperationOverviewTarget::Key(own));
+        open_key_edit(&mut s, own);
+        let saved = s.settings.keymap.clone();
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let old = format!(
+            "一覧では『{}』が優先されます",
+            controls::contextual_key_action_label(KeyAction::GridScriptSlot1)
+        );
+        let new = format!(
+            "一覧では『{}』が優先されます",
+            controls::contextual_key_action_label(KeyAction::GridScriptSlot2)
+        );
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .key_edit_mut()
+            .inputs[0] = "F14".into();
+        h.run_steps(8);
+        assert_eq!(h.query_all_by_label(&new).count(), 1);
+        assert!(h.query_by_label(&old).is_none());
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .key_edit_mut()
+            .inputs[0] = "not-a-key".into();
+        h.run_steps(8);
+        assert_eq!(h.query_by_label(&old).is_some(), initial == KeyName::F13);
+        assert!(h.query_by_label(&new).is_none());
+        assert_eq!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .settings
+                .keymap,
+            saved
+        );
+    }
+}
+#[test]
+fn ux_compact_drag_columns_align_with_assignments_and_stay_fixed_for_three_contexts() {
+    use egui_kittest::kittest::Queryable;
+    for (size, scale) in [
+        (egui::vec2(1600.0, 900.0), 1.0),
+        (egui::vec2(1093.0, 614.0), 1.0),
+        (egui::vec2(1920.0, 1080.0), 2.0),
+    ] {
+        let mut s = snapshots::OperationCustomizeSnapshot::new("ux_inactive_table").into_state();
+        model::write(
+            &mut s.settings.ring_shortcuts,
+            Screen::Video,
+            &Input::Gesture(vec![D::Left]),
+            Some(RingActionId::ScriptSlot3),
+        );
+        let mut app = crate::app::setup_app_for_test();
+        app.show_operation_customize = true;
+        app.operation_customize_state = Some(Box::new(s));
+        let mut h = crate::test_ui::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+        h.run_steps(8);
+        let labels = [
+            "一覧 / 右ドラッグ: ジェスチャ",
+            "画像・ページ一覧 / 右ドラッグ: ジェスチャ",
+            "動画・音声 / 右ドラッグ: ジェスチャ",
+        ];
+        let rects: Vec<_> = labels.iter().map(|n| h.get_by_label(n).rect()).collect();
+        assert!(rects.iter().all(|r| r.left() == rects[0].left()));
+        let heading = h.get_by_label("右ドラッグの設定").rect();
+        let gesture = h
+            .query_all_by_label("ジェスチャ")
+            .map(|n| n.rect())
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+            .unwrap();
+        assert_eq!(heading.left(), gesture.left());
+        let names = ["一覧", "画像・ページ一覧", "動画・音声"];
+        let name_rects: Vec<_> = names
+            .iter()
+            .zip(&rects)
+            .map(|(name, button)| {
+                h.query_all_by_label(name)
+                    .map(|n| n.rect())
+                    .find(|r| (r.center().y - button.center().y).abs() <= 1.0)
+                    .unwrap()
+            })
+            .collect();
+        assert!(name_rects.iter().all(|r| r.left() == name_rects[0].left()));
+        let none = h
+            .query_all_by_label("なし")
+            .map(|n| n.rect())
+            .find(|r| r.top() < heading.top() && r.left() > heading.left())
+            .unwrap();
+        assert_eq!(none.left(), name_rects[0].left());
+        let window = h
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+            .unwrap();
+        let ok = h.get_by_label("  OK  ").rect();
+        let cancel = h.get_by_label("キャンセル").rect();
+        assert!(
+            h.ctx.content_rect().contains_rect(ok) && h.ctx.content_rect().contains_rect(cancel)
+        );
+        h.get_by_label("一覧 / 右ドラッグ: 未使用").click();
+        h.run_steps(8);
+        assert_eq!(h.get_by_label("右ドラッグの設定").rect(), heading);
+        for (label, rect) in labels.iter().zip(rects) {
+            assert_eq!(h.get_by_label(label).rect(), rect);
+        }
+        assert_eq!(h.get_by_label("  OK  ").rect(), ok);
+        assert_eq!(h.get_by_label("キャンセル").rect(), cancel);
+        assert_eq!(
+            h.ctx
+                .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                .unwrap(),
+            window
+        );
+    }
+}
+
+#[test]
+fn ux_peer_notice_names_the_source_and_lists_remaining_keys_in_order() {
+    use egui_kittest::kittest::Queryable;
+    let peer = KeyAction::GridCopyPath;
+    let mut s = ux_keyedit_draft();
+    let first = crate::keymap::parse_chord_for_action(peer, "Ctrl+C")
+        .unwrap()
+        .unwrap();
+    let second = crate::keymap::parse_chord_for_action(peer, "Ctrl+Shift+F14")
+        .unwrap()
+        .unwrap();
+    s.settings
+        .keymap
+        .set_override_chords(peer, vec![Chord::key(KeyName::F13), first, second]);
+    s.key_edit_mut().original = s.settings.keymap.clone();
+    let mut h = ux_dialog!(s, egui::vec2(1093.0, 614.0));
+    let label = format!(
+        "相手から外す: {} / F13",
+        controls::contextual_key_action_label(peer)
+    );
+    h.get_by_label(&label).scroll_to_me();
+    h.run_steps(8);
+    h.get_by_label(&label).click();
+    h.run_steps(8);
+    let message = format!(
+        "『{}』から F13 を外しました。残りのキー: {}、{}",
+        controls::contextual_key_action_label(peer),
+        first.display_name(),
+        second.display_name()
+    );
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .operation_view
+            .peer_notice
+            .as_deref(),
+        Some(message.as_str())
+    );
+    assert!(h.query_by_label(&message).is_some());
+}
+#[test]
+fn ux_edit_ring_never_shows_the_gamepad_disabled_guidance() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::Ring(RingDirection::Up);
+    s.operation_view.input_screen = Some(Screen::Erase);
+    s.settings.gamepad_enabled = false;
+    assert_eq!(
+        right_drag::input_reason(&s.settings, Screen::Erase, route::AssignmentInput::Ring)
+            .as_deref(),
+        Some("編集画面ではリングを使いません")
+    );
+    let h = ux_dialog!(s, egui::vec2(1093.0, 614.0));
+    assert!(
+        h.query_by_label("ゲームパッドは無効です。動きの設定で有効にできます。")
+            .is_none()
+    );
 }

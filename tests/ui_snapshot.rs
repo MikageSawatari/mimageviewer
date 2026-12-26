@@ -60,7 +60,8 @@ fn operation_customize_snapshot(name: &str, scene: &str, size: egui::Vec2, scale
     }
     if scene=="ux_operation_status" {
         h.get_all_by_label("一覧 / 右ドラッグ: リング").next().unwrap().scroll_to_me();h.run_steps(8);
-        for label in ["右ドラッグでは働きません","右ドラッグで使えます"] {assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));}
+        for node in h.query_all_by_label("右ドラッグの設定") {assert!(h.ctx.content_rect().contains_rect(node.rect()));}
+        assert!(h.ctx.content_rect().contains_rect(h.get_by_label("(働きません)").rect()));
     }
     h.snapshot(name);
 }

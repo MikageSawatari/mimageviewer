@@ -1485,7 +1485,8 @@ struct CommandKeymapCache {
     #[cfg(test)]
     source: crate::keymap::KeymapSettings,
     keymap: crate::keymap::Keymap,
-    overlap_messages: std::collections::HashMap<crate::keymap::KeyAction, String>,
+    overlap_messages:
+        std::collections::HashMap<(crate::keymap::KeyAction, crate::keymap::Chord), String>,
     conflicts: Vec<crate::keymap::BindingConflict>,
 }
 

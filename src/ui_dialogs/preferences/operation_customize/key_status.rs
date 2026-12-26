@@ -66,7 +66,11 @@ pub(super) fn remove_peer_key(s: &mut PreferencesState, peer: KeyAction, chord: 
         return false;
     }
     chords.retain(|&c| c != chord);
-    let empty = chords.is_empty();
+    let remaining = chords
+        .iter()
+        .map(|c| c.display_name())
+        .collect::<Vec<_>>()
+        .join("、");
     if let Err(error) = model::write_keys(&mut s.settings.keymap, peer, chords) {
         s.command_edit_error = Some(error);
         return false;
@@ -76,15 +80,16 @@ pub(super) fn remove_peer_key(s: &mut PreferencesState, peer: KeyAction, chord: 
         key.original = settings;
     }
     let name = controls::contextual_key_action_label(peer);
-    s.operation_view.peer_notice = Some(if empty {
-        format!(
-            "{} を外しました。『{}』のキーは無くなりました",
-            chord.display_name(),
-            name
-        )
-    } else {
-        format!("{} を『{}』から外しました", chord.display_name(), name)
-    });
+    s.operation_view.peer_notice = Some(format!(
+        "『{}』から {} を外しました。{}",
+        name,
+        chord.display_name(),
+        if remaining.is_empty() {
+            "残りのキーはありません".to_owned()
+        } else {
+            format!("残りのキー: {}", remaining)
+        }
+    ));
     true
 }
 pub(super) fn peer_remove_button(
@@ -123,10 +128,11 @@ pub(super) fn overlap_message(
     keymap: &Keymap,
     conflicts: &[BindingConflict],
     action: KeyAction,
+    chord: Chord,
 ) -> Option<String> {
     let related: Vec<_> = conflicts
         .iter()
-        .filter(|c| c.action == action || c.other_action == Some(action))
+        .filter(|c| c.chord == chord && (c.action == action || c.other_action == Some(action)))
         .collect();
     if related.is_empty() {
         return None;
@@ -181,9 +187,26 @@ pub(super) fn overlap_message(
     let place = screen.unwrap();
     let name = controls::contextual_key_action_label(winner.unwrap());
     Some(if place == crate::keymap::KeyContext::Global {
-        format!("『{}』が動きます", name)
+        format!("『{}』が優先されます", name)
     } else {
-        format!("{}では『{}』が動きます", place.description(), name)
+        format!("{}では『{}』が優先されます", place.description(), name)
+    })
+}
+pub(super) fn action_overlap_message(
+    messages: &std::collections::HashMap<(KeyAction, Chord), String>,
+    keymap: &Keymap,
+    action: KeyAction,
+) -> Option<String> {
+    let values: Vec<_> = keymap
+        .effective_chords(action)
+        .into_iter()
+        .filter_map(|chord| messages.get(&(action, chord)))
+        .collect();
+    let first = values.first()?;
+    Some(if values.iter().all(|m| m == first) {
+        (*first).clone()
+    } else {
+        OVERLAP_MESSAGE.into()
     })
 }
 pub(super) fn draw_overlap_message(
@@ -192,7 +215,7 @@ pub(super) fn draw_overlap_message(
     action: KeyAction,
 ) {
     let cache = state.command_keymap();
-    if let Some(message) = cache.overlap_messages.get(&action) {
+    if let Some(message) = action_overlap_message(&cache.overlap_messages, &cache.keymap, action) {
         ui.label(message);
     }
 }
@@ -204,10 +227,20 @@ pub(super) fn draw_notices(
     action: KeyAction,
 ) -> bool {
     if let Some(message) = &s.operation_view.peer_notice {
-        ui.label(message);
+        ui.add(egui::Label::new(message).wrap());
     }
+    let preview = if s.operation_edit.key_action() == Some(action) {
+        controls::preview_command_editor_conflicts(s, action, conflicts);
+        s.operation_view.cache.preview.clone()
+    } else {
+        None
+    };
     let cache = s.command_keymap();
-    for chord in cache.keymap.effective_chords(action) {
+    let conflicts = preview
+        .as_ref()
+        .map_or(conflicts, |p| p.conflicts.as_slice());
+    let keymap = preview.as_ref().map_or(&cache.keymap, |p| &p.keymap);
+    for chord in keymap.effective_chords(action) {
         if let Some((message, false)) =
             controls::command_slot_message(conflicts, action, &chord.display_name())
         {

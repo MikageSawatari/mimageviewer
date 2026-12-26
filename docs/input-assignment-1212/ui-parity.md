@@ -523,3 +523,7 @@ headless_preferences_hover_measurementは残し、現在のダイアログ全体
 - 非稼働の見本は検索と割り当ての絞り込みで4行を見せ、混在する行を選択する。安定性検査は既存の入力側の部品分類を共用する。
 - ux_compact_right_drag_status_precedes_the_single_screen_choices_in_default_windowをux_compact_right_drag_status_and_single_screen_button_share_one_row_in_default_windowへ戻し、同じ段に収まる検査を復帰。重複する用途選択は両方の状態と連動を検査し、未設定からの切替は実効値と用途以外の保存値を比べる。
 - ビルド・Rust試験・画像生成は未実施。
+
+### 相手の解除・右ドラッグの列・キーごとの競合文 (mov43、未検証)
+
+相手から外した文は相手の名前・キー・残りを明記し折り返す。compactの設定は上の行の列幅を受け取り、値の列から1区分1段で選択と非稼働の短い状態を並べる。重なりの説明は操作とchordごとに保存し、編集中はプレビューの競合と同じKeymapから作る。勝者の断定をやめ優先順を説明する。未選択枠とマニュアルの案内も更新した。ビルド・Rust試験・実機確認・画像生成は未実施。

@@ -2,6 +2,14 @@ use super::*;
 use crate::ring_shortcut::{MouseGestureBinding, RingShortcutSettings};
 use std::sync::Arc;
 
+pub(crate) struct KeyPreview {
+    pub revision: u64,
+    pub action: KeyAction,
+    pub inputs: [String; 3],
+    pub keymap: crate::keymap::Keymap,
+    pub conflicts: Arc<Vec<crate::keymap::BindingConflict>>,
+    pub messages: std::collections::HashMap<(KeyAction, crate::keymap::Chord), String>,
+}
 #[derive(Default)]
 pub(crate) struct DraftCache {
     source: Option<(
@@ -14,12 +22,7 @@ pub(crate) struct DraftCache {
     pub rebuilds: [usize; 6],
     pub summaries: std::collections::HashMap<String, String>,
     pub inherited: Vec<(Screen, Input, String)>,
-    pub preview: Option<(
-        u64,
-        KeyAction,
-        [String; 3],
-        Arc<Vec<crate::keymap::BindingConflict>>,
-    )>,
+    pub preview: Option<Arc<KeyPreview>>,
     pub patterns: Option<Arc<Vec<Vec<MouseGestureDirection>>>>,
     pub profiles: Vec<(
         String,

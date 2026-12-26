@@ -1248,6 +1248,11 @@ pub(crate) fn command_editor_conflicts(
     conflicts: &[BindingConflict],
     action: KeyAction,
 ) {
+    if state.operation_edit.key_action() != Some(action) {
+        return;
+    }
+    let preview = preview_command_editor_conflicts(state, action, conflicts);
+    let conflicts = preview.as_slice();
     let related: Vec<BindingConflict> = conflicts
         .iter()
         .copied()
@@ -1287,7 +1292,13 @@ pub(crate) fn command_editor_conflicts(
             }
         }
     }
-    super::key_status::draw_overlap_message(ui, state, action);
+    if let Some(preview) = &state.operation_view.cache.preview {
+        if let Some(message) =
+            super::key_status::action_overlap_message(&preview.messages, &preview.keymap, action)
+        {
+            ui.label(message);
+        }
+    }
 }
 
 pub(crate) fn command_chord_input_width() -> f32 {
@@ -1308,25 +1319,44 @@ pub(crate) fn preview_command_editor_conflicts(
 ) -> Arc<Vec<BindingConflict>> {
     let revision = state.operation_revision();
     let inputs = state.key_edit().inputs.clone();
-    if let Some((r, a, i, v)) = &state.operation_view.cache.preview {
-        if *r == revision && *a == action && *i == inputs {
-            return Arc::clone(v);
+    if let Some(p) = &state.operation_view.cache.preview {
+        if p.revision == revision && p.action == action && p.inputs == inputs {
+            return Arc::clone(&p.conflicts);
         }
     }
     state.operation_view.cache.rebuilds[3] += 1;
-    let Ok(chords) = parse_command_chord_inputs_for_editor(action, &state.key_edit().inputs) else {
-        let result = Arc::new(fallback.to_vec());
-        state.operation_view.cache.preview = Some((revision, action, inputs, Arc::clone(&result)));
-        return result;
+    let (keymap, conflicts, messages) = match parse_command_chord_inputs_for_editor(action, &inputs)
+    {
+        Ok(chords) => {
+            let mut settings = state.settings.keymap.clone();
+            if chords.is_empty() {
+                settings.disable_action(action);
+            } else {
+                settings.set_override_chords(action, chords);
+            }
+            let keymap = Keymap::for_assignment_preview(&settings);
+            let conflicts = keymap.presented_binding_conflicts();
+            let messages = super::overlap_messages(&keymap, &conflicts);
+            (keymap, Arc::new(conflicts), messages)
+        }
+        Err(_) => {
+            let saved = state.command_keymap();
+            (
+                saved.keymap.clone(),
+                Arc::new(fallback.to_vec()),
+                saved.overlap_messages.clone(),
+            )
+        }
     };
-    let mut settings = state.settings.keymap.clone();
-    if chords.is_empty() {
-        settings.disable_action(action);
-    } else {
-        settings.set_override_chords(action, chords);
-    }
-    let result = Arc::new(Keymap::for_assignment_preview(&settings).presented_binding_conflicts());
-    state.operation_view.cache.preview = Some((revision, action, inputs, Arc::clone(&result)));
+    let result = Arc::clone(&conflicts);
+    state.operation_view.cache.preview = Some(Arc::new(super::cache::KeyPreview {
+        revision,
+        action,
+        inputs,
+        keymap,
+        conflicts,
+        messages,
+    }));
     result
 }
 
