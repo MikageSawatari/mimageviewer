@@ -1034,6 +1034,8 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
     for _ in 0..3 {
         scrub_keeps_panels_1253_draw(&mut o);
     }
+    // Beside the centred preview: it stays while the pointer is on it.
+    let outside_preview = egui::pos2(800.0, 100.0);
     let strip = o.seek_strip_layout(egui::vec2(1280.0, 360.0)).rect;
     let panel = o.side_panel_rects()[0];
     let press_panel = |o: &mut NativeEguiOverlayState| {
@@ -1065,7 +1067,7 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
         );
     }
     // Once the preview ends, the panel is in front again without pressing it.
-    scrub_keeps_panels_1253_pointer(&mut o, egui::pos2(640.0, 100.0));
+    scrub_keeps_panels_1253_pointer(&mut o, outside_preview);
     scrub_keeps_panels_1253_draw(&mut o);
     assert!(o.last_drawn_preview_rect.is_none());
     let overlap = panel.intersect(strip).center();
@@ -1079,7 +1081,7 @@ fn scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route() {
     scrub_keeps_panels_1253_draw(&mut o);
     assert!(!panel_owns_overlap(&o));
     egui::Popup::open_id(&o.egui_ctx, egui::Id::unique("scrub_1253_combo"));
-    scrub_keeps_panels_1253_pointer(&mut o, egui::pos2(640.0, 100.0));
+    scrub_keeps_panels_1253_pointer(&mut o, outside_preview);
     scrub_keeps_panels_1253_draw(&mut o);
     assert!(!panel_owns_overlap(&o));
     egui::Popup::close_all(&o.egui_ctx);
@@ -2957,11 +2959,17 @@ fn video_panels_above_strip_1318_geometry_draw_input_and_first_frame() {
                     for panel in panels {
                         assert_eq!(panel.bottom(), strip.top() - 2.0);
                     }
-                    for _ in 0..2 {
+                    for pass in 0..2 {
                         let out = o.render_logical_once(false, true).unwrap();
                         assert!(o.bottom_hud_visible);
                         assert_eq!(out.draw_facts.left_rect, Some(panels[0]));
-                        assert_eq!(out.draw_facts.right_rect, Some(panels[1]));
+                        let right = out.draw_facts.right_rect.expect("right panel drawn");
+                        // egui measures a new Area in an invisible first pass and may shift
+                        // it sideways there; its height is already final.
+                        assert_eq!(right.y_range(), panels[1].y_range());
+                        if pass > 0 {
+                            assert_eq!(right, panels[1]);
+                        }
                         for panel in panels {
                             assert!(
                                 o.compute_hud_regions()
