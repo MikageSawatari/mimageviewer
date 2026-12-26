@@ -16784,7 +16784,8 @@ impl NativeEguiOverlayState {
         geometry.normal_bar_height + strip_height
     }
 
-    /// Drawing, wheel input and hover sustain share these minimum-sized bounds.
+    /// Drawing, clicks, wheel input and HUD regions share these minimum-sized bounds.
+    /// Hover sustain has its own range: `side_panel_hover_sustain_rects`.
     fn side_panel_rects(&self) -> [egui::Rect; 2] {
         let size = egui::vec2(
             self.width as f32 / self.pixels_per_point,
