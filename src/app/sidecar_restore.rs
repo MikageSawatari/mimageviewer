@@ -13,6 +13,9 @@ mod edit_preview_import_tests;
 #[cfg(test)]
 #[path = "edit_preview_retention_tests.rs"]
 mod edit_preview_retention_tests;
+#[cfg(test)]
+#[path = "legacy_crop_adoption_tests.rs"]
+mod legacy_crop_adoption_tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RootInputGatePass(u64);

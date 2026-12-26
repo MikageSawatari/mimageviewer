@@ -709,7 +709,7 @@ fn edit_preview_retention_a_self_sidecar_import_keeps_both_folders() {
     );
 }
 
-fn retention_spread_fixture() -> crate::app::tests::phase_c_support::AppTestEnv {
+pub(super) fn retention_spread_fixture() -> crate::app::tests::phase_c_support::AppTestEnv {
     use crate::app::{EditResultEntry, FsCacheEntry};
     let (mut env, _, _) = crate::app::tests::phase_a_seed_shared_preview();
     let folder = env.tmp.path().join("spread-book");

@@ -7430,6 +7430,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_crop_adoption_by_composite_keeps_a_newer_row() {
+        // 1.1322: the row was changed or removed after this export took its snapshot.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("export_crop.db");
+        let key = "c:/legacy-changed.png";
+        let legacy = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 6.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        };
+        let changed = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 0.0,
+                ..legacy.rect
+            },
+            source_size: Some([8, 4]),
+            ..legacy
+        };
+        let db = crate::export_crop::CropDb::open_at(&db_path).unwrap();
+        for newer in [None, Some(changed)] {
+            match newer {
+                Some(newer) => db.set(key, newer).unwrap(),
+                None => db.remove(key).unwrap(),
+            }
+            let mut edits = empty_baked_edits();
+            edits.export_crop = Some(legacy);
+            edits.crop_legacy_writeback = Some((db_path.clone(), key.to_string()));
+            let base = egui::ColorImage::filled([8, 4], egui::Color32::WHITE);
+
+            let result = compose_book_page(base, &edits).unwrap();
+
+            assert_eq!(result.image.resolution(), [4, 2]);
+            assert_eq!(db.get(key), newer);
+        }
+    }
+
+    #[test]
     fn refused_legacy_crop_basis_preserves_existing_db_row() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("export_crop.db");
