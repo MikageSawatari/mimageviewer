@@ -16450,14 +16450,19 @@ impl NativeEguiOverlayState {
             return;
         }
         let overlay_width_points = self.width as f32 / self.pixels_per_point;
+        let overlay_height_points = self.height as f32 / self.pixels_per_point;
         let [left_panel, right_panel] = self.side_panel_rects();
         let trigger = crate::ui_helpers::panel_edge_trigger_px(overlay_width_points);
         let margin = crate::ui_helpers::panel_hover_sustain_px(overlay_width_points);
-        let in_band = |p: egui::Pos2, panel: egui::Rect| p.y >= 0.0 && p.y <= panel.bottom();
+        // Opening stops above the bottom chrome even when the minimum panel
+        // height extends into it. Sustain still follows the painted panel.
+        let hover_bottom =
+            (overlay_height_points - self.side_panel_bottom_inset() - 2.0).max(native_panel_top());
+        let in_band = |p: egui::Pos2| p.y >= 0.0 && p.y <= hover_bottom;
 
         let right_open = self
             .pointer_pos
-            .is_some_and(|p| p.x >= overlay_width_points - trigger && in_band(p, right_panel));
+            .is_some_and(|p| p.x >= overlay_width_points - trigger && in_band(p));
         let right_sustain = self.right_panel_hover_latched
             && self
                 .pointer_pos
@@ -16467,7 +16472,7 @@ impl NativeEguiOverlayState {
 
         let left_open = self
             .pointer_pos
-            .is_some_and(|p| p.x <= trigger && in_band(p, left_panel));
+            .is_some_and(|p| p.x <= trigger && in_band(p));
         let left_sustain = self.jump_panel_hover_latched
             && self
                 .pointer_pos
@@ -16744,9 +16749,9 @@ impl NativeEguiOverlayState {
         (left, right)
     }
 
-    /// §1.1318: drawing, input and hover share these current-frame bounds.
+    /// §1.1318: bottom chrome occupied by the bar and strip, before panel minimums.
     /// Panel visibility forces the bottom HUD on; never consult its previous frame.
-    fn side_panel_rects(&self) -> [egui::Rect; 2] {
+    fn side_panel_bottom_inset(&self) -> f32 {
         let size = egui::vec2(
             self.width as f32 / self.pixels_per_point,
             self.height as f32 / self.pixels_per_point,
@@ -16766,7 +16771,16 @@ impl NativeEguiOverlayState {
         } else {
             0.0
         };
-        let bottom = geometry.normal_bar_height + strip_height;
+        geometry.normal_bar_height + strip_height
+    }
+
+    /// Drawing, wheel input and hover sustain share these minimum-sized bounds.
+    fn side_panel_rects(&self) -> [egui::Rect; 2] {
+        let size = egui::vec2(
+            self.width as f32 / self.pixels_per_point,
+            self.height as f32 / self.pixels_per_point,
+        );
+        let bottom = self.side_panel_bottom_inset();
         [
             native_jump_panel_rect(size.y, bottom),
             native_metadata_panel_rect(size.x, size.y, bottom),
@@ -17330,6 +17344,7 @@ impl NativeEguiOverlayState {
         let left_lock_effective = self.side_panel_frame.reserved[0];
         let side_panel_frame = self.side_panel_frame;
         let scroll_panel_rects = self.side_panel_rects();
+        let side_panel_bottom_inset = self.side_panel_bottom_inset();
         let side_panel_reach_height = panel_reach.height;
         let side_panel_reach_band = panel_reach.band;
         let mut drawn_panel_reach = NativePanelReachFrame::default();
@@ -17844,8 +17859,11 @@ impl NativeEguiOverlayState {
                         });
                     let banner_height = 26.0;
                     let banner_gap = 6.0;
-                    let banner_y =
-                        (scroll_panel_rects[0].bottom() + 2.0 - banner_height - banner_gap).max(0.0);
+                    let banner_y = (overlay_height_points
+                        - side_panel_bottom_inset
+                        - banner_height
+                        - banner_gap)
+                        .max(0.0);
                     // 左パネル幅の右端から 12pt 右、シークバー直上に配置。
                     // ユーザー案の図 (左パネル + 動画 + シークバー上にバナー) に合わせる。
                     let banner_x = native_jump_panel_width() + 12.0;
@@ -18811,9 +18829,9 @@ impl NativeEguiOverlayState {
             } else {
                 crate::ui_helpers::MetadataPanelOpenState::Closed
             };
-            self.jump_panel_hover_latched = self.visibility_hover_pos().is_some_and(|p| {
-                scroll_panel_rects[0].contains(p)
-            });
+            self.jump_panel_hover_latched = self
+                .visibility_hover_pos()
+                .is_some_and(|p| scroll_panel_rects[0].contains(p));
         }
         self.left_panel_open = left_panel_open;
         let left_panel_open_changed = left_panel_open != left_panel_open_before;

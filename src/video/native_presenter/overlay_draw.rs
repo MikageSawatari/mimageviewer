@@ -10242,7 +10242,10 @@ pub(crate) mod tests {
                     let mut commands = Vec::new();
                     draw_native_video_left_panel(
                         ctx,
-                        native_jump_panel_rect(650.0, crate::video::native_presenter::HUD_BOTTOM_HEIGHT),
+                        native_jump_panel_rect(
+                            650.0,
+                            crate::video::native_presenter::HUD_BOTTOM_HEIGHT,
+                        ),
                         0.0,
                         0.0,
                         &entries,
