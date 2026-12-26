@@ -172,3 +172,102 @@ fn legacy_crop_adoption_still_fixes_the_basis_of_an_unchanged_row() {
         "without a stored basis the region would move"
     );
 }
+
+/// Adding a page to a book fills the basis in on a worker, which reaches the database only.
+fn adopt_as_book_worker(app: &App, key: &str, size: [usize; 2]) -> CropSettings {
+    let adopted = legacy_crop().with_legacy_source_size(size);
+    assert_eq!(adopted.source_size, Some(size));
+    let db = app.export_crop_db.as_ref().unwrap();
+    assert!(db.adopt_source_size(key, legacy_crop(), adopted).unwrap());
+    adopted
+}
+
+#[test]
+fn legacy_crop_adoption_mirrors_a_basis_the_book_worker_already_stored() {
+    let mut env = retention_spread_fixture();
+    let app = &mut env.app;
+    let key = seed_legacy_row(app);
+    // A PDF page is rendered larger for the book than on screen.
+    let by_worker = adopt_as_book_worker(app, &key, [16, 24]);
+    assert_eq!(mirrored(app), Some(legacy_crop()));
+
+    let shown = app.export_crop_for_idx(IDX, [4, 6]).unwrap();
+
+    assert_eq!(shown.source_size, Some([4, 6]));
+    assert_eq!(stored(app, &key), Some(by_worker));
+    assert_eq!(
+        mirrored(app),
+        Some(by_worker),
+        "the backup holds what the database holds, basis included"
+    );
+
+    // Only the first display settles the basis. Every later frame leaves both stores alone: a
+    // second look at the database would find this row and mirror it.
+    let later = CropSettings {
+        rect: CropRect {
+            min_x: 0.0,
+            ..legacy_crop().rect
+        },
+        ..by_worker
+    };
+    app.export_crop_db
+        .as_ref()
+        .unwrap()
+        .set(&key, later)
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(app.export_crop_for_idx(IDX, [4, 6]), Some(shown));
+    }
+    assert_eq!(stored(app, &key), Some(later));
+    assert_eq!(mirrored(app), Some(by_worker));
+}
+
+#[test]
+fn legacy_crop_adoption_mirrors_only_a_stored_basis() {
+    let changed_without_basis = CropSettings {
+        rect: CropRect {
+            min_x: 0.0,
+            ..legacy_crop().rect
+        },
+        ..legacy_crop()
+    };
+    for case in ["removed", "no basis", "backup off", "unreadable"] {
+        let mut env = retention_spread_fixture();
+        let app = &mut env.app;
+        let key = seed_legacy_row(app);
+        match case {
+            "removed" => app.export_crop_db.as_ref().unwrap().remove(&key).unwrap(),
+            "no basis" => app
+                .export_crop_db
+                .as_ref()
+                .unwrap()
+                .set(&key, changed_without_basis)
+                .unwrap(),
+            "backup off" => {
+                adopt_as_book_worker(app, &key, [16, 24]);
+                app.settings.sidecar_backup_enabled = false;
+            }
+            "unreadable" => {
+                let path = crate::data_dir::get().join("export_crop.db");
+                let damaged = rusqlite::Connection::open(path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE export_crop_pages SET max_x = 'damaged', source_width = 16,
+                         source_height = 24 WHERE page_path = ?1",
+                        [&key],
+                    )
+                    .unwrap();
+                assert_eq!(damaged, 1);
+                let db = app.export_crop_db.as_ref().unwrap();
+                assert!(db.get_checked(&key).is_err());
+            }
+            _ => unreachable!(),
+        }
+        let before = stored(app, &key);
+
+        assert!(app.export_crop_for_idx(IDX, [4, 6]).is_some(), "{case}");
+
+        assert_eq!(stored(app, &key), before, "{case}");
+        assert_eq!(mirrored(app), Some(legacy_crop()), "{case}");
+    }
+}
