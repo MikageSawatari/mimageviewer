@@ -24,6 +24,9 @@ use eframe::egui;
 #[path = "../../tests/support/scroll_layout.rs"]
 mod scroll_layout;
 
+#[cfg(test)]
+mod panel_overlap_tests;
+
 use crate::app::App;
 use crate::editing_addon_download::{InstallHandle, InstallProgress, start_install};
 
@@ -311,20 +314,80 @@ impl App {
             state.cancel(); // worker へ通知 (Drop でも止まる)
         // state を drop = 閉じる
         } else {
+            maintain_editing_addon_above_panels(ctx);
             self.editing_addon_install_state = Some(state);
             ctx.request_repaint();
         }
     }
 }
 
+fn editing_addon_window_id() -> egui::Id {
+    egui::Id::unique("editing_addon_dialog")
+}
+
+/// Generic Areas can be touched later in this pass, before layer_ids reflects it.
+/// The shared helper also yields to unrelated foreground layers, so it cannot
+/// enforce this window's specific panel invariant without a one-frame overlap.
+fn maintain_editing_addon_above_panels(ctx: &egui::Context) {
+    if egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
+        return;
+    }
+    let window = egui::LayerId::new(egui::Order::Foreground, editing_addon_window_id());
+    let panels = [
+        "text_panel",
+        "text_detail_panel",
+        "erase_tool_panel",
+        "conceal_panel",
+        "local_adjust_panel",
+        "local_adjust_tool_panel",
+        "export_crop_panel",
+        "sns_split_panel",
+        "view_trim_panel",
+        "depth_parallax_panel",
+        "text_add_onomatopoeia_dialog",
+    ]
+    .map(|name| egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(name)));
+    let pointer_layer = ctx
+        .input(|input| {
+            (input.pointer.any_pressed() || input.pointer.any_released())
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        })
+        .and_then(|pos| ctx.layer_id_at(pos));
+    let needs_raise = ctx.memory(|memory| {
+        let mut above_window = false;
+        memory.layer_ids().any(|layer| {
+            if layer == window {
+                above_window = true;
+                return false;
+            }
+            panels.contains(&layer)
+                && memory.areas().is_visible(&layer)
+                && (above_window
+                    || !memory.areas().visible_last_frame(&layer)
+                    || pointer_layer == Some(layer))
+        })
+    });
+    if needs_raise {
+        ctx.move_to_top(window);
+        #[cfg(test)]
+        ctx.data_mut(|data| {
+            let key = egui::Id::unique("editing_addon_panel_raise_count");
+            let count = data.get_temp::<usize>(key).unwrap_or_default();
+            data.insert_temp(key, count + 1);
+        });
+    }
+}
+
 fn editing_addon_window(ctx: &egui::Context) -> egui::Window<'static> {
     let content = ctx.content_rect();
+    let width = 560.0_f32.min((content.width() - 32.0).max(160.0));
     egui::Window::new("編集用追加ファイルのダウンロード")
         .drag_area(egui::WindowDrag::Anywhere)
-        .id(egui::Id::unique("editing_addon_dialog"))
+        .id(editing_addon_window_id())
         .order(egui::Order::Foreground)
-        .default_pos(content.min + egui::vec2(16.0, 16.0))
-        .default_width(560.0_f32.min((content.width() - 32.0).max(160.0)))
+        .default_pos(content.min + egui::vec2(((content.width() - width) * 0.5).max(16.0), 16.0))
+        .default_width(width)
         .max_height((content.height() - 64.0).max(120.0))
         .resizable(false)
         .collapsible(false)
