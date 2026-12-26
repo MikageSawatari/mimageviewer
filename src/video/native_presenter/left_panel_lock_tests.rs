@@ -1502,6 +1502,7 @@ fn snapshot_scene(
                     let textures = (0..strip.cell_count)
                         .map(|index| (index, texture.id()))
                         .collect();
+                    let mut strip_commands = Vec::new();
                     draw_native_seek_strip(
                         ctx,
                         strip_layout,
@@ -1515,9 +1516,14 @@ fn snapshot_scene(
                         None,
                         &mut None,
                         None,
-                        &mut commands,
+                        &mut strip_commands,
                         None,
                     );
+                    // The strip asks for its images on every pass; nothing else may be sent.
+                    assert!(strip_commands.iter().all(|command| matches!(
+                        command,
+                        NativeOverlayCommand::RequestSeekStripWindow { .. }
+                    )));
                 }
                 // Keep the production HUD layer/order, including on a short
                 // viewport where the panels' minimum height reaches this band.
