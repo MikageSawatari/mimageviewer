@@ -7754,9 +7754,10 @@ mod music_timeline_center_tests {
             None
         );
         assert_eq!(app.music_timeline_center, Some(Playhead));
-        let replacement = fixture(true);
+        // The test environment holds a process-wide lock, so release it before the next one.
+        drop(app);
         // A ready stream retains the same pending request; no timer or retry is involved.
-        let mut app = replacement;
+        let mut app = fixture(true);
         app.music_timeline_center = Some(Playhead);
         assert_eq!(app.music_timeline_center_offset(0, 600.0, 30.0, 0.0), None);
         assert_eq!(app.music_timeline_center, Some(Playhead));

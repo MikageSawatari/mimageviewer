@@ -268,7 +268,7 @@ fn assert_late_crossing_resume(
     );
     app.fs_video_player(idx)
         .unwrap()
-        .set_position_for_test(boundary + 0.01);
+        .present_position_for_test(boundary + 0.01);
     app.poll_video(ctx);
     let player = app.fs_video_player(idx).unwrap();
     assert!(player.current_seek_serial() > serial);
