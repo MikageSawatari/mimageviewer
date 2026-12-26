@@ -1493,6 +1493,15 @@ enum PdfAdmissionRefusalAction {
 }
 
 fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
+    legacy_pdf_admission_case(action, None);
+}
+
+// Reuse the real independent-window Collection acceptance used by the refusal
+// fixture. The password cases differ only in worker replies and the busy seam.
+fn legacy_pdf_admission_case(
+    action: PdfAdmissionRefusalAction,
+    password_retry: Option<(bool, bool)>, // (save, refuse adoption)
+) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
@@ -1652,7 +1661,12 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                         );
                         assert!(request.navigation.is_none());
                         assert_eq!(request.action.owns_fs_navigation_lock(), !grid);
-                        pool.take().complete(3);
+                        if password_retry.is_some() {
+                            pool.take()
+                                .fail(crate::pdf_loader::PdfReadError::PasswordRequired);
+                        } else {
+                            pool.take().complete(3);
+                        }
                         let ready = receiver
                             .recv_timeout(Duration::from_secs(30))
                             .unwrap()
@@ -1660,10 +1674,17 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                             .unwrap();
                         assert_eq!(ready.target.source_path, second);
                         assert_eq!(ready.target.resolved_kind, CollectionResolvedKind::Pdf);
-                        assert!(matches!(
-                            ready.payload,
-                            CollectionNavigationPreflightPayload::PdfPages(..)
-                        ));
+                        if password_retry.is_some() {
+                            assert!(matches!(
+                                ready.payload,
+                                CollectionNavigationPreflightPayload::PdfPasswordRequired
+                            ));
+                        } else {
+                            assert!(matches!(
+                                ready.payload,
+                                CollectionNavigationPreflightPayload::PdfPages(..)
+                            ));
+                        }
                         let (sender, receiver) = std::sync::mpsc::channel();
                         sender.send(Ok(Some(ready))).unwrap();
                         owner
@@ -1685,6 +1706,171 @@ fn legacy_pdf_admission_refusal(action: PdfAdmissionRefusalAction) {
                         .set_collection_navigation_pending(Some(pending));
                     service_navigation(owner, &ctx);
                     std::thread::yield_now();
+                }
+                if let Some((save, refuse)) = password_retry {
+                    service_navigation(owner, &ctx);
+                    assert_eq!(owner.pdf_password_dialog_path(), Some(second.clone()));
+                    let pending = owner
+                        .top_level_grid_view
+                        .take_collection_navigation_pending()
+                        .unwrap();
+                    let CollectionNavigationPending::AwaitingPdfPassword { request, .. } = &pending
+                    else {
+                        panic!("real PDF preflight must suspend for input");
+                    };
+                    assert!(request.navigation.is_none());
+                    owner
+                        .top_level_grid_view
+                        .set_collection_navigation_pending(Some(pending));
+                    owner.pdf_current_password = Some("old-mounted-session".into());
+                    owner.pdf_passwords.set(&second, "old-saved-password");
+                    owner.pdf_passwords.save();
+                    assert!(
+                        owner
+                            .retry_pdf_password_dialog_request("new-entered-password".into(), save)
+                    );
+                    pool.take().complete(3);
+                    // Hold a successful real worker reply immediately before the real
+                    // poll adopts it, so refusal cannot be explained by worker failure.
+                    let pending = owner
+                        .top_level_grid_view
+                        .take_collection_navigation_pending()
+                        .unwrap();
+                    let CollectionNavigationPending::PdfPasswordPreflighting {
+                        request,
+                        watch,
+                        prepared,
+                        target,
+                        password,
+                        save: requested_save,
+                        cancel,
+                        receiver,
+                    } = pending
+                    else {
+                        panic!("real retry must own PDF password enumeration");
+                    };
+                    assert!(request.navigation.is_none());
+                    assert_eq!(requested_save, save);
+                    let pages = receiver
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(pages.pages.len(), 3);
+                    let stamp = &pages.pages[0];
+                    let (mtime, size) = (stamp.mtime, stamp.file_size as i64);
+                    let filename = second.file_name().unwrap().to_str().unwrap();
+                    let catalog = owner.get_or_open_catalog(second.parent().unwrap()).unwrap();
+                    catalog
+                        .set_pdf_meta(filename, mtime, size, 17, true)
+                        .unwrap();
+                    let meta_before = catalog.get_pdf_meta(filename, mtime, size).unwrap();
+                    assert_eq!(meta_before, Some((17, true)));
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    sender.send(Ok(pages)).unwrap();
+                    owner
+                        .top_level_grid_view
+                        .set_collection_navigation_pending(Some(
+                            CollectionNavigationPending::PdfPasswordPreflighting {
+                                request,
+                                watch,
+                                prepared,
+                                target,
+                                password,
+                                save: requested_save,
+                                cancel,
+                                receiver,
+                            },
+                        ));
+                    if refuse {
+                        owner.activate_sidecar_restore_modal_for_test(temp.path().to_path_buf());
+                    }
+                    owner.feedback_toasts_for_test.clear();
+                    owner.fullscreen_open_events_for_test.clear();
+                    service_navigation(owner, &ctx);
+                    if refuse {
+                        assert_eq!(
+                            owner.pdf_current_password.as_deref(),
+                            Some("old-mounted-session")
+                        );
+                        assert_eq!(
+                            owner.pdf_passwords.get(&second).as_deref(),
+                            Some("old-saved-password")
+                        );
+                        assert_eq!(
+                            crate::pdf_passwords::PdfPasswordStore::load()
+                                .get(&second)
+                                .as_deref(),
+                            Some("old-saved-password")
+                        );
+                        assert_eq!(
+                            catalog.get_pdf_meta(filename, mtime, size).unwrap(),
+                            meta_before
+                        );
+                        assert_eq!(owner.current_folder, source.folder);
+                        assert_eq!(owner.items, source.items);
+                        assert_eq!(owner.items_generation, source.generation);
+                        assert_eq!(owner.selected, source.selected);
+                        assert_eq!(owner.feedback_toasts_for_test.len(), 1);
+                        assert_eq!(
+                            owner.feedback_toasts_for_test[0].0,
+                            crate::app::OpenAdmissionRefusal::DocumentOpenBusy.message()
+                        );
+                        assert!(owner.fullscreen_idx.is_none());
+                        assert!(owner.fullscreen_open_events_for_test.is_empty());
+                        assert!(owner.fs_nav_after_pdf_enumerate.is_none());
+                        assert!(owner.pdf_enumerate_pending.is_none());
+                        assert!(
+                            owner
+                                .sidecar_restore
+                                .as_ref()
+                                .unwrap()
+                                .deferred_reopen_for_test()
+                                .is_none()
+                        );
+                    } else {
+                        assert_eq!(owner.current_folder.as_deref(), Some(second.as_path()));
+                        assert_eq!(
+                            owner.pdf_current_password.as_deref(),
+                            Some("new-entered-password")
+                        );
+                        let saved = save.then_some("new-entered-password");
+                        assert_eq!(owner.pdf_passwords.get(&second).as_deref(), saved);
+                        assert_eq!(
+                            crate::pdf_passwords::PdfPasswordStore::load()
+                                .get(&second)
+                                .as_deref(),
+                            saved
+                        );
+                        assert_eq!(
+                            catalog.get_pdf_meta(filename, mtime, size).unwrap(),
+                            Some((3, true))
+                        );
+                        assert_eq!(owner.items.len(), 3);
+                        assert!(
+                            owner
+                                .items
+                                .iter()
+                                .all(|row| matches!(row, GridItem::PdfPage { .. }))
+                        );
+                        assert!(owner.items_generation > source.generation);
+                        assert!(owner.feedback_toasts_for_test.is_empty());
+                    }
+                    assert!(!owner.top_level_grid_view.collection_navigation_pending());
+                    assert!(owner.pdf_password_dialog_path().is_none());
+                    if refuse {
+                        assert!(!owner.fs_nav_is_locked());
+                        assert!(owner.fs_holdover_tex.is_none());
+                        assert!(!owner.fs_navigation_sequence_blocks_new_target());
+                        assert_eq!(owner.pending_folder_nav_steps, 0);
+                        service_navigation(owner, &ctx);
+                        assert_eq!(
+                            owner.feedback_toasts_for_test.len(),
+                            1,
+                            "a finished request must not notify a second time"
+                        );
+                        owner.sidecar_restore = None;
+                    }
+                    return;
                 }
                 // Refuse at the existing visible-install seam after real preflight.
                 // This models a busy state arriving between preparation and adoption.
@@ -1866,4 +2052,18 @@ fn agy_f4_legacy_collection_pdf_slideshow_admission_refusal_unlocks_next_ctrl_na
 #[test]
 fn agy_f4_legacy_collection_pdf_outer_grid_refusal_preserves_source_and_next_origin() {
     legacy_pdf_admission_refusal(PdfAdmissionRefusalAction::OuterGrid);
+}
+
+#[test]
+fn section1258_legacy_collection_pdf_password_success_refusal_preserves_credentials_and_rows() {
+    for save in [false, true] {
+        legacy_pdf_admission_case(PdfAdmissionRefusalAction::Outer, Some((save, true)));
+    }
+}
+
+#[test]
+fn section1258_legacy_collection_pdf_password_success_adopts_and_commits_credentials() {
+    for save in [false, true] {
+        legacy_pdf_admission_case(PdfAdmissionRefusalAction::Outer, Some((save, false)));
+    }
 }

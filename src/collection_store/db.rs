@@ -163,6 +163,7 @@ struct PreparedRelink {
 struct PreparedMigration {
     guard: MutationGuard,
     previous_entries: Vec<CollectionEntry>,
+    removals: Vec<(CollectionEntryId, CollectionId)>,
     replacements: Vec<(
         CollectionEntryId,
         CollectionId,
@@ -920,9 +921,11 @@ impl CollectionStoreDb {
     pub(super) fn migrate_sources(
         &mut self,
         migration: CollectionSourceMigration,
+        origin: super::CollectionMigrationOrigin,
     ) -> Result<CollectionMigrationOutcome, CollectionStoreError> {
         self.migrate_source_batch(CollectionSourceMigrationBatch {
             migrations: vec![migration],
+            origin,
         })
     }
 
@@ -935,8 +938,10 @@ impl CollectionStoreDb {
         let guard = MutationGuard::catalog(&tx)?;
         let entries = load_all_entries(&tx)?;
         let mut replacements = Vec::new();
-        let mut resulting_keys: HashMap<CollectionId, HashSet<CollectionSourcePathKey>> =
+        let mut moving_keys: HashMap<CollectionId, HashSet<CollectionSourcePathKey>> =
             HashMap::new();
+        let mut stationary_entries = Vec::new();
+        let mut moving_entry_ids = Vec::new();
 
         for entry in &entries {
             let mut replacement = None;
@@ -951,17 +956,18 @@ impl CollectionStoreDb {
                     replacement = candidate;
                 }
             }
-            let key = replacement
-                .as_ref()
-                .map_or_else(|| entry.source_key.clone(), |source| source.key().clone());
-            if !resulting_keys
-                .entry(entry.collection_id)
-                .or_default()
-                .insert(key.clone())
-            {
-                return Err(CollectionStoreError::DuplicateSource(key));
-            }
             if let Some(replacement) = replacement {
+                moving_entry_ids.push(entry.id);
+                // A mapping match is moving even when its path and key stay unchanged.
+                if !moving_keys
+                    .entry(entry.collection_id)
+                    .or_default()
+                    .insert(replacement.key().clone())
+                {
+                    return Err(CollectionStoreError::DuplicateSource(
+                        replacement.key().clone(),
+                    ));
+                }
                 if replacement.path() != entry.source_path || replacement.key() != &entry.source_key
                 {
                     replacements.push((
@@ -971,20 +977,63 @@ impl CollectionStoreDb {
                         replacement.path().to_path_buf(),
                     ));
                 }
+            } else {
+                stationary_entries.push(entry);
             }
         }
 
-        let prepared = if replacements.is_empty() {
+        let removals: Vec<_> = stationary_entries
+            .iter()
+            .filter(|entry| {
+                moving_keys
+                    .get(&entry.collection_id)
+                    .is_some_and(|keys| keys.contains(&entry.source_key))
+            })
+            .map(|entry| (entry.id, entry.collection_id))
+            .collect();
+        // Only pre-rename registrations establish which colliding entries are stale.
+        let can_apply = removals.is_empty()
+            || match batch.origin {
+                super::CollectionMigrationOrigin::CurrentRename { renamed_at_ms } => {
+                    let mut statement =
+                        tx.prepare("SELECT id FROM collection_entries WHERE created_at_ms > ?1")?;
+                    let newer = statement
+                        .query_map([renamed_at_ms], |row| {
+                            let id: String = row.get(0)?;
+                            Ok(CollectionEntryId::from_uuid(parse_uuid_sql(&id)?))
+                        })?
+                        .collect::<Result<HashSet<_>, _>>()?;
+                    moving_entry_ids
+                        .iter()
+                        .chain(removals.iter().map(|(id, _)| id))
+                        .all(|id| !newer.contains(id))
+                }
+                super::CollectionMigrationOrigin::Replay => false,
+            };
+        if !can_apply {
+            tx.commit()?;
+            return Ok(CollectionMigrationOutcome {
+                catalog_revision: guard.catalog_revision,
+                affected: Arc::from([]),
+                updated_entries: 0,
+                merged_entries: 0,
+                kept_entries: replacements.len(),
+            });
+        }
+        let prepared = if replacements.is_empty() && removals.is_empty() {
             PreparedMutation::NoOp(CollectionMigrationOutcome {
                 catalog_revision: guard.catalog_revision,
                 affected: Arc::from([]),
                 updated_entries: 0,
+                merged_entries: 0,
+                kept_entries: 0,
             })
         } else {
             PreparedMutation::Write(PreparedMigration {
                 guard,
                 previous_entries: entries,
                 replacements,
+                removals,
             })
         };
         tx.commit()?;
@@ -997,6 +1046,20 @@ impl CollectionStoreDb {
                 ));
             }
             let mut affected = HashSet::new();
+            let mut compact_collections = HashSet::new();
+            for (entry_id, collection_id) in &prepared.removals {
+                let removed = tx.execute(
+                    "DELETE FROM collection_entries WHERE collection_id = ?1 AND id = ?2",
+                    params![collection_id.to_string(), entry_id.to_string()],
+                )?;
+                if removed != 1 {
+                    return Err(CollectionStoreError::Persistence(
+                        "collection entry changed during backup".into(),
+                    ));
+                }
+                compact_collections.insert(*collection_id);
+                affected.insert(*collection_id);
+            }
             // A batch may exchange two keys in the same collection. Validation above proves that
             // the final key set is unique, but updating rows directly would still collide with the
             // other row's old UNIQUE key. Move every affected row into a transaction-local
@@ -1023,6 +1086,9 @@ impl CollectionStoreDb {
                 )?;
                 affected.insert(*collection_id);
             }
+            for id in compact_collections {
+                compact_manual_positions(&tx, id)?;
+            }
             let mut revisions = Vec::with_capacity(affected.len());
             for id in affected {
                 revisions.push((id, increment_collection_revision(&tx, id)?));
@@ -1035,6 +1101,8 @@ impl CollectionStoreDb {
                 catalog_revision,
                 affected: Arc::from(revisions),
                 updated_entries,
+                merged_entries: prepared.removals.len(),
+                kept_entries: 0,
             })
         })
     }
@@ -1561,7 +1629,7 @@ fn checked_u64_sql(value: i64, column: usize) -> rusqlite::Result<u64> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

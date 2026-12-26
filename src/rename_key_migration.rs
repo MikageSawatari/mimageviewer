@@ -100,6 +100,9 @@ pub(crate) struct PathMigrationJob {
     /// Recovered journal jobs must perform that adoption at completion.
     #[serde(skip)]
     pub(crate) shell_memory_adopted: bool,
+    /// Set only by App admission; recovered jobs cannot establish destination provenance.
+    #[serde(skip)]
+    pub(crate) enqueued_at_ms: Option<i64>,
     /// The legacy path-keyed stores have not completed yet. Collection-only book moves start
     /// with this false; normal Shell rename starts true.
     pub(crate) generic_pending: bool,
@@ -112,6 +115,7 @@ impl PathMigrationJob {
     pub(crate) fn shell_rename(old_path: PathBuf, new_path: PathBuf, tree: bool) -> Self {
         Self {
             shell_memory_adopted: false,
+            enqueued_at_ms: None,
             generic_pending: true,
             converted_archive_rels: Vec::new(),
             mappings: vec![PathMigrationMapping {
@@ -125,6 +129,7 @@ impl PathMigrationJob {
     pub(crate) fn collection_only(mappings: Vec<PathMigrationMapping>) -> Option<Self> {
         (!mappings.is_empty()).then_some(Self {
             shell_memory_adopted: false,
+            enqueued_at_ms: None,
             generic_pending: false,
             converted_archive_rels: Vec::new(),
             mappings,
@@ -10308,6 +10313,31 @@ mod tests {
             std::fs::read(dir.path().join(JOURNAL_FILE)).unwrap(),
             b"broken json"
         );
+    }
+
+    #[test]
+    fn rename_merge_1228_journal_does_not_restore_current_session_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = PathMigrationJob::shell_rename(
+            dir.path().join("old.jpg"),
+            dir.path().join("new.jpg"),
+            false,
+        );
+        assert!(job.enqueued_at_ms.is_none());
+        assert!(
+            PathMigrationJob::collection_only(job.mappings.clone())
+                .unwrap()
+                .enqueued_at_ms
+                .is_none()
+        );
+        job.enqueued_at_ms = Some(123);
+        journal_save(dir.path(), &[job.clone()]).unwrap();
+        let loaded = journal_load(dir.path()).unwrap();
+        assert!(loaded[0].enqueued_at_ms.is_none());
+        let bytes = std::fs::read_to_string(dir.path().join(JOURNAL_FILE)).unwrap();
+        assert!(!bytes.contains("enqueued_at_ms"));
+        job.enqueued_at_ms = None;
+        assert_eq!(loaded, vec![job]);
     }
 
     #[test]

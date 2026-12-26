@@ -312,6 +312,13 @@ pub struct CollectionSourceMigration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionSourceMigrationBatch {
     pub(super) migrations: Vec<CollectionSourceMigration>,
+    pub(super) origin: CollectionMigrationOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionMigrationOrigin {
+    CurrentRename { renamed_at_ms: i64 },
+    Replay,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -348,6 +355,8 @@ pub struct CollectionMigrationOutcome {
     pub catalog_revision: u64,
     pub affected: Arc<[(CollectionId, u64)]>,
     pub updated_entries: usize,
+    pub merged_entries: usize,
+    pub kept_entries: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

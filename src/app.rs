@@ -47313,6 +47313,22 @@ impl App {
                 return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
             }
         };
+        // A prepared result can still be refused by the final installer. Prove its
+        // actual rows before changing the mounted session or committing credentials.
+        let prepared_install = if let Some(pages) = prepared_pages.as_ref() {
+            let (items, image_metas, existing_keys) =
+                book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
+            let token = match self.prepare_visible_install(&pdf_path, &items, None) {
+                Ok(token) => token,
+                Err(reason) => {
+                    self.show_open_admission_refusal(reason);
+                    return FolderOpenOutcome::Refused(FolderOpenRefusal::Admission(reason));
+                }
+            };
+            Some((items, image_metas, existing_keys, token))
+        } else {
+            None
+        };
         self.retire_book_deferred_open();
         let mut previous_pdf_enumerate = self.pdf_enumerate_pending.take();
         let mut retained_source = None;
@@ -47500,12 +47516,14 @@ impl App {
             drop(previous_pdf_enumerate);
             self.address = pdf_path.to_string_lossy().into_owned();
             self.update_global_search_address();
-            let result = self.finish_pdf_enumerate_success_with_cause(
+            let result = self.finish_pdf_enumerate_success_inner(
                 pdf_path,
                 password,
                 pages,
                 restore_intent.clone(),
+                false,
                 auto_aspect_reset_cause,
+                prepared_install,
             );
             if !neighbor_pdf_paths.is_empty() {
                 self.spawn_neighbor_pdf_prefetch_tasks(neighbor_pdf_paths);
@@ -48262,6 +48280,7 @@ impl App {
             restore_intent,
             false,
             cause,
+            None,
         )
     }
 
@@ -48274,9 +48293,54 @@ impl App {
         restore_intent: crate::app::StartupListIntent,
         rows_already_installed: bool,
         auto_aspect_reset_cause: AutoAspectResetCause,
+        prepared_install: Option<(
+            Vec<GridItem>,
+            Vec<Option<(i64, i64)>>,
+            HashSet<String>,
+            PreparedVisibleInstall,
+        )>,
     ) -> Result<(), OpenAdmissionRefusal> {
         let actual_count = pages.pages.len() as u32;
         crate::logger::log(format!("  pdf: {actual_count} pages"));
+        let placeholder_count = self.pdf_placeholder_count.take();
+        let need_rebuild = !rows_already_installed
+            && match placeholder_count {
+                Some(n) if n == actual_count => {
+                    crate::logger::log(format!(
+                        "  pdf meta cache verified: count={actual_count} (no grid rebuild)"
+                    ));
+                    false
+                }
+                Some(n) => {
+                    crate::logger::log(format!(
+                        "  pdf meta cache mismatch: cached={n} actual={actual_count} for {} (rebuilding grid)",
+                        pdf_path.display()
+                    ));
+                    true
+                }
+                None => true, // cache miss / placeholder 未作成
+            };
+
+        // Reuse a prepared caller's proof, or obtain it once for a warm-grid rebuild.
+        // Installed rows (including the sidecar tail) have already passed this boundary.
+        let prepared_install = if need_rebuild {
+            if let Some(prepared) = prepared_install {
+                Some(prepared)
+            } else {
+                let (items, image_metas, existing_keys) =
+                    book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
+                let token = match self.prepare_visible_install(&pdf_path, &items, None) {
+                    Ok(token) => token,
+                    Err(reason) => {
+                        self.show_open_admission_refusal(reason);
+                        return Err(reason);
+                    }
+                };
+                Some((items, image_metas, existing_keys, token))
+            }
+        } else {
+            None
+        };
         self.pdf_current_password = password.as_ref().map(|password| password.value.clone());
 
         // ── パスワード保存 (placeholder hit/miss 共通の tail 処理) ──
@@ -48399,39 +48463,11 @@ impl App {
         // cache hit で N セル placeholder を立てていた場合、実 enumerate の
         // page_count と一致するか確認。完全一致なら grid 再構築は skip して
         // Ctrl+↑↓ deferred fullscreen 等の tail 処理だけ実行する。
-        let placeholder_count = self.pdf_placeholder_count.take();
-        let need_rebuild = !rows_already_installed
-            && match placeholder_count {
-                Some(n) if n == actual_count => {
-                    crate::logger::log(format!(
-                        "  pdf meta cache verified: count={actual_count} (no grid rebuild)"
-                    ));
-                    false
-                }
-                Some(n) => {
-                    crate::logger::log(format!(
-                        "  pdf meta cache mismatch: cached={n} actual={actual_count} for {} (rebuilding grid)",
-                        pdf_path.display()
-                    ));
-                    true
-                }
-                None => true, // cache miss / placeholder 未作成
-            };
-
-        if need_rebuild {
-            let (items, image_metas, existing_keys) =
-                book_materialization::materialize_document_rows(&pdf_path, &pages.pages);
-
-            let token = match self.prepare_visible_install(&pdf_path, &items, None) {
-                Ok(token) => token.with_install_boundary(
-                    MainListInstallBoundary::UseInstallerBoundary
-                        .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
-                ),
-                Err(reason) => {
-                    self.show_open_admission_refusal(reason);
-                    return Err(reason);
-                }
-            };
+        if let Some((items, image_metas, existing_keys, token)) = prepared_install {
+            let token = token.with_install_boundary(
+                MainListInstallBoundary::UseInstallerBoundary
+                    .with_auto_aspect_reset_cause(auto_aspect_reset_cause),
+            );
             let hydration = self.install_loading_items_inner(
                 pdf_path.clone(),
                 items,
@@ -51448,6 +51484,7 @@ impl App {
                     restore_intent.clone(),
                     true,
                     AutoAspectResetCause::Reload,
+                    None,
                 );
             }
             _ => {}
@@ -57302,7 +57339,12 @@ impl App {
             }
         };
         match rx.recv() {
-            Ok(Ok(_)) => {}
+            Ok(Ok(outcome)) => {
+                crate::logger::log(format!(
+                    "[RENAME-MIG] collection exit drain merged={} kept={}",
+                    outcome.merged_entries, outcome.kept_entries
+                ));
+            }
             Ok(Err(error)) => {
                 crate::logger::log(format!(
                     "[RENAME-MIG] collection exit drain failed (boot retry): {error}"
@@ -57838,6 +57880,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57847,11 +57890,13 @@ impl App {
         &mut self,
         mappings: Vec<crate::rename_key_migration::PathMigrationMapping>,
     ) {
-        let Some(job) = crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
+        let Some(mut job) =
+            crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
         else {
             return;
         };
         self.ensure_rename_migration_journal_loaded();
+        job.enqueued_at_ms = Some(crate::collection_store::now_ms());
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -58013,6 +58058,14 @@ impl App {
             return;
         }
 
+        // Only a current rename with no earlier failed migration establishes provenance.
+        // Its admission time also excludes registrations created after that rename.
+        let origin = match job.enqueued_at_ms {
+            Some(renamed_at_ms) if self.rename_migration_boot_retry.is_empty() => {
+                crate::collection_store::CollectionMigrationOrigin::CurrentRename { renamed_at_ms }
+            }
+            _ => crate::collection_store::CollectionMigrationOrigin::Replay,
+        };
         let batch =
             match crate::collection_store::CollectionSourceMigrationBatch::from_trusted_paths(
                 job.mappings.iter().map(|mapping| {
@@ -58026,6 +58079,7 @@ impl App {
                         },
                     )
                 }),
+                origin,
             ) {
                 Ok(batch) => batch,
                 Err(error) => {
@@ -58223,10 +58277,28 @@ impl App {
                 RenameMigrationInFlight::Collection { job, rx } => match rx.try_recv() {
                     Ok(Ok(outcome)) => {
                         crate::logger::log(format!(
-                            "[RENAME-MIG] collection done updated={} affected={}",
+                            "[RENAME-MIG] collection done updated={} affected={} merged={} kept={}",
                             outcome.updated_entries,
-                            outcome.affected.len()
+                            outcome.affected.len(),
+                            outcome.merged_entries,
+                            outcome.kept_entries
                         ));
+                        if outcome.merged_entries > 0 {
+                            self.show_feedback_toast(format!(
+                                "名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました ({} 件)",
+                                outcome.merged_entries
+                            ));
+                        }
+                        if outcome.kept_entries > 0 {
+                            // Queued renames assumed this migration had vacated its old paths.
+                            for waiting in &mut self.rename_migration_queue {
+                                waiting.enqueued_at_ms = None;
+                            }
+                            self.show_feedback_warning(
+                                "名前の変更を、コレクションに反映できませんでした。「見つかりません」の項目があれば、登録し直してください"
+                                    .to_string(),
+                            );
+                        }
                         self.persist_rename_migration_journal();
                     }
                     Ok(Err(error)) => {
