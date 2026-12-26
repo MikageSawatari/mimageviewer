@@ -251,6 +251,7 @@ test("start response immediately updates the open controls page state", async ()
   let shown;
   const tracks = [{ stream_index: 0, label: "日本語" }, { stream_index: 2, label: "English" }];
   const viewer = {
+    setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
     destroyed: false, hasVideo: true, quality: "standard", volume: 1,
     address: { path: "C:/movie.m4a" }, abortController: { signal: null },
     clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
@@ -276,6 +277,7 @@ test("retained viewer binds progress to the new owner only after stream attachme
     session: 11, duration: 100, video: { paused: false, ended: false },
     currentPosition: () => 24,
     snapshotProgress: VideoStreamViewer.prototype.snapshotProgress,
+    setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
     clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
     transitionPlaybackControl() {}, updateAudioProcessing() {}, updateDiagnostics() {},
     seekInput: {}, menuState() { return {}; },
@@ -341,6 +343,7 @@ test("audio track command sends generation and ignores older success and 409 rep
 test("server state owns displayed remote audio track after switching", () => {
   let menuState;
   const viewer = {
+    setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
     hasVideo: true, generation: 1, duration: 20, bufferTargetSecs: 10,
     volume: 1, video: {}, encoder: "", codecs: "", playRequested: true,
     seekInput: {}, timelineAnchorGeneration: 1,
@@ -550,6 +553,7 @@ function roundedLoopViewer(behavior = { kind: "loop", boundary_starts_secs: roun
       set currentTime(value) { mediaTime = Math.floor(value * 1e6) / 1e6; },
     },
     currentPosition: VideoStreamViewer.prototype.currentPosition,
+    setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
     handlePlaybackBoundary: VideoStreamViewer.prototype.handlePlaybackBoundary,
     seekTo(target, preview) {
       seeks.push(target);
@@ -578,6 +582,110 @@ function enableRemoteLoopSeek(viewer) {
   viewer.seekPreviewOwner = { bindGeneration() {} };
   viewer.switchGeneration = async () => true;
 }
+
+for (const originKind of ["seek", "response"]) {
+  for (const start of [0, 10, 20]) {
+    test(`start ${originKind} origin before ${start + 10} loops on its first crossing`, async () => {
+      const behavior = { kind: "loop", boundary_starts_secs: [0, 10, 20, 30] };
+      const { viewer, seeks } = roundedLoopViewer(behavior);
+      const target = start + 9.99;
+      const requests = [];
+      Object.assign(viewer, {
+        address: { path: "C:/movie.mp4" }, seekInput: {},
+        clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
+        updateAudioProcessing() {}, updateDiagnostics() {}, menuState: () => ({}),
+        menu: { setSession() {}, setMediaState() {} },
+        requestWithWaiting: (operation) => operation(),
+        beginSeekPreview: () => ({}), seekPreviewOwner: { bindGeneration() {} },
+        apiPostJson: async (path) => {
+          requests.push(path);
+          return path === "/api/video/seek"
+            ? { generation: 8, playlist: "/stream/13/8" }
+            : { session: 13, generation: 7, duration_secs: 40, end_behavior: behavior,
+              source_origin_secs: originKind === "seek" ? 0 : target, playlist: "/stream/13/7" };
+        },
+        switchGeneration: async () => true,
+        announceAudioProcessingWarning() {}, schedulePoll() {},
+        syncHealthTelemetry() {}, captureVideoHealth() {},
+      });
+      await VideoStreamViewer.prototype.start.call(viewer, target);
+      assert.equal(requests.includes("/api/video/seek"), originKind === "seek");
+      viewer.video.currentTime = 0.02;
+      viewer.handlePlaybackBoundary(false);
+      await settleLoop(viewer);
+      assert.deepEqual(seeks, [start]);
+    });
+  }
+}
+
+function applyLoopServerState(viewer, generation, origin) {
+  enableRemoteLoopSeek(viewer);
+  Object.assign(viewer, {
+    seekInput: {}, updateAudioProcessing() {}, syncHealthTelemetry() {},
+    updateDiagnostics() {}, menuState: () => ({}), menu: { setMediaState() {} },
+  });
+  VideoStreamViewer.prototype.applyServerState.call(viewer, {
+    generation, source_origin_secs: origin, duration_secs: 40, play_intent: true,
+  });
+}
+
+for (const start of [0, 10, 20]) {
+  for (const crosses of [false, true]) {
+    test(`server generation origin in section ${start} ${crosses ? "loops at" : "stays before"} its first crossing`, async () => {
+      const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+      applyLoopServerState(viewer, 8, start + (crosses ? 9.99 : 5));
+      viewer.video.currentTime = 0.02;
+      viewer.handlePlaybackBoundary(false);
+      await settleLoop(viewer);
+      assert.deepEqual(seeks, crosses ? [start] : []);
+    });
+  }
+}
+
+test("same-generation server state preserves the previous position and anchor", () => {
+  const { viewer } = roundedLoopViewer();
+  applyLoopServerState(viewer, 8, 5);
+  viewer.video.currentTime = 1;
+  viewer.handlePlaybackBoundary(false);
+  const previous = viewer.endPositionSample;
+  const anchor = viewer.timelineAnchor;
+  applyLoopServerState(viewer, 8, 9.99);
+  assert.equal(viewer.endPositionSample, previous);
+  assert.equal(viewer.timelineAnchor, anchor);
+});
+
+test("old playback sample during a pending remote seek cannot use the old origin as baseline", async () => {
+  const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+  viewer.video.currentTime = 9.98;
+  viewer.handlePlaybackBoundary(false);
+  enableRemoteLoopSeek(viewer);
+  let reply;
+  viewer.apiPostJson = () => new Promise((resolve) => { reply = resolve; });
+  const seeking = viewer.seekTo(29.99);
+  assert.equal(viewer.endPositionSample, null);
+  viewer.video.currentTime = 10.01;
+  viewer.handlePlaybackBoundary(false);
+  assert.deepEqual(seeks, [29.99]);
+  reply({ generation: 8, playlist: "/stream/12/8" });
+  await seeking;
+  assert.deepEqual(viewer.endPositionSample, { generation: 8, positionSecs: 29.99 });
+});
+
+test("remote loop returns retain the new origin baseline over two laps", async () => {
+  const { viewer, seeks } = roundedLoopViewer({ kind: "loop", boundary_starts_secs: [0, 10, 20, 30] });
+  viewer.endPositionSample = { generation: viewer.generation, positionSecs: 19 };
+  enableRemoteLoopSeek(viewer);
+  for (let lap = 1; lap <= 2; lap += 1) {
+    viewer.video.currentTime = lap === 1 ? 20.01 : 10.01;
+    viewer.handlePlaybackBoundary(false);
+    await settleLoop(viewer);
+    assert.deepEqual(viewer.endPositionSample, { generation: viewer.generation, positionSecs: 10 });
+    assert.equal(viewer.seekTargetSample, null);
+    viewer.video.currentTime = 0.01;
+    viewer.handlePlaybackBoundary(false);
+    assert.deepEqual(seeks, Array(lap).fill(10));
+  }
+});
 
 for (const route of ["local", "remote"]) {
   for (const start of [0, 10, 20]) {
