@@ -832,6 +832,7 @@ un-hide して映像が出ている間は発火させる。新しい動画への
 見本が消えたら、固定した欄を前へ戻す (以前は欄が出直すときに前へ出ていた)。
 固定かつ可視の欄と見本が重なる部分は、ピン・しおりより先に左右別のクリック・ドラッグ判定を登録し、下の欄や動画へ抜かさない。
 ホイールは実描画の見本の矩形、および `layer_id_at` がストリップの層を返す位置では欄へ送らず、従来の動画・ストリップの経路へ渡す。
+§1.1318: `NativeEguiOverlayState::side_panel_rects` が解決済みストリップ高を除いた左右の矩形を描画・入力・ホバーへ渡す (最低高さ優先)。詳細: [backlog §1.1318](next-release-backlog.md)。
 固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
 解除、window ごとに独立) は静止画と共通で、
 [fullscreen-side-panel-mode-plan.md §6.6](fullscreen-side-panel-mode-plan.md) を正本とする。

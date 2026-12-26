@@ -10629,3 +10629,13 @@ MainWindow / Viewer(context) の所有者を保持し、favorite_picker_valid �
 registry の2か所、reset_detached_pause_foreground_modes と park_detached_context_as_live_media からの終了呼び出し、専用 end 関数を全撤去。content reset は無条件初期化に戻す。pending fork 中の projected_viewer_context_id 問い合わせは追加しない。
 SessionEnded はパッド有効時の本当の切断で全消去、設定で無効の毎フレーム通知ではパッド専用選択だけ消去。sidecarの既存全終了は維持する。
 待機・fork・retire は選択あり/なしで製品経路を通す試験を記述。独立レビューは「ACCEPT 不可」(P2 2 件)、2 件とも v6.6.0 と同じ動きのため見送り (詳細は input-assignment-unify-1212-plan.md の D3、残る絵は §1.1284)。コンパイルと関連試験は成功 (サブ PC の t1212c13・t1212c14)、実機は未実施。時間窓・retry・追加repaintによる対症処置はない。
+
+### 2026-12-26: §1.1318 動画の左右の欄をストリップの上で終える
+
+共有動画 overlay 内の `side_panel_rects` に矩形の解決を集約し、左右の描画・見本との重なり・ホイール・HUD 入力範囲・ホバーの開始と維持・左固定解除後の保持・現在章の帯が使う。
+高さは `VideoSeekGeometry::strip_layout.rect.height()` から取り、前フレームの下 HUD 可視性に依存しない。固定中の素材待ちも予約を数え、最低高さ (左240 / 右260pt) を優先する。
+音声・タイル・移動プレビューではストリップ高を除かない。欄の確保幅、見本の描画・入力と低い窓で必要な §1.1253 の層の規則は維持する。
+detached の述語・viewport・窓の寿命・placement には触れない。新しい状態・設定・待機・repaint は追加しない。
+自動テスト・画像2件の定義を追加した。cargo・fmt・製品起動・PNG生成は指示により未実施、実機未確認。
+既存 `scrub_keeps_panels_1253_wheel_preview_and_strip_use_existing_route` は層の重なりを調べる部分だけ高さ360ptへ変更した。v6.6.0 と違い通常高さの欄はストリップに重ならず、低い窓の操作は従来どおり。
+確認点: シークバー行を隠す設定でも、素材待ちで `seek_strip=None` になると既存の `seek_geometry` は通常バーを表示する方針へ戻る。この組合せの高さ一定は今回変更せず設計担当へ引き継ぐ。
