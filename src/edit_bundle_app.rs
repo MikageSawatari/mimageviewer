@@ -564,9 +564,7 @@ fn load_page_edit_bundle(
     };
     let export_crop = crop_override.or_else(|| crop_db.get(key)).map(|crop| {
         let adopted = crop.with_legacy_source_size(source_size);
-        if crop.valid_source_size().is_none()
-            && let Err(error) = crop_db.set(key, adopted)
-        {
+        if let Err(error) = crop_db.adopt_source_size(key, crop, adopted) {
             crate::logger::log(format!(
                 "edit_bundle: failed to adopt legacy crop source size key={key} error={error}"
             ));

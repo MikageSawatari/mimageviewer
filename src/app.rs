@@ -96704,8 +96704,10 @@ impl App {
         // (上記 set_export_crop_for_idx と同じ理由でキャッシュ無効化しない。Codex P2)
     }
 
-    /// legacy crop が基準寸法を持たない場合、最初に使える**矩形が収まる**ラスタ寸法を採用し、
-    /// 中央 DB と sidecar mirror へ書き戻す。clamp 後に full rect になっても行は削除しない。
+    /// legacy crop が基準寸法を持たない場合、最初に使える**矩形が収まる**ラスタ寸法を採用する。
+    /// PDF は窓・拡大・書き出しでラスタ寸法が変わるため、範囲がずれないよう基準寸法を保存する。
+    /// 読んだ行がそのまま残る時だけ DB と sidecar へ補い、別窓の変更・削除を戻さない。
+    /// clamp 後に full rect になっても行は削除しない。
     ///
     /// 矩形がはみ出す寸法は採用を見送る (採用すると矩形が切り落とされ、書き戻した時点で
     /// 元の選択領域が失われる)。見送った場合は legacy のまま返す。
@@ -96724,18 +96726,21 @@ impl App {
             // 書き戻さずに legacy のまま返し、表示側の clamp だけを従来どおり効かせる。
             return Some(settings);
         };
-        if let Some(key) = self.page_path_key(idx) {
-            if let Some(db) = &self.export_crop_db
-                && let Err(err) = db.set(&key, adopted)
-            {
-                crate::logger::log(format!(
+        if let Some(key) = self.page_path_key(idx)
+            && let Some(db) = &self.export_crop_db
+        {
+            match db.adopt_source_size(&key, settings, adopted) {
+                Ok(true) => {
+                    self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, adopted));
+                    crate::logger::log(format!(
+                        "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
+                    ));
+                }
+                Ok(false) => {}
+                Err(err) => crate::logger::log(format!(
                     "export_crop: failed to adopt legacy source size idx={idx} error={err}"
-                ));
+                )),
             }
-            self.with_sidecar_mut(idx, move |sc, rel| sc.set_export_crop(rel, adopted));
-            crate::logger::log(format!(
-                "export_crop: adopted legacy source size idx={idx} size={adopted_w}x{adopted_h}"
-            ));
         }
         self.export_crop_page_settings.insert(idx, adopted);
         self.sync_prepared_page_edit_key_for_idx(idx);
