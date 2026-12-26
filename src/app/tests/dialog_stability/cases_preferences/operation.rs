@@ -52,6 +52,20 @@ fn base(name: &'static str, tab: OperationCustomizeTab) -> Case {
             reason: "Required in conflict or target_menu",
         });
     }
+    for prefix in [
+        "一覧 / 右ドラッグ: ",
+        "画像・ページ一覧 / 右ドラッグ: ",
+        "画像 / 右ドラッグ: ",
+        "動画・音声 / 右ドラッグ: ",
+        "編集画面 / 右ドラッグ: ",
+    ] {
+        case.row_families.push(RowFamily {
+            may_be_absent: true,
+            role: Role::Button,
+            prefix,
+            reason: "Required in right_drag_choices or right_drag_edit_choices",
+        });
+    }
     case.position_budget = Some((3, 3));
     case.ordered_choices = true;
 
@@ -98,6 +112,53 @@ pub(super) fn cases() -> Vec<Case> {
     result.extend(by_operation::cases());
     result.extend(by_input::cases());
     result.extend(settings_and_recorder::cases());
+    for name in [
+        "operation_customize_right_drag_choices",
+        "operation_customize_right_drag_edit_choices",
+        "operation_customize_right_drag_image_choices",
+    ] {
+        let mut case = by_input::right_drag_pane(name);
+        case.open = if name.ends_with("image_choices") {
+            |app, _| {
+                open_snapshot(app, "ux_right_drag_choice");
+                let s = state(app);
+                s.assignment_screens = &[];
+                s.operation_view.input_screen = Some(crate::keymap::OperationScreenId::Image);
+            }
+        } else if name.ends_with("edit_choices") {
+            |app, _| {
+                open_snapshot(app, "ux_right_drag_choice");
+                let s = state(app);
+                s.operation_view.input = operation_customize::model::Input::EditCommonProfiles;
+            }
+        } else {
+            |app, _| open_snapshot(app, "ux_right_drag_choice")
+        };
+        for prefix in if name.ends_with("image_choices") {
+            vec!["画像 / 右ドラッグ: "]
+        } else if name.ends_with("edit_choices") {
+            vec!["編集画面 / 右ドラッグ: "]
+        } else {
+            vec![
+                "一覧 / 右ドラッグ: ",
+                "画像・ページ一覧 / 右ドラッグ: ",
+                "動画・音声 / 右ドラッグ: ",
+            ]
+        } {
+            case.row_families
+                .iter_mut()
+                .find(|f| f.prefix == prefix)
+                .unwrap()
+                .may_be_absent = false;
+            for mode in ["未使用", "ジェスチャ", "リング"] {
+                let label = Box::leak(format!("{prefix}{mode}").into_boxed_str());
+                case.choices.push(if prefix == "編集画面 / 右ドラッグ: " && mode == "リング" {
+                    Choice::skip(Role::Button,label,"Editing has no ring; the disabled control is checked by ux_right_drag_edit_ring_is_disabled")
+                } else { Choice::click(Role::Button,label) });
+            }
+        }
+        result.push(case);
+    }
     let declarations = result.clone();
     for name in [
         "operation_customize_width_tabs",
@@ -169,6 +230,9 @@ pub(super) fn cases() -> Vec<Case> {
 }
 macro_rules! tests { ($($test:ident => $name:literal),* $(,)?) => { $(#[test] fn $test() { super::super::run($name); })* }; }
 tests! {
+    dialog_stability_operation_customize_right_drag_image_choices => "operation_customize_right_drag_image_choices",
+    dialog_stability_operation_customize_right_drag_choices => "operation_customize_right_drag_choices",
+    dialog_stability_operation_customize_right_drag_edit_choices => "operation_customize_right_drag_edit_choices",
     dialog_stability_operation_customize_discard => "operation_customize_discard",
     dialog_stability_operation_customize_width_tabs => "operation_customize_width_tabs",
     dialog_stability_operation_customize_width_tabs_small => "operation_customize_width_tabs_small",

@@ -75,16 +75,16 @@ pub(super) fn remove_peer_key(s: &mut PreferencesState, peer: KeyAction, chord: 
     if let OperationEdit::Keys(key) = &mut s.operation_edit {
         key.original = settings;
     }
-    s.operation_view.peer_notice = Some(format!(
-        "{} を『{}』から外しました{}",
-        chord.display_name(),
-        controls::contextual_key_action_label(peer),
-        if empty {
-            "。この操作のキーは無くなりました"
-        } else {
-            ""
-        }
-    ));
+    let name = controls::contextual_key_action_label(peer);
+    s.operation_view.peer_notice = Some(if empty {
+        format!(
+            "{} を外しました。『{}』のキーは無くなりました",
+            chord.display_name(),
+            name
+        )
+    } else {
+        format!("{} を『{}』から外しました", chord.display_name(), name)
+    });
     true
 }
 pub(super) fn peer_remove_button(
@@ -116,6 +116,87 @@ pub(super) fn peer_remove_button(
     }
     false
 }
+pub(super) const RESERVED_OVERLAP_MESSAGE: &str = "解除できない固定操作と同じキーへの割り当てです。競合をなくすには、割り当てた側を変更または解除してください。このままだと、画面や状態によって動く操作が変わります。両方動くこともあります";
+pub(super) const OVERLAP_MESSAGE: &str =
+    "このままだと、画面や状態によって動く操作が変わります。両方動くこともあります";
+pub(super) fn overlap_message(
+    keymap: &Keymap,
+    conflicts: &[BindingConflict],
+    action: KeyAction,
+) -> Option<String> {
+    let related: Vec<_> = conflicts
+        .iter()
+        .filter(|c| c.action == action || c.other_action == Some(action))
+        .collect();
+    if related.is_empty() {
+        return None;
+    }
+    let mut winner = None;
+    let mut screen = None;
+    for conflict in related {
+        let peer = if conflict.action == action {
+            conflict.other_action
+        } else {
+            Some(conflict.action)
+        };
+        let Some(peer) = peer else {
+            return Some(OVERLAP_MESSAGE.into());
+        };
+        let context = if action.context() == crate::keymap::KeyContext::Global {
+            peer.context()
+        } else {
+            action.context()
+        };
+        let order: Vec<_> =
+            crate::app::operation_script_runtime::script_slot_actions(context).collect();
+        if !order.contains(&action) || !order.contains(&peer) {
+            return Some(OVERLAP_MESSAGE.into());
+        }
+        let owners: Vec<_> = KeyAction::all()
+            .iter()
+            .copied()
+            .filter(|&key| {
+                key.is_user_facing()
+                    && crate::keymap::actions_can_overlap(action, key)
+                    && crate::keymap::actions_can_overlap(peer, key)
+                    && keymap.effective_chords(key).contains(&conflict.chord)
+            })
+            .collect();
+        if owners.len() != 2
+            || !owners.contains(&action)
+            || !owners.contains(&peer)
+            || conflicts
+                .iter()
+                .any(|c| c.chord == conflict.chord && c.reserved_kind.is_some())
+        {
+            return Some(OVERLAP_MESSAGE.into());
+        }
+        let first = order.into_iter().find(|k| owners.contains(k)).unwrap();
+        if winner.is_some_and(|old| old != first) || screen.is_some_and(|old| old != context) {
+            return Some(OVERLAP_MESSAGE.into());
+        }
+        winner = Some(first);
+        screen = Some(context);
+    }
+    let place = screen.unwrap();
+    let name = controls::contextual_key_action_label(winner.unwrap());
+    Some(if place == crate::keymap::KeyContext::Global {
+        format!("『{}』が動きます", name)
+    } else {
+        format!("{}では『{}』が動きます", place.description(), name)
+    })
+}
+pub(super) fn draw_overlap_message(
+    ui: &mut egui::Ui,
+    state: &mut PreferencesState,
+    action: KeyAction,
+) {
+    let cache = state.command_keymap();
+    if let Some(message) = cache.overlap_messages.get(&action) {
+        ui.label(message);
+    }
+}
+
 pub(super) fn draw_notices(
     ui: &mut egui::Ui,
     s: &mut PreferencesState,
@@ -158,6 +239,9 @@ pub(super) fn draw_notices(
         if moved {
             return true;
         }
+    }
+    if !s.operation_edit.key_open() {
+        draw_overlap_message(ui, s, action);
     }
     false
 }

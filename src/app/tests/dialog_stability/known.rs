@@ -1022,14 +1022,14 @@ const fn key_editor_movement(operation: &'static str) -> Exception {
         component: "キーを追加",
         screen: Some("1600x900@1"),
         limit: Limit {
-            position: 214.0,
+            position: 189.0,
             size: 0.0,
         },
         amount: "§1.1315: キー追加中は枠が広がる分だけ上へ動く",
         operation,
         backlog: "§1.1315 (設計 §21.9)",
         opening_growth: None,
-        reason: "キー追加中だけ一覧5行を残して編集枠を広げる。開く時の-214と閉じる時の+214だけを許し、復帰位置は実窓の高さ試験で別に比較する。",
+        reason: "キー追加中だけ一覧5行を残して編集枠を広げる。開く時の-189と閉じる時の+189だけを許し、復帰位置は実窓の高さ試験で別に比較する。",
     }
 }
 
@@ -1059,9 +1059,9 @@ pub(super) fn matches(e: &Exception, f: &Finding) -> bool {
                 && f.delta[3] == 0.0
                 && f.delta[1]
                     == if e.operation == "phase open keys" {
-                        -214.0
+                        -189.0
                     } else {
-                        214.0
+                        189.0
                     }))
 }
 
@@ -1313,7 +1313,7 @@ fn key_editor_expansion_allowance_is_limited_to_its_named_phase() {
         screen: e.screen.unwrap().into(),
         rule: e.rule.into(),
         component: e.component.into(),
-        delta: [0.0, -214.0, 0.0, 0.0],
+        delta: [0.0, -189.0, 0.0, 0.0],
         frame: 1,
         operation: e.operation.into(),
     };
@@ -1334,11 +1334,11 @@ fn key_editor_close_allowance_requires_the_signed_inverse() {
         screen: e.screen.unwrap().into(),
         rule: e.rule.into(),
         component: e.component.into(),
-        delta: [0.0, 214.0, 0.0, 0.0],
+        delta: [0.0, 189.0, 0.0, 0.0],
         frame: 1,
         operation: e.operation.into(),
     };
     assert!(matches(e, &f));
-    f.delta[1] = -214.0;
+    f.delta[1] = -189.0;
     assert!(!matches(e, &f));
 }

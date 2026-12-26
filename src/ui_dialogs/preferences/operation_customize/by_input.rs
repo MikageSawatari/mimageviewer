@@ -1306,6 +1306,20 @@ pub(super) fn key_assignments(
             }
         });
     }
+    if !state.operation_edit.key_open() {
+        let cache = state.command_keymap();
+        let messages: Vec<_> = actions
+            .iter()
+            .filter_map(|a| cache.overlap_messages.get(a))
+            .collect();
+        if let Some(first) = messages.first() {
+            ui.label(if messages.iter().all(|m| m == first) {
+                first.as_str()
+            } else {
+                key_status::OVERLAP_MESSAGE
+            });
+        }
+    }
     for name in fixed {
         let text = format!("固定のキーと重なり — {}", name);
         ui.add(

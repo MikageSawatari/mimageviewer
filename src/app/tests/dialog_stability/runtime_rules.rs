@@ -365,6 +365,18 @@ fn optional_operation_rows_have_a_required_owner_and_a_bounded_vocabulary() {
                 "operation_customize_target_menu"
             } else if row.prefix == "相手から外す: " {
                 "operation_customize_conflict"
+            } else if [
+                "一覧 / 右ドラッグ: ",
+                "画像・ページ一覧 / 右ドラッグ: ",
+                "動画・音声 / 右ドラッグ: ",
+            ]
+            .contains(&row.prefix)
+            {
+                "operation_customize_right_drag_choices"
+            } else if row.prefix == "編集画面 / 右ドラッグ: " {
+                "operation_customize_right_drag_edit_choices"
+            } else if row.prefix == "画像 / 右ドラッグ: " {
+                "operation_customize_right_drag_image_choices"
             } else {
                 assert!(
                     crate::keymap::OPERATION_FAMILIES

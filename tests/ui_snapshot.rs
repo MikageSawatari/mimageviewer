@@ -59,8 +59,8 @@ fn operation_customize_snapshot(name: &str, scene: &str, size: egui::Vec2, scale
         assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()),"{name}: {label}");
     }
     if scene=="ux_operation_status" {
-        h.get_by_label("一覧: リングに使用中").scroll_to_me();h.run_steps(8);
-        for label in ["今は働きません","使えます"] {assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));}
+        h.get_all_by_label("一覧 / 右ドラッグ: リング").next().unwrap().scroll_to_me();h.run_steps(8);
+        for label in ["右ドラッグでは働きません","右ドラッグで使えます"] {assert!(h.ctx.content_rect().contains_rect(h.get_by_label(label).rect()));}
     }
     h.snapshot(name);
 }
@@ -7624,3 +7624,12 @@ operation_customize_shot!(operation_customize_peer_conflict,"peer_conflict",1400
 operation_customize_shot!(operation_customize_peer_removed,"peer_removed",1400.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_keyedit_error,"keyedit_error",1400.0,900.0,1.0,false);
 operation_customize_shot!(operation_customize_record_grouped,"record_grouped",1400.0,900.0,1.0,false);
+
+operation_customize_shot!(operation_customize_ux_right_drag_choice,"ux_right_drag_choice",1600.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_ring_pad,"ux_ring_pad",1600.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_inactive_table,"ux_inactive_table",1600.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_inactive_table_light,"ux_inactive_table",1600.0,900.0,1.0,true);
+operation_customize_shot!(operation_customize_ux_inactive_no_pad,"ux_inactive_no_pad",1600.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_script_overlap,"ux_script_overlap",1600.0,900.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_right_drag_choice_small,"ux_right_drag_choice",1093.0,614.0,1.0,false);
+operation_customize_shot!(operation_customize_ux_inactive_table_small,"ux_inactive_table",1093.0,614.0,1.0,false);

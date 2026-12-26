@@ -67,8 +67,8 @@ fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_emp
         });
         let top = texts
             .iter()
-            .rev()
-            .find(|(t, _)| t == "ジェスチャ")
+            .filter(|(t, _)| t == "ジェスチャ")
+            .min_by(|(_, a), (_, b)| a.left().total_cmp(&b.left()))
             .unwrap()
             .1
             .top();
@@ -76,10 +76,9 @@ fn stage10_operation_gesture_none_is_painted_once_only_when_both_sources_are_emp
             .iter()
             .filter(|(t, r)| {
                 r.top() > top
-                    && (t.starts_with("今は働きません")
+                    && (t.starts_with("右ドラッグでは働きません")
                         || t == "右ドラッグで使えます"
-                        || t == "使えます"
-                        || t == "働かない画面があります"
+                        || t == "右ドラッグで働かない画面があります"
                         || t.starts_with("リング ("))
             })
             .map(|(_, r)| r.top())
@@ -10179,9 +10178,9 @@ fn ux_right_drag_all_screens_and_modes_change_only_the_matching_draft_and_keep_g
                 expected_context.label()
             };
             let button = match mode {
-                M::Disabled => format!("{name}: 未使用 → ジェスチャに使う"),
-                M::RingShortcut => format!("{name}: リングをやめてジェスチャに使う"),
-                _ => format!("{name}: ジェスチャに使用中"),
+                M::Disabled => format!("{name} / 右ドラッグ: ジェスチャ"),
+                M::RingShortcut => format!("{name} / 右ドラッグ: ジェスチャ"),
+                _ => format!("{name} / 右ドラッグ: ジェスチャ"),
             };
             h.get_by_label(&button).scroll_to_me();
             h.run_steps(8);
@@ -10192,8 +10191,12 @@ fn ux_right_drag_all_screens_and_modes_change_only_the_matching_draft_and_keep_g
             let lower = h.get_by_label("割り当て候補を検索").rect();
             let rect = h.get_by_label(&button).rect();
             assert_eq!(
-                h.get_by_label(&button).accesskit_node().is_disabled(),
-                mode == M::MouseGesture
+                h.get_by_label(&button).accesskit_node().toggled(),
+                Some(if mode == M::MouseGesture {
+                    egui::accesskit::Toggled::True
+                } else {
+                    egui::accesskit::Toggled::False
+                })
             );
             assert_eq!(
                 h.state()
@@ -10220,7 +10223,7 @@ fn ux_right_drag_all_screens_and_modes_change_only_the_matching_draft_and_keep_g
                     expected
                 );
                 assert_eq!(
-                    h.get_by_label(&format!("{name}: ジェスチャに使用中"))
+                    h.get_by_label(&format!("{name} / 右ドラッグ: ジェスチャ"))
                         .rect(),
                     rect
                 );
@@ -10282,7 +10285,7 @@ fn ux_right_drag_status_exists_in_management_common_and_operation_entries_withou
         if entry == 3 {
             ux_target_open!(h, "形を追加");
         }
-        let label = format!("{name}: リングをやめてジェスチャに使う");
+        let label = format!("{name} / 右ドラッグ: ジェスチャ");
         h.get_by_label(&label).scroll_to_me();
         h.run_steps(8);
         h.get_by_label(&label).click();
@@ -10681,9 +10684,9 @@ fn ux_ring_status_switches_only_its_selected_context_and_keeps_the_next_row_fixe
                 context.label()
             };
             let label = match mode {
-                M::Disabled => format!("{name}: 未使用 → リングに使う"),
-                M::MouseGesture => format!("{name}: ジェスチャをやめてリングに使う"),
-                _ => format!("{name}: リングに使用中"),
+                M::Disabled => format!("{name} / 右ドラッグ: リング"),
+                M::MouseGesture => format!("{name} / 右ドラッグ: リング"),
+                _ => format!("{name} / 右ドラッグ: リング"),
             };
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(8);
@@ -10704,7 +10707,8 @@ fn ux_ring_status_switches_only_its_selected_context_and_keeps_the_next_row_fixe
                 expected
             );
             assert_eq!(
-                h.get_by_label(&format!("{name}: リングに使用中")).rect(),
+                h.get_by_label(&format!("{name} / 右ドラッグ: リング"))
+                    .rect(),
                 rect
             );
             assert_eq!(h.get_by_label("割り当て候補を検索").rect(), next);
@@ -10747,10 +10751,13 @@ fn ux_mixed_right_drag_status_reports_partial_availability_and_switches_independ
         .set_right_drag_mode(RightDragContext::VideoFullscreen, M::RingShortcut);
     let mut expected = s.settings.ring_shortcuts.clone();
     let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
-    let warning = "今は働かない画面があります。下のボタンで切り替えると、その画面では右ドラッグのリングが働かなくなります";
+    let warning = "右ドラッグで働かない画面があります。下で「ジェスチャ」を選ぶと使えます。切り替えた画面では、右ドラッグのリングは働かなくなります";
     h.get_by_label(warning);
-    let used = "一覧: ジェスチャに使用中";
-    assert!(h.get_by_label(used).accesskit_node().is_disabled());
+    let used = "一覧 / 右ドラッグ: ジェスチャ";
+    assert_eq!(
+        h.get_by_label(used).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
     h.get_by_label(used).click();
     h.run_steps(8);
     assert_eq!(
@@ -10763,12 +10770,12 @@ fn ux_mixed_right_drag_status_reports_partial_availability_and_switches_independ
         expected
     );
     let video = format!(
-        "{}: リングをやめてジェスチャに使う",
+        "{} / 右ドラッグ: ジェスチャ",
         RightDragContext::VideoFullscreen.label()
     );
     for (label, context) in [
         (
-            "画像・ページ一覧: 未使用 → ジェスチャに使う",
+            "画像・ページ一覧 / 右ドラッグ: ジェスチャ",
             RightDragContext::ImageFullscreen,
         ),
         (video.as_str(), RightDragContext::VideoFullscreen),
@@ -10816,17 +10823,17 @@ fn ux_compact_right_drag_status_and_single_screen_button_share_one_row_in_defaul
             .set_right_drag_mode(RightDragContext::Grid, mode.clone());
         let mut h = ux_dialog!(s, egui::vec2(1920.0, 1200.0));
         let button = match mode {
-            M::Disabled => "一覧: 未使用 → ジェスチャに使う",
-            M::RingShortcut => "一覧: リングをやめてジェスチャに使う",
-            _ => "一覧: ジェスチャに使用中",
+            M::Disabled => "一覧 / 右ドラッグ: ジェスチャ",
+            M::RingShortcut => "一覧 / 右ドラッグ: ジェスチャ",
+            _ => "一覧 / 右ドラッグ: ジェスチャ",
         };
         h.get_by_label(button).scroll_to_me();
         h.run_steps(8);
         let rect = h.get_by_label(button).rect();
         let status = if mode == M::MouseGesture {
-            "使えます"
+            "右ドラッグで使えます"
         } else {
-            "今は働きません"
+            "右ドラッグでは働きません"
         };
         let labels: Vec<_> = h.get_all_by_label(status).map(|n| n.rect()).collect();
         assert!(
@@ -11417,7 +11424,7 @@ fn ux_height_normal_and_key_editor_preserve_screen_specific_row_budgets() {
         let before = operation_list_editor_layout(&h.ctx);
         let add = h.get_by_label("キーを追加").rect();
         let ok = h.get_by_label("  OK  ").rect();
-        assert!(before.1.height() <= 214.0);
+        assert!(before.1.height() <= by_operation::EDITOR_HEIGHT);
         h.get_by_label("キーを追加").click();
         h.run_steps(8);
         let editing = operation_list_editor_layout(&h.ctx);
@@ -11486,11 +11493,11 @@ fn ux_height_recorded_gesture_shows_disabled_drag_guidance_in_the_first_return_f
         .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
         .unwrap();
     let button = h
-        .get_by_label("画像・ページ一覧: 未使用 → ジェスチャに使う")
+        .get_by_label("画像・ページ一覧 / 右ドラッグ: ジェスチャ")
         .rect();
     assert!(window.contains_rect(button));
     let warning = h
-        .get_by_label("今は働きません。下のボタンで右ドラッグをジェスチャに使えます")
+        .get_by_label("右ドラッグでは働きません。下で「ジェスチャ」を選ぶと使えます")
         .rect();
     assert!(window.contains_rect(warning));
     assert!(warning.bottom() <= button.top());
@@ -12198,7 +12205,7 @@ fn ux_peer_removes_only_the_exact_peer_chord_and_preserves_the_current_buffer() 
         );
         let notice = s.operation_view.peer_notice.as_ref().unwrap();
         assert!(notice.contains("F13"));
-        assert_eq!(notice.contains("この操作のキーは無くなりました"), last);
+        assert_eq!(notice.contains("のキーは無くなりました"), last);
         assert!(h.query_by_label(notice).is_some());
         assert!(h.query_by_label(&label).is_none());
         h.run_steps(12);
@@ -12526,7 +12533,7 @@ fn ux_right_drag_grouped_buttons_wrap_and_reserved_messages_keep_the_parent_fixe
                 .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
                 .unwrap();
             assert_eq!(before.width(), 900.0);
-            let label = format!("一覧: 未使用 → {purpose}に使う");
+            let label = format!("一覧 / 右ドラッグ: {purpose}");
             h.get_by_label(&label).scroll_to_me();
             h.run_steps(8);
             let rect = h.get_by_label(&label).rect();
@@ -12534,7 +12541,8 @@ fn ux_right_drag_grouped_buttons_wrap_and_reserved_messages_keep_the_parent_fixe
             h.get_by_label(&label).click();
             h.run_steps(8);
             assert_eq!(
-                h.get_by_label(&format!("一覧: {purpose}に使用中")).rect(),
+                h.get_by_label(&format!("一覧 / 右ドラッグ: {purpose}"))
+                    .rect(),
                 rect
             );
             assert_eq!(h.get_by_label("割り当て候補を検索").rect(), below);
@@ -12612,9 +12620,9 @@ fn ux_right_drag_rows_reserve_the_painted_button_height_and_normal_spacing() {
             "リング"
         };
         let labels = [
-            format!("一覧: 未使用 → {purpose}に使う"),
-            format!("画像・ページ一覧: 未使用 → {purpose}に使う"),
-            format!("動画・音声: 未使用 → {purpose}に使う"),
+            format!("一覧 / 右ドラッグ: {purpose}"),
+            format!("画像・ページ一覧 / 右ドラッグ: {purpose}"),
+            format!("動画・音声 / 右ドラッグ: {purpose}"),
         ];
         h.get_by_label(&labels[2]).scroll_to_me();
         h.run_steps(8);
@@ -12640,13 +12648,18 @@ fn ux_right_drag_rows_reserve_the_painted_button_height_and_normal_spacing() {
             .texts
             .iter()
             .find(|(t, r)| {
-                t == "右ドラッグ:"
-                    && r.center().y >= rects[0].top()
-                    && r.center().y <= rects[0].bottom()
+                t == "一覧" && r.center().y >= rects[0].top() && r.center().y <= rects[0].bottom()
             })
             .unwrap()
             .1;
-        let text = dump.texts.iter().find(|(t, _)| t == &labels[0]).unwrap().1;
+        let text = dump
+            .texts
+            .iter()
+            .find(|(t, r)| {
+                t == purpose && r.center().y >= rects[0].top() && r.center().y <= rects[0].bottom()
+            })
+            .unwrap()
+            .1;
         assert!((prefix.center().y - text.center().y).abs() <= 1.0);
         assert!((prefix.center().y - rects[0].center().y).abs() <= 1.0);
         let bottom = rects.iter().map(|r| r.bottom()).fold(0.0_f32, f32::max);
@@ -12705,7 +12718,7 @@ fn ux_target_menu_actions_keep_normal_frames_and_screen_choices_are_left_aligned
     let ctx = h.ctx.clone();
     let dump = ux_paint_dump(&ctx, h.state_mut(), size);
     let heading = dump.texts.iter().find(|(t, _)| t == "使う画面:").unwrap().1;
-    let action = "画像・ページ一覧: リングをやめてジェスチャに使う";
+    let action = "画像・ページ一覧 / 右ドラッグ: ジェスチャ";
     let left = h.get_by_label("描いて追加…").rect().left();
     assert!((heading.left() - left).abs() <= 1.0);
     let selected: Vec<_> = h
@@ -12887,17 +12900,51 @@ fn ux_operation_status_scene_shows_both_gesture_and_ring_states() {
     use egui_kittest::kittest::Queryable;
     let s = snapshots::OperationCustomizeSnapshot::new("ux_operation_status").into_state();
     let mut h = ux_dialog!(s, egui::vec2(1400.0, 900.0));
-    h.get_by_label("一覧: リングに使用中").scroll_to_me();
+    h.query_all_by_label("一覧 / 右ドラッグ: リング")
+        .next()
+        .unwrap()
+        .scroll_to_me();
     h.run_steps(8);
     let viewport = h
         .ctx
         .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("operation_editor_viewport")))
         .unwrap();
-    for name in ["今は働きません", "使えます"] {
+    for name in ["右ドラッグでは働きません", "右ドラッグで使えます"] {
         assert!(
             viewport.contains_rect(h.get_by_label(name).rect()),
             "both states in the editor viewport: {name}"
         );
+    }
+    for (label, selected) in [
+        ("一覧 / 右ドラッグ: ジェスチャ", false),
+        ("一覧 / 右ドラッグ: リング", true),
+    ] {
+        let nodes: Vec<_> = h.query_all_by_label(label).collect();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| n.accesskit_node().toggled()
+            == Some(if selected {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            })));
+    }
+    h.query_all_by_label("一覧 / 右ドラッグ: ジェスチャ")
+        .next()
+        .unwrap()
+        .click();
+    h.run_steps(8);
+    for (label, selected) in [
+        ("一覧 / 右ドラッグ: ジェスチャ", true),
+        ("一覧 / 右ドラッグ: リング", false),
+    ] {
+        let nodes: Vec<_> = h.query_all_by_label(label).collect();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| n.accesskit_node().toggled()
+            == Some(if selected {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            })));
     }
 }
 
@@ -13175,6 +13222,10 @@ fn ux_partial_overlap_notice_does_not_offer_removal_of_an_unowned_chord() {
         reserved_kind: None,
     };
     s.command_keymap_cache = Some(std::sync::Arc::new(super::super::CommandKeymapCache {
+        overlap_messages: std::collections::HashMap::from([(
+            own,
+            key_status::OVERLAP_MESSAGE.to_owned(),
+        )]),
         revision: s.operation_revision(),
         source: s.settings.keymap.clone(),
         keymap: Keymap::for_assignment_preview(&s.settings.keymap),
@@ -13204,4 +13255,420 @@ fn ux_partial_overlap_notice_does_not_offer_removal_of_an_unowned_chord() {
             .keymap,
         before
     );
+}
+
+#[test]
+fn ux_right_drag_three_choices_round_trip_without_moving_the_window_or_candidates() {
+    use crate::ring_shortcut::RightDragMode as M;
+    use egui_kittest::kittest::Queryable;
+    // A background editor may expose the same label as the popup.
+    macro_rules! choice {
+        ($h:expr,$label:expr,$in_menu:expr) => {{
+            $h.query_all_by_label($label)
+                .find(|node| {
+                    let mut ancestor = Some(node.clone());
+                    let mut in_menu = false;
+                    while let Some(current) = ancestor {
+                        if current.accesskit_node().role() == egui::accesskit::Role::Menu {
+                            in_menu = true;
+                            break;
+                        }
+                        ancestor = current.parent();
+                    }
+                    in_menu == $in_menu
+                })
+                .expect("the right-drag choice must be in the requested surface")
+        }};
+    }
+    for (scene, menu) in [
+        ("ux_right_drag_choice", None),
+        ("ux_ring_pad", None),
+        ("ux_operation_status", None),
+        ("target_menu", Some("形を追加")),
+        ("target_menu", Some("方向を追加")),
+    ] {
+        for size in [egui::vec2(1600.0, 900.0), egui::vec2(1093.0, 614.0)] {
+            let s = snapshots::OperationCustomizeSnapshot::new(scene).into_state();
+            let mut h = ux_dialog!(s, size);
+            if let Some(menu) = menu {
+                ux_target_open!(h, menu);
+            }
+            let popup = menu.map(|_| {
+                egui::Popup::current_open_id_for(&h.ctx, egui::ViewportId::ROOT)
+                    .expect("the add menu must be open")
+            });
+            let name = if scene == "ux_operation_status" {
+                "一覧"
+            } else {
+                "画像・ページ一覧"
+            };
+            for (mode, text) in [
+                (M::Disabled, "未使用"),
+                (M::MouseGesture, "ジェスチャ"),
+                (M::RingShortcut, "リング"),
+                (M::Disabled, "未使用"),
+            ] {
+                let label = format!("{name} / 右ドラッグ: {text}");
+                choice!(h, &label, menu.is_some()).scroll_to_me();
+                h.run_steps(8);
+                let rect = choice!(h, &label, menu.is_some()).rect();
+                let window = h
+                    .ctx
+                    .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                    .unwrap();
+                let before = h
+                    .state()
+                    .operation_customize_state
+                    .as_ref()
+                    .unwrap()
+                    .settings
+                    .ring_shortcuts
+                    .clone();
+                choice!(h, &label, menu.is_some()).click();
+                h.run_steps(8);
+                if let Some(id) = popup {
+                    assert!(egui::Popup::is_id_open(&h.ctx, id));
+                }
+                let s = h.state().operation_customize_state.as_ref().unwrap();
+                let mut expected = before.clone();
+                expected.set_right_drag_mode(
+                    if name == "一覧" {
+                        RightDragContext::Grid
+                    } else {
+                        RightDragContext::ImageFullscreen
+                    },
+                    mode.clone(),
+                );
+                for &context in RightDragContext::all() {
+                    assert_eq!(
+                        s.settings.ring_shortcuts.right_drag_mode(context),
+                        expected.right_drag_mode(context)
+                    );
+                }
+                let mut unrelated = s.settings.ring_shortcuts.clone();
+                unrelated.right_drag_grid = before.right_drag_grid.clone();
+                unrelated.right_drag_image = before.right_drag_image.clone();
+                unrelated.right_drag_video = before.right_drag_video.clone();
+                unrelated.right_drag_edit = before.right_drag_edit.clone();
+                assert_eq!(unrelated, before);
+                assert_eq!(choice!(h, &label, menu.is_some()).rect(), rect);
+                assert_eq!(
+                    choice!(h, &label, menu.is_some())
+                        .accesskit_node()
+                        .toggled(),
+                    Some(egui::accesskit::Toggled::True)
+                );
+                assert_eq!(
+                    h.ctx
+                        .memory(|m| m.area_rect(egui::Id::unique("operation_customize_dialog_v2")))
+                        .unwrap(),
+                    window
+                );
+                let before = s.settings.ring_shortcuts.clone();
+                choice!(h, &label, menu.is_some()).click();
+                h.run_steps(8);
+                if let Some(id) = popup {
+                    assert!(egui::Popup::is_id_open(&h.ctx, id));
+                }
+                assert_eq!(
+                    h.state()
+                        .operation_customize_state
+                        .as_ref()
+                        .unwrap()
+                        .settings
+                        .ring_shortcuts,
+                    before
+                );
+            }
+        }
+    }
+}
+#[test]
+fn ux_assignment_availability_covers_every_screen_mode_and_pad_state() {
+    use crate::ring_shortcut::RightDragMode as M;
+    let mut s = state();
+    for screen in Screen::all() {
+        for mode in [M::Disabled, M::MouseGesture, M::RingShortcut] {
+            s.settings
+                .ring_shortcuts
+                .set_right_drag_mode(right_drag_context(screen), mode.clone());
+            for pad in [false, true] {
+                s.settings.gamepad_enabled = pad;
+                assert_eq!(
+                    right_drag::input_works(&s.settings, screen, route::AssignmentInput::Gesture),
+                    mode == M::MouseGesture
+                );
+                assert_eq!(
+                    right_drag::input_works(&s.settings, screen, route::AssignmentInput::Ring),
+                    !screen.is_edit() && (mode == M::RingShortcut || pad)
+                );
+            }
+        }
+    }
+}
+#[test]
+fn ux_script_overlap_uses_dispatch_order_and_refuses_a_third_operation_or_fixed_key() {
+    let own = KeyAction::GridScriptSlot1;
+    let peer = KeyAction::ScriptSlot1;
+    let mut s = state();
+    for key in [own, peer] {
+        s.settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+    }
+    let map = Keymap::for_assignment_preview(&s.settings.keymap);
+    let conflicts = map.presented_binding_conflicts();
+    let winner = crate::app::operation_script_runtime::script_slot_actions(own.context())
+        .find(|k| [own, peer].contains(k))
+        .unwrap();
+    assert_eq!(
+        key_status::overlap_message(&map, &conflicts, own),
+        Some(format!(
+            "一覧では『{}』が動きます",
+            controls::contextual_key_action_label(winner)
+        ))
+    );
+    s.settings
+        .keymap
+        .set_override_chords(KeyAction::GridCopyFiles, vec![Chord::key(KeyName::F13)]);
+    let map = Keymap::for_assignment_preview(&s.settings.keymap);
+    assert_eq!(
+        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own).as_deref(),
+        Some(key_status::OVERLAP_MESSAGE)
+    );
+    for key in [own, peer] {
+        s.settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::Esc)]);
+    }
+    let map = Keymap::for_assignment_preview(&s.settings.keymap);
+    assert_eq!(
+        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own).as_deref(),
+        Some(key_status::OVERLAP_MESSAGE)
+    );
+}
+#[test]
+fn ux_removing_the_last_peer_key_names_the_operation_in_the_notice() {
+    let mut s = ux_keyedit_draft();
+    let peer = KeyAction::GridCopyPath;
+    assert!(key_status::remove_peer_key(
+        &mut s,
+        peer,
+        Chord::key(KeyName::F13)
+    ));
+    assert_eq!(
+        s.operation_view.peer_notice,
+        Some(format!(
+            "F13 を外しました。『{}』のキーは無くなりました",
+            controls::contextual_key_action_label(peer)
+        ))
+    );
+}
+
+#[test]
+fn ux_right_drag_edit_ring_is_disabled_and_current_choice_does_not_write() {
+    use egui_kittest::kittest::Queryable;
+    let mut s = state();
+    s.assignment_screens = ALL_SCREENS;
+    s.operation_tab = OperationCustomizeTab::Input;
+    s.operation_view.input = Input::EditCommonProfiles;
+    let mut h = ux_dialog!(s, egui::vec2(1093.0, 614.0));
+    let label = "編集画面 / 右ドラッグ: リング";
+    assert!(h.get_by_label(label).accesskit_node().is_disabled());
+    let before = h
+        .state()
+        .operation_customize_state
+        .as_ref()
+        .unwrap()
+        .settings
+        .ring_shortcuts
+        .clone();
+    h.get_by_label(label).click();
+    h.run_steps(8);
+    assert_eq!(
+        h.state()
+            .operation_customize_state
+            .as_ref()
+            .unwrap()
+            .settings
+            .ring_shortcuts,
+        before
+    );
+}
+#[test]
+fn ux_script_overlap_checks_default_third_bindings_too() {
+    let mut s = state();
+    let third = KeyAction::GridCopyFiles;
+    let chord = Keymap::from_settings(&s.settings.keymap).effective_chords(third)[0];
+    for key in [KeyAction::GridScriptSlot1, KeyAction::ScriptSlot1] {
+        s.settings.keymap.set_override_chords(key, vec![chord]);
+    }
+    assert!(s.settings.keymap.override_chord_labels(third).is_none());
+    let map = Keymap::for_assignment_preview(&s.settings.keymap);
+    assert_eq!(
+        key_status::overlap_message(
+            &map,
+            &map.presented_binding_conflicts(),
+            KeyAction::GridScriptSlot1
+        )
+        .as_deref(),
+        Some(key_status::OVERLAP_MESSAGE)
+    );
+}
+#[test]
+fn ux_inactive_table_updates_without_rebuilding_cached_rows() {
+    use egui_kittest::kittest::Queryable;
+    let s = snapshots::OperationCustomizeSnapshot::new("ux_inactive_table").into_state();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let prefix = format!(
+        "操作を選ぶ: 全体共通 / {}",
+        row_owner::key_label(KeyAction::ScriptSlot2)
+    );
+    assert!(h.query_all_by_label_contains(&prefix).any(|n| {
+        n.accesskit_node()
+            .description()
+            .is_some_and(|s| s.contains("働きません"))
+    }));
+    let s = h.state_mut().operation_customize_state.as_mut().unwrap();
+    s.settings.ring_shortcuts.set_right_drag_mode(
+        RightDragContext::ImageFullscreen,
+        crate::ring_shortcut::RightDragMode::MouseGesture,
+    );
+    h.run_steps(8);
+    // Mode changes are read while painting, independent of the assignment row cache.
+    let s = h.state().operation_customize_state.as_ref().unwrap();
+    assert!(right_drag::input_works(
+        &s.settings,
+        Screen::Image,
+        route::AssignmentInput::Gesture
+    ));
+    assert!(!h.query_all_by_label_contains(&prefix).any(|n| {
+        n.accesskit_node()
+            .description()
+            .is_some_and(|s| s.contains("右ドラッグが「未使用」"))
+    }));
+}
+
+#[test]
+fn ux_mixed_active_cells_keep_two_colors_and_truncate_inside_the_cell_on_selected_rows() {
+    for selected in [false, true] {
+        let mut s = snapshots::OperationCustomizeSnapshot::new("ux_inactive_table").into_state();
+        if selected {
+            s.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                KeyAction::ScriptSlot3,
+            ));
+        }
+        if !selected {
+            s.operation_view.selected = None;
+        }
+        let size = egui::vec2(1093.0, 614.0);
+        let mut h = ux_dialog!(s, size);
+        let ctx = h.ctx.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            },
+            |ui| h.state_mut().show_operation_customize_dialog(ui.ctx()),
+        );
+        fn mixed(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().contains("一覧")
+                        && t.galley.text().contains("画像")
+                        && t.galley.job.sections.len() > 1 =>
+                {
+                    let colors: std::collections::HashSet<_> = t
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| s.format.color)
+                        .collect();
+                    colors.len() > 1 && t.galley.size().x <= t.galley.job.wrap.max_width
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(mixed),
+                _ => false,
+            }
+        }
+        let painted = output.shapes.iter().any(|s| mixed(&s.shape));
+        output.textures_delta.clear();
+        assert!(painted, "selected: {selected}");
+    }
+}
+#[test]
+fn ux_script_overlap_message_is_shown_once_in_each_assignment_view() {
+    use egui_kittest::kittest::Queryable;
+    for input in [false, true] {
+        let mut s = snapshots::OperationCustomizeSnapshot::new("ux_script_overlap").into_state();
+        if input {
+            s.operation_tab = OperationCustomizeTab::Input;
+            s.operation_view.input = Input::Keyboard;
+            s.operation_view.key_input = "F13".into();
+        }
+        let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+        let message = format!(
+            "一覧では『{}』が動きます",
+            controls::contextual_key_action_label(KeyAction::GridScriptSlot1)
+        );
+        assert_eq!(h.query_all_by_label(&message).count(), 1);
+        if !input {
+            h.get_by_label("キーを追加").click();
+            h.run_steps(8);
+            assert_eq!(h.query_all_by_label(&message).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn ux_empty_assignment_segment_cell_paints_the_existing_dash() {
+    let text = stage10_painted_texts(egui::vec2(400.0, 200.0), 1.0, |ui| {
+        table_row(
+            ui,
+            "empty-segments",
+            "empty",
+            false,
+            false,
+            &[Cell::new("", 1.0).kind(CellKind::Segments(&[]))],
+        );
+    });
+    assert_eq!(text.iter().filter(|(t, _)| t == "-").count(), 1);
+}
+#[test]
+fn ux_global_script_pair_uses_contextual_names_without_a_leading_screen() {
+    let mut s = state();
+    let own = KeyAction::ScriptSlot1;
+    for key in [own, KeyAction::ScriptSlot2] {
+        s.settings
+            .keymap
+            .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+    }
+    let map = Keymap::for_assignment_preview(&s.settings.keymap);
+    assert_eq!(
+        key_status::overlap_message(&map, &map.presented_binding_conflicts(), own),
+        Some(format!(
+            "『{}』が動きます",
+            controls::contextual_key_action_label(own)
+        ))
+    );
+}
+#[test]
+fn ux_overlap_explanation_follows_the_last_peer_row() {
+    use egui_kittest::kittest::Queryable;
+    let s = snapshots::OperationCustomizeSnapshot::new("ux_script_overlap").into_state();
+    let mut h = ux_dialog!(s, egui::vec2(1600.0, 900.0));
+    let message = format!(
+        "一覧では『{}』が動きます",
+        controls::contextual_key_action_label(KeyAction::GridScriptSlot1)
+    );
+    let bottom = h
+        .query_all_by_label_contains("相手を開く:")
+        .map(|n| n.rect().bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(bottom.is_finite());
+    assert!(h.get_by_label(&message).rect().top() >= bottom);
+    h.get_by_label("キーを追加").click();
+    h.run_steps(8);
+    let peer = controls::contextual_key_action_label(KeyAction::ScriptSlot1);
+    assert!(h.get_by_label(&message).rect().top() >= h.get_by_label(&peer).rect().bottom());
 }

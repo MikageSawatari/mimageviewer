@@ -1485,6 +1485,7 @@ struct CommandKeymapCache {
     #[cfg(test)]
     source: crate::keymap::KeymapSettings,
     keymap: crate::keymap::Keymap,
+    overlap_messages: std::collections::HashMap<crate::keymap::KeyAction, String>,
     conflicts: Vec<crate::keymap::BindingConflict>,
 }
 
@@ -1845,6 +1846,7 @@ impl PreferencesState {
         let conflicts = keymap.presented_binding_conflicts();
         self.operation_view.cache.rebuilds[1] += 1;
         let cache = Arc::new(CommandKeymapCache {
+            overlap_messages: operation_customize::overlap_messages(&keymap, &conflicts),
             revision,
             #[cfg(test)]
             source: self.settings.keymap.clone(),

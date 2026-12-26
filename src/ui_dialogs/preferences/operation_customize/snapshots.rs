@@ -83,6 +83,122 @@ impl OperationCustomizeSnapshot {
                     );
                 }
             }
+            "ux_right_drag_choice" | "ux_ring_pad" => {
+                state.operation_tab = OperationCustomizeTab::Input;
+                state.operation_view.input = if scene == "ux_ring_pad" {
+                    Input::Ring(RingDirection::Up)
+                } else {
+                    Input::Gesture(vec![D::Down])
+                };
+                state.operation_view.input_screen = None;
+                state.settings.gamepad_enabled = true;
+                for (c, mode) in [
+                    (
+                        RightDragContext::Grid,
+                        crate::ring_shortcut::RightDragMode::Disabled,
+                    ),
+                    (
+                        RightDragContext::ImageFullscreen,
+                        crate::ring_shortcut::RightDragMode::MouseGesture,
+                    ),
+                    (
+                        RightDragContext::VideoFullscreen,
+                        crate::ring_shortcut::RightDragMode::RingShortcut,
+                    ),
+                ] {
+                    state.settings.ring_shortcuts.set_right_drag_mode(
+                        c,
+                        if scene == "ux_ring_pad" {
+                            crate::ring_shortcut::RightDragMode::Disabled
+                        } else {
+                            mode
+                        },
+                    );
+                }
+            }
+            "ux_inactive_table" | "ux_inactive_no_pad" => {
+                state.settings.gamepad_enabled = scene != "ux_inactive_no_pad";
+                for &screen in model::PRIMARY {
+                    for input in [
+                        Input::Button(MouseButtonSlot::Back),
+                        Input::Button(MouseButtonSlot::Forward),
+                        Input::Button(MouseButtonSlot::Middle),
+                    ]
+                    .into_iter()
+                    .chain(RingDirection::all().iter().copied().map(Input::Ring))
+                    {
+                        model::write(
+                            &mut state.settings.ring_shortcuts,
+                            screen,
+                            &input,
+                            Some(RingActionId::None),
+                        );
+                    }
+                    model::gesture_rows_mut(&mut state.settings.ring_shortcuts, screen).clear();
+                }
+                state.operation_view.filters.command_assignment_filter =
+                    CommandAssignmentFilter::Assigned;
+                state.operation_view.filters.command_filter = "スクリプト操作".into();
+                state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                    KeyAction::ScriptSlot3,
+                ));
+                state.operation_view.targets = model::PRIMARY.to_vec();
+                for (screen, input, action) in [
+                    (
+                        Screen::Grid,
+                        Input::Gesture(vec![D::Right]),
+                        RingActionId::ScriptSlot1,
+                    ),
+                    (
+                        Screen::Image,
+                        Input::Gesture(vec![D::Down]),
+                        RingActionId::ScriptSlot2,
+                    ),
+                    (
+                        Screen::Grid,
+                        Input::Gesture(vec![D::Left]),
+                        RingActionId::ScriptSlot3,
+                    ),
+                    (
+                        Screen::Image,
+                        Input::Gesture(vec![D::Left]),
+                        RingActionId::ScriptSlot3,
+                    ),
+                    (
+                        Screen::Image,
+                        Input::Ring(RingDirection::Up),
+                        RingActionId::ScriptSlot4,
+                    ),
+                ] {
+                    model::write(
+                        &mut state.settings.ring_shortcuts,
+                        screen,
+                        &input,
+                        Some(action),
+                    );
+                }
+                state.settings.ring_shortcuts.set_right_drag_mode(
+                    RightDragContext::Grid,
+                    crate::ring_shortcut::RightDragMode::MouseGesture,
+                );
+                state.settings.ring_shortcuts.set_right_drag_mode(
+                    RightDragContext::ImageFullscreen,
+                    crate::ring_shortcut::RightDragMode::Disabled,
+                );
+            }
+            "ux_script_overlap" => {
+                for key in [KeyAction::GridScriptSlot1, KeyAction::ScriptSlot1] {
+                    state
+                        .settings
+                        .keymap
+                        .set_override_chords(key, vec![Chord::key(KeyName::F13)]);
+                }
+                state.operation_view.selected = Some(controls::OperationOverviewTarget::Key(
+                    KeyAction::GridScriptSlot1,
+                ));
+                state.operation_view.filters.command_key_filter =
+                    Chord::key(KeyName::F13).display_name();
+            }
             "ux_operation_status" => {
                 state.operation_view.targets = vec![Screen::Grid];
                 for input in [

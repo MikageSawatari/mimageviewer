@@ -596,3 +596,39 @@ pub(super) fn cases() -> Vec<Case> {
     out.push(group);
     out
 }
+
+pub(super) fn right_drag_pane(name: &'static str) -> Case {
+    let mut case = pane(name, "gestures");
+    if !name.ends_with("edit_choices") {
+        candidates(
+            &mut case,
+            if name.ends_with("image_choices") {
+                "画像に割り当てる: "
+            } else {
+                "まとめて割り当てる: "
+            },
+        );
+    }
+    for screen in model::screens(op::snapshots::ALL_SCREENS) {
+        case.choices.push(Choice::skip(
+            Role::Button,
+            text(format!(
+                "{}の{}の設定",
+                screen.label(),
+                Input::Gesture(vec![D::Down]).label()
+            )),
+            "Target selection is exercised by input_screens; keep the right-drag scope",
+        ));
+    }
+    for (role, label) in [
+        (Role::DisclosureTriangle, "形の描き直し・順番・削除"),
+        (Role::ComboBox, "ジェスチャを管理する画面"),
+    ] {
+        case.choices.push(Choice::skip(
+            role,
+            label,
+            "Profile editing is exercised by input_gesture and input_gestures",
+        ));
+    }
+    case
+}

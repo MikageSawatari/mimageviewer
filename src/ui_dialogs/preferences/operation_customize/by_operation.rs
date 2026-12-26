@@ -41,6 +41,67 @@ fn group_values(groups: &[InputGroup], screen: Option<Screen>) -> String {
         .collect::<Vec<_>>()
         .join("、")
 }
+fn group_parts(
+    groups: &[InputGroup],
+    filter: Option<Screen>,
+    state: &PreferencesState,
+    kind: route::AssignmentInput,
+) -> (Vec<(String, bool)>, String) {
+    let mut parts = Vec::new();
+    let mut reasons = Vec::new();
+    for group in groups {
+        let screens: Vec<_> = group
+            .screens
+            .iter()
+            .copied()
+            .filter(|&s| filter.is_none_or(|f| f == s))
+            .collect();
+        let label_for = |screens: &[Screen]| {
+            if filter.is_some() {
+                input_label(&group.input)
+            } else {
+                format!(
+                    "{} ({})",
+                    input_label(&group.input),
+                    screens
+                        .iter()
+                        .map(|s| s.label())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )
+            }
+        };
+        for active in [true, false] {
+            let matching: Vec<_> = screens
+                .iter()
+                .copied()
+                .filter(|&s| right_drag::input_works(&state.settings, s, kind) == active)
+                .collect();
+            if matching.is_empty() {
+                continue;
+            }
+            if !parts.is_empty() {
+                parts.push(("、".into(), true));
+            }
+            parts.push((label_for(&matching), active));
+        }
+        let mut reason_groups: Vec<(String, Vec<Screen>)> = Vec::new();
+        for screen in screens {
+            if let Some(reason) = right_drag::input_reason(&state.settings, screen, kind) {
+                if let Some((_, screens)) = reason_groups.iter_mut().find(|(r, _)| r == &reason) {
+                    screens.push(screen);
+                } else {
+                    reason_groups.push((reason, vec![screen]));
+                }
+            }
+        }
+        for (reason, screens) in reason_groups {
+            reasons.push(format!("{}: {}", label_for(&screens), reason));
+        }
+    }
+    (parts, reasons.join(" / "))
+}
+
 #[derive(Clone)]
 pub struct Row {
     pub target: Target,
@@ -252,7 +313,7 @@ pub(in crate::ui_dialogs::preferences) fn build(state: &mut PreferencesState) ->
     });
     values
 }
-pub(super) const EDITOR_HEIGHT: f32 = 214.0;
+pub(super) const EDITOR_HEIGHT: f32 = 239.0;
 
 pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
     if !state.operation_view.cache.in_operation_render {
@@ -528,8 +589,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
             );
             let keys = r.keys.join(" / ");
             let mouse = group_values(&r.mouse, state.operation_view.filters.filter_screen);
-            let gestures = group_values(&r.gestures, state.operation_view.filters.filter_screen);
-            let ring = group_values(&r.ring, state.operation_view.filters.filter_screen);
+            let (gesture_parts, gesture_reason) = group_parts(&r.gestures,state.operation_view.filters.filter_screen,state,route::AssignmentInput::Gesture);
+            let (ring_parts, ring_reason) = group_parts(&r.ring,state.operation_view.filters.filter_screen,state,route::AssignmentInput::Ring);
+            let gestures: String = gesture_parts.iter().map(|p| p.0.as_str()).collect();
+            let ring: String = ring_parts.iter().map(|p| p.0.as_str()).collect();
+            let input_reasons = [gesture_reason, ring_reason].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / ");
             let response = table_row(
                 ui,
                 ("operation", format!("{:?}", r.target)),
@@ -547,8 +611,8 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                     ),
                     Cell::new("", 0.28).kind(CellKind::WarningKeys(&r.keys, &warning_keys)),
                     Cell::new(&mouse, 0.14),
-                    Cell::new(&gestures, 0.16),
-                    Cell::new(&ring, 0.16),
+                    Cell::new(&gestures, 0.16).kind(CellKind::Segments(&gesture_parts)),
+                    Cell::new(&ring, 0.16).kind(CellKind::Segments(&ring_parts)),
                 ],
             );
             let clicked = response.clicked();
@@ -571,10 +635,12 @@ pub fn draw(ui: &mut egui::Ui, state: &mut PreferencesState) {
                         description.push(format!("{name}: {value}"));
                     }
                 }
+                if !input_reasons.is_empty() { description.push(input_reasons.clone()); }
                 node.set_description(description.join(" / "));
             });
             response.on_hover_ui(|ui| {
                 ui.label(context);
+                if !input_reasons.is_empty() { ui.label(&input_reasons); }
                 if !warning.is_empty() {
                     ui.label(&warning);
                 }
@@ -1910,5 +1976,46 @@ mod pixel_column_width_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod grouped_availability_tests {
+    use super::*;
+    #[test]
+    fn one_shape_groups_screens_by_availability_and_groups_equal_reasons() {
+        let mut state = snapshots::OperationCustomizeSnapshot::new("opened").into_state();
+        let groups = [InputGroup {
+            input: Input::Gesture(vec![crate::ring_shortcut::MouseGestureDirection::Right]),
+            screens: model::PRIMARY.to_vec(),
+        }];
+        for &screen in model::PRIMARY {
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                right_drag_context(screen),
+                crate::ring_shortcut::RightDragMode::MouseGesture,
+            );
+        }
+        let (parts, reason) = group_parts(&groups, None, &state, route::AssignmentInput::Gesture);
+        assert_eq!(parts, vec![("→ (一覧、画像、動画・音声)".into(), true)]);
+        assert!(reason.is_empty());
+        for screen in [Screen::Image, Screen::Video] {
+            state.settings.ring_shortcuts.set_right_drag_mode(
+                right_drag_context(screen),
+                crate::ring_shortcut::RightDragMode::Disabled,
+            );
+        }
+        let (parts, reason) = group_parts(&groups, None, &state, route::AssignmentInput::Gesture);
+        assert_eq!(
+            parts,
+            vec![
+                ("→ (一覧)".into(), true),
+                ("、".into(), true),
+                ("→ (画像、動画・音声)".into(), false)
+            ]
+        );
+        assert_eq!(
+            reason,
+            "→ (画像、動画・音声): 右ドラッグが「未使用」のため働きません"
+        );
     }
 }

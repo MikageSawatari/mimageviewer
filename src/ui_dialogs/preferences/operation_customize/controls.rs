@@ -1287,6 +1287,7 @@ pub(crate) fn command_editor_conflicts(
             }
         }
     }
+    super::key_status::draw_overlap_message(ui, state, action);
 }
 
 pub(crate) fn command_chord_input_width() -> f32 {
@@ -1613,18 +1614,14 @@ pub(crate) fn binding_conflict_kind_label(kind: BindingConflictKind) -> &'static
 
 pub(crate) fn binding_conflict_kind_help(kind: BindingConflictKind) -> &'static str {
     match kind {
-        BindingConflictKind::Hard => {
-            "同じ画面の操作に同じキーが割り当てられています。同時には使い分けできないため、処理順で先に判定された操作が優先されます。"
-        }
+        BindingConflictKind::Hard => super::key_status::OVERLAP_MESSAGE,
         BindingConflictKind::ActiveOverlap => {
             "別の画面の操作ですが、同じ画面で同時に有効になる可能性があります。必要に応じて片方を別キーに変更してください。"
         }
         BindingConflictKind::TriggerMismatch => {
             "同じキーが、押下・長押し・修飾キー長押しなど別の種類の入力に割り当てられています。意図しない反応になる場合があります。"
         }
-        BindingConflictKind::Reserved => {
-            "解除できない固定操作と同じキーへの割り当てです。競合をなくすには、割り当てた側を変更または解除してください。競合したまま使う場合、どちらが動くかは処理順で決まり、画面によって異なります。"
-        }
+        BindingConflictKind::Reserved => super::key_status::RESERVED_OVERLAP_MESSAGE,
     }
 }
 

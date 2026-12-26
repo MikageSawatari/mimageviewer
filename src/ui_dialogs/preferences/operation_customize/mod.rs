@@ -453,6 +453,7 @@ enum CellKind<'a> {
     Text,
     Weak,
     RightWeak,
+    Segments(&'a [(String, bool)]),
     WarningKeys(&'a [String], &'a [String]),
 }
 #[derive(Clone, Copy)]
@@ -507,7 +508,48 @@ fn paint_cells(ui: &egui::Ui, rect: egui::Rect, cells: &[Cell<'_>], selected: bo
         } else {
             ui.visuals().weak_text_color()
         };
-        if let CellKind::WarningKeys(keys, _) = c.kind {
+        if let CellKind::Segments(parts) = c.kind {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = point_width(area.width(), false);
+            job.wrap.max_rows = 1;
+            if parts.is_empty() {
+                job.append(
+                    "-",
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                        color: weak,
+                        ..Default::default()
+                    },
+                );
+            }
+            for (text, active) in parts {
+                let color = if *active {
+                    normal
+                } else if selected {
+                    normal.gamma_multiply(0.7)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                job.append(
+                    text,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::TextStyle::Body.resolve(ui.style()),
+                        color,
+                        ..Default::default()
+                    },
+                );
+            }
+            let galley = ui.painter().layout_job(job);
+            ui.painter()
+                .with_clip_rect(ui.clip_rect().intersect(area))
+                .galley(
+                    egui::pos2(area.left(), area.center().y - galley.size().y * 0.5),
+                    galley,
+                    normal,
+                );
+        } else if let CellKind::WarningKeys(keys, _) = c.kind {
             let mut kx = area.left();
             for key in keys {
                 let warning =
@@ -805,4 +847,20 @@ pub(crate) fn contents(
 
     let intent = footer.show(ui, |ui| draw_operation_customize_footer(ui, state));
     intent
+}
+
+pub(super) fn overlap_messages(
+    keymap: &crate::keymap::Keymap,
+    conflicts: &[crate::keymap::BindingConflict],
+) -> std::collections::HashMap<KeyAction, String> {
+    let actions: HashSet<_> = conflicts
+        .iter()
+        .flat_map(|c| std::iter::once(c.action).chain(c.other_action))
+        .collect();
+    actions
+        .into_iter()
+        .filter_map(|action| {
+            key_status::overlap_message(keymap, conflicts, action).map(|message| (action, message))
+        })
+        .collect()
 }
