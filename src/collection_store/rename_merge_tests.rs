@@ -3,8 +3,134 @@ use std::path::PathBuf;
 use super::db::CollectionStoreDb;
 use super::tests::{open_db, registration};
 use super::*;
+use CollectionMigrationCollision::{DropStationary, KeepBoth};
 use CollectionResolvedKind::{Folder, Image, Unresolved};
 use CollectionSourceMigrationScope::{Exact, Tree};
+
+fn keep_batch(mappings: &[(&str, &str)]) -> CollectionSourceMigrationBatch {
+    CollectionSourceMigrationBatch::from_trusted_paths(
+        mappings.iter().map(|(old, new)| (*old, *new, Exact)),
+        KeepBoth,
+    )
+    .unwrap()
+}
+
+#[test]
+fn rename_merge_1228_keep_both_preserves_overlap_and_moves_other_collection() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let overlap = seed(
+        &mut db,
+        "Overlap",
+        &[(r"C:\1.jpg", Image), (r"C:\2.jpg", Image)],
+    );
+    let other = seed(&mut db, "Other", &[(r"C:\2.jpg", Image)]);
+    let overlap = db.snapshot(overlap.collection_id()).unwrap();
+    let outcome = db
+        .migrate_source_batch(keep_batch(&[(r"C:\2.jpg", r"C:\1.jpg")]))
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 1);
+    assert_eq!(outcome.kept_entries, 1);
+    assert_eq!(outcome.merged_entries, 0);
+    assert_eq!(outcome.affected.len(), 1);
+    let unchanged = db.snapshot(overlap.collection_id()).unwrap();
+    assert_eq!(unchanged.definition, overlap.definition);
+    assert_eq!(unchanged.entries, overlap.entries);
+    let moved = db.snapshot(other.collection_id()).unwrap();
+    assert_eq!(moved.revision(), other.revision() + 1);
+    assert_entries(&moved, &[(other.entries[0].id, r"C:\1.jpg", Image)]);
+}
+
+#[test]
+fn rename_merge_1228_keep_both_propagates_blocking_through_shift_chain() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "Chain",
+        &[
+            (r"C:\1.jpg", Image),
+            (r"C:\2.jpg", Image),
+            (r"C:\3.jpg", Image),
+        ],
+    );
+    let outcome = db
+        .migrate_source_batch(keep_batch(&[
+            (r"C:\2.jpg", r"C:\1.jpg"),
+            (r"C:\3.jpg", r"C:\2.jpg"),
+        ]))
+        .unwrap();
+    assert_eq!(outcome.kept_entries, 2);
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    assert!(outcome.affected.is_empty());
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), before);
+}
+
+#[test]
+fn rename_merge_1228_keep_both_replay_of_committed_shift_does_not_delete() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "Replay",
+        &[
+            (r"C:\1.jpg", Unresolved),
+            (r"C:\2.jpg", Image),
+            (r"C:\3.jpg", Image),
+        ],
+    );
+    let mut batch = keep_batch(&[(r"C:\2.jpg", r"C:\1.jpg"), (r"C:\3.jpg", r"C:\2.jpg")]);
+    batch.collision = DropStationary;
+    db.migrate_source_batch(batch.clone()).unwrap();
+    let committed = db.snapshot(before.collection_id()).unwrap();
+    batch.collision = KeepBoth;
+    let outcome = db.migrate_source_batch(batch).unwrap();
+    assert_eq!(outcome.kept_entries, 1);
+    assert_eq!(outcome.updated_entries, 0);
+    assert_eq!(outcome.merged_entries, 0);
+    assert_eq!(db.snapshot(before.collection_id()).unwrap(), committed);
+}
+
+#[test]
+fn rename_merge_1228_keep_both_moves_cycles_beside_blocked_chain() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut db = open_db(&temp);
+    let before = seed(
+        &mut db,
+        "Mixed",
+        &[
+            (r"C:\1.jpg", Image),
+            (r"C:\2.jpg", Image),
+            (r"C:\3.jpg", Image),
+            (r"C:\4.jpg", Image),
+            (r"C:\5.jpg", Image),
+        ],
+    );
+    let outcome = db
+        .migrate_source_batch(keep_batch(&[
+            (r"C:\1.jpg", r"C:\2.jpg"),
+            (r"C:\2.jpg", r"C:\1.jpg"),
+            (r"C:\4.jpg", r"C:\3.jpg"),
+            (r"C:\5.jpg", r"C:\4.jpg"),
+        ]))
+        .unwrap();
+    assert_eq!(outcome.updated_entries, 2);
+    assert_eq!(outcome.kept_entries, 2);
+    assert_eq!(outcome.merged_entries, 0);
+    let after = db.snapshot(before.collection_id()).unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert_entries(
+        &after,
+        &[
+            (before.entries[0].id, r"C:\2.jpg", Image),
+            (before.entries[1].id, r"C:\1.jpg", Image),
+            (before.entries[2].id, r"C:\3.jpg", Image),
+            (before.entries[3].id, r"C:\4.jpg", Image),
+            (before.entries[4].id, r"C:\5.jpg", Image),
+        ],
+    );
+}
 
 fn seed(
     db: &mut CollectionStoreDb,
@@ -65,16 +191,16 @@ fn rename_merge_1228_exact_preserves_moving_identity_and_relative_order() {
         let catalog_before = db.catalog().unwrap();
         let outcome = db
             .migrate_source_batch(
-                CollectionSourceMigrationBatch::from_trusted_paths([(
-                    r"C:\002.jpg",
-                    r"C:\001.jpg",
-                    Exact,
-                )])
+                CollectionSourceMigrationBatch::from_trusted_paths(
+                    [(r"C:\002.jpg", r"C:\001.jpg", Exact)],
+                    crate::collection_store::CollectionMigrationCollision::DropStationary,
+                )
                 .unwrap(),
             )
             .unwrap();
         assert_eq!(outcome.updated_entries, 2);
         assert_eq!(outcome.merged_entries, 1);
+        assert_eq!(outcome.kept_entries, 0);
         assert_eq!(outcome.affected.len(), 2);
         assert_eq!(
             outcome.catalog_revision,
@@ -127,10 +253,12 @@ fn rename_merge_1228_exact_merges_in_two_collections_at_once() {
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\002.jpg", r"C:\001.jpg", Exact)
                 .unwrap(),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 2);
     assert_eq!(outcome.merged_entries, 2);
+    assert_eq!(outcome.kept_entries, 0);
     assert_eq!(outcome.affected.len(), 2);
     for (before, moving) in [(&first, 1), (&second, 0)] {
         let after = db.snapshot(before.collection_id()).unwrap();
@@ -158,6 +286,7 @@ fn rename_merge_1228_tree_merges_root_and_child_but_keeps_unmatched_destination(
     let outcome = db
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\B", r"C:\A", Tree).unwrap(),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 3);
@@ -190,10 +319,13 @@ fn rename_merge_1228_book_page_shift_uses_original_sources_in_one_batch() {
     );
     let outcome = db
         .migrate_source_batch(
-            CollectionSourceMigrationBatch::from_trusted_paths([
-                (r"C:\Book\0002.jpg", r"C:\Book\0001.jpg", Exact),
-                (r"C:\Book\0003.jpg", r"C:\Book\0002.jpg", Exact),
-            ])
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [
+                    (r"C:\Book\0002.jpg", r"C:\Book\0001.jpg", Exact),
+                    (r"C:\Book\0003.jpg", r"C:\Book\0002.jpg", Exact),
+                ],
+                crate::collection_store::CollectionMigrationCollision::DropStationary,
+            )
             .unwrap(),
         )
         .unwrap();
@@ -226,11 +358,14 @@ fn rename_merge_1228_swap_and_stale_destination_merge_share_one_batch() {
     );
     let outcome = db
         .migrate_source_batch(
-            CollectionSourceMigrationBatch::from_trusted_paths([
-                (r"C:\1.jpg", r"C:\2.jpg", Exact),
-                (r"C:\2.jpg", r"C:\1.jpg", Exact),
-                (r"C:\3.jpg", r"C:\4.jpg", Exact),
-            ])
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [
+                    (r"C:\1.jpg", r"C:\2.jpg", Exact),
+                    (r"C:\2.jpg", r"C:\1.jpg", Exact),
+                    (r"C:\3.jpg", r"C:\4.jpg", Exact),
+                ],
+                crate::collection_store::CollectionMigrationCollision::DropStationary,
+            )
             .unwrap(),
         )
         .unwrap();
@@ -250,31 +385,36 @@ fn rename_merge_1228_swap_and_stale_destination_merge_share_one_batch() {
 
 #[test]
 fn rename_merge_1228_duplicate_moving_sources_leave_all_collections_unchanged() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut db = open_db(&temp);
-    let first = seed(&mut db, "Nonoverlapping", &[(r"C:\1.jpg", Image)]);
-    let second = seed(
-        &mut db,
-        "Moving collision",
-        &[(r"C:\1.jpg", Image), (r"C:\2.jpg", Image)],
-    );
-    let unrelated = seed(&mut db, "Unrelated", &[(r"C:\other.jpg", Image)]);
-    let before = [first, second, unrelated].map(|s| db.snapshot(s.collection_id()).unwrap());
-    let catalog_before = db.catalog().unwrap();
-    let result = db.migrate_source_batch(
-        CollectionSourceMigrationBatch::from_trusted_paths([
-            (r"C:\1.jpg", r"C:\same.jpg", Exact),
-            (r"C:\2.jpg", r"C:\same.jpg", Exact),
-        ])
-        .unwrap(),
-    );
-    assert!(matches!(
-        result,
-        Err(CollectionStoreError::DuplicateSource(_))
-    ));
-    assert_eq!(db.catalog().unwrap(), catalog_before);
-    for snapshot in before {
-        assert_eq!(db.snapshot(snapshot.collection_id()).unwrap(), snapshot);
+    for collision in [DropStationary, KeepBoth] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut db = open_db(&temp);
+        let first = seed(&mut db, "Nonoverlapping", &[(r"C:\1.jpg", Image)]);
+        let second = seed(
+            &mut db,
+            "Moving collision",
+            &[(r"C:\1.jpg", Image), (r"C:\2.jpg", Image)],
+        );
+        let unrelated = seed(&mut db, "Unrelated", &[(r"C:\other.jpg", Image)]);
+        let before = [first, second, unrelated].map(|s| db.snapshot(s.collection_id()).unwrap());
+        let catalog_before = db.catalog().unwrap();
+        let result = db.migrate_source_batch(
+            CollectionSourceMigrationBatch::from_trusted_paths(
+                [
+                    (r"C:\1.jpg", r"C:\same.jpg", Exact),
+                    (r"C:\2.jpg", r"C:\same.jpg", Exact),
+                ],
+                collision,
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            result,
+            Err(CollectionStoreError::DuplicateSource(_))
+        ));
+        assert_eq!(db.catalog().unwrap(), catalog_before);
+        for snapshot in before {
+            assert_eq!(db.snapshot(snapshot.collection_id()).unwrap(), snapshot);
+        }
     }
 }
 
@@ -289,10 +429,13 @@ fn rename_merge_1228_unchanged_mapping_match_is_still_a_moving_source() {
     );
     let catalog_before = db.catalog().unwrap();
     let result = db.migrate_source_batch(
-        CollectionSourceMigrationBatch::from_trusted_paths([
-            (r"C:\1.jpg", r"C:\1.jpg", Exact),
-            (r"C:\2.jpg", r"C:\1.jpg", Exact),
-        ])
+        CollectionSourceMigrationBatch::from_trusted_paths(
+            [
+                (r"C:\1.jpg", r"C:\1.jpg", Exact),
+                (r"C:\2.jpg", r"C:\1.jpg", Exact),
+            ],
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
+        )
         .unwrap(),
     );
     assert!(matches!(
@@ -305,6 +448,7 @@ fn rename_merge_1228_unchanged_mapping_match_is_still_a_moving_source() {
     let outcome = db
         .migrate_sources(
             CollectionSourceMigration::from_trusted_paths(r"C:\1.jpg", r"C:\1.jpg", Exact).unwrap(),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
         )
         .unwrap();
     assert_eq!(outcome.updated_entries, 0);

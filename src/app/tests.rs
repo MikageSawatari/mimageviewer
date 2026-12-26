@@ -47211,15 +47211,17 @@ mod favorite_adjustment_defaults_tests {
         assert!(mappings[0].tree);
         assert_eq!(mappings[0].old_path, old_root);
         assert_eq!(mappings[0].new_path, books_root.join("New"));
-        let batch =
-            CollectionSourceMigrationBatch::from_trusted_paths(mappings.iter().map(|mapping| {
+        let batch = CollectionSourceMigrationBatch::from_trusted_paths(
+            mappings.iter().map(|mapping| {
                 (
                     mapping.old_path.as_path(),
                     mapping.new_path.as_path(),
                     CollectionSourceMigrationScope::Tree,
                 )
-            }))
-            .unwrap();
+            }),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
+        )
+        .unwrap();
         client
             .migrate_source_batch(batch)
             .unwrap()
@@ -47947,6 +47949,10 @@ mod favorite_adjustment_defaults_tests {
             app.rename_migration_queue
                 .iter()
                 .cloned()
+                .map(|mut job| {
+                    job.enqueued_this_session = false;
+                    job
+                })
                 .collect::<Vec<_>>()
         );
     }

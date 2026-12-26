@@ -1019,6 +1019,7 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                     CollectionSourceMigrationScope::Tree,
                 )
                 .unwrap(),
+                crate::collection_store::CollectionMigrationCollision::DropStationary,
             )
             .unwrap();
         },
@@ -1045,6 +1046,7 @@ fn every_real_mutation_variant_backs_up_the_exact_prechange_database() {
                         CollectionSourceMigrationScope::Exact,
                     )
                     .unwrap(),
+                    crate::collection_store::CollectionMigrationCollision::DropStationary,
                 )
                 .unwrap();
             assert_eq!(outcome.updated_entries, 1);
@@ -1131,6 +1133,7 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Tree,
             )
             .unwrap(),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
         )
         .unwrap();
     assert_eq!(migration.updated_entries, 0);
@@ -1143,6 +1146,7 @@ fn noops_and_rejections_leave_the_backup_chain_unchanged() {
                 CollectionSourceMigrationScope::Exact,
             )
             .unwrap(),
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
         )
         .unwrap();
     assert_eq!(identity_migration.updated_entries, 0);
@@ -1886,7 +1890,12 @@ fn migration_is_atomic_across_collections_and_preserves_entry_ids() {
     .unwrap();
     let before_first_revision = first.revision();
     let before_second_revision = second.revision();
-    let outcome = db.migrate_sources(migration).unwrap();
+    let outcome = db
+        .migrate_sources(
+            migration,
+            crate::collection_store::CollectionMigrationCollision::DropStationary,
+        )
+        .unwrap();
     assert_eq!(outcome.updated_entries, 2);
     assert_eq!(outcome.merged_entries, 1);
     assert_eq!(outcome.affected.len(), 2);
@@ -1930,18 +1939,21 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
         .iter()
         .map(|entry| entry.id)
         .collect::<Vec<_>>();
-    let batch = CollectionSourceMigrationBatch::from_trusted_paths([
-        (
-            r"C:\Book\001.jpg",
-            r"C:\Book\002.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-        (
-            r"C:\Book\002.jpg",
-            r"C:\Book\001.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-    ])
+    let batch = CollectionSourceMigrationBatch::from_trusted_paths(
+        [
+            (
+                r"C:\Book\001.jpg",
+                r"C:\Book\002.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+            (
+                r"C:\Book\002.jpg",
+                r"C:\Book\001.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+        ],
+        crate::collection_store::CollectionMigrationCollision::DropStationary,
+    )
     .unwrap();
     let outcome = db.migrate_source_batch(batch).unwrap();
     assert_eq!(outcome.updated_entries, 2);
@@ -1958,18 +1970,21 @@ fn migration_batch_swaps_sources_in_one_transaction_and_rolls_back_duplicates() 
         PathBuf::from(r"C:\Book\001.jpg")
     );
 
-    let duplicate = CollectionSourceMigrationBatch::from_trusted_paths([
-        (
-            r"C:\Book\001.jpg",
-            r"C:\Book\same.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-        (
-            r"C:\Book\002.jpg",
-            r"C:\Book\same.jpg",
-            CollectionSourceMigrationScope::Exact,
-        ),
-    ])
+    let duplicate = CollectionSourceMigrationBatch::from_trusted_paths(
+        [
+            (
+                r"C:\Book\001.jpg",
+                r"C:\Book\same.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+            (
+                r"C:\Book\002.jpg",
+                r"C:\Book\same.jpg",
+                CollectionSourceMigrationScope::Exact,
+            ),
+        ],
+        crate::collection_store::CollectionMigrationCollision::DropStationary,
+    )
     .unwrap();
     assert!(matches!(
         db.migrate_source_batch(duplicate),

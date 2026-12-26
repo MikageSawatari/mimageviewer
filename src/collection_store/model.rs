@@ -312,6 +312,13 @@ pub struct CollectionSourceMigration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollectionSourceMigrationBatch {
     pub(super) migrations: Vec<CollectionSourceMigration>,
+    pub(super) collision: CollectionMigrationCollision,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionMigrationCollision {
+    DropStationary,
+    KeepBoth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,6 +356,7 @@ pub struct CollectionMigrationOutcome {
     pub affected: Arc<[(CollectionId, u64)]>,
     pub updated_entries: usize,
     pub merged_entries: usize,
+    pub kept_entries: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -164,6 +164,7 @@ struct PreparedMigration {
     guard: MutationGuard,
     previous_entries: Vec<CollectionEntry>,
     removals: Vec<(CollectionEntryId, CollectionId)>,
+    kept_entries: usize,
     replacements: Vec<(
         CollectionEntryId,
         CollectionId,
@@ -921,9 +922,11 @@ impl CollectionStoreDb {
     pub(super) fn migrate_sources(
         &mut self,
         migration: CollectionSourceMigration,
+        collision: super::CollectionMigrationCollision,
     ) -> Result<CollectionMigrationOutcome, CollectionStoreError> {
         self.migrate_source_batch(CollectionSourceMigrationBatch {
             migrations: vec![migration],
+            collision,
         })
     }
 
@@ -939,6 +942,7 @@ impl CollectionStoreDb {
         let mut moving_keys: HashMap<CollectionId, HashSet<CollectionSourcePathKey>> =
             HashMap::new();
         let mut stationary_entries = Vec::new();
+        let mut blocked_keys = Vec::new();
 
         for entry in &entries {
             let mut replacement = None;
@@ -972,16 +976,18 @@ impl CollectionStoreDb {
                         replacement.key().clone(),
                         replacement.path().to_path_buf(),
                     ));
+                } else {
+                    blocked_keys.push((entry.collection_id, entry.source_key.clone()));
                 }
             } else {
                 stationary_entries.push(entry);
             }
         }
 
-        // Before the rename, the destination file does not exist. Its stationary registration
-        // is stale; after the rename, the same path can represent only one registration.
-        let removals: Vec<_> = stationary_entries
-            .into_iter()
+        // DropStationary is for immediate renames: the destination file did not exist,
+        // so its stationary registration is stale and the same path needs only one entry.
+        let mut removals: Vec<_> = stationary_entries
+            .iter()
             .filter(|entry| {
                 moving_keys
                     .get(&entry.collection_id)
@@ -989,12 +995,43 @@ impl CollectionStoreDb {
             })
             .map(|entry| (entry.id, entry.collection_id))
             .collect();
+        let mut kept_entries = 0;
+        if batch.collision == super::CollectionMigrationCollision::KeepBoth {
+            removals.clear();
+            blocked_keys.extend(
+                stationary_entries
+                    .iter()
+                    .map(|entry| (entry.collection_id, entry.source_key.clone())),
+            );
+            let original_keys: HashMap<_, _> = entries
+                .iter()
+                .map(|entry| (entry.id, entry.source_key.clone()))
+                .collect();
+            let mut waiting: HashMap<_, _> = replacements
+                .iter()
+                .map(|(id, collection, key, _)| {
+                    ((*collection, key.clone()), (*id, original_keys[id].clone()))
+                })
+                .collect();
+            let mut kept = HashSet::new();
+            // Each blocked destination visits its incoming mover once. Keeping that mover
+            // blocks its original key in turn; unblocked cycles never enter this worklist.
+            while let Some(blocked) = blocked_keys.pop() {
+                if let Some((id, original_key)) = waiting.remove(&blocked) {
+                    kept.insert(id);
+                    blocked_keys.push((blocked.0, original_key));
+                }
+            }
+            kept_entries = kept.len();
+            replacements.retain(|(id, _, _, _)| !kept.contains(id));
+        }
         let prepared = if replacements.is_empty() && removals.is_empty() {
             PreparedMutation::NoOp(CollectionMigrationOutcome {
                 catalog_revision: guard.catalog_revision,
                 affected: Arc::from([]),
                 updated_entries: 0,
                 merged_entries: 0,
+                kept_entries,
             })
         } else {
             PreparedMutation::Write(PreparedMigration {
@@ -1002,6 +1039,7 @@ impl CollectionStoreDb {
                 previous_entries: entries,
                 replacements,
                 removals,
+                kept_entries,
             })
         };
         tx.commit()?;
@@ -1070,6 +1108,7 @@ impl CollectionStoreDb {
                 affected: Arc::from(revisions),
                 updated_entries,
                 merged_entries: prepared.removals.len(),
+                kept_entries: prepared.kept_entries,
             })
         })
     }

@@ -652,11 +652,16 @@ impl CollectionStoreClient {
     pub fn migrate_sources(
         &self,
         migration: CollectionSourceMigration,
+        collision: super::CollectionMigrationCollision,
     ) -> Result<
         Receiver<Result<CollectionMigrationOutcome, CollectionStoreError>>,
         CollectionStoreError,
     > {
-        self.request(|reply| Command::MigrateSources { migration, reply })
+        self.request(|reply| Command::MigrateSources {
+            migration,
+            collision,
+            reply,
+        })
     }
 
     pub fn migrate_source_batch(
@@ -798,6 +803,7 @@ enum Command {
     },
     MigrateSources {
         migration: CollectionSourceMigration,
+        collision: super::CollectionMigrationCollision,
         reply: Sender<Result<CollectionMigrationOutcome, CollectionStoreError>>,
     },
     MigrateSourceBatch {
@@ -1035,9 +1041,13 @@ fn process_command(
             mutated = db.take_last_mutation_applied();
             let _ = reply.send(result);
         }
-        Command::MigrateSources { migration, reply } => {
+        Command::MigrateSources {
+            migration,
+            collision,
+            reply,
+        } => {
             let perf_start = crate::perf::is_enabled().then(std::time::Instant::now);
-            let result = db.migrate_sources(migration);
+            let result = db.migrate_sources(migration, collision);
             collection_migration_perf_event(perf_start, 1, &result);
             mutated = db.take_last_mutation_applied();
             let _ = reply.send(result);
@@ -1080,14 +1090,15 @@ fn collection_migration_perf_event(
     result: &Result<CollectionMigrationOutcome, CollectionStoreError>,
 ) {
     let Some(start) = start else { return };
-    let (entries, affected, merged, outcome) = match result {
+    let (entries, affected, merged, kept, outcome) = match result {
         Ok(value) => (
             value.updated_entries,
             value.affected.len(),
             value.merged_entries,
+            value.kept_entries,
             "ok",
         ),
-        Err(_) => (0, 0, 0, "error"),
+        Err(_) => (0, 0, 0, 0, "error"),
     };
     crate::perf::event(
         "collection",
@@ -1099,6 +1110,7 @@ fn collection_migration_perf_event(
             ("entries", serde_json::Value::from(entries)),
             ("affected", serde_json::Value::from(affected)),
             ("merged", serde_json::Value::from(merged)),
+            ("kept", serde_json::Value::from(kept)),
             (
                 "ms",
                 serde_json::Value::from(start.elapsed().as_secs_f64() * 1000.0),

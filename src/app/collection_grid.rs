@@ -14766,7 +14766,7 @@ mod tests {
         app.shutdown_collection_runtime_for_exit();
     }
 
-    fn settle_rename_merge_1228(app: &mut App, data_dir: &Path) {
+    fn settle_rename_merge_1228(app: &mut App, data_dir: &Path, expect_merge_notice: bool) {
         let ctx = egui::Context::default();
         let deadline = Instant::now() + Duration::from_secs(5);
         // Poll at least once: boot recovery starts with an empty in-memory queue.
@@ -14801,7 +14801,11 @@ mod tests {
             app.fs_feedback_toast
                 .as_ref()
                 .map(|(text, _, _)| text.as_str()),
-            Some("名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました (1 件)")
+            if expect_merge_notice {
+                Some("名前を変えた先と同じ参照だったコレクションの項目を 1 つにまとめました (1 件)")
+            } else {
+                None
+            }
         );
     }
 
@@ -14832,7 +14836,7 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert!(!pending[0].generic_pending);
 
-        settle_rename_merge_1228(&mut app, temp.path());
+        settle_rename_merge_1228(&mut app, temp.path(), true);
         let after = recv(client.load_collection(before.collection_id()).unwrap());
         assert_eq!(after.revision(), before.revision() + 1);
         assert_eq!(after.entries.len(), 1);
@@ -14883,16 +14887,9 @@ mod tests {
         app.rename_migration_journal_admission =
             crate::app::RenameMigrationJournalAdmission::Unloaded;
 
-        settle_rename_merge_1228(&mut app, temp.path());
+        settle_rename_merge_1228(&mut app, temp.path(), false);
         let after = recv(client.load_collection(before.collection_id()).unwrap());
-        assert_eq!(after.revision(), before.revision() + 3);
-        assert_eq!(after.entries.len(), 3);
-        for (index, entry) in after.entries.iter().enumerate() {
-            assert_eq!(entry.id, before.entries[index + 1].id);
-            assert_eq!(entry.source_path, paths[index]);
-            assert_eq!(entry.resolved_kind, CollectionResolvedKind::Image);
-            assert_eq!(entry.manual_position, index as u64);
-        }
+        assert_eq!(after, before);
         app.shutdown_collection_runtime_for_exit();
     }
 
@@ -14939,6 +14936,106 @@ mod tests {
         assert_eq!(after.entries.len(), 1);
         assert_eq!(after.entries[0].id, before.entries[1].id);
         assert_eq!(after.entries[0].source_path, new);
+        app.shutdown_collection_runtime_for_exit();
+    }
+
+    #[test]
+    fn rename_merge_1228_recovery_keeps_registrations_after_later_operations() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let cases: &[(&[&str], &[(&str, &str)])] = &[
+            (
+                &["0002.jpg", "0001.jpg", "0003.jpg"],
+                &[("0003.jpg", "0001.jpg")],
+            ),
+            (
+                &["001.jpg", "002.jpg", "003.jpg"],
+                &[("003.jpg", "002.jpg"), ("002.jpg", "001.jpg")],
+            ),
+            (&["A.jpg", "B.jpg"], &[("B.jpg", "A.jpg")]),
+        ];
+        for (names, mappings) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+            let sources: Vec<_> = names
+                .iter()
+                .map(|name| (temp.path().join(name), CollectionResolvedKind::Image))
+                .collect();
+            let before = collection_with_sources(&client, &sources);
+            let jobs: Vec<_> = mappings
+                .iter()
+                .map(|(old, new)| {
+                    crate::rename_key_migration::PathMigrationJob::collection_only(vec![
+                        crate::rename_key_migration::PathMigrationMapping {
+                            old_path: temp.path().join(old),
+                            new_path: temp.path().join(new),
+                            tree: false,
+                        },
+                    ])
+                    .unwrap()
+                })
+                .collect();
+            app.rename_migration_data_dir_override = Some(temp.path().to_path_buf());
+            crate::rename_key_migration::journal_save(temp.path(), &jobs).unwrap();
+            app.rename_migration_journal_admission =
+                crate::app::RenameMigrationJournalAdmission::Unloaded;
+            settle_rename_merge_1228(&mut app, temp.path(), false);
+            assert_eq!(
+                recv(client.load_collection(before.collection_id()).unwrap()),
+                before
+            );
+            app.shutdown_collection_runtime_for_exit();
+        }
+    }
+
+    #[test]
+    fn rename_merge_1228_current_job_keeps_both_while_prior_boot_retry_remains() {
+        let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+        let temp = tempfile::tempdir().unwrap();
+        let (mut app, client) = start_ready_app(&temp.path().join("collection.db"));
+        app.rename_migration_data_dir_override = Some(temp.path().to_path_buf());
+        app.rename_migration_journal_admission =
+            crate::app::RenameMigrationJournalAdmission::Durable;
+        let before = collection_with_sources(
+            &client,
+            &[
+                (temp.path().join("A.jpg"), CollectionResolvedKind::Image),
+                (temp.path().join("B.jpg"), CollectionResolvedKind::Image),
+            ],
+        );
+        let prior = crate::rename_key_migration::PathMigrationJob::collection_only(vec![
+            crate::rename_key_migration::PathMigrationMapping {
+                old_path: temp.path().join("prior-old.jpg"),
+                new_path: temp.path().join("prior-new.jpg"),
+                tree: false,
+            },
+        ])
+        .unwrap();
+        app.rename_migration_boot_retry.push(prior.clone());
+        app.enqueue_collection_source_migration_batch(vec![
+            crate::rename_key_migration::PathMigrationMapping {
+                old_path: temp.path().join("B.jpg"),
+                new_path: temp.path().join("A.jpg"),
+                tree: false,
+            },
+        ]);
+        app.flush_rename_migration_journal().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.rename_migration_in_flight.is_some() || !app.rename_migration_queue.is_empty() {
+            assert!(Instant::now() < deadline, "migration did not settle");
+            app.poll_rename_migration_pending(&egui::Context::default());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.flush_rename_migration_journal().unwrap();
+        assert_eq!(app.rename_migration_boot_retry, vec![prior.clone()]);
+        assert_eq!(
+            crate::rename_key_migration::journal_load(temp.path()).unwrap(),
+            vec![prior]
+        );
+        assert_eq!(
+            recv(client.load_collection(before.collection_id()).unwrap()),
+            before
+        );
+        assert!(app.fs_feedback_toast.is_none());
         app.shutdown_collection_runtime_for_exit();
     }
 }

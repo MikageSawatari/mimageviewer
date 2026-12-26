@@ -57295,8 +57295,8 @@ impl App {
         match rx.recv() {
             Ok(Ok(outcome)) => {
                 crate::logger::log(format!(
-                    "[RENAME-MIG] collection exit drain merged={}",
-                    outcome.merged_entries
+                    "[RENAME-MIG] collection exit drain merged={} kept={}",
+                    outcome.merged_entries, outcome.kept_entries
                 ));
             }
             Ok(Err(error)) => {
@@ -57834,6 +57834,7 @@ impl App {
         );
         job.converted_archive_rels = converted_archive_rels;
         job.shell_memory_adopted = shell_memory_adopted;
+        job.enqueued_this_session = true;
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -57843,11 +57844,13 @@ impl App {
         &mut self,
         mappings: Vec<crate::rename_key_migration::PathMigrationMapping>,
     ) {
-        let Some(job) = crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
+        let Some(mut job) =
+            crate::rename_key_migration::PathMigrationJob::collection_only(mappings)
         else {
             return;
         };
         self.ensure_rename_migration_journal_loaded();
+        job.enqueued_this_session = true;
         self.rename_migration_queue.push_back(job);
         self.persist_rename_migration_journal();
         self.try_start_next_rename_migration();
@@ -58009,6 +58012,14 @@ impl App {
             return;
         }
 
+        // A destination registration is stale only immediately after a current-session rename,
+        // with all earlier renames reflected. Recovery cannot establish that provenance.
+        let collision = if job.enqueued_this_session && self.rename_migration_boot_retry.is_empty()
+        {
+            crate::collection_store::CollectionMigrationCollision::DropStationary
+        } else {
+            crate::collection_store::CollectionMigrationCollision::KeepBoth
+        };
         let batch =
             match crate::collection_store::CollectionSourceMigrationBatch::from_trusted_paths(
                 job.mappings.iter().map(|mapping| {
@@ -58022,6 +58033,7 @@ impl App {
                         },
                     )
                 }),
+                collision,
             ) {
                 Ok(batch) => batch,
                 Err(error) => {
@@ -58219,10 +58231,11 @@ impl App {
                 RenameMigrationInFlight::Collection { job, rx } => match rx.try_recv() {
                     Ok(Ok(outcome)) => {
                         crate::logger::log(format!(
-                            "[RENAME-MIG] collection done updated={} affected={} merged={}",
+                            "[RENAME-MIG] collection done updated={} affected={} merged={} kept={}",
                             outcome.updated_entries,
                             outcome.affected.len(),
-                            outcome.merged_entries
+                            outcome.merged_entries,
+                            outcome.kept_entries
                         ));
                         if outcome.merged_entries > 0 {
                             self.show_feedback_toast(format!(
