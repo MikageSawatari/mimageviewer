@@ -70160,7 +70160,7 @@ impl App {
                         dark,
                         left_gutter,
                         self.settings.music_note_color_scheme,
-                        markers.clone(),
+                        markers,
                     );
                     if let Some(offset) = center_offset
                         && outcome.seek_request.is_none()

@@ -13169,7 +13169,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    pub(super) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
+    pub(crate) fn add_native_video_bookmark(&mut self, fs_idx: usize, target_secs: Option<f64>) {
         let snapshot = match self.fs_cache.get(&fs_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
                 if player.error().is_some() || player.info().is_none() {
