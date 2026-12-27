@@ -1050,6 +1050,10 @@ raise 経路で **allowlist 判定**):
 - **skip**: VST plugin の右クリックメニュー / file dialog / 独自 popup (`GetLastActivePopup(editor)`
   で検出)、mIV の設定ダイアログ等の未登録 mIV HWND、別 process
 
+mIV の UI スレッドが OS のメニューモード (`GUI_INMENUMODE` / `GUI_POPUPMENUMODE`) の間は、前面判定を通っても `try_raise_hud_to_top` だけで `raise_menu_open` を返して前面化を抑止する。
+拒否した burst slot は消費し、閉じた後の次の Hover / WindowPos / VstHook 要求で通常どおり前面化する (K5: メニュー状態や保留要求を増やさない)。
+region と共有する前面判定には含めない。含めると `apply_latest_visual` が全画面 overlay の region を空にし、固定 HUD まで消えてしまう。
+
 背景クリックの VST による抑止は静止画と native 動画の両方で `DspBridge::has_visible_editor()` を使う (§1.901、未取り込み・実行未確認)。
 保存トグルでなく、既存 snapshot の全登録 container HWND→PID と OS の現在の可視・非最小化を読む。
 DSP inner lock・同期 IPC は入力側へ足さず、既存 foreground 判定・detached 述語/viewport と、編集画面が見えている間の抑止は維持する。

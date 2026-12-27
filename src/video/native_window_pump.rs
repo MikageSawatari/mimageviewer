@@ -2216,6 +2216,7 @@ impl PumpRuntime {
                 let diagnostic = self.raise_diagnostics_for(raise.epoch);
                 diagnostic.count("raise_burst_slot_consumed", 1);
                 diagnostic.count(outcome, 1);
+                // Skips, including raise_menu_open, consume the slot without a Win32 attempt.
                 diagnostic.count(
                     "raise_apply_attempt",
                     u64::from(matches!(outcome, "raise_applied" | "raise_apply_failed")),
@@ -3575,6 +3576,130 @@ mod tests {
             assert_eq!(raise.epoch, WindowEpoch(8));
             assert!(matches!(raise.request.origin, HudRaiseOrigin::VstHook));
             assert_eq!((raise.request.sequence, raise.request.issued_us), (81, 31));
+        }
+    }
+
+    #[test]
+    fn hud_raise_menu_open_consumes_burst_and_resumes_after_close() {
+        use windows::Win32::Graphics::Gdi::{
+            CreateRectRgn, DeleteObject, GetWindowRgn, NULLREGION,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GW_HWNDNEXT, GetWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING,
+            SWP_NOSIZE, SetWindowPos,
+        };
+
+        fn precedes(front: HWND, back: HWND) -> bool {
+            let mut current = front;
+            while let Ok(next) = unsafe { GetWindow(current, GW_HWNDNEXT) } {
+                if next == back {
+                    return true;
+                }
+                current = next;
+            }
+            false
+        }
+
+        let (mut runtime, _lifecycle_rx) = geometry_runtime();
+        let epoch = WindowEpoch(7);
+        runtime
+            .hosts
+            .get_mut(&epoch)
+            .unwrap()
+            .inject_hud_raise_probe_for_test(true, true);
+        let hud = HWND(runtime.hosts[&epoch].hud_hwnd() as *mut _);
+        let sibling = HWND(runtime.hosts[&WindowEpoch(8)].hud_hwnd() as *mut _);
+        unsafe {
+            SetWindowPos(
+                sibling,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOSENDCHANGING,
+            )
+        }
+        .expect("place hidden sibling above HUD");
+        assert!(precedes(sibling, hud));
+        let before = hud_rect(&runtime, 7);
+
+        runtime.schedule_hud_raise(epoch, HudRaiseRequest::issued(HudRaiseOrigin::Hover));
+        assert_eq!(runtime.hud_raise_deadlines.len(), 3);
+        for raise in &mut runtime.hud_raise_deadlines {
+            raise.deadline = Instant::now();
+        }
+        runtime.run_periodic_work();
+        assert!(
+            precedes(sibling, hud),
+            "menu must prevent the pump from raising HUD"
+        );
+        assert_eq!(
+            runtime.hosts[&epoch].try_raise_hud_to_top(),
+            "raise_menu_open"
+        );
+        assert!(
+            runtime.hud_raise_deadlines.is_empty(),
+            "menu skips consume the burst"
+        );
+        runtime.run_periodic_work();
+        assert!(
+            runtime.hud_raise_deadlines.is_empty(),
+            "no deferred menu raise"
+        );
+
+        // The same foreground decision serves fullscreen regions. A menu must
+        // suppress z-order only, leaving the pinned/fully covering HUD intact.
+        assert!(runtime.hosts[&epoch].foreground_allows_hud_raise(false));
+        let region = windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 320,
+            bottom: 180,
+        };
+        *runtime.latest.visual.lock().unwrap() = Some(NativeWindowVisualUpdate {
+            epoch: 7,
+            window_intents: Vec::new(),
+            hud_regions: Some(vec![region]),
+            toast_active: false,
+            toast_diagnostic: None,
+            fullscreen_overlay_active: true,
+            debug_description: None,
+        });
+        runtime.apply_latest_visual();
+        let copy = unsafe { CreateRectRgn(0, 0, 0, 0) };
+        assert!(!copy.is_invalid());
+        let kind = unsafe { GetWindowRgn(hud, copy) };
+        let _ = unsafe { DeleteObject(copy.into()) };
+        assert_ne!(kind.0, 0, "HUD region query must succeed");
+        assert_ne!(
+            kind, NULLREGION,
+            "menu must not empty fullscreen HUD region"
+        );
+
+        runtime
+            .hosts
+            .get_mut(&epoch)
+            .unwrap()
+            .inject_hud_raise_probe_for_test(true, false);
+        runtime.run_periodic_work();
+        assert!(
+            precedes(sibling, hud),
+            "closing menu alone does not replay skipped work"
+        );
+        runtime.schedule_hud_raise(epoch, HudRaiseRequest::issued(HudRaiseOrigin::Hover));
+        for raise in &mut runtime.hud_raise_deadlines {
+            raise.deadline = Instant::now();
+        }
+        runtime.run_periodic_work();
+        assert!(
+            precedes(hud, sibling),
+            "new hover restores HUD after menu closes"
+        );
+        assert!(runtime.hud_raise_deadlines.is_empty());
+        assert_eq!(hud_rect(&runtime, 7), before);
+        for hwnd in [hud, sibling] {
+            assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
         }
     }
 
