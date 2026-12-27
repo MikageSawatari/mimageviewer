@@ -185,9 +185,56 @@ impl App {
 
     // ── 適用 (Ctrl+Z / Ctrl+Y で呼ぶ) ────────────────────────────────
 
+    /// 確定済み履歴と、受付済みで結果を待っているタグ履歴を同じ順序で更新する。
+    pub(crate) fn apply_undo_path_moves(&mut self, moves: &[crate::undo_stack::UndoPathMove]) {
+        if moves.is_empty() {
+            return;
+        }
+        let event = std::sync::Arc::new(crate::undo_stack::UndoPathEvent::moves(moves));
+        self.meta_undo.apply_path_event(&event);
+        for pending in self.pending_tag_undos.values_mut() {
+            pending.path_events.push(std::sync::Arc::clone(&event));
+        }
+    }
+
+    pub(crate) fn discard_undo_paths(&mut self, paths: &[std::path::PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let event = std::sync::Arc::new(crate::undo_stack::UndoPathEvent::discard(paths));
+        self.meta_undo.apply_path_event(&event);
+        for pending in self.pending_tag_undos.values_mut() {
+            pending.path_events.push(std::sync::Arc::clone(&event));
+        }
+    }
+
+    fn meta_history_path_migration_busy(&mut self, undo: bool, redo: bool) -> bool {
+        if !(undo && self.meta_undo.can_undo() || redo && self.meta_undo.can_redo()) {
+            return false;
+        }
+        let busy = self.rename_pending.is_some()
+            || self
+                .rename_migration_queue
+                .iter()
+                .any(|job| job.generic_pending)
+            || matches!(
+                self.rename_migration_in_flight,
+                Some(crate::app::RenameMigrationInFlight::Generic { .. })
+            );
+        if busy {
+            self.show_feedback_warning(
+                "名前変更の引き継ぎ中です。少し待ってから、もう一度お試しください".to_owned(),
+            );
+        }
+        busy
+    }
+
     /// Ctrl+Z ハンドラ。スタック先頭を取り出し、`before` 状態を再適用してから
     /// Redo スタックへ移す。スタックが空なら no-op。
     pub(crate) fn apply_meta_undo(&mut self) {
+        if self.meta_history_path_migration_busy(true, false) {
+            return;
+        }
         let adjust_started = crate::perf::is_enabled().then(std::time::Instant::now);
         if self.tag_maintenance_in_progress()
             && matches!(self.meta_undo.peek_undo(), Some(UndoEntry::Tag { .. }))
@@ -270,6 +317,9 @@ impl App {
     /// Ctrl+Y / Ctrl+Shift+Z ハンドラ。Redo スタック先頭を取り出し、`after` 状態を
     /// 再適用してから Undo スタックへ戻す。
     pub(crate) fn apply_meta_redo(&mut self) {
+        if self.meta_history_path_migration_busy(false, true) {
+            return;
+        }
         let adjust_started = crate::perf::is_enabled().then(std::time::Instant::now);
         if self.tag_maintenance_in_progress()
             && matches!(self.meta_undo.peek_redo(), Some(UndoEntry::Tag { .. }))
@@ -395,6 +445,9 @@ impl App {
         redo: bool,
     ) {
         if undo && self.try_undo_book_append(ctx) {
+            return;
+        }
+        if self.meta_history_path_migration_busy(undo, redo) {
             return;
         }
         // タグ書き込み worker が in-flight の間に Undo/Redo を通すと、未確定のタグ
@@ -1432,6 +1485,7 @@ impl App {
         self.pending_tag_undos.insert(
             tx_id,
             crate::app::PendingTagUndo {
+                path_events: Vec::new(),
                 summary,
                 expected_total,
                 failures: 0,

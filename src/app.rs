@@ -2,6 +2,9 @@
 #[path = "app/d2_action_tests.rs"]
 mod d2_action_tests;
 mod main_window_dialog;
+#[cfg(test)]
+#[path = "app/undo_path_moves_tests.rs"]
+mod undo_path_moves_tests;
 pub(crate) use crate::ai::final_pipeline::FinalAiStages;
 pub(crate) use main_window_dialog::{MainWindowDialogOpen, MainWindowDialogRequest};
 mod ai_failure_feedback;
@@ -14848,6 +14851,7 @@ pub(crate) enum ExternalChangeCheck {
 ///   DB と Undo stack が乖離しない。
 #[derive(Debug, Clone)]
 pub(crate) struct PendingTagUndo {
+    pub path_events: Vec<std::sync::Arc<crate::undo_stack::UndoPathEvent>>,
     pub summary: String,
     /// 投入したジョブ数。`accumulated.len() + failures` がこの値に達したら確定する。
     pub expected_total: usize,
@@ -58924,6 +58928,7 @@ impl App {
         }
         self.apply_content_identity_store_mutations(store_mutations);
         let succeeded = pending.succeeded;
+        self.discard_undo_paths(&succeeded);
         let succeeded_scopes = pending
             .source_scopes
             .into_iter()
@@ -62375,6 +62380,20 @@ impl App {
         bookmark_migration_journal_id: Option<&str>,
         collection_tree_migration: Option<(&Path, &Path)>,
     ) {
+        let mut undo_moves: Vec<_> = mappings
+            .iter()
+            .map(|m| crate::undo_stack::UndoPathMove {
+                from: m.from.clone(),
+                to: m.to.clone(),
+            })
+            .collect();
+        if let Some((from, to)) = collection_tree_migration {
+            undo_moves.push(crate::undo_stack::UndoPathMove {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+            });
+        }
+        self.apply_undo_path_moves(&undo_moves);
         self.migrate_book_page_bookmarks(mappings, bookmark_migration_journal_id);
         // Capture the final filesystem map once; SQLite and snapshot publication
         // stay in the shift FIFO, before subsequent opens or maintenance.
@@ -62829,6 +62848,7 @@ impl App {
                 }
             }
             Ok(crate::books::BookOpResult::UndoAppend(result)) => {
+                self.discard_undo_paths(&result.succeeded);
                 let video_paths: Vec<_> = result
                     .succeeded
                     .iter()
@@ -62947,6 +62967,7 @@ impl App {
                 leftover,
                 metadata,
             }) => {
+                self.discard_undo_paths(std::slice::from_ref(&path));
                 self.release_viewer_surfaces_for_removed_paths(ctx, &video_paths, "book_deleted");
                 self.purge_video_resume_positions_for_removed_paths(std::slice::from_ref(&path));
                 self.adopt_book_store_summary(metadata);

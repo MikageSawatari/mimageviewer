@@ -1143,13 +1143,23 @@ impl App {
                 let crate::app::PendingTagUndo {
                     summary,
                     accumulated,
+                    path_events,
                     ..
                 } = p;
                 if accumulated.is_empty() {
                     // 全件失敗 or worker 結果が来なかった: Undo entry なし
                     continue;
                 }
-                self.push_tag_undo_entry(accumulated, summary);
+                let mut entry = crate::undo_stack::UndoEntry::Tag {
+                    changes: accumulated,
+                    summary,
+                };
+                for event in path_events {
+                    event.apply(&mut entry);
+                }
+                if let crate::undo_stack::UndoEntry::Tag { changes, summary } = entry {
+                    self.push_tag_undo_entry(changes, summary);
+                }
             }
         }
     }

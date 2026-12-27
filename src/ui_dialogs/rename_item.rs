@@ -289,6 +289,17 @@ impl App {
                         == crate::collection_store::CollectionSourceMigrationScope::Tree,
                     &outcome.converted_archive_rels,
                 );
+                let mut undo_moves = vec![crate::undo_stack::UndoPathMove {
+                    from: outcome.target.clone(),
+                    to: outcome.new_path.clone(),
+                }];
+                undo_moves.extend(cache_pairs.iter().map(|(from, to)| {
+                    crate::undo_stack::UndoPathMove {
+                        from: from.clone(),
+                        to: to.clone(),
+                    }
+                }));
+                self.apply_undo_path_moves(&undo_moves);
                 self.rewrite_converted_archive_presence(&cache_pairs);
                 self.remove_paths_from_smart_folder_snapshots(std::slice::from_ref(
                     &outcome.target,

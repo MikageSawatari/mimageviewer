@@ -516,6 +516,9 @@ impl App {
         let request = running.request;
         match result {
             Ok(outcome) => {
+                if request.operation == ShellTransferOperation::Move {
+                    self.discard_undo_paths(&outcome.removed_sources);
+                }
                 if let Some(notice) = outcome.notice(false) {
                     self.show_feedback_warning(notice);
                 }
