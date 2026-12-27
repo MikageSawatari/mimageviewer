@@ -304,7 +304,7 @@ fn stale_context_edit_1321_source_audit_keeps_production_after_nested_test_items
     "###;
     let code = production_code(source);
     assert!(!code.contains("hidden"));
-    assert!(!code.contains("nested"));
+    assert!(!code.contains("fn nested("));
     assert!(code.contains("fn production"));
     assert!(code.contains("fn feature_production"));
     assert!(code.contains("fn nested_feature_production"));
