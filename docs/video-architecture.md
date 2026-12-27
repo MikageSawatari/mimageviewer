@@ -2487,6 +2487,8 @@ warm-up の stream も service が所有し、150ms の保持期限を FIFO の�
   解除条件を満たさない送りの serial は時計を書かず override だけ解除する分岐を追加した
   （下の「送りの既存の不具合の直し」参照）。上部ボタン長押しは
   UI/overlay 側の 100ms repeat state だけで実現し、decoder 側には通常の seek として流す。
+- §1.1359: 手動追加 (`add_unless_same_position`) と前後移動 (`marker_target`) は `src/video_bookmarks.rs` に
+  1 つずつ置き、動画と音楽で共有する。規則は `docs/music-integration-plan.md` の §7.5。
 - 動画ブックマークの任意名称は `video_bookmarks.title` に保存する。左ジャンプパネルの
   ✏ 操作だけが名称を更新し、追加時は従来通り title=NULL のままにする。native DComp
   overlay 側は `WM_CHAR` から egui `Event::Text` を渡すだけでなく、`WM_IME_*` を

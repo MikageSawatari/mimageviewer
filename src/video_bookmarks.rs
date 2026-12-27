@@ -32,6 +32,44 @@
 
 use std::path::{Path, PathBuf};
 
+/// 手動追加とマーカー移動で「同じ位置」とみなす秒幅。
+pub(crate) const SAME_POSITION_SECS: f64 = 0.001;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkerTarget {
+    Marker(usize),
+    Start,
+}
+
+/// 昇順のシーク可能時刻から移動先を選ぶ。末尾は呼出側で seek と同じ丸めを行う。
+pub(crate) fn marker_target(
+    starts: &[f64],
+    pos: f64,
+    landed: Option<f64>,
+    forward: bool,
+) -> Option<MarkerTarget> {
+    let landed = landed.filter(|t| (*t - pos).abs() <= 0.5);
+    // 再生で少し進んでも同じ印へ戻らず、近い印は飛ばさないよう着地点を基準にする。
+    // 絵の時刻が行き先より少し手前でも、次へで同じ印に止まらない。
+    let index = if forward {
+        let base = landed.map_or(pos, |t| pos.max(t));
+        starts.iter().position(|t| *t > base + SAME_POSITION_SECS)
+    } else if let Some(t) = landed {
+        starts.iter().rposition(|s| *s < t - SAME_POSITION_SECS)
+    } else {
+        starts.iter().rposition(|t| *t <= pos).and_then(|c| {
+            if pos - starts[c] < 0.5 {
+                c.checked_sub(1)
+            } else {
+                Some(c)
+            }
+        })
+    };
+    index
+        .map(MarkerTarget::Marker)
+        .or_else(|| (!forward && pos > 0.05).then_some(MarkerTarget::Start))
+}
+
 /// ブックマーク 1 件分。
 #[derive(Clone, Debug)]
 pub struct VideoBookmark {
@@ -291,6 +329,15 @@ impl VideoBookmarkDb {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// 手動追加は同じ位置だけを拒否する。一括登録の許容幅とは独立。
+    pub fn add_unless_same_position(
+        &self,
+        path: &Path,
+        pts: f64,
+    ) -> Result<Option<i64>, rusqlite::Error> {
+        self.add_if_no_duplicate(path, pts, None, SAME_POSITION_SECS)
+    }
+
     /// 一括登録用: 既に同じ動画で `pts_secs` に近いブックマークがあれば skip。
     /// `dedup_tolerance_secs` 以内のものは「重複」とみなす (典型値 1.0)。
     /// 戻り値: 追加した場合は `Ok(Some(id))`、skip した場合は `Ok(None)`。
@@ -460,6 +507,89 @@ mod tests {
         let conn = Connection::open_in_memory().expect("memory db");
         VideoBookmarkDb::init_schema(&conn).expect("schema");
         VideoBookmarkDb { conn }
+    }
+
+    #[test]
+    fn near_marker_1359_walk_close_markers_and_picture_lag() {
+        let starts = [10.0, 10.2, 10.4, 10.6];
+        for lag in [0.0, 0.03] {
+            let mut pos = 9.0;
+            let mut landed = None;
+            for i in 0..4 {
+                assert_eq!(
+                    marker_target(&starts, pos, landed, true),
+                    Some(MarkerTarget::Marker(i))
+                );
+                pos = starts[i] - lag;
+                landed = Some(starts[i]);
+            }
+            assert_eq!(marker_target(&starts, pos, landed, true), None);
+            for i in (0..3).rev() {
+                assert_eq!(
+                    marker_target(&starts, pos, landed, false),
+                    Some(MarkerTarget::Marker(i))
+                );
+                pos = starts[i] - lag;
+                landed = Some(starts[i]);
+            }
+            assert_eq!(
+                marker_target(&starts, pos, landed, false),
+                Some(MarkerTarget::Start)
+            );
+        }
+        // 再生で 0.3 秒進んでも着いた印へ戻らない。
+        assert_eq!(
+            marker_target(&starts, 10.7, Some(10.4), false),
+            Some(MarkerTarget::Marker(1))
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_sparse_stale_landed_start_and_empty() {
+        let starts = [10.0, 30.0, 60.0];
+        for (pos, forward, expected) in [
+            (15.0, true, Some(MarkerTarget::Marker(1))),
+            (30.0, true, Some(MarkerTarget::Marker(2))),
+            (30.4, false, Some(MarkerTarget::Marker(0))),
+            (31.0, false, Some(MarkerTarget::Marker(1))),
+            (5.0, false, Some(MarkerTarget::Start)),
+            (0.02, false, None),
+            (60.0, true, None),
+        ] {
+            assert_eq!(marker_target(&starts, pos, None, forward), expected);
+        }
+        assert_eq!(
+            marker_target(&starts, 31.0, Some(30.0), false),
+            Some(MarkerTarget::Marker(1))
+        );
+        assert_eq!(
+            marker_target(&starts, 29.0, Some(30.0), true),
+            Some(MarkerTarget::Marker(1))
+        );
+        assert_eq!(marker_target(&[], 0.05, None, false), None);
+        assert_eq!(
+            marker_target(&[], 0.051, None, false),
+            Some(MarkerTarget::Start)
+        );
+        assert_eq!(marker_target(&[], 40.0, None, true), None);
+        assert_eq!(
+            marker_target(&[10.0, 10.001, 10.002], 10.0, Some(10.0), true),
+            Some(MarkerTarget::Marker(2))
+        );
+    }
+
+    #[test]
+    fn near_marker_1359_manual_add_only_rejects_same_position() {
+        let db = open_in_memory();
+        let path = Path::new("near.mp4");
+        assert!(db.add_unless_same_position(path, 10.0).unwrap().is_some());
+        assert!(db.add_unless_same_position(path, 10.3).unwrap().is_some());
+        assert!(
+            db.add_unless_same_position(path, 10.0005)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(db.list(path).len(), 2);
     }
 
     #[test]

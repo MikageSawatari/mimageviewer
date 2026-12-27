@@ -12436,10 +12436,6 @@ const BOUNDARY_HINT_DURATION: f32 = 2.5;
 /// 境界ヒントより長めに取る。
 const NO_IMAGE_FOLDER_HINT_DURATION: f32 = 4.0;
 
-/// J/K でマーカー間ジャンプするときの「現在位置とみなす許容幅」(秒)。
-/// 現在位置とほぼ同じマーカーをスキップして次のマーカーへ進めるための余裕。
-const NAV_MARKER_EPSILON: f64 = 0.5;
-
 /// フルスクリーンで上部ホバーバーが表示される画面上端からの距離 (ピクセル)。
 /// `draw_fs_hover_bar` の hover 判定と、`fs_ui_is_clean` のクリーン判定で共有する。
 const TOP_BAR_HOVER_Y: f32 = 60.0;
@@ -69282,27 +69278,20 @@ impl App {
         // 何らかの動画ショートカット入力があれば HUD のフェードタイマをリセット
         // (= HUD を再表示)。マウス活動と同様の扱い。
         // J/K: マーカー (チャプター/ブックマーク/ピン) 間の前後ジャンプ。
-        // 現在再生位置 ± epsilon を境にした最近接探索で「現在マーカーで足踏み」を防ぐ。
-        // J で前のマーカーが見つからないときは動画先頭 (0.0) へ seek (= 既に先頭に
-        // 居る場合だけ何もしない、閾値は ALREADY_AT_START_TOL)。K のときは何もしない。
-        const ALREADY_AT_START_TOL: f64 = 0.05;
         if prev_marker_key || next_marker_key {
             let markers = self.collect_video_nav_markers(fs_idx);
-            let current = self
-                .fs_video_player(fs_idx)
-                .map(|p| p.user_seek_base_secs())
-                .unwrap_or(0.0);
-            let target: Option<NavMarker> = if next_marker_key {
-                markers
-                    .iter()
-                    .find(|m| m.pts > current + NAV_MARKER_EPSILON)
-                    .cloned()
-            } else {
-                markers
-                    .iter()
-                    .rev()
-                    .find(|m| m.pts < current - NAV_MARKER_EPSILON)
-                    .cloned()
+            let player = self.fs_video_player(fs_idx);
+            let current = player.map_or(0.0, |p| p.user_seek_base_secs());
+            let landed = player.and_then(|p| p.marker_landed_secs());
+            let starts: Vec<_> = markers
+                .iter()
+                .map(|m| player.map_or(m.pts, |p| p.clamp_seek_target(m.pts)))
+                .collect();
+            let decision =
+                crate::video_bookmarks::marker_target(&starts, current, landed, next_marker_key);
+            let target = match decision {
+                Some(crate::video_bookmarks::MarkerTarget::Marker(i)) => Some(markers[i].clone()),
+                _ => None,
             };
             match target {
                 Some(m) => {
@@ -69343,7 +69332,7 @@ impl App {
                     };
                     self.show_feedback_toast(toast);
                 }
-                None if !next_marker_key && current > ALREADY_AT_START_TOL => {
+                None if decision == Some(crate::video_bookmarks::MarkerTarget::Start) => {
                     // J キーで前のマーカーが見つからない (= 最初のマーカー手前または空) かつ
                     // 既に先頭に居なければ動画先頭へ seek。
                     if let Some(p) = self.fs_video_player(fs_idx) {

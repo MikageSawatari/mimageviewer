@@ -1393,14 +1393,25 @@ presenter の hard close 検出で音楽ビューへ復帰、`CloseFullscreen` /
     `music_seek_to`）。**従来 ←→ はファイル移動だったが動画同様シークに変更**、前後ファイル移動は
     ↑↓（`VideoPrevFile/NextFile`）へ集約（generic arrow consume に `!current_item_is_audio` ガード）。
   - **前後ブックマーク**（`VideoMarkerPrev/Next` = J/K）。seek 先決定は純関数
-    `music_marker_target(starts, pos, forward) -> Option<MusicMarkerJump>`（unit test 3 本）。マーカー集合は
-    freshness gate 付き `music_bookmark_starts_for`（path 一致 + 昇順 filter/dedup）。EPSILON = 0.3 は
-    HUD 前後ボタンと揃える（動画 J/K の 0.5 とは音声 UI 内一貫性を優先して意図的に別、Codex P3）。
+    `video_bookmarks::marker_target` を動画と共有し、音楽の下バーも `music_marker_jump` に渡す。
+    マーカー集合は freshness gate 付き `music_bookmark_starts_for`（path 一致 + 昇順 filter/dedup）。
   - **ミュート**（`VideoMute` = M）。`toggle_video_session_mute_for_fs_idx`（音声 player set_muted +
     settings.video_muted）。
   - 全 seek / 頭出しは `music_seek_to` 経由でブックマーク区間ループ target を再計算。
 
 ### 7.5 ブックマーク（左パネル、動画機構を再利用 D5.1。5c-A で動画 UI を共有）
+
+§1.1359: 手動追加は `video_bookmarks::VideoBookmarkDb::add_unless_same_position` に集約し、
+`SAME_POSITION_SECS` (0.001 秒) 以内だけを重複として拒否する。一括登録の ±1 秒は維持する。
+前後移動の判断は `video_bookmarks::marker_target` に集約する (K1: 画面・入力間で統一)。
+`VideoPlayer::marker_landed_secs` は pending または中断されていない最後の seek 先を読むだけで、状態を追加しない。
+現在位置から 0.5 秒以内の着地点を使い、次は現在位置と着地点の大きい方から 0.001 秒超先、
+前は着地点から 0.001 秒超手前へ進む。着地点がなければ現在位置以前の最近の印を使い、
+その印から 0.5 秒未満なら一つ前へ進む。前がなければ 0.05 秒超で先頭へ戻る。
+比較する印は `clamp_seek_target` と同じ時刻に丸め、末尾で同じ位置への次ジャンプを繰り返さない。
+音楽はブックマークだけを対象にし、下バーも `music_marker_jump` に押下を渡して通知する。
+今回のビルド・テスト実行・独立レビュー・実機確認は未実施。
+
 - [x] 一覧表示（通常音声はブックマークのみ。player がチャプターを持つ動画→音声モード等では
   チャプター節も表示。代表サムネなし）（Inc 5 → 5c-A で `draw_native_jump_panel_body` 共有、
   チャプター表示は 2026-07-14 追加）
