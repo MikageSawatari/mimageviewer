@@ -316,8 +316,8 @@ fn video_click_1292_opening_release_and_menu_dismiss_do_not_toggle() {
                 );
             } else {
                 if menu == 1 {
-                    app.native_video_context_menu_dismiss_ticks =
-                        Some(NativeVideoContextMenuTicks {
+                    app.native_video_primary_press_use =
+                        NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
                             opened: 100,
                             closed: 200,
                         });
@@ -337,15 +337,15 @@ fn video_click_1292_opening_release_and_menu_dismiss_do_not_toggle() {
                 );
                 assert!(app.fs_context_menu_idx.is_none());
                 assert_eq!(
-                    app.native_video_context_menu_dismiss_ticks.is_some(),
-                    menu == 1
+                    app.native_video_primary_press_use,
+                    NativeVideoPrimaryPressUse::Spent
                 );
             }
             assert!(app.native_video_pointer_down.is_none());
             assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
-            // A new press outside the recorded interval must work immediately.
+            // An unpaired new press must work immediately.
             let mut press = button(NativeVideoMouseButton::Left, true);
-            press.double_click = true;
+            press.double_click = false;
             press.receipt.mouse_button_message_time = Some(210);
             app.handle_native_video_mouse_button(&ctx, 0, press);
             assert!(matches!(
@@ -997,7 +997,7 @@ fn menu_dismiss_1335_tick_interval_includes_edges_and_wraps() {
 }
 
 #[test]
-fn menu_dismiss_1335_short_queued_click_never_starts_playback_or_drag() {
+fn spent_press_1335_spent_double_does_not_start_zoom_or_panorama_drag() {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
     };
@@ -1053,10 +1053,11 @@ fn menu_dismiss_1335_short_queued_click_never_starts_playback_or_drag() {
                     app.toggle_panorama_mode(0);
                     assert!(app.native_video_panorama_input_active(0));
                 }
-                app.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
-                    opened: 100,
-                    closed: 200,
-                });
+                app.native_video_primary_press_use =
+                    NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                        opened: 100,
+                        closed: 200,
+                    });
                 // Both edges occurred before the menu returned (up=151 < closed=200).
                 // No physical-state or drain-clock observation participates.
                 app.native_video_pointer_down = Some(NativeVideoPointerDown::PlaybackClick {
@@ -1081,11 +1082,23 @@ fn menu_dismiss_1335_short_queued_click_never_starts_playback_or_drag() {
                 );
                 assert!(app.native_video_pointer_down.is_none());
                 assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    menu_dismiss_1335_button(true, Some(205), true),
+                );
+                assert!(app.native_video_pointer_down.is_none());
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    menu_dismiss_1335_button(false, Some(206), false),
+                );
+                assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
                 // Positive control: the very next press starts the appropriate operation.
                 app.handle_native_video_mouse_button(
                     &ctx,
                     0,
-                    menu_dismiss_1335_button(true, Some(210), double_click),
+                    menu_dismiss_1335_button(true, Some(210), false),
                 );
                 assert!(matches!(
                     (mode, app.native_video_pointer_down),
@@ -1106,7 +1119,7 @@ fn menu_dismiss_1335_short_queued_click_never_starts_playback_or_drag() {
                     menu_dismiss_1335_button(false, Some(211), false),
                 );
                 assert!(app.native_video_pointer_down.is_none());
-                assert!(app.native_video_context_menu_dismiss_ticks.is_none());
+                assert!(app.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
                 assert_eq!(
                     app.fs_video_player(0).unwrap().intent_playing(),
                     playing ^ (mode == 0)
@@ -1126,16 +1139,17 @@ fn menu_dismiss_1335_outside_or_unknown_press_is_normal() {
         for playing in [false, true] {
             let (mut app, ctx, _probe) = mirror_fixture(playing);
             app.settings.video_click_toggles_playback = true;
-            app.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
-                opened: 100,
-                closed: 200,
-            });
+            app.native_video_primary_press_use =
+                NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                    opened: 100,
+                    closed: 200,
+                });
             app.handle_native_video_mouse_button(
                 &ctx,
                 0,
                 menu_dismiss_1335_button(true, time, false),
             );
-            assert!(app.native_video_context_menu_dismiss_ticks.is_none());
+            assert!(app.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
             assert!(app.native_video_pointer_down.is_some());
             let _clock = freeze_press_elapsed(
                 &app,
@@ -1162,13 +1176,16 @@ fn menu_dismiss_1335_mouse_leave_preserves_queued_press_interval() {
         opened: 100,
         closed: 200,
     };
-    app.native_video_context_menu_dismiss_ticks = Some(ticks);
+    app.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(ticks);
     app.handle_native_video_window_event(
         &ctx,
         0,
         crate::video::native_window::NativeVideoWindowEvent::MouseLeave,
     );
-    assert_eq!(app.native_video_context_menu_dismiss_ticks, Some(ticks));
+    assert_eq!(
+        app.native_video_primary_press_use,
+        NativeVideoPrimaryPressUse::CanceledMenu(ticks)
+    );
     app.handle_native_video_mouse_button(&ctx, 0, menu_dismiss_1335_button(true, Some(150), false));
     assert!(app.native_video_pointer_down.is_none());
     app.handle_native_video_mouse_button(
@@ -1177,4 +1194,138 @@ fn menu_dismiss_1335_mouse_leave_preserves_queued_press_interval() {
         menu_dismiss_1335_button(false, Some(151), false),
     );
     assert!(app.fs_video_player(0).unwrap().intent_playing());
+}
+
+#[test]
+fn spent_press_1335_menu_and_fallback_double_then_unpaired_press() {
+    let _input = crate::key_input::lock_test_input();
+    for native in [false, true] {
+        for playing in [false, true] {
+            let (mut app, ctx, _probe) = mirror_fixture(playing);
+            app.settings.video_click_toggles_playback = true;
+            if native {
+                app.record_native_video_context_menu_ticks(NativeVideoContextMenuTicks {
+                    opened: 100,
+                    closed: 200,
+                });
+            } else {
+                app.fs_context_menu_idx = Some(0);
+            }
+            for (time, double) in [(150, false), (210, true)] {
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    menu_dismiss_1335_button(true, Some(time), double),
+                );
+                assert!(app.native_video_pointer_down.is_none());
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    menu_dismiss_1335_button(false, Some(time + 1), false),
+                );
+                assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+                assert_eq!(
+                    app.native_video_primary_press_use,
+                    NativeVideoPrimaryPressUse::Spent
+                );
+            }
+            // A long gap needs no timer: the OS says this is an unpaired press.
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                menu_dismiss_1335_button(true, Some(60_000), false),
+            );
+            let _clock = freeze_press_elapsed(
+                &app,
+                NativeVideoMouseButton::Left,
+                Duration::from_millis(10),
+            );
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                menu_dismiss_1335_button(false, Some(60_001), false),
+            );
+            assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
+        }
+    }
+}
+
+#[test]
+fn spent_press_1335_playback_click_double_click_counts_twice() {
+    let _input = crate::key_input::lock_test_input();
+    for playing in [false, true] {
+        let (mut app, ctx, _probe) = mirror_fixture(playing);
+        app.settings.video_click_toggles_playback = true;
+        for double in [false, true] {
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                menu_dismiss_1335_button(true, Some(300), double),
+            );
+            let _clock = freeze_press_elapsed(
+                &app,
+                NativeVideoMouseButton::Left,
+                Duration::from_millis(10),
+            );
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                menu_dismiss_1335_button(false, Some(301), false),
+            );
+            assert_eq!(
+                app.fs_video_player(0).unwrap().intent_playing(),
+                playing ^ !double
+            );
+        }
+    }
+}
+
+#[test]
+fn spent_press_1335_single_classifier_transitions() {
+    let ticks = NativeVideoContextMenuTicks {
+        opened: 100,
+        closed: 200,
+    };
+    for (initial, time, double, expected) in [
+        (NativeVideoPrimaryPressUse::Idle, Some(150), true, false),
+        (
+            NativeVideoPrimaryPressUse::CanceledMenu(ticks),
+            Some(150),
+            false,
+            true,
+        ),
+        (
+            NativeVideoPrimaryPressUse::CanceledMenu(ticks),
+            Some(99),
+            true,
+            false,
+        ),
+        (
+            NativeVideoPrimaryPressUse::CanceledMenu(ticks),
+            Some(201),
+            false,
+            false,
+        ),
+        (NativeVideoPrimaryPressUse::Spent, Some(60_000), true, true),
+        (
+            NativeVideoPrimaryPressUse::Spent,
+            Some(60_000),
+            false,
+            false,
+        ),
+    ] {
+        let mut state = initial;
+        assert_eq!(
+            state.is_spent(&menu_dismiss_1335_button(true, time, double)),
+            expected
+        );
+        assert_eq!(
+            state,
+            if expected {
+                NativeVideoPrimaryPressUse::Spent
+            } else {
+                NativeVideoPrimaryPressUse::Idle
+            }
+        );
+    }
 }

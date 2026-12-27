@@ -522,7 +522,7 @@ fn activation_1149_pending_remote_queues_request_but_does_not_restore() {
 }
 
 #[test]
-fn video_click_1292_parked_press_owner_survives_restore_boundary() {
+fn spent_press_1335_parked_press_and_double_click_survive_restore_boundary() {
     let _input = crate::key_input::lock_test_input();
     for eat in [false, true] {
         for double_click in [false, true] {
@@ -566,20 +566,26 @@ fn video_click_1292_parked_press_owner_survives_restore_boundary() {
                 app.with_active_viewer_context(|active| {
                     if restore_at == 0 {
                         deliver(active, &ctx, left_press(double_click));
-                        assert!(matches!(
-                            active.native_video_pointer_down,
-                            Some(NativeVideoPointerDown::PlaybackClick { .. })
-                        ));
-                        let _clock = super::context_menu_tests::freeze_press_elapsed(
-                            active,
-                            NativeVideoMouseButton::Left,
-                            Duration::from_millis(10),
-                        );
+                        if double_click {
+                            assert!(active.native_video_pointer_down.is_none());
+                        } else {
+                            assert!(matches!(
+                                active.native_video_pointer_down,
+                                Some(NativeVideoPointerDown::PlaybackClick { .. })
+                            ));
+                        }
+                        let _clock = (!double_click).then(|| {
+                            super::context_menu_tests::freeze_press_elapsed(
+                                active,
+                                NativeVideoMouseButton::Left,
+                                Duration::from_millis(10),
+                            )
+                        });
                         deliver(active, &ctx, button(NativeVideoMouseButton::Left, false));
                     } else if restore_at == 1 {
                         deliver(active, &ctx, button(NativeVideoMouseButton::Left, false));
                     }
-                    let expected = before ^ (restore_at == 0);
+                    let expected = before ^ (restore_at == 0 && !double_click);
                     assert_eq!(
                         active.fs_video_player(0).unwrap().intent_playing(),
                         expected
@@ -606,7 +612,7 @@ fn video_click_1292_parked_press_owner_survives_restore_boundary() {
 }
 
 #[test]
-fn video_click_1292_eaten_activation_then_double_click_toggles_once() {
+fn spent_press_1335_activation_double_click_then_unpaired_press_toggles_once() {
     let _input = crate::key_input::lock_test_input();
     let mut app = fixture();
     let ctx = egui::Context::default();
@@ -616,17 +622,11 @@ fn video_click_1292_eaten_activation_then_double_click_toggles_once() {
     deliver(&mut app, &ctx, eaten());
     assert!(app.native_video_pointer_down.is_none());
     deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    deliver(&mut app, &ctx, left_press(true));
+    assert!(app.native_video_pointer_down.is_none());
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), before);
-    let WinEv::MouseButton(mut press) = button(NativeVideoMouseButton::Left, true) else {
-        unreachable!();
-    };
-    press.double_click = true;
-    deliver(&mut app, &ctx, WinEv::MouseButton(press));
-    assert!(matches!(
-        app.native_video_pointer_down,
-        Some(NativeVideoPointerDown::PlaybackClick { .. })
-    ));
-    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), before);
+    deliver(&mut app, &ctx, left_press(false));
     let _clock = super::context_menu_tests::freeze_press_elapsed(
         &app,
         NativeVideoMouseButton::Left,
@@ -679,18 +679,18 @@ fn activation_1149_active_eaten_press_clears_old_click_and_menu_without_activity
             opened: 100,
             closed: 200,
         };
-        app.native_video_context_menu_dismiss_ticks = Some(correlation);
+        app.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(correlation);
         app.cursor_last_activity = None;
         deliver(&mut app, &ctx, eaten());
         assert!(app.native_video_pointer_down.is_none());
         assert!(app.fs_context_menu_idx.is_none());
         assert!(app.cursor_last_activity.is_none());
         assert_eq!(
-            app.native_video_context_menu_dismiss_ticks,
-            Some(correlation)
+            app.native_video_primary_press_use,
+            NativeVideoPrimaryPressUse::Spent
         );
         // Do not let the menu-dismiss correlation hide a stale press regression.
-        app.native_video_context_menu_dismiss_ticks = None;
+        app.native_video_primary_press_use = NativeVideoPrimaryPressUse::Idle;
         deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
         assert!(app.native_video_pointer_down.is_none());
         assert_eq!(playing(&app), before);
@@ -1144,10 +1144,11 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
                 y: 4,
                 at: std::time::Instant::now(),
             });
-            owner.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
-                opened: 100,
-                closed: 200,
-            });
+            owner.native_video_primary_press_use =
+                NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                    opened: 100,
+                    closed: 200,
+                });
             owner.close_fullscreen_now_for_destination(
                 FsMetadataBoundary::Manual,
                 FullscreenCloseDestination::CurrentList,
@@ -1159,7 +1160,7 @@ fn activation_1149_native_owner_close_resets_all_native_press_state() {
             assert!(owner.native_video_pointer_down.is_none());
             assert!(owner.native_video_last_move_client.is_none());
             assert!(owner.native_video_middle_press_start.is_none());
-            assert!(owner.native_video_context_menu_dismiss_ticks.is_none());
+            assert!(owner.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
         };
         if pending {
             parked_input(&mut app, check);
@@ -1198,7 +1199,7 @@ fn activation_1149_sibling_close_preserves_other_native_press_state() {
         opened: 100,
         closed: 200,
     };
-    app.native_video_context_menu_dismiss_ticks = Some(ticks);
+    app.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(ticks);
     app.native_video_secondary_press_start = NativeVideoSecondaryPress::Consumed;
     app.with_viewer_context(sibling, |image| {
         assert!(!image.current_context_owns_native_video_output());
@@ -1216,7 +1217,10 @@ fn activation_1149_sibling_close_preserves_other_native_press_state() {
         app.native_video_middle_press_start,
         Some(NativeVideoMiddlePressStart { x: 3, y: 4, .. })
     ));
-    assert_eq!(app.native_video_context_menu_dismiss_ticks, Some(ticks));
+    assert_eq!(
+        app.native_video_primary_press_use,
+        NativeVideoPrimaryPressUse::CanceledMenu(ticks)
+    );
     assert_eq!(
         app.native_video_secondary_press_start,
         NativeVideoSecondaryPress::Consumed
@@ -1682,4 +1686,123 @@ fn activation_1149_source_swap_input_stamp_and_bound_output_owner_are_distinct()
     .unwrap();
     assert!(!app.current_context_owns_source_swap_pending());
     assert!(!app.current_context_holds_source_swap_output());
+}
+
+#[test]
+fn spent_press_1335_parked_pending_restore_double_then_unpaired_press() {
+    let _input = crate::key_input::lock_test_input();
+    for eat in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, probe) = pending_fixture(&ctx);
+        app.settings.video_click_toggles_playback = true;
+        app.settings.vst3_gui_visible = false;
+        probe.send_event(Ev::Window(if eat { eaten() } else { left_press(false) }));
+        probe.send_event(Ev::Window(button(NativeVideoMouseButton::Left, false)));
+        parked_input(&mut app, |mounted| {
+            assert!(
+                mounted
+                    .drain_native_video_source_swap_pending_events(&ctx)
+                    .is_none()
+            );
+            assert_eq!(
+                mounted.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            );
+        });
+        assert_activation(&app);
+        assert!(app.commit_pending_deferred_detached_window_activation(&ctx));
+        app.with_active_viewer_context(|active| {
+            probe.send_event(Ev::Window(left_press(true)));
+            probe.send_event(Ev::Window(button(NativeVideoMouseButton::Left, false)));
+            assert!(
+                active
+                    .drain_native_video_source_swap_pending_events(&ctx)
+                    .is_none()
+            );
+            assert!(active.native_video_pointer_down.is_none());
+            assert_eq!(
+                active.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            );
+            // Complete the real output transfer without a decoder thread or desktop UI.
+            VideoPlayer::with_disconnected_opens_for_test(|| {
+                active.poll_native_video_source_swap_pending_after_owner_gate_with_decoder_count(
+                    &ctx,
+                    || 0,
+                );
+            });
+            assert!(active.native_video_source_swap_pending.is_none());
+            let idx = active.fullscreen_idx.unwrap();
+            let before = active.fs_video_player(idx).unwrap().intent_playing();
+            assert_eq!(
+                active.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            );
+            deliver(active, &ctx, left_press(false));
+            let _clock = super::context_menu_tests::freeze_press_elapsed(
+                active,
+                NativeVideoMouseButton::Left,
+                Duration::from_millis(10),
+            );
+            deliver(active, &ctx, button(NativeVideoMouseButton::Left, false));
+            assert_eq!(
+                active.fs_video_player(idx).unwrap().intent_playing(),
+                !before
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn spent_press_1335_sibling_open_close_preserves_spent_output_owner() {
+    let _input = crate::key_input::lock_test_input();
+    for pending in [false, true] {
+        let ctx = egui::Context::default();
+        let (mut app, probe) = if pending {
+            let (app, probe) = pending_fixture(&ctx);
+            (app, Some(probe))
+        } else {
+            let mut app = fixture();
+            park(&mut app, &ctx);
+            (app, None)
+        };
+        parked_input(&mut app, |owner| {
+            if let Some(probe) = &probe {
+                probe.send_event(Ev::Window(eaten()));
+                owner.drain_native_video_source_swap_pending_events(&ctx);
+            } else {
+                deliver(owner, &ctx, eaten());
+            }
+            assert_eq!(
+                owner.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            );
+        });
+        let sibling = app.build_window_context_for_test(WINDOW + 99, |image| {
+            image.items = vec![GridItem::Image(PathBuf::from("spent-sibling.png"))];
+            image.thumbnails = vec![ThumbnailState::Pending];
+            image.image_metas = vec![None];
+            image.visible_indices = vec![0];
+            image.fullscreen_idx = Some(0);
+        });
+        app.with_viewer_context(sibling, |image| {
+            assert!(!image.current_context_owns_native_video_output());
+            image.close_fullscreen_now_for_destination(
+                FsMetadataBoundary::Manual,
+                FullscreenCloseDestination::CurrentList,
+            );
+            assert_eq!(
+                image.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            );
+        })
+        .unwrap();
+        parked_input(&mut app, |owner| {
+            assert_eq!(
+                owner.native_video_primary_press_use,
+                NativeVideoPrimaryPressUse::Spent
+            )
+        });
+    }
 }

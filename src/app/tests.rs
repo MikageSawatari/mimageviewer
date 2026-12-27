@@ -96650,25 +96650,33 @@ restore_intent: crate::app::StartupListIntent::ExplicitList,
 
         // Win32 menu: TrackPopupMenuEx has already returned, then the queued presenter
         // down/up sequence arrives. Both halves must be consumed.
-        app.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
-            opened: 100,
-            closed: 200,
-        });
+        app.native_video_primary_press_use =
+            NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                opened: 100,
+                closed: 200,
+            });
         app.handle_native_video_mouse_button(&ctx, video, left_down);
         assert!(app.native_video_pointer_down.is_none());
-        assert!(app.native_video_context_menu_dismiss_ticks.is_some());
+        assert_eq!(
+            app.native_video_primary_press_use,
+            NativeVideoPrimaryPressUse::Spent
+        );
         app.handle_native_video_mouse_button(&ctx, video, left_up);
         assert!(app.native_video_pointer_down.is_none());
-        assert!(app.native_video_context_menu_dismiss_ticks.is_some());
+        assert_eq!(
+            app.native_video_primary_press_use,
+            NativeVideoPrimaryPressUse::Spent
+        );
 
         // A stale correlation marker must not suppress a later ordinary click.
-        app.native_video_context_menu_dismiss_ticks = Some(NativeVideoContextMenuTicks {
-            opened: 10,
-            closed: 20,
-        });
+        app.native_video_primary_press_use =
+            NativeVideoPrimaryPressUse::CanceledMenu(NativeVideoContextMenuTicks {
+                opened: 10,
+                closed: 20,
+            });
         app.handle_native_video_mouse_button(&ctx, video, left_down);
         assert!(app.native_video_pointer_down.is_some());
-        assert!(app.native_video_context_menu_dismiss_ticks.is_none());
+        assert!(app.native_video_primary_press_use == NativeVideoPrimaryPressUse::Idle);
     }
 
     #[test]

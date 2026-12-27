@@ -5820,6 +5820,36 @@ impl NativeVideoContextMenuTicks {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeVideoPrimaryPressUse {
+    Idle,
+    CanceledMenu(NativeVideoContextMenuTicks),
+    Spent,
+}
+
+#[cfg(windows)]
+impl NativeVideoPrimaryPressUse {
+    fn is_spent(
+        &mut self,
+        press: &crate::video::native_window::NativeVideoMouseButtonEvent,
+    ) -> bool {
+        debug_assert!(
+            press.down && press.button == crate::video::native_window::NativeVideoMouseButton::Left
+        );
+        let spent = match *self {
+            Self::CanceledMenu(ticks) => press
+                .receipt
+                .mouse_button_message_time
+                .is_some_and(|time| ticks.contains(time)),
+            Self::Spent => press.double_click,
+            Self::Idle => false,
+        };
+        *self = if spent { Self::Spent } else { Self::Idle };
+        spent
+    }
+}
+
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 enum NativeVideoPointerDown {
     PlaybackClick {
@@ -21852,8 +21882,8 @@ pub struct App {
     /// 暫定 transport 操作用で、drag と click を release 時に分ける。
     native_video_pointer_down: Option<NativeVideoPointerDown>,
     #[cfg(windows)]
-    /// OS tick interval of a canceled video menu, used to reject queued presses.
-    native_video_context_menu_dismiss_ticks: Option<NativeVideoContextMenuTicks>,
+    /// The single owner of canceled-menu presses and their OS double-click continuation.
+    native_video_primary_press_use: NativeVideoPrimaryPressUse,
     #[cfg(windows)]
     /// Native presenter の右押下。長押し候補と左押下による取消の終端を所有し、
     /// egui の idle や ParkedLive 復帰をまたいでも native の右離しで終える。
@@ -24338,7 +24368,7 @@ impl App {
             #[cfg(windows)]
             native_video_pointer_down: None,
             #[cfg(windows)]
-            native_video_context_menu_dismiss_ticks: None,
+            native_video_primary_press_use: NativeVideoPrimaryPressUse::Idle,
             #[cfg(windows)]
             native_video_secondary_press_start: NativeVideoSecondaryPress::Idle,
             #[cfg(windows)]

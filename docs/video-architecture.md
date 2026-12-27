@@ -738,7 +738,8 @@ Windows の owner rule (= owned は owner より常に手前) で、presenter HW
 **入力 3 層化**:
 
 動画の native メニューが `Canceled` で戻った場合、呼出直前から戻った直後までの `GetTickCount` の範囲を保持し、左押下の `GetMessageTime` が両端を含む範囲内なら捨てる（32 bit の折り返し対応、§1.1335）。物理ボタン状態・処理時点の経過時間には依存しない。
-対応する離しは押下記録が無いため再生・ズーム・パノラマ操作を起こさない。範囲は `MouseLeave` では消さず、範囲外の次の左押下または出力破棄で消す。egui 代替メニュー・右ボタン・前面化クリックの扱いは維持する（K1・K5）。
+`NativeVideoPrimaryPressUse` は「空／取り消したメニューの tick 範囲／直前の左押下は他の役目」の一つを持つ。左押下を一つの判定へ渡し、範囲内なら、または直前が他の役目で OS の `double_click` なら、押下を捨てて「他の役目」に進める。それ以外は空に戻して通常処理へ渡す。前面化の `MouseActivationEaten`、ParkedLive の左押下、egui 代替メニューを閉じた左押下も同じ状態を進める。1 打目が再生なら 2 打目も数える（§1.1292、K1・K5）。
+対応する離しは押下記録が無いため再生・ズーム・パノラマ操作を起こさない。状態は `MouseLeave` では消さず、出力破棄では消す。同じ出力の復帰・移譲では保持し、兄弟 context の開閉では変えない。復帰要求・右ドラッグ取消・Remote の受付は変えない。
 
 native 出力の実破棄では `reset_native_video_input_press_state` が押下・メニュー閉鎖相関・last_move・前面復旧状態を終える。close は入口で捕捉した所有事実を渡して1回だけ呼び、同じ reader の動画→静止画ホスト交換でも出力を捨てる前に呼ぶ。同じ presenter を移譲する source swap と ParkedLive の移行・復帰では呼ばない。破棄／移譲の棚卸しは [§1.1149 設計書 §3.2](activate-click-1149-plan.md) を参照。
 

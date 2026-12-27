@@ -5184,7 +5184,7 @@ impl App {
         self.native_video_front_last_raise = None;
         self.native_video_front_recover_after_external_foreground = false;
         self.native_video_pointer_down = None;
-        self.native_video_context_menu_dismiss_ticks = None;
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Idle;
         self.native_video_secondary_press_start = NativeVideoSecondaryPress::Idle;
         self.native_video_middle_press_start = None;
         self.native_video_last_move_client = None;
@@ -6097,6 +6097,7 @@ impl App {
             return false;
         }
         if eaten || left == Some(true) {
+            self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
             // There is only one native video output, including while it is held
             // by source-swap pending. Never pair its old press with a later up.
             self.native_video_pointer_down = None;
@@ -12883,7 +12884,7 @@ impl App {
         &mut self,
         ticks: NativeVideoContextMenuTicks,
     ) {
-        self.native_video_context_menu_dismiss_ticks = Some(ticks);
+        self.native_video_primary_press_use = NativeVideoPrimaryPressUse::CanceledMenu(ticks);
     }
 
     #[cfg(windows)]
@@ -18282,28 +18283,17 @@ impl App {
             // egui fallback menu の外側を動画上でクリックした場合。その click は menu を
             // 閉じるためだけの入力であり、背面 presenter の再生トグルへ渡さない。
             self.native_video_pointer_down = None;
-            self.native_video_context_menu_dismiss_ticks = None;
             if event.down {
+                self.native_video_primary_press_use = NativeVideoPrimaryPressUse::Spent;
                 self.fs_context_menu_idx = None;
                 ctx.request_repaint();
             }
             return None;
         }
 
-        if event.down {
-            if let Some(ticks) = self.native_video_context_menu_dismiss_ticks {
-                // Judge the queued press by OS occurrence time, never drain time
-                // or the physical button state after TrackPopupMenuEx returns.
-                if event
-                    .receipt
-                    .mouse_button_message_time
-                    .is_some_and(|time| ticks.contains(time))
-                {
-                    self.native_video_pointer_down = None;
-                    return None;
-                }
-                self.native_video_context_menu_dismiss_ticks = None;
-            }
+        if event.down && self.native_video_primary_press_use.is_spent(&event) {
+            self.native_video_pointer_down = None;
+            return None;
         }
 
         let panorama_drag_in_progress = matches!(
