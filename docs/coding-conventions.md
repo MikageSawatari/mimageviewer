@@ -52,7 +52,7 @@
   popup が wheel を処理する前に背面グリッドが先に動く。既存例: `src/ui_main.rs` の
   `suppress_menu_button_wheel_passthrough` とツールバー ComboBox の open guard。
 
-クリック成立後の修飾キーは `ui_helpers::click_modifiers(input, button)` で読む。
+クリック成立後の修飾キーは `ui_helpers::click_modifiers(response, button)` で読む。
 毎フレームの OS 同期で `input.modifiers` がクリック後の状態に変わるため、クリックと認められた離しイベントの値を使う。
 
 ### ダイアログ (egui::Window)

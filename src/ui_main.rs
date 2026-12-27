@@ -4746,8 +4746,7 @@ fn draw_rating_filter_button(
     let mut changed = false;
     let mut assign: Option<RatingAssign> = None;
     if enabled && resp.clicked() {
-        let mods =
-            ui.input(|i| crate::ui_helpers::click_modifiers(i, egui::PointerButton::Primary));
+        let mods = crate::ui_helpers::click_modifiers(&resp, egui::PointerButton::Primary);
         apply_rating_filter_op(rf, rating_filter_op_for_click(rf, idx, mods), idx);
         changed = true;
     }
@@ -4863,7 +4862,7 @@ fn draw_content_category_facet_menu(
                         "内容の区分 (AI が推定した区分): {label}\nクリック: 切り替え / Ctrl: この区分のみ / Shift: この区分以上\nCtrl+Shift: この区分と未判定 / 同じ状態を選ぶとすべて表示"
                     ));
                 if response.clicked() {
-                    let modifiers = ui.input(|input| crate::ui_helpers::click_modifiers(input, egui::PointerButton::Primary));
+                    let modifiers = crate::ui_helpers::click_modifiers(&response, egui::PointerButton::Primary);
                     let op = category_filter_op_for_click(filter, idx, modifiers.ctrl, modifiers.shift);
                     apply_category_filter_op(filter, op, idx);
                     changed = true;
@@ -13947,17 +13946,17 @@ impl App {
                                                     }
                                                 });
                                                 if !busy && response.clicked() {
-                                                    let (ctrl, shift) = ui.input(|input| {
+                                                    let (ctrl, shift) = {
                                                         let modifiers =
                                                             crate::ui_helpers::click_modifiers(
-                                                                input,
+                                                                &response,
                                                                 egui::PointerButton::Primary,
                                                             );
                                                         (
                                                             modifiers.ctrl || modifiers.command,
                                                             modifiers.shift,
                                                         )
-                                                    });
+                                                    };
                                                     if shift {
                                                         book_reorder_select_range(state, i);
                                                     } else if ctrl {
@@ -15691,7 +15690,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                                 toolbar_tag_search = Some(name.clone());
                             }
                             if resp.secondary_clicked() {
-                                if ui.input(|i| crate::ui_helpers::click_modifiers(i, egui::PointerButton::Secondary).shift) {
+                                if crate::ui_helpers::click_modifiers(&resp, egui::PointerButton::Secondary).shift {
                                     toolbar_tag_container = Some(name.clone());
                                 } else if has_target {
                                     toolbar_tag_click = Some(name.clone());
@@ -18040,9 +18039,10 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
                             .checkbox(&mut selected, text)
                             .on_hover_text(rating_tooltip(&self.keymap, idx));
                         if resp.clicked() {
-                            let mods = ui.input(|i| {
-                                crate::ui_helpers::click_modifiers(i, egui::PointerButton::Primary)
-                            });
+                            let mods = crate::ui_helpers::click_modifiers(
+                                &resp,
+                                egui::PointerButton::Primary,
+                            );
                             let op =
                                 rating_filter_op_for_click(&self.settings.rating_filter, idx, mods);
                             apply_rating_filter_op(&mut self.settings.rating_filter, op, idx);

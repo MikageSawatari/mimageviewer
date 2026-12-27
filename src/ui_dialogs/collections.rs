@@ -5104,17 +5104,17 @@ impl App {
                                                     ui.weak(kind.as_str());
                                                 });
                                                 if !busy && response.clicked() {
-                                                    let (ctrl, shift) = ui.input(|input| {
+                                                    let (ctrl, shift) = {
                                                         let modifiers =
                                                             crate::ui_helpers::click_modifiers(
-                                                                input,
+                                                                &response,
                                                                 egui::PointerButton::Primary,
                                                             );
                                                         (
                                                             modifiers.ctrl || modifiers.command,
                                                             modifiers.shift,
                                                         )
-                                                    });
+                                                    };
                                                     if shift {
                                                         collection_reorder_select_range(
                                                             state, index,

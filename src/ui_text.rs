@@ -6968,7 +6968,7 @@ fn object_list_rows_ui(
             .inner_margin(6.0)
             .show(ui, |ui| {
                 ui.set_min_width(row_w);
-                let mut row_clicked = false;
+                let mut row_modifiers = None;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let mut enabled = o.enabled;
@@ -6979,35 +6979,36 @@ fn object_list_rows_ui(
                     {
                         toggle_enabled = Some((i, enabled));
                     }
-                    if ui
+                    let label_response = ui
                         .add(
                             egui::Label::new(egui::RichText::new(label).color(text_color))
                                 .truncate()
                                 .sense(egui::Sense::click()),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        row_clicked = true;
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if label_response.clicked() {
+                        row_modifiers = Some(crate::ui_helpers::click_modifiers(
+                            &label_response,
+                            egui::PointerButton::Primary,
+                        ));
                     }
                     let spacer_w = ui.available_width().max(0.0);
                     if spacer_w > 4.0 {
                         let (_, r) = ui
                             .allocate_exact_size(egui::vec2(spacer_w, 18.0), egui::Sense::click());
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            row_clicked = true;
+                        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if r.clicked() {
+                            row_modifiers = Some(crate::ui_helpers::click_modifiers(
+                                &r,
+                                egui::PointerButton::Primary,
+                            ));
                         }
                     }
                 });
-                row_clicked
+                row_modifiers
             });
-        if frame.inner {
-            clicked = Some((
-                id,
-                ui.input(|input| {
-                    crate::ui_helpers::click_modifiers(input, egui::PointerButton::Primary)
-                }),
-            ));
+        if let Some(modifiers) = frame.inner {
+            clicked = Some((id, modifiers));
         }
     }
     if let Some((i, en)) = toggle_enabled {

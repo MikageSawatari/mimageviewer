@@ -61948,9 +61948,9 @@ impl App {
             }
             let camera_resp = camera_resp.hover_tip_dark(camera_tip);
             if camera_resp.clicked() {
-                if ctx.input(|i| {
-                    crate::ui_helpers::click_modifiers(i, egui::PointerButton::Primary).ctrl
-                }) {
+                if crate::ui_helpers::click_modifiers(&camera_resp, egui::PointerButton::Primary)
+                    .ctrl
+                {
                     *copy_capture_region_pressed = true;
                 } else {
                     *copy_capture_pressed = true;
