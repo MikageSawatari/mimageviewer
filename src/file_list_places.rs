@@ -343,9 +343,13 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
                     .collect(),
             });
         }
-        if !new.list.iter().any(|n| n.root == p.root) {
-            delta.clear_walked.push(p.root.clone());
-        }
+        // A mark vouches for every row of its place, so it goes with any row
+        // that is removed and with any range the place takes over.
+        let mut clear = new.list.iter().find(|n| n.root == p.root).is_none_or(|n| {
+            p.excluded_roots
+                .iter()
+                .any(|e| !n.excluded_roots.contains(e))
+        });
         for excluded in &new.common_excluded {
             if overlaps(&p.root, excluded)
                 && !old.common_excluded.iter().any(|e| contains(e, excluded))
@@ -358,7 +362,11 @@ pub(crate) fn diff_places(old: &Places, new: &Places, extensions_changed: bool) 
                     },
                     exclusions: old.common_excluded.clone(),
                 });
+                clear = true;
             }
+        }
+        if clear {
+            delta.clear_walked.push(p.root.clone());
         }
     }
     for range in &delta.walk_ranges {
@@ -627,17 +635,21 @@ mod tests {
         );
         assert!(recipients.metadata.is_empty());
         assert!(!recipients.notify_list);
+        // Only the appearance or absence of an ancestor concerns the list.
         let only_list = plan(&[target(5, "e:/outer/inner", true, false)]);
-        assert!(
-            route_change(
-                &only_list,
-                &MetadataOwnership::default(),
-                &[],
-                Path::new("e:/outer"),
-                false
-            )
-            .notify_list
-        );
+        for directory in [false, true] {
+            assert_eq!(
+                route_change(
+                    &only_list,
+                    &MetadataOwnership::default(),
+                    &[],
+                    Path::new("e:/outer"),
+                    directory
+                )
+                .notify_list,
+                directory
+            );
+        }
     }
     fn target(id: u128, path: &str, list: bool, similar: bool) -> ListTarget {
         ListTarget {
@@ -912,6 +924,32 @@ mod tests {
         });
         assert_eq!(roots(&unrelated.list), vec!["c:/photos"]);
         assert_eq!(unrelated.walks.len(), 2); // independent visited sets, no alias suppression
+    }
+
+    #[test]
+    fn a_kept_place_loses_its_mark_with_removed_rows_or_a_taken_over_range() {
+        let targets = [target(1, "c:/photos", true, false)];
+        let open = plan(&targets);
+        let excluded = plan_places(&targets, &["c:/photos/nested".into()], |_| false);
+        let added = diff_places(&open, &excluded, false);
+        assert_eq!(added.delete_ranges.len(), 1);
+        assert_eq!(added.clear_walked, vec!["c:/photos"]);
+        assert!(diff_places(&open, &open, false).clear_walked.is_empty());
+
+        let outer = target(1, "c:/photos", true, false);
+        let inner = target(2, "c:/photos/link/inner", true, false);
+        let link = |p: &Path| root_key(p) == "c:/photos/link";
+        let both = plan_places(&[outer.clone(), inner], &[], link);
+        assert_eq!(both.list.len(), 2);
+        let merged = plan_places(&[outer], &[], link);
+        let mut cleared = diff_places(&both, &merged, false).clear_walked;
+        cleared.sort();
+        assert_eq!(cleared, vec!["c:/photos", "c:/photos/link/inner"]);
+        assert!(
+            !diff_places(&merged, &both, false)
+                .clear_walked
+                .contains(&"c:/photos".to_owned())
+        );
     }
 
     #[test]

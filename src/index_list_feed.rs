@@ -1224,7 +1224,8 @@ mod tests {
             let image = partial.join("a.png");
             image::RgbImage::new(1, 1).save(&image).unwrap();
             let stores = crate::metadata_reconfiguration::tests::stores(t.path());
-            let p = params(&root);
+            let mut p = params(&root);
+            p.derived_text_paths = stores.derived_text_paths.clone();
             let own = OwnedRange {
                 root: root_key(&root),
                 exclusions: vec![],

@@ -1327,9 +1327,12 @@ pub(crate) mod tests {
             );
             assert!(r.io.reads.borrow().is_empty());
             assert!(r.work.is_empty());
+            // A request before Start waits as unstarted work and is not repeated.
             r.command(Command::Full);
-            assert!(r.work.is_empty());
+            assert_eq!(r.work.len(), 1);
+            assert!(r.io.reads.borrow().is_empty());
             r.command(Command::Start(vec![]));
+            assert_eq!(r.work.len(), 1);
             drain(&mut r);
             {
                 let events = sink.0.lock().unwrap();

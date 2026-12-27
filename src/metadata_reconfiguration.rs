@@ -925,6 +925,12 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "reconfiguration stuck");
         }
     }
+    fn list_mark(data: &std::path::Path, root: &std::path::Path) -> Option<String> {
+        crate::file_list_db::FileListDb::open_at(&data.join("file_list.db"))
+            .unwrap()
+            .walked(root)
+            .unwrap()
+    }
     fn initial_done(runtime: &Runtime) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -1362,6 +1368,8 @@ pub(crate) mod tests {
             runtime.submit(Configuration::new(&[away], exclusions));
             settled(&runtime);
             assert_eq!(stores.meta.scanned_once(&root).unwrap(), None, "{change}");
+            // Rows went away with the change, so the list must not vouch for them.
+            assert_eq!(list_mark(tmp.path(), &f.path), None, "{change}");
             runtime.submit(initial.clone());
             settled(&runtime);
             assert!(
@@ -1430,6 +1438,13 @@ pub(crate) mod tests {
         settled(&runtime);
         assert_eq!(stores.meta.scanned_once(&root).unwrap(), None);
         assert_eq!(stores.meta.scanned_once(&old_root).unwrap(), None);
+        // The migrated mark is only a candidate until the place starts.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while list_mark(tmp.path(), &f.path).is_none() {
+            assert!(Instant::now() < deadline, "place did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(stores.meta.scanned_once(&root).unwrap(), None);
         runtime.shutdown();
         drop(runtime);
         stores.meta =

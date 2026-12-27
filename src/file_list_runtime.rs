@@ -816,12 +816,13 @@ pub(crate) fn cleanup_removed(
         return Ok(());
     }
     let db = FileListDb::open_at(&path).map_err(|e| e.to_string())?;
-    for range in delta.delete_ranges {
-        db.delete_range(&range).map_err(|e| e.to_string())?;
-    }
+    // Marks go first: rows must never be missing under a mark.
     for root in delta.clear_walked {
         db.clear_walked(Path::new(&root))
             .map_err(|e| e.to_string())?;
+    }
+    for range in delta.delete_ranges {
+        db.delete_range(&range).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
