@@ -158,17 +158,53 @@
     <p class="page-desc">mImageViewer のバージョンごとの変更点をまとめています。最新版は<a href="../index.html#download">ダウンロードページ</a>から入手できます。</p>
 
     <div class="ver-tabs" role="tablist" aria-label="メジャー版" hidden>
-      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">8 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-v6" aria-controls="v6" data-major="v6"><span class="ver-tab-name">v6</span><span class="ver-tab-count">9 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v5" aria-controls="v5" data-major="v5"><span class="ver-tab-name">v5</span><span class="ver-tab-count">21 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v4" aria-controls="v4" data-major="v4"><span class="ver-tab-name">v4</span><span class="ver-tab-count">18 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v3" aria-controls="v3" data-major="v3"><span class="ver-tab-name">v3</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v2" aria-controls="v2" data-major="v2"><span class="ver-tab-name">v2</span><span class="ver-tab-count">16 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v1" aria-controls="v1" data-major="v1"><span class="ver-tab-name">v1</span><span class="ver-tab-count">11 版</span></button>
       <button type="button" role="tab" class="ver-tab" id="tab-v0" aria-controls="v0" data-major="v0"><span class="ver-tab-name">v0</span><span class="ver-tab-count">12 版</span></button>
-      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">102 版</span></button>
+      <button type="button" role="tab" class="ver-tab" id="tab-all" data-major="all"><span class="ver-tab-name">すべて</span><span class="ver-tab-count">103 版</span></button>
     </div>
 
     <section class="ver-group" id="v6">
+      <h2 id="v6.8.0">v6.8.0 <span class="ver-date">2026-12-29</span></h2>
+
+      <ul>
+        <li><strong>キーで選べる操作を、マウスの戻る・進む・ホイールクリック、マウスジェスチャ、リング、ゲームパッドの X+方向にも割り当てられるようにしました。</strong> 一覧・画像・動画と音楽・ページ一覧・6 種類の編集画面で、それぞれ使える操作を選べます。押している間だけ働く操作はキーだけで使えます。編集画面ではリングを使えず、アプリの終了・メインウィンドウを閉じる・ズーム/フィット方式の切り替えも選べません。</li>
+        <li><strong>操作カスタマイズの画面を作り直しました。</strong> 一覧ウィンドウの全体に開き、「操作から探す」「入力から決める」「動きの設定」の 3 つで切り替えます。左で操作や入力を選ぶと、右に今の割り当てが出ます。マウス・ジェスチャ・リングの操作は、決める前に「今の操作 → 新しい操作」を確認できます。</li>
+        <li>操作カスタマイズで、キーを追加するときに、同じキーを使っている操作の名前を表示し、追加と同時に外せるようにしました。</li>
+        <li>操作カスタマイズで、一覧・画像・動画の割り当てを、まとめて変更できるようにしました。ページ一覧と編集画面は、画像などの割り当てに合わせるか、個別にするかを選べます。</li>
+        <li>操作カスタマイズで、今の右ドラッグの設定では働かないジェスチャやリングの割り当てに、短い理由を表示するようにしました。</li>
+        <li>マウスジェスチャに登録できる動きを、最大 4 動作から 8 動作に増やしました。登録した形の後に余分に動かすと、別の形として扱います。</li>
+        <li><strong>画像・動画・音楽を見ているとき、矢印キーに割り当てた操作が、ページ送りやシークより優先して働くようにしました。</strong> 元の動きに戻すには、その矢印の割り当てを外してください。</li>
+        <li>画像・動画の戻る・進む・ホイールクリックに、ドライブ、お気に入り、本やコレクション、閲覧履歴、★の一覧などを開く操作を割り当てられるようにしました。画像の段階ズームやページ内スクロール、前の本を末尾から開く操作、動画・音楽の A-B リピートなども、キーやマウスなどに割り当てられます。</li>
+        <li>エクスプローラで開く、フォルダに移動、本のあるフォルダに移動、編集内容のコピー・貼り付けを、キーやマウスなどに割り当てられるようにしました。</li>
+        <li>AI 連携でも、ページ一覧や編集画面のマウスボタン・ジェスチャ、ページ一覧のリングの割り当てを調べて変更できるようにしました。</li>
+        <li>操作カスタマイズの共有ファイルに、画面ごとの割り当てと、5 動作以上のジェスチャも含められるようにしました。編集中の変更があるときは、保存するか捨ててから共有・比較の画面を開きます。</li>
+        <li><strong>操作カスタマイズで、キーを別のキーへ直接置き換える操作をなくしました。</strong> いらないキーを × で外してから、新しいキーを追加してください。キーは今までどおり、1 つの操作に 3 つまでです。</li>
+        <li><strong>操作カスタマイズで、既定に戻す方法を、4 種類にまとめました。</strong> 1 つの操作のキー、1 つのボタン・ジェスチャの形・リングの方向、すべてのキー、操作の設定すべて、の 4 つです。1 つの画面のジェスチャやリングだけを、まとめて既定に戻すことはできなくなりました。</li>
+        <li>ジェスチャの描き直しは、その形を使う全部の画面に効くようにしました。1 つの画面だけ変えるときは、新しい形を追加し、元の形をその画面で「なし」にしてください。</li>
+        <li>同じ画面に同じ形のジェスチャを 2 つ以上登録していた場合は、働いていた最初の 1 つだけを残します。</li>
+        <li><strong>別のウィンドウで流している音楽や動画を、一覧や画像を見たまま Shift+Space で一時停止・再開できるようにしました。</strong> ウィンドウは切り替わりません。Shift+Space をほかの操作に割り当てている場合は、その割り当てが優先されます。</li>
+        <li><strong>音響調整（mIV Sound）を、EffeTune Mixwright 0.24.0 を元にした版に更新しました。</strong> 音程を整える Pitch Correction、リズムに跳ねを付ける Swing、長調と短調を入れ替える Mode Swap、純正律に近づける Just Intonation、ヘッドホンでスピーカーのように聞かせる Speaker Virtualizer のほか、F0 Saturation・Harmonic EQ・Tuning Meter が加わりました。Headphone EQ では、複数の測定データを平均して使えます。</li>
+        <li><strong>音響調整のビジュアライザーに 3D の表示を加え、初めの表示「mIV Original」も 3D に作り直しました。</strong> 曲がった鍵盤へ、鳴っている音が流れ込みます。表示を変えたことがない場合は、新しい表示に切り替わります。これまでの表示は「mIV Original 2D」で選べます。自分で選んだ表示や保存した表示は変わりません。</li>
+        <li><strong>音の遅れの合計が 2 秒を超えても、音響調整が止まらないようにしました。</strong> 超えている間は音響調整を通さない音で再生を続け、お知らせを出します。効果を減らすと元に戻ります。これまでは音響調整が止まり、窓を開いてから変えた内容が失われていました。</li>
+        <li>歌詞ファイル（.lrc）に「漢字(かんじ)」のように書いたふりがなを、ビジュアライザーの歌詞に表示するようにしました。</li>
+        <li>音響調整の窓を閉じている間や最小化している間は、ビジュアライザーの描画を止めて、CPU と GPU の負荷を減らすようにしました。開き直したとき、流れる音の表示は空から始まります。</li>
+        <li>Cassette Artifacts を左右の片方だけ、または並列で使っている場合、音の重なり方がこれまでと少し変わります。</li>
+        <li>動画を閉じて別の動画を開くと、始まりに前の動画の音やノイズが入ることがある問題を修正しました。</li>
+        <li>音の遅れが大きすぎて自動でオフになった VST3 プラグインが、実際には音に掛かったままになり、映像と音がずれることがある問題を修正しました。</li>
+        <li>Channel Divider の周波数を急に変えると、大きな音が出ることがある問題を修正しました。</li>
+        <li>mIV Remote で動画を見ているとき、画質や音声を変えたり続けてシークしたりすると、再生位置が前に戻ることがある問題を修正しました。</li>
+        <li>mIV Remote で動画のシークバーや音量のつまみを触った後も、Space や矢印キーで動画を操作できるようにしました。</li>
+        <li>mIV Remote で、離れた位置へのシークや画質の変更のときに画面が黒くなる時間を短くしました。</li>
+        <li>右クリックメニューの「このフォルダをエクスプローラで開く」で、ファイルを 1 つ選んでいるときは、そのファイルを選んだ状態でフォルダを開くようにしました。ZIP / PDF のページなら、その ZIP / PDF ファイルを選びます。</li>
+        <li>右ドラッグを始めたファイルを選択する設定の名前を、「一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う」に改めました。動きは変わりません。</li>
+        <li>お気に入りやスマートフォルダなどの選択画面を開いたまま別の mIV のウィンドウへ移ると、選択画面を閉じるようにしました。</li>
+      </ul>
+
       <h2 id="v6.7.0">v6.7.0 <span class="ver-date">2026-12-27</span></h2>
 
       <ul>
