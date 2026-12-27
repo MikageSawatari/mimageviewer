@@ -156,7 +156,7 @@ struct FieldParser {
     context: *mut ffmpeg::ffi::AVCodecContext,
 }
 impl FieldParser {
-    fn new(parameters: ffmpeg::codec::Parameters) -> Result<Self, &'static str> {
+    fn new(parameters: &ffmpeg::codec::ParametersRef<'_>) -> Result<Self, &'static str> {
         unsafe {
             let id = (*parameters.as_ptr()).codec_id;
             let parser = ffmpeg::ffi::av_parser_init(id as i32);
@@ -198,6 +198,12 @@ impl FieldParser {
             })
         }
     }
+}
+
+/// The wrapper's `Packet::flags` keeps only KEY and CORRUPT, so read the raw field.
+fn is_discarded(packet: &ffmpeg::Packet) -> bool {
+    use ffmpeg::codec::packet::Ref as _;
+    unsafe { (*packet.as_ptr()).flags & ffmpeg::ffi::AV_PKT_FLAG_DISCARD != 0 }
 }
 
 fn vp8_visible(data: Option<&[u8]>) -> bool {
@@ -302,7 +308,7 @@ fn resolve_with_budget(
                 let mut counter = Counter::new(base, direction, count, head);
                 let mut parser = if codec == ffmpeg::codec::Id::H264 {
                     Some(FieldParser::new(
-                        input
+                        &input
                             .stream(index)
                             .ok_or("video stream disappeared")?
                             .parameters(),
@@ -347,8 +353,7 @@ fn resolve_with_budget(
                             .pts()
                             .map(|p| timeline.raw_to_media_secs(p as f64 * tb)),
                         key: packet.is_key(),
-                        discard: packet.flags().bits() & ffmpeg::ffi::AV_PKT_FLAG_DISCARD as i32
-                            != 0,
+                        discard: is_discarded(&packet),
                         visible: codec != ffmpeg::codec::Id::VP8 || vp8_visible(packet.data()),
                         field: match parser.as_mut() {
                             Some(parser) => parser.field(&packet)?,
@@ -599,6 +604,24 @@ mod tests {
                 }
             }
             assert_eq!(counter.finish(eof), case.expected, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn frame_jump_1354_discard_flag_is_read_from_the_raw_packet() {
+        use ffmpeg::codec::packet::Mut as _;
+        for (flags, expected) in [
+            (0, false),
+            (ffmpeg::ffi::AV_PKT_FLAG_KEY, false),
+            (ffmpeg::ffi::AV_PKT_FLAG_DISCARD, true),
+            (
+                ffmpeg::ffi::AV_PKT_FLAG_KEY | ffmpeg::ffi::AV_PKT_FLAG_DISCARD,
+                true,
+            ),
+        ] {
+            let mut packet = ffmpeg::Packet::empty();
+            unsafe { (*packet.as_mut_ptr()).flags = flags };
+            assert_eq!(is_discarded(&packet), expected, "{flags}");
         }
     }
 
