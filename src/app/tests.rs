@@ -41641,6 +41641,31 @@ mod favorite_adjustment_defaults_tests {
 
     #[cfg(windows)]
     #[test]
+    fn viewer_drop_1301_passive_builder_keeps_drop_disabled_across_patches() {
+        let app = setup_app();
+        let ctx = egui::Context::default();
+        let window = contextless_test_window(&ctx, 1301);
+        let placement = app.detached_viewer_window_placement();
+        let build = |initial, visible| {
+            App::build_detached_image_window_builder(
+                &window,
+                placement,
+                initial,
+                visible,
+                app.settings.ui_scale_factor,
+                app.settings.always_on_top,
+            )
+        };
+        let mut previous = build(true, false);
+        assert_eq!(previous.drag_and_drop, Some(false));
+        for next in [build(false, true), build(false, false), build(false, true)] {
+            assert_eq!(next.drag_and_drop, Some(false));
+            assert!(!previous.patch(next).1);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn passive_detached_builder_explicitly_follows_window_level() {
         let mut app = setup_app();
         let ctx = egui::Context::default();

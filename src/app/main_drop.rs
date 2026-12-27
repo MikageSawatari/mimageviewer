@@ -301,6 +301,7 @@ impl App {
     pub(crate) fn capture_main_drop_geometry(
         &self,
         ctx: &egui::Context,
+        main_chrome_drawn: bool,
     ) -> Option<CapturedMainDropGeometry> {
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             return None;
@@ -308,7 +309,7 @@ impl App {
         let metrics = self
             .main_hwnd
             .and_then(crate::main_drop_target::capture_window_metrics)?;
-        Some(self.capture_main_drop_geometry_with_metrics(ctx, metrics))
+        Some(self.capture_main_drop_geometry_with_metrics(ctx, metrics, main_chrome_drawn))
     }
 
     /// Finalize only after later dialogs/areas have drawn, using the shape captured before retirement.
@@ -330,8 +331,18 @@ impl App {
         &self,
         ctx: &egui::Context,
         metrics: crate::main_drop_target::WindowMetrics,
+        main_chrome_drawn: bool,
     ) -> CapturedMainDropGeometry {
+        let list_presented = main_chrome_drawn;
+        #[cfg(windows)]
+        let list_presented = list_presented
+            && !(self.video_presentation_transition.is_transitioning()
+                && self
+                    .video_presentation_transition
+                    .last_committed_presentation()
+                    == super::ViewerPresentation::MainWindow);
         let mut geometry = DropGeometry {
+            list_presented,
             pane_rect: egui::Rect::NOTHING,
             tree_clip: egui::Rect::NOTHING,
             rows: Vec::new(),
@@ -390,7 +401,7 @@ impl App {
     ) -> DropGeometry {
         finalize_main_drop_geometry(
             ctx,
-            self.capture_main_drop_geometry_with_metrics(ctx, metrics),
+            self.capture_main_drop_geometry_with_metrics(ctx, metrics, true),
         )
     }
 

@@ -383,6 +383,53 @@ fn point() -> POINTL {
 }
 
 #[test]
+fn viewer_drop_1301_native_enter_over_drop_reject_without_requests() {
+    for internal in [
+        None,
+        Some(InternalDrag {
+            paths: vec![r"C:\src\a".into()],
+            excluded_virtual: false,
+            failed_paths: 0,
+        }),
+    ] {
+        let fixture = fixture(internal, false);
+        *fixture.hit.borrow_mut() = Some(Hit::ViewerNonTarget);
+        let mut output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragEnter(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .DragOver(MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        output = DROPEFFECT_COPY;
+        unsafe {
+            fixture
+                .target
+                .Drop(&fixture.data, MODIFIERKEYS_FLAGS(0), point(), &mut output)
+        }
+        .unwrap();
+        assert_eq!(output, DROPEFFECT_NONE);
+        assert!(fixture.shared.borrow().drops.is_empty());
+        assert_eq!(fixture.observed.reads.get(), 0);
+        assert_eq!(
+            fixture.observed.visual.borrow().as_slice(),
+            &[("enter", 0), ("over", 0), ("drop", 0)]
+        );
+    }
+}
+
+#[test]
 fn page_edit_920_native_drop_refusal_notifies_once_without_drop_or_path_reads() {
     let fixture = fixture(None, false);
     let reason = crate::filename_stack_ui::DETACHED_VIEWER_EDITING_GRID_NOTICE.to_owned();

@@ -55,6 +55,8 @@ pub(crate) struct DropRow {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DropGeometry {
+    /// This drawing pass exposed the list, with no outgoing native main-window owner.
+    pub(crate) list_presented: bool,
     pub(crate) pane_rect: egui::Rect,
     pub(crate) tree_clip: egui::Rect,
     pub(crate) rows: Vec<DropRow>,
@@ -113,6 +115,7 @@ pub(crate) struct DropHover {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Hit {
+    ViewerNonTarget,
     Folder { path: PathBuf, place: DropPlace },
     TreeNonTarget,
     GridNonTarget,
@@ -128,6 +131,9 @@ fn hit_test(
 ) -> Option<Hit> {
     let pass = presented?;
     let geometry = &geometries.iter().find(|(nr, _)| *nr == pass)?.1;
+    if !geometry.list_presented {
+        return Some(Hit::ViewerNonTarget);
+    }
     if geometry.client_size_px != metrics.client_size_px
         || geometry.dpi != metrics.dpi
         || !geometry.pixels_per_point.is_finite()
@@ -265,7 +271,9 @@ fn decide(
     };
     let (destination, place) = match hit {
         Hit::Folder { path, place } => (path, place),
-        Hit::TreeNonTarget | Hit::GridNonTarget => return Decision::None(Description::None),
+        Hit::ViewerNonTarget | Hit::TreeNonTarget | Hit::GridNonTarget => {
+            return Decision::None(Description::None);
+        }
         Hit::GridInputBlocked(reason) => return Decision::GridInputBlocked(reason),
         Hit::ExistingDropArea => {
             return if internal.is_none() && external_has_paths && source_allows_copy {

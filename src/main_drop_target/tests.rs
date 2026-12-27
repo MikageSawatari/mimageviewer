@@ -229,6 +229,7 @@ fn rect(left: f32, top: f32, right: f32, bottom: f32) -> egui::Rect {
 
 fn geometry(path: &str, ppp: f32) -> DropGeometry {
     DropGeometry {
+        list_presented: true,
         grid_input_blocked: None,
         pane_rect: rect(0.0, 0.0, 200.0, 400.0),
         tree_clip: rect(0.0, 30.0, 185.0, 390.0),
@@ -242,6 +243,57 @@ fn geometry(path: &str, ppp: f32) -> DropGeometry {
         client_size_px: [800, 600],
         dpi: 96,
         pixels_per_point: ppp,
+    }
+}
+
+#[test]
+fn viewer_drop_1301_rejects_every_position_and_source_only_for_presented_viewer() {
+    let source = internal(&[r"C:\src\a"]);
+    let mut listing = geometry(r"C:\tree", 1.0);
+    listing.grid_clip = rect(200., 0., 800., 600.);
+    listing.grid_folders.push(DropRow {
+        rect: rect(220., 40., 400., 90.),
+        path: r"C:\folder".into(),
+    });
+    let mut viewer = listing.clone();
+    viewer.list_presented = false;
+    let geometries = VecDeque::from([(1, listing), (2, viewer)]);
+    let metrics = WindowMetrics {
+        client_size_px: [800, 600],
+        dpi: 96,
+    };
+    for (point, expected) in [
+        ([50, 50], tree_hit(r"C:\tree".into())),
+        ([190, 200], Hit::TreeNonTarget),
+        (
+            [250, 50],
+            Hit::Folder {
+                path: r"C:\folder".into(),
+                place: DropPlace::Grid,
+            },
+        ),
+        ([600, 400], Hit::ExistingDropArea),
+        ([900, 700], Hit::ExistingDropArea),
+    ] {
+        let listing_hit = hit_test(&geometries, Some(1), metrics, point);
+        assert_eq!(listing_hit, Some(expected));
+        // A newer, unpublished viewer pass must not change the displayed list's eligibility.
+        if matches!(
+            listing_hit,
+            Some(Hit::Folder { .. } | Hit::ExistingDropArea)
+        ) {
+            assert!(decide(listing_hit, true, None, true, true, 0).accepted());
+        }
+        let hit = hit_test(&geometries, Some(2), metrics, point);
+        assert_eq!(hit, Some(Hit::ViewerNonTarget));
+        for internal in [None, Some(&source)] {
+            for keys in [0, CONTROL, SHIFT, ALT, CONTROL | SHIFT] {
+                assert!(matches!(
+                    decide(hit.clone(), true, internal, true, true, keys),
+                    Decision::None(Description::None)
+                ));
+            }
+        }
     }
 }
 

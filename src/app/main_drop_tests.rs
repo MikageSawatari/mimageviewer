@@ -5,6 +5,297 @@ use crate::main_drop_target::WindowMetrics;
 use crate::shell_file_ops::{ShellTransferOperation, ShellTransferOutcome};
 use crate::ui_dialogs::file_organize::FileOrganizeSelection;
 
+#[cfg(windows)]
+fn viewer_drop_1301_frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    after_drawing: impl FnOnce(&mut App),
+) -> (bool, DropGeometry) {
+    app.initialized = true;
+    app.main_hwnd = None; // Headless: never capture or operate a real window.
+    app.settings.update_check_enabled = false;
+    app.settings.creative_luts.clear();
+    app.creative_lut_library = crate::creative_lut::CreativeLutLibrary::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    // Each observation is one drawing pass, including its late open/close.
+    ctx.options_mut(|options| options.max_passes = 1.try_into().unwrap());
+    let mut after_drawing = Some(after_drawing);
+    let mut result = None;
+    ctx.run_pass(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640., 480.),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            ctx.root_ui(|ui| {
+                let drawn = app.update_frame(ui, &mut frame);
+                // Exercise the same drawing -> late state change -> capture order as the
+                // viewer close and the grid's returned open action, without desktop input.
+                after_drawing.take().unwrap()(app);
+                let captured = app.capture_main_drop_geometry_with_metrics(
+                    ctx,
+                    WindowMetrics {
+                        client_size_px: [640, 480],
+                        dpi: 96,
+                    },
+                    drawn,
+                );
+                result = Some((drawn, finalize_main_drop_geometry(ctx, captured)));
+            })
+        },
+    )
+    .drop_without_applying_deltas();
+    result.unwrap()
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_update_frame_rejects_deferred_zip_pdf_wait() {
+    use crate::app::{DeferredFsReopen, DeferredFsTarget, ViewerPresentation};
+    for suffix in ["zip", "pdf"] {
+        let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        app.current_folder = Some(app.tmp.path().join(format!("next.{suffix}")));
+        app.fullscreen_idx = None;
+        app.native_video_in_window_active = true;
+        app.viewer_presentation = ViewerPresentation::MainWindow;
+        app.fs_nav_after_pdf_enumerate = Some(DeferredFsReopen {
+            viewer_adoption: crate::app::ViewerOpenAdoption::ContextContinuation,
+            history_trigger: crate::app::HistoryTrigger::UserChosen,
+            resume_slideshow: false,
+            target: DeferredFsTarget::First(crate::app::ArchiveBookEntry::Activation),
+            position: true.into(),
+            from_explicit_open: false,
+            preserve_after_password_prompt: false,
+        });
+        assert!(app.main_embedded_fullscreen_reopen_pending());
+        let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+        assert!(!drawn);
+        assert!(app.fullscreen_idx.is_none());
+        assert!(!geometry.list_presented);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_update_frame_keeps_drawing_fact_across_open_and_close() {
+    use crate::app::{HistoryTrigger, ViewerPresentation};
+    let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    let image = app.tmp.path().join("frame-drop.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))
+        .save(&image)
+        .unwrap();
+    app.items[1] = GridItem::Image(image);
+    app.settings.video_in_window_mode = true;
+    app.settings.detached_viewer_enabled = false;
+    app.settings.detached_viewer_open_images_in_window = false;
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |app| {
+        app.open_fullscreen(1, HistoryTrigger::UserChosen)
+    });
+    assert!(
+        drawn && geometry.list_presented,
+        "the opening pass drew the list"
+    );
+    assert_eq!(app.viewer_presentation, ViewerPresentation::MainWindow);
+    assert_eq!(app.fullscreen_idx, Some(1));
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |app| app.close_fullscreen());
+    assert!(
+        !drawn && !geometry.list_presented,
+        "the closing pass drew the viewer"
+    );
+    assert!(app.fullscreen_idx.is_none());
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+    assert!(drawn && geometry.list_presented);
+    app.settings.video_in_window_mode = false;
+    app.open_fullscreen(1, HistoryTrigger::UserChosen);
+    assert_eq!(app.viewer_presentation, ViewerPresentation::Fullscreen);
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+    assert!(
+        drawn && geometry.list_presented,
+        "the main list behind a still fullscreen viewport accepts drops"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_update_frame_uses_native_committed_display_owner() {
+    use crate::app::presentation_transition::{
+        DetachedHostLease, PresentationCandidate, PresentationTransitionEvent,
+    };
+    use crate::app::{DetachedHostClaim, DetachedSessionLease, ViewerPresentation};
+    let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+    let ctx = egui::Context::default();
+    crate::ui_fonts::configure_fonts(&ctx);
+    app.items[1] = GridItem::Video(app.tmp.path().join("movie.mp4"));
+    app.fullscreen_idx = Some(1);
+    app.viewer_presentation = ViewerPresentation::MainWindow;
+    app.video_presentation_transition
+        .reset_stable(ViewerPresentation::MainWindow);
+    let session = DetachedSessionLease { window_id: 1301 };
+    let id = app.video_presentation_transition.request_transition(
+        ViewerPresentation::DetachedWindow,
+        false,
+        false,
+        1302,
+        None,
+        Some(DetachedHostLease {
+            session,
+            host: Some(DetachedHostClaim {
+                lease: session,
+                incarnation: 1,
+                hwnd: 1303,
+            }),
+        }),
+    );
+    app.video_presentation_transition.drive();
+    // Reducer-only native acknowledgements; no fake HWND is passed to a native executor.
+    app.video_presentation_transition.take_effects();
+    assert!(app.current_viewer_session_is_detached_or_switching());
+    let (_, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+    assert!(!geometry.list_presented);
+    app.video_presentation_transition
+        .dispatch(PresentationTransitionEvent::NativeReady {
+            request_id: id,
+            candidate: PresentationCandidate {
+                presenter_hwnd: 1304,
+                native_generation: 1,
+                host_hwnd: 1303,
+                requires_retire: true,
+            },
+        });
+    app.video_presentation_transition.drive();
+    app.video_presentation_transition.take_effects();
+    app.video_presentation_transition
+        .dispatch(PresentationTransitionEvent::NativeCommitted {
+            request_id: id,
+            candidate_generation: 1,
+        });
+    app.video_presentation_transition.take_effects();
+    assert!(app.video_presentation_transition.is_transitioning());
+    assert_eq!(
+        app.video_presentation_transition
+            .last_committed_presentation(),
+        ViewerPresentation::DetachedWindow
+    );
+    let (drawn, geometry) = viewer_drop_1301_frame(&mut app, &ctx, |_| {});
+    assert!(drawn && geometry.list_presented);
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_drawn_geometry_tracks_image_open_close_and_detached() {
+    use crate::app::{HistoryTrigger, ViewerPresentation};
+    for detached in [false, true] {
+        let mut app = grid_drop_app(crate::settings::GridViewMode::Thumbnail);
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let image = app.tmp.path().join("viewer-drop.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))
+            .save(&image)
+            .unwrap();
+        app.items[1] = GridItem::Image(image);
+        app.settings.video_in_window_mode = true;
+        app.settings.detached_viewer_enabled = detached;
+        app.settings.detached_viewer_open_images_in_window = false;
+        assert!(grid_drop_pass(&mut app, &ctx, None).list_presented);
+        app.open_fullscreen(1, HistoryTrigger::UserChosen);
+        assert_eq!(app.fullscreen_idx, Some(1));
+        assert_eq!(
+            app.viewer_presentation,
+            if detached {
+                ViewerPresentation::DetachedWindow
+            } else {
+                ViewerPresentation::MainWindow
+            }
+        );
+        if detached {
+            assert!(grid_drop_pass(&mut app, &ctx, None).list_presented);
+        } else {
+            let mut drawn = None;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                app.render_fullscreen_viewport(ui);
+                let captured = app.capture_main_drop_geometry_with_metrics(
+                    ui.ctx(),
+                    WindowMetrics {
+                        client_size_px: [640, 480],
+                        dpi: 96,
+                    },
+                    false,
+                );
+                assert!(!captured.geometry.list_presented);
+                drawn = Some(captured);
+            });
+            crate::egui_output::discard_headless_output(output);
+            // Eligibility belongs to this drawn pass even if the session closes before publication.
+            app.close_fullscreen();
+            let geometry = finalize_main_drop_geometry(&ctx, drawn.unwrap());
+            assert!(!geometry.list_presented);
+        }
+        app.close_fullscreen();
+        assert!(grid_drop_pass(&mut app, &ctx, None).list_presented);
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn viewer_drop_1301_geometry_covers_media_books_and_main_window_editing() {
+    use crate::app::ViewerPresentation;
+    let mut app = ready();
+    let ctx = egui::Context::default();
+    for item in [
+        GridItem::Video("movie.mp4".into()),
+        GridItem::Audio("music.flac".into()),
+        GridItem::ZipImage {
+            zip_path: "book.zip".into(),
+            entry_name: "page.png".into(),
+        },
+        GridItem::PdfPage {
+            pdf_path: "book.pdf".into(),
+            page_num: 0,
+            content_type: None,
+        },
+        GridItem::Image("page.png".into()),
+    ] {
+        app.items = vec![item];
+        app.fullscreen_idx = Some(0);
+        for presentation in [
+            ViewerPresentation::MainWindow,
+            ViewerPresentation::Fullscreen,
+            ViewerPresentation::DetachedWindow,
+        ] {
+            app.viewer_presentation = presentation;
+            for editing in [false, true] {
+                app.conceal_mode = editing;
+                let main_chrome_drawn = presentation != ViewerPresentation::MainWindow
+                    && !(presentation == ViewerPresentation::Fullscreen
+                        && matches!(app.items.first(), Some(GridItem::Video(_))));
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    assert_eq!(
+                        app.capture_main_drop_geometry_with_metrics(
+                            ui.ctx(),
+                            WindowMetrics {
+                                client_size_px: [640, 480],
+                                dpi: 96
+                            },
+                            main_chrome_drawn,
+                        )
+                        .geometry
+                        .list_presented,
+                        main_chrome_drawn
+                    );
+                });
+                crate::egui_output::discard_headless_output(output);
+            }
+        }
+    }
+}
+
 #[test]
 fn main_drop_tree_paste_menu_keyboard_owner_survives_early_close_and_resumes_next_pass() {
     let mut app = ready();
@@ -479,6 +770,7 @@ fn grid_drop_858_details_horizontal_scroll_clips_before_tree_tooltip_occlusion()
                         client_size_px: [640, 480],
                         dpi: 96,
                     },
+                    true,
                 );
                 let row = captured.geometry.grid_folders[0].rect;
                 let selection_fill = ctx.global_style().visuals.selection.bg_fill;
@@ -1366,8 +1658,8 @@ fn main_drop_drawn_geometry_survives_input_retirement_and_uses_late_overlay_occl
                 arrow_rect: row,
             }],
         });
-        let drawn = app.capture_main_drop_geometry_with_metrics(ctx, metrics);
-        let covered = app.capture_main_drop_geometry_with_metrics(ctx, metrics);
+        let drawn = app.capture_main_drop_geometry_with_metrics(ctx, metrics, true);
+        let covered = app.capture_main_drop_geometry_with_metrics(ctx, metrics, true);
         app.folder_pane.suspend_display();
         assert!(app.folder_pane.label_display.is_none());
         let geometry = finalize_main_drop_geometry(ctx, drawn);
@@ -1416,7 +1708,7 @@ fn main_drop_pass_publication_never_resolves_an_unconfigured_books_root() {
             });
             assert!(app.shell_transfer_admission(ctx).is_ok());
             app.refresh_main_drop_admission(ctx);
-            let captured = app.capture_main_drop_geometry_with_metrics(ctx, metrics);
+            let captured = app.capture_main_drop_geometry_with_metrics(ctx, metrics, true);
             assert_eq!(captured.geometry.rows.len(), 1);
             app.publish_main_drop_geometry(ctx, Some(captured));
             assert!(app.main_drop.borrow().admission.is_ok());

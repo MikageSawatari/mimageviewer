@@ -25061,6 +25061,7 @@ impl App {
     ) -> egui::ViewportBuilder {
         let builder = egui::ViewportBuilder::default()
             .with_title(window.title.clone())
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(always_on_top))
             .with_decorations(true)
             .with_transparent(false)
@@ -36462,7 +36463,9 @@ impl App {
             ShownViewportOutput::Standalone { .. } => self.build_fullscreen_viewport_builder(),
             // Preserve this existing window's geometry and decoration. The active runtime
             // may already describe its replacement, so never build from that runtime here.
-            ShownViewportOutput::Detached { .. } => egui::ViewportBuilder::default(),
+            ShownViewportOutput::Detached { .. } => {
+                egui::ViewportBuilder::default().with_drag_and_drop(false)
+            }
         }
         .with_visible(false);
         ctx.show_viewport_immediate(fs_id, builder, |_ctx_ui, _class| {});
@@ -36699,6 +36702,7 @@ impl App {
                 // 静止画 fullscreen の属性だけを合わせ、geometry は触らない。
                 egui::ViewportBuilder::default()
                     .with_decorations(false)
+                    .with_drag_and_drop(false)
                     .with_window_level(crate::settings::viewer_window_level(
                         self.settings.always_on_top,
                     ))
@@ -36739,6 +36743,7 @@ impl App {
 
         let mut builder = egui::ViewportBuilder::default()
             .with_title(title)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -36849,6 +36854,7 @@ impl App {
 
         egui::ViewportBuilder::default()
             .with_decorations(false)
+            .with_drag_and_drop(false)
             .with_window_level(crate::settings::viewer_window_level(
                 self.settings.always_on_top,
             ))
@@ -73028,6 +73034,85 @@ mod tests {
                     }
                 })
                 .unwrap();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn viewer_drop_1301_active_inactive_and_hidden_builders_keep_drop_disabled() {
+        let mut app = crate::app::setup_app_for_test();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let hidden = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let captured = hidden.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+            *captured.borrow_mut() = Some(viewport.builder.clone());
+            let raw = egui::RawInput {
+                viewport_id: viewport.ids.this,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(raw, |ui| (viewport.viewport_ui_cb)(ui));
+            crate::egui_output::discard_headless_output(output);
+        });
+        for detached in [false, true] {
+            let output = if detached {
+                crate::app::ShownViewportOutput::Detached { window_id: 1301 }
+            } else {
+                crate::app::ShownViewportOutput::Standalone {
+                    owner: app.projected_viewer_context_id_for_test(),
+                    generation: app.fs_viewport_generation,
+                    recreate_after_hide: false,
+                }
+            };
+            app.fs_viewport_output = Some(output);
+            let active = if detached {
+                app.build_detached_viewer_viewport_builder(
+                    0,
+                    None,
+                    DetachedViewportBuilderVisibility::Preserve,
+                    false,
+                    None,
+                    "drop_1301_test",
+                )
+            } else {
+                app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(true, false)
+            };
+            assert_eq!(active.drag_and_drop, Some(false));
+            let inactive =
+                app.build_inactive_fullscreen_viewport_builder_with_source(0, "drop_1301_test");
+            assert_eq!(inactive.drag_and_drop, Some(false));
+            let frame = ctx.run_ui(Default::default(), |ui| {
+                app.hide_owned_viewport_output(ui.ctx(), "drop_1301_test", false)
+            });
+            crate::egui_output::discard_headless_output(frame);
+            let hidden = hidden
+                .borrow_mut()
+                .take()
+                .expect("hide uses the existing viewport builder");
+            assert_eq!(hidden.drag_and_drop, Some(false));
+            let mut previous = active.clone();
+            for next in [inactive, hidden, active] {
+                // Other creation-only attributes can legitimately differ between these paths.
+                // Compare against the identical patch with D&D left unchanged to isolate its cause.
+                let mut without_drop = next.clone();
+                without_drop.drag_and_drop = None;
+                let mut baseline = previous.clone();
+                let expected = baseline.patch(without_drop).1;
+                assert_eq!(previous.patch(next).1, expected);
+                assert_eq!(previous.drag_and_drop, Some(false));
+            }
+        }
+        for transparent in [false, true] {
+            for taskbar in [false, true] {
+                assert_eq!(
+                    app.build_fullscreen_viewport_builder_with_transparency_and_taskbar(
+                        transparent,
+                        taskbar
+                    )
+                    .drag_and_drop,
+                    Some(false)
+                );
             }
         }
     }

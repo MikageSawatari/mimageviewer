@@ -115350,7 +115350,7 @@ impl eframe::App for App {
             &mut self.breadcrumb_listings,
             ctx.cumulative_pass_nr(),
         );
-        let main_drop_geometry = self.capture_main_drop_geometry(ctx);
+        let main_drop_geometry = self.capture_main_drop_geometry(ctx, main_chrome_drawn);
         self.finish_folder_pane_presentation(ctx, main_chrome_drawn);
         self.render_update_after_frame(ctx);
         self.render_update_owner_dialogs(ctx);
