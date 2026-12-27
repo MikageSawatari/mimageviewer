@@ -413,6 +413,40 @@ fn activation_1149_pending_remote_queues_request_but_does_not_restore() {
 }
 
 #[test]
+fn video_click_1292_eaten_activation_then_double_click_toggles_once() {
+    let _input = crate::key_input::lock_test_input();
+    let mut app = fixture();
+    let ctx = egui::Context::default();
+    app.settings.video_click_toggles_playback = true;
+    app.settings.vst3_gui_visible = false;
+    let before = app.fs_video_player(0).unwrap().intent_playing();
+    deliver(&mut app, &ctx, eaten());
+    assert!(app.native_video_pointer_down.is_none());
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), before);
+    let WinEv::MouseButton(mut press) = button(NativeVideoMouseButton::Left, true) else {
+        unreachable!();
+    };
+    press.double_click = true;
+    deliver(&mut app, &ctx, WinEv::MouseButton(press));
+    assert!(matches!(
+        app.native_video_pointer_down,
+        Some(NativeVideoPointerDown::PlaybackClick { .. })
+    ));
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), before);
+    let _clock = super::context_menu_tests::freeze_press_elapsed(
+        &app,
+        NativeVideoMouseButton::Left,
+        Duration::from_millis(10),
+    );
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !before);
+    assert!(app.native_video_pointer_down.is_none());
+    deliver(&mut app, &ctx, button(NativeVideoMouseButton::Left, false));
+    assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !before);
+}
+
+#[test]
 fn activation_1149_active_eaten_press_clears_old_click_and_menu_without_activity() {
     for mode in 0..3 {
         let mut app = fixture();

@@ -18182,7 +18182,6 @@ impl App {
             return None;
         }
         if event.button == NativeVideoMouseButton::Left
-            && !event.double_click
             && event.down
             && self.cancel_native_video_right_drag_on_primary_press(ctx, fs_idx, right_drag_owner)
         {
@@ -18303,11 +18302,6 @@ impl App {
                 return None;
             }
             self.native_video_context_menu_dismiss_click_started_at = None;
-        }
-
-        if event.double_click {
-            self.native_video_pointer_down = None;
-            return None;
         }
 
         let panorama_drag_in_progress = matches!(

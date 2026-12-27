@@ -29,7 +29,7 @@ impl PressTimeForTest {
     }
 }
 
-struct FrozenPressClock(Option<Instant>);
+pub(super) struct FrozenPressClock(Option<Instant>);
 
 impl Drop for FrozenPressClock {
     fn drop(&mut self) {
@@ -37,7 +37,7 @@ impl Drop for FrozenPressClock {
     }
 }
 
-fn freeze_press_elapsed(
+pub(super) fn freeze_press_elapsed(
     app: &App,
     button: NativeVideoMouseButton,
     elapsed: Duration,
@@ -262,6 +262,195 @@ fn assert_next_left_click_toggles_playback(app: &mut App, ctx: &egui::Context) {
     app.handle_native_video_mouse_button(ctx, 0, button(NativeVideoMouseButton::Left, false));
     assert!(app.native_video_pointer_down.is_none());
     assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
+}
+
+#[test]
+fn video_click_1292_each_press_toggles_and_setting_off_preserves_playback() {
+    let _input = crate::key_input::lock_test_input();
+    for enabled in [false, true] {
+        for playing in [false, true] {
+            let (mut app, ctx, _probe) = mirror_fixture(playing);
+            app.settings.video_click_toggles_playback = enabled;
+            for double_click in [false, true] {
+                let mut press = button(NativeVideoMouseButton::Left, true);
+                press.double_click = double_click;
+                app.handle_native_video_mouse_button(&ctx, 0, press);
+                assert!(matches!(
+                    app.native_video_pointer_down,
+                    Some(NativeVideoPointerDown::PlaybackClick { .. })
+                ));
+                let _clock = freeze_press_elapsed(
+                    &app,
+                    NativeVideoMouseButton::Left,
+                    Duration::from_millis(10),
+                );
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    button(NativeVideoMouseButton::Left, false),
+                );
+                assert_eq!(
+                    app.fs_video_player(0).unwrap().intent_playing(),
+                    playing ^ (enabled && !double_click),
+                    "each completed click counts, including WM_LBUTTONDBLCLK"
+                );
+                assert!(app.native_video_pointer_down.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn video_click_1292_opening_release_and_menu_dismiss_do_not_toggle() {
+    let _input = crate::key_input::lock_test_input();
+    for playing in [false, true] {
+        for menu in 0..3 {
+            let (mut app, ctx, _probe) = mirror_fixture(playing);
+            app.settings.video_click_toggles_playback = true;
+            if menu == 0 {
+                // Opening from the list delivers only the tail of its double-click.
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    button(NativeVideoMouseButton::Left, false),
+                );
+            } else {
+                if menu == 1 {
+                    app.native_video_context_menu_dismiss_click_started_at = Some(Instant::now());
+                } else {
+                    app.fs_context_menu_idx = Some(0);
+                }
+                let mut press = button(NativeVideoMouseButton::Left, true);
+                press.double_click = true;
+                app.handle_native_video_mouse_button(&ctx, 0, press);
+                assert!(app.native_video_pointer_down.is_none());
+                assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+                app.handle_native_video_mouse_button(
+                    &ctx,
+                    0,
+                    button(NativeVideoMouseButton::Left, false),
+                );
+                assert!(app.fs_context_menu_idx.is_none());
+                assert!(
+                    app.native_video_context_menu_dismiss_click_started_at
+                        .is_none()
+                );
+            }
+            assert!(app.native_video_pointer_down.is_none());
+            assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), playing);
+            // Consumption ends with this release; a new double-click press must work.
+            let mut press = button(NativeVideoMouseButton::Left, true);
+            press.double_click = true;
+            app.handle_native_video_mouse_button(&ctx, 0, press);
+            assert!(matches!(
+                app.native_video_pointer_down,
+                Some(NativeVideoPointerDown::PlaybackClick { .. })
+            ));
+            let _clock = freeze_press_elapsed(
+                &app,
+                NativeVideoMouseButton::Left,
+                Duration::from_millis(10),
+            );
+            app.handle_native_video_mouse_button(
+                &ctx,
+                0,
+                button(NativeVideoMouseButton::Left, false),
+            );
+            assert_eq!(app.fs_video_player(0).unwrap().intent_playing(), !playing);
+        }
+    }
+}
+
+#[test]
+fn video_click_1292_double_click_cancels_right_drag_without_toggling() {
+    use crate::ring_shortcut::{RightDragContext, RightDragMode, RightDragOwner};
+    let _input = crate::key_input::lock_test_input();
+    for mode in [RightDragMode::RingShortcut, RightDragMode::MouseGesture] {
+        let (mut app, ctx, _probe) = mirror_fixture(false);
+        app.settings.video_click_toggles_playback = true;
+        app.settings.ring_shortcuts.right_drag_video = Some(mode);
+        app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, true));
+        assert!(app.right_drag_in_progress_for_owner(
+            RightDragOwner::Root,
+            RightDragContext::VideoFullscreen,
+        ));
+        let mut press = button(NativeVideoMouseButton::Left, true);
+        press.double_click = true;
+        app.handle_native_video_mouse_button(&ctx, 0, press);
+        assert!(app.mouse_ring_flick.is_none());
+        assert!(app.mouse_gesture.is_none());
+        assert!(app.mouse_ring_suppress_context_menu_once);
+        assert!(app.native_video_pointer_down.is_none());
+        app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Left, false));
+        assert!(!app.fs_video_player(0).unwrap().intent_playing());
+        app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Right, false));
+        assert!(!app.fs_video_player(0).unwrap().intent_playing());
+        assert!(app.fs_context_menu_idx.is_none());
+        assert!(app.mouse_ring_nav.is_none());
+        assert!(!app.mouse_ring_suppress_context_menu_once);
+    }
+}
+
+#[test]
+fn video_click_1292_double_click_starts_panorama_drag() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    // A hidden, disposable STATIC supplies client geometry without a presenter,
+    // GPU, foreground changes, or input sent to the desktop.
+    struct GeometryWindow(windows::Win32::Foundation::HWND);
+    impl Drop for GeometryWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0).unwrap() };
+        }
+    }
+    let _input = crate::key_input::lock_test_input();
+    let window = GeometryWindow(unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            windows::core::w!("STATIC"),
+            windows::core::w!("1292 geometry"),
+            WS_POPUP,
+            0,
+            0,
+            640,
+            360,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    });
+    let (mut app, ctx, _probe) = mirror_fixture(false);
+    let Some(FsCacheEntry::Video { player, .. }) = app.fs_cache.get_mut(&0) else {
+        unreachable!();
+    };
+    player.set_native_presenter_hwnd_for_test(window.0.0 as u64);
+    player.set_panorama_metadata_for_test(
+        3840,
+        1920,
+        1,
+        1,
+        crate::video::display_metadata::VideoOrientation::IDENTITY,
+        None,
+        crate::video::spherical_metadata::VideoStereoLayout::Mono,
+    );
+    app.toggle_panorama_mode(0);
+    assert!(app.native_video_panorama_input_active(0));
+    let mut press = button(NativeVideoMouseButton::Left, true);
+    press.double_click = true;
+    app.handle_native_video_mouse_button(&ctx, 0, press);
+    assert!(matches!(
+        app.native_video_pointer_down,
+        Some(NativeVideoPointerDown::PanoramaDrag { fs_idx: 0, .. })
+    ));
+    app.handle_native_video_mouse_button(&ctx, 0, button(NativeVideoMouseButton::Left, false));
+    assert!(app.native_video_pointer_down.is_none());
+    assert!(!app.fs_video_player(0).unwrap().intent_playing());
+    app.fs_video_player(0)
+        .unwrap()
+        .set_native_presenter_hwnd_for_test(0);
 }
 
 #[test]
