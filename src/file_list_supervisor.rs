@@ -1669,7 +1669,8 @@ pub(crate) mod tests {
 
     #[test]
     fn start_then_full_before_any_read_emits_each_list_range_once_even_with_outer_watch() {
-        for outer_watch in [false, true] {
+        // An inner request ahead of them is merged into the whole-place walk.
+        for (outer_watch, inner_first) in [(false, false), (true, false), (false, true)] {
             let temp = tempfile::tempdir().unwrap();
             let outer = temp.path().join("outer");
             let root = outer.join("list");
@@ -1724,17 +1725,25 @@ pub(crate) mod tests {
                     Arc::new(AtomicBool::new(false)),
                 ),
             );
+            let image = inner.join("a.jpg");
+            std::fs::write(&image, b"image").unwrap();
+            if inner_first {
+                runtime.command(Command::Walk(inner.clone()));
+            }
             runtime.command(Command::Start(vec![]));
             runtime.command(Command::Full);
+            assert_eq!(runtime.work.len(), 1);
             assert!(runtime.io.reads.borrow().is_empty());
             drain(&mut runtime);
+            assert_eq!(db.directory_images(&inner).unwrap().len(), 1);
+            assert_eq!(db.walked(&root).unwrap().as_deref(), Some("f"));
             let events = sink.0.lock().unwrap();
             assert_eq!(
                 events
                     .iter()
                     .filter(|e| matches!(e, PlaceEvent::WalkStarted(_)))
                     .count(),
-                4
+                4 + usize::from(inner_first)
             );
             let finished = events
                 .iter()
