@@ -55,8 +55,8 @@ impl App {
             if let Some((id, idx)) = select_media_target(owner, &candidates) {
                 // Cursor visibility belongs to the foreground fullscreen, not the bundle.
                 // Preserve it across background transport just as internal navigation does.
-                let cursor = (id != self.projected_viewer_context_id())
-                    .then(|| self.fullscreen_cursor_state());
+                let same_context = id == self.projected_viewer_context_id();
+                let cursor = (!same_context).then(|| self.fullscreen_cursor_state());
                 // The registry rejects retiring/missing contexts. No activation or open.
                 let _ = self.with_viewer_context(id, |app| {
                     if !app
@@ -65,7 +65,8 @@ impl App {
                         && app.saved_position_clear_shortcuts_allowed()
                     {
                         // Egui music's VideoPlayPause does not update the cursor timer.
-                        let music_cursor = (app.fs_music_view_active(idx)
+                        let music_cursor = (same_context
+                            && app.fs_music_view_active(idx)
                             && !app.native_video_assigned_surface(idx))
                         .then(|| app.fullscreen_cursor_state());
                         app.handle_native_video_toggle_play_command(ctx, idx);
@@ -493,6 +494,79 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn shared_media_background_music_does_not_receive_foreground_cursor_hide() {
+        let mut app = setup_app_for_test();
+        let music = app.build_window_context_for_test(13370, |app| {
+            install(app, true);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        let music_viewport = app
+            .with_viewer_context(music, |app| {
+                assert!(app.fs_music_view_active(0));
+                assert!(!app.native_video_assigned_surface(0));
+                app.fullscreen_viewport_id()
+            })
+            .unwrap();
+        let image = app.build_window_context_for_test(13371, |app| {
+            app.items = vec![GridItem::Image(PathBuf::from("foreground.png"))];
+            app.fullscreen_idx = Some(0);
+            app.selected = Some(0);
+            app.viewer_presentation = ViewerPresentation::DetachedWindow;
+        });
+        app.mount_foreground_context_for_test(image);
+        let image_viewport = app.fullscreen_viewport_id();
+        assert_ne!(image_viewport, music_viewport);
+        app.cursor_last_activity = Some(std::time::Instant::now());
+        app.cursor_hide_reason = Some(crate::ui_fullscreen::FsCursorHide::Idle);
+        let cursor_before = (app.cursor_last_activity, app.cursor_hide_reason);
+        let items_before = app.items.clone();
+        let selected_before = app.selected;
+        let scroll_before = app.grid_scroll.offset();
+        let foreground_before = app.last_active_detached_window_id;
+        let playing_before = app
+            .with_viewer_context(music, |app| player(app).intent_playing())
+            .unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        ctx.begin_pass(Default::default());
+        for viewport in [image_viewport, music_viewport] {
+            ctx.show_viewport_deferred(viewport, Default::default(), |_, _| {});
+        }
+        app.toggle_other_media_playback(&ctx);
+        let output = ctx.end_pass();
+        assert!(
+            !output.viewport_output[&music_viewport]
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::ViewportCommand::CursorVisible(false)) }),
+            "the foreground image's hidden cursor must never be published to the music viewport"
+        );
+        assert!(
+            output.viewport_output[&image_viewport]
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::ViewportCommand::CursorVisible(false)) })
+        );
+        assert_eq!(app.projected_viewer_context_id(), image);
+        assert_eq!(app.fullscreen_idx, Some(0));
+        assert_eq!(
+            (app.cursor_last_activity, app.cursor_hide_reason),
+            cursor_before
+        );
+        assert_eq!(app.items, items_before);
+        assert_eq!(app.selected, selected_before);
+        assert_eq!(app.grid_scroll.offset(), scroll_before);
+        assert_eq!(app.last_active_detached_window_id, foreground_before);
+        assert_eq!(
+            app.with_viewer_context(music, |app| player(app).intent_playing())
+                .unwrap(),
+            !playing_before
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn shared_media_music_modals_block_key_ring_assignment_and_native() {
         use super::super::assigned_action::{AssignedPress, AssignedSurface, RingScriptPhase};
         for modal in ["normalize", "rename", "bulk"] {
@@ -551,8 +625,19 @@ mod tests {
                 player(&app).intent_playing(),
                 player(&app).current_seek_serial(),
             );
+            let assert_scan_still_paused = |app: &App| {
+                if modal == "normalize" {
+                    assert!(
+                        !app.normalize_state
+                            .as_ref()
+                            .expect("scan must remain active")
+                            .was_playing
+                    );
+                }
+            };
             assert!(!player(&app).local_now_playing_finished());
             assert!(!app.consume_global_view_shortcuts(&ctx));
+            assert_scan_still_paused(&app);
             app.run_assigned_action(
                 &ctx,
                 AssignedPress {
@@ -573,6 +658,7 @@ mod tests {
                 before,
                 "{modal}: assignment"
             );
+            assert_scan_still_paused(&app);
             app.apply_ring_action(
                 &ctx,
                 crate::ring_shortcut::RingShortcutContext::VideoFullscreen,
@@ -587,6 +673,7 @@ mod tests {
                 before,
                 "{modal}: ring"
             );
+            assert_scan_still_paused(&app);
             app.handle_native_video_key_event(
                 &ctx,
                 0,
@@ -609,6 +696,7 @@ mod tests {
                 before,
                 "{modal}: native"
             );
+            assert_scan_still_paused(&app);
             app.toggle_other_media_playback(&ctx);
             assert_eq!(
                 (
@@ -618,6 +706,7 @@ mod tests {
                 before,
                 "{modal}"
             );
+            assert_scan_still_paused(&app);
             ctx.end_pass().drop_without_applying_deltas();
         }
     }
