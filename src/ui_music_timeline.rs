@@ -104,6 +104,7 @@ pub struct TimelineMarker<'a> {
 }
 
 /// Same row/x convention as draw_playhead, including exact row boundaries.
+/// Like the seek bar, a mark at or past the end stays visible at the end.
 fn timeline_marker_position(
     time: f64,
     duration: f64,
@@ -111,13 +112,11 @@ fn timeline_marker_position(
     rows: usize,
     graph: egui::Rect,
 ) -> Option<(usize, f32)> {
-    if !time.is_finite() || time < 0.0 || time > duration || row_secs <= 0.0 {
+    if !time.is_finite() || time < 0.0 || duration <= 0.0 || row_secs <= 0.0 || rows == 0 {
         return None;
     }
-    let row = (time / row_secs).floor() as usize;
-    if row >= rows {
-        return None;
-    }
+    let time = time.min(duration);
+    let row = ((time / row_secs).floor() as usize).min(rows - 1);
     let x = graph.left() + ((time - row as f64 * row_secs) / row_secs) as f32 * graph.width();
     Some((row, x))
 }
@@ -2827,7 +2826,7 @@ mod tests {
             (30.0, Some((1, 20.0))),
             (75.0, Some((2, 170.0))),
             (-1.0, None),
-            (75.01, None),
+            (75.01, Some((2, 170.0))),
             (f64::NAN, None),
             (f64::INFINITY, None),
         ] {
@@ -2836,7 +2835,12 @@ mod tests {
                 expected
             );
         }
-        assert_eq!(timeline_marker_position(60.0, 60.0, 30.0, 2, graph), None);
+        // A bookmark at the exact end belongs to the right edge of the last row.
+        assert_eq!(
+            timeline_marker_position(60.0, 60.0, 30.0, 2, graph),
+            Some((1, 320.0))
+        );
+        assert_eq!(timeline_marker_position(1.0, 0.0, 30.0, 0, graph), None);
     }
 
     #[test]
