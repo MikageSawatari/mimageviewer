@@ -36731,6 +36731,11 @@ impl App {
                     false,
                 )
             }
+            // Recreate-after-hide still owns the live window while enumeration is pending.
+            Some(ViewerPresentation::Fullscreen) => Self::standalone_fullscreen_taskbar_on_create(
+                self.build_fullscreen_viewport_builder(),
+                false,
+            ),
             _ => self.build_fullscreen_viewport_builder(),
         }
     }
@@ -71573,12 +71578,6 @@ mod standalone_taskbar_tests {
                 },
                 |ui| (viewport.viewport_ui_cb)(ui),
             );
-            captured.borrow_mut().commands.extend(
-                output.viewport_output[&viewport.ids.this]
-                    .commands
-                    .iter()
-                    .cloned(),
-            );
             output.drop_without_applying_deltas();
         });
         backend
@@ -71595,20 +71594,30 @@ mod standalone_taskbar_tests {
         app
     }
 
-    fn still_frame(ctx: &egui::Context, app: &mut App) {
-        ctx.run_ui(Default::default(), |ui| {
-            app.render_fullscreen_viewport_with_outcome(ui);
-        })
-        .drop_without_applying_deltas();
+    fn collect_outer_commands(backend: &Rc<RefCell<Backend>>, output: egui::FullOutput) {
+        let mut backend = backend.borrow_mut();
+        let id = backend.saved.as_ref().expect("viewport was rendered").0;
+        // Child end_pass leaves commands queued until the outermost immediate pass ends.
+        backend
+            .commands
+            .extend(output.viewport_output[&id].commands.iter().cloned());
+        output.drop_without_applying_deltas();
     }
 
-    fn backdrop_frame(ctx: &egui::Context, app: &mut App) {
+    fn still_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            app.render_fullscreen_viewport_with_outcome(ui);
+        });
+        collect_outer_commands(backend, output);
+    }
+
+    fn backdrop_frame(ctx: &egui::Context, app: &mut App, backend: &Rc<RefCell<Backend>>) {
         // Enter the production cover renderer directly: no native player/GPU is needed
         // to model the interval before the presenter's HWND becomes available.
-        ctx.run_ui(Default::default(), |ui| {
+        let output = ctx.run_ui(Default::default(), |ui| {
             app.show_native_video_black_backdrop(ui.ctx(), 0);
-        })
-        .drop_without_applying_deltas();
+        });
+        collect_outer_commands(backend, output);
     }
 
     #[test]
@@ -71617,13 +71626,13 @@ mod standalone_taskbar_tests {
             let ctx = egui::Context::default();
             let mut app = image_app(&ctx);
             let backend = renderer(&ctx);
-            still_frame(&ctx, &mut app);
+            still_frame(&ctx, &mut app, &backend);
             assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
             backend.borrow_mut().builders.clear();
             backend.borrow_mut().commands.clear();
             app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
-            backdrop_frame(&ctx, &mut app);
-            backdrop_frame(&ctx, &mut app);
+            backdrop_frame(&ctx, &mut app, &backend);
+            backdrop_frame(&ctx, &mut app, &backend);
             let backend = backend.borrow();
             assert!(backend.builders.len() >= 2);
             assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
@@ -71650,7 +71659,7 @@ mod standalone_taskbar_tests {
             let backend = renderer(&ctx);
             let image = app.items[0].clone();
             app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
-            backdrop_frame(&ctx, &mut app);
+            backdrop_frame(&ctx, &mut app, &backend);
             {
                 let backend = backend.borrow();
                 assert_eq!(backend.builders[0].taskbar, Some(false));
@@ -71665,7 +71674,7 @@ mod standalone_taskbar_tests {
             backend.borrow_mut().builders.clear();
             backend.borrow_mut().commands.clear();
             app.items[0] = image;
-            still_frame(&ctx, &mut app);
+            still_frame(&ctx, &mut app, &backend);
             let backend = backend.borrow();
             assert!(!backend.builders.is_empty());
             assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
@@ -71692,9 +71701,9 @@ mod standalone_taskbar_tests {
                 let mut app = image_app(&ctx);
                 let backend = renderer(&ctx);
                 if from_video {
-                    backdrop_frame(&ctx, &mut app);
+                    backdrop_frame(&ctx, &mut app, &backend);
                 } else {
-                    still_frame(&ctx, &mut app);
+                    still_frame(&ctx, &mut app, &backend);
                     assert_eq!(backend.borrow().builders[0].taskbar, Some(true));
                     assert_eq!(backend.borrow().builders[0].visible, Some(false));
                     assert!(
@@ -71707,7 +71716,7 @@ mod standalone_taskbar_tests {
                 }
                 backend.borrow_mut().builders.clear();
                 backend.borrow_mut().commands.clear();
-                ctx.run_ui(Default::default(), |ui| {
+                let output = ctx.run_ui(Default::default(), |ui| {
                     let builder = app.build_inactive_fullscreen_viewport_builder(0);
                     ui.ctx().show_viewport_immediate(
                         app.fs_viewport_output.unwrap().viewport_id(),
@@ -71715,8 +71724,8 @@ mod standalone_taskbar_tests {
                         |_, _| {},
                     );
                     app.hide_owned_viewport_output(ui.ctx(), "taskbar_test", false);
-                })
-                .drop_without_applying_deltas();
+                });
+                collect_outer_commands(&backend, output);
                 let backend = backend.borrow();
                 assert_eq!(backend.builders.len(), 2);
                 assert!(backend.builders.iter().all(|b| b.taskbar.is_none()));
@@ -71737,6 +71746,65 @@ mod standalone_taskbar_tests {
                         .any(|c| matches!(c, egui::ViewportCommand::Visible(true)))
                 );
             }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn image_backdrop_then_recreate_after_hide_wait_preserves_window() {
+        std::thread::spawn(|| {
+            let ctx = egui::Context::default();
+            let mut app = image_app(&ctx);
+            let backend = renderer(&ctx);
+            still_frame(&ctx, &mut app, &backend);
+            app.items[0] = GridItem::Video(PathBuf::from("c:/taskbar-test/video.mp4"));
+            backdrop_frame(&ctx, &mut app, &backend);
+            let output = app.fs_viewport_output.as_mut().unwrap();
+            let crate::app::ShownViewportOutput::Standalone {
+                recreate_after_hide,
+                ..
+            } = output
+            else {
+                panic!("expected Standalone backdrop");
+            };
+            *recreate_after_hide = true;
+            app.fullscreen_idx = None;
+            backend.borrow_mut().builders.clear();
+            backend.borrow_mut().commands.clear();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let builder = app.build_inactive_fullscreen_viewport_builder_with_source(
+                    0,
+                    "keep_alive_holdover",
+                );
+                ui.ctx().show_viewport_immediate(
+                    app.fs_viewport_output.unwrap().viewport_id(),
+                    builder,
+                    |_, _| {},
+                );
+            });
+            collect_outer_commands(&backend, output);
+            let backend = backend.borrow();
+            assert_eq!(backend.builders.len(), 1);
+            assert_eq!(
+                backend.recreations, 0,
+                "waiting before hide must not change the inherited taskbar=true"
+            );
+            assert_eq!(backend.builders[0].taskbar, None);
+            assert_eq!(backend.saved.as_ref().unwrap().1.taskbar, Some(true));
+            assert!(
+                !backend
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::ViewportCommand::Visible(_)))
+            );
+            assert!(matches!(
+                app.fs_viewport_output,
+                Some(crate::app::ShownViewportOutput::Standalone {
+                    recreate_after_hide: true,
+                    ..
+                })
+            ));
         })
         .join()
         .unwrap();

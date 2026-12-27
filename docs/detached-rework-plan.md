@@ -1471,7 +1471,10 @@ F12 OFF の terminal host destroy と、次の ON で約 300ms hidden host 作�
 - taskbar の変更が backend に窓の再生成を要求し、保存された hidden builder で窓を隠す原因を除く。
   表示 command の追加・待ち・再試行で症状を隠す修正ではない。K5 に沿って新しい状態を足さない。
 - 実描画から builder を捕捉して保存 builder に patch する回帰テストを追加。テストは未実行。
-  レビュー・構造的修正の合意確認・実機確認はまだ。
+- 独立レビュー (Astra) の指摘に対応: command は子の出力でなく最外側の FullOutput から回収する。
+  `recreate_after_hide=true` の列挙待ちでも、生きている Standalone 窓の taskbar を省く。
+  画像→覆い→この待機分岐の回帰テストを追加。geometry と非表示後の再作成の意味は変更しない。
+  破棄済み窓を cleanup が作り直す既存問題は今回の対象外。対応後のテスト・再レビュー・実機確認はまだ。
 
 2026-12-26 §1.1325: 波形の ScrollArea ID の交代を検出して既存の中央寄せを 1 回使う修正は波形の側だけで済み、detached の述語・viewport・窓の寿命・placement・F12 の経路に触れていない。Sol / xhigh の独立レビューは ACCEPT で、症状パッチではなく原因への直しという点にも同意した (関連テスト成功、実機未確認)。
 
