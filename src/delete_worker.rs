@@ -722,6 +722,11 @@ fn recycle_chunk(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
 /// Append Undo must have an actual recycle item for each exact source. It never
 /// infers success from disappearance and never retries or falls back to deletion.
 pub(crate) fn recycle_required(hwnd: Option<isize>, paths: &[PathBuf]) -> DeleteChunkOutcome {
+    // Several tests check that append Undo is refused. If a refusal breaks, their
+    // worker must fail here instead of recycling files through the real Shell.
+    if cfg!(test) {
+        return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
+    }
     let mut result = DeleteChunkOutcome {
         succeeded: Vec::new(),
         failed: Vec::new(),
