@@ -70096,30 +70096,16 @@ impl App {
                 }
                 _ => None,
             };
-            let bookmarks = if marker_player.is_some_and(|p| {
-                self.music_bookmarks_loaded_for.as_deref() == Some(p.path().as_path())
-            }) {
-                self.music_bookmarks.as_slice()
-            } else {
-                &[]
-            };
             let chapters = marker_player
                 .and_then(|p| p.info())
                 .map(|i| i.chapters.as_slice())
                 .unwrap_or(&[]);
-            use crate::ui_music_timeline::{TimelineMarker, TimelineMarkerKind};
-            let markers = bookmarks
-                .iter()
-                .map(|b| TimelineMarker {
-                    time: b.pts_secs,
-                    kind: TimelineMarkerKind::Bookmark,
-                    name: b.title.as_deref(),
-                })
-                .chain(chapters.iter().map(|c| TimelineMarker {
-                    time: c.start_secs,
-                    kind: TimelineMarkerKind::Chapter,
-                    name: c.title.as_deref(),
-                }));
+            let markers = crate::ui_music_timeline::music_timeline_markers_for_source(
+                marker_player.map(|p| p.path().as_path()),
+                self.music_bookmarks_loaded_for.as_deref(),
+                &self.music_bookmarks,
+                chapters,
+            );
             let cache = &mut self.music_timeline_cache;
             let mut outcome = crate::ui_music_timeline::MusicTimelineOutcome::default();
             #[cfg(test)]

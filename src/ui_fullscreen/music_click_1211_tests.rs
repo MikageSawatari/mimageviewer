@@ -22,11 +22,16 @@ fn timeline_marker_1360_actual_music_view_sources() {
         let markers = read();
         assert!(markers.contains(&(40.0,TimelineMarkerKind::Bookmark,Some("current bookmark".into()))));
         assert!(markers.contains(&(60.0,TimelineMarkerKind::Chapter,None)));
-        // The draw must not forward the previously loaded file's list.
+        // Directly exercise the production source gate: the actual draw would
+        // reload bookmarks before reaching it and could hide a missing check.
         app.music_bookmarks_loaded_for = Some(path.with_extension("old"));
-        app.music_bookmarks[0].title = Some("stale bookmark".into());
-        music_click_1211_frame(&mut app,&ctx,egui::vec2(820.0,600.0),vec![]);
-        assert!(!read().iter().any(|m| m.1 == TimelineMarkerKind::Bookmark));
+        let player = app.fs_video_player(0).unwrap();
+        let stale: Vec<_> = crate::ui_music_timeline::music_timeline_markers_for_source(
+            Some(player.path().as_path()), app.music_bookmarks_loaded_for.as_deref(),
+            &app.music_bookmarks, &player.info().unwrap().chapters,
+        ).collect();
+        assert!(!stale.iter().any(|m| m.kind == TimelineMarkerKind::Bookmark));
+        assert!(stale.iter().any(|m| m.kind == TimelineMarkerKind::Chapter));
     }
 }
 

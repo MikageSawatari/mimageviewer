@@ -103,6 +103,31 @@ pub struct TimelineMarker<'a> {
     pub name: Option<&'a str>,
 }
 
+pub(crate) fn music_timeline_markers_for_source<'a>(
+    player_path: Option<&std::path::Path>,
+    loaded_for: Option<&std::path::Path>,
+    bookmarks: &'a [crate::video_bookmarks::VideoBookmarkMeta],
+    chapters: &'a [crate::video::decoder::Chapter],
+) -> impl Iterator<Item = TimelineMarker<'a>> + Clone {
+    let bookmarks = if player_path.is_some() && player_path == loaded_for {
+        bookmarks
+    } else {
+        &[]
+    };
+    bookmarks
+        .iter()
+        .map(|b| TimelineMarker {
+            time: b.pts_secs,
+            kind: TimelineMarkerKind::Bookmark,
+            name: b.title.as_deref(),
+        })
+        .chain(chapters.iter().map(|c| TimelineMarker {
+            time: c.start_secs,
+            kind: TimelineMarkerKind::Chapter,
+            name: c.title.as_deref(),
+        }))
+}
+
 /// Same row/x convention as draw_playhead, including exact row boundaries.
 /// Like the seek bar, a mark at or past the end stays visible at the end.
 fn timeline_marker_position(
@@ -121,65 +146,72 @@ fn timeline_marker_position(
     Some((row, x))
 }
 
-fn timeline_marker_groups<'a>(
-    mut markers: Vec<(f32, TimelineMarker<'a>)>,
-) -> Vec<Vec<(f32, TimelineMarker<'a>)>> {
-    markers.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut groups: Vec<Vec<(f32, TimelineMarker<'a>)>> = Vec::new();
-    for marker in markers {
-        if let Some(last) = groups.last_mut()
-            && marker.0 - last[0].0 < MARKER_STYLE.merge_distance
-        {
-            last.push(marker);
-        } else {
-            groups.push(vec![marker]);
-        }
-    }
-    groups
-}
+type PositionedTimelineMarker<'a> = (usize, f32, TimelineMarker<'a>);
 
-// Hover uses the drawn representative x; collapsed markers remain discoverable.
-fn timeline_marker_hover<'a>(
-    groups: &[Vec<(f32, TimelineMarker<'a>)>],
-    x: f32,
-) -> Vec<TimelineMarker<'a>> {
-    let nearest = groups
-        .iter()
-        .map(|g| (g[0].0 - x).abs())
-        .filter(|d| *d <= MARKER_STYLE.hover_distance)
-        .min_by(f32::total_cmp);
-    let Some(nearest) = nearest else {
-        return Vec::new();
-    };
-    groups
-        .iter()
-        .filter(|g| ((g[0].0 - x).abs() - nearest).abs() < 0.001)
-        .flat_map(|g| g.iter().map(|(_, m)| *m))
-        .collect()
-}
-
-fn draw_timeline_markers<'a>(
-    painter: &egui::Painter,
-    row: usize,
-    rect: egui::Rect,
+// One pass over the input, retaining only the visible row range. Empty input
+// leaves the Vec unallocated; groups below borrow ranges of this sorted buffer.
+fn visible_timeline_markers<'a>(
+    markers: impl Iterator<Item = TimelineMarker<'a>>,
+    visible: Option<std::ops::RangeInclusive<usize>>,
     duration: f64,
     row_secs: f64,
     rows: usize,
-    markers: impl Iterator<Item = TimelineMarker<'a>> + Clone,
+    graph: egui::Rect,
+) -> Vec<PositionedTimelineMarker<'a>> {
+    let mut positioned = Vec::new();
+    if let Some(visible) = visible {
+        for marker in markers {
+            if let Some((row, x)) =
+                timeline_marker_position(marker.time, duration, row_secs, rows, graph)
+                && visible.contains(&row)
+            {
+                positioned.push((row, x, marker));
+            }
+        }
+        positioned.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    }
+    positioned
+}
+
+fn timeline_marker_groups<'a, 'b>(
+    markers: &'b [PositionedTimelineMarker<'a>],
+) -> impl Iterator<Item = &'b [PositionedTimelineMarker<'a>]> + Clone {
+    let mut remaining = markers;
+    std::iter::from_fn(move || {
+        let first = remaining.first()?;
+        let end = remaining
+            .iter()
+            .position(|m| m.0 != first.0 || m.1 - first.1 >= MARKER_STYLE.merge_distance)
+            .unwrap_or(remaining.len());
+        let (group, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some(group)
+    })
+}
+
+// Hover uses the drawn representative x; collapsed markers remain discoverable.
+fn timeline_marker_hover<'a, 'b>(
+    markers: &'b [PositionedTimelineMarker<'a>],
+    x: f32,
+) -> impl Iterator<Item = TimelineMarker<'a>> + Clone + 'b {
+    let nearest = timeline_marker_groups(markers)
+        .map(|g| (g[0].1 - x).abs())
+        .filter(|d| *d <= MARKER_STYLE.hover_distance)
+        .min_by(f32::total_cmp);
+    timeline_marker_groups(markers)
+        .filter(move |g| nearest.is_some_and(|d| ((g[0].1 - x).abs() - d).abs() < 0.001))
+        .flat_map(|g| g.iter().map(|m| m.2))
+}
+
+fn draw_timeline_markers(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    markers: &[PositionedTimelineMarker<'_>],
     hover: Option<egui::Pos2>,
-) -> Vec<TimelineMarker<'a>> {
-    let groups = timeline_marker_groups(
-        markers
-            .clone()
-            .filter_map(|m| {
-                let (r, x) = timeline_marker_position(m.time, duration, row_secs, rows, rect)?;
-                (r == row).then_some((x, m))
-            })
-            .collect(),
-    );
+) -> Option<f32> {
     let style = &MARKER_STYLE;
-    for group in &groups {
-        let (x, m) = group[0];
+    for group in timeline_marker_groups(markers) {
+        let (_, x, m) = group[0];
         let color = match m.kind {
             TimelineMarkerKind::Bookmark => crate::video_jump::BOOKMARK_MARKER_COLOR,
             TimelineMarkerKind::Chapter => crate::video_jump::CHAPTER_MARKER_COLOR,
@@ -210,19 +242,19 @@ fn draw_timeline_markers<'a>(
         .filter(|p| {
             rect.contains(*p) && p.y < rect.top() + TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP
         })
-        .map(|pos| timeline_marker_hover(&groups, pos.x))
-        .unwrap_or_default()
+        .filter(|pos| timeline_marker_hover(markers, pos.x).next().is_some())
+        .map(|pos| pos.x)
 }
 
 fn draw_timeline_marker_label<'a>(
     painter: &egui::Painter,
-    selected: &[TimelineMarker<'a>],
+    selected: impl Iterator<Item = TimelineMarker<'a>> + Clone,
     pos: egui::Pos2,
     markers: impl Iterator<Item = TimelineMarker<'a>> + Clone,
 ) {
     let style = &MARKER_STYLE;
+    let selected_count = selected.clone().count();
     let mut lines: Vec<String> = selected
-        .iter()
         .take(style.hover_lines)
         .map(|m| {
             let name = m.name.filter(|n| !n.is_empty()).unwrap_or(match m.kind {
@@ -236,8 +268,8 @@ fn draw_timeline_marker_label<'a>(
             )
         })
         .collect();
-    if selected.len() > style.hover_lines {
-        lines.push(format!("ほか {} 件", selected.len() - style.hover_lines));
+    if selected_count > style.hover_lines {
+        lines.push(format!("ほか {} 件", selected_count - style.hover_lines));
     }
     let galley = painter.layout(
         lines.join("\n"),
@@ -995,6 +1027,20 @@ pub fn draw_music_timeline<'a>(
                 .collect::<Vec<_>>(),
         )
     });
+    let marker_rows = visible_rows
+        .iter()
+        .filter(|(_, rect)| clip_rect.intersects(*rect))
+        .map(|(row, _)| *row);
+    let first = marker_rows.clone().next();
+    let last = marker_rows.last();
+    let positioned_markers = visible_timeline_markers(
+        markers.clone(),
+        first.zip(last).map(|(a, b)| a..=b),
+        duration_secs,
+        row_secs,
+        rows,
+        graph_rect,
+    );
     let mut marker_hover = None;
     let mut displayed_texture_rows = 0_usize;
     for (row, row_rect) in visible_rows {
@@ -1027,18 +1073,13 @@ pub fn draw_music_timeline<'a>(
         );
         draw_beat_grid(&painter, row_rect, row_start, row_secs, analysis);
         if clip_rect.intersects(row_rect) {
-            let selected = draw_timeline_markers(
-                &painter,
-                row,
-                row_rect,
-                duration_secs,
-                row_secs,
-                rows,
-                markers.clone(),
-                response.hover_pos(),
-            );
-            if !selected.is_empty() {
-                marker_hover = Some(selected);
+            let start = positioned_markers.partition_point(|m| m.0 < row);
+            let end = positioned_markers.partition_point(|m| m.0 <= row);
+            let row_markers = &positioned_markers[start..end];
+            if let Some(x) =
+                draw_timeline_markers(&painter, row_rect, row_markers, response.hover_pos())
+            {
+                marker_hover = Some((row_markers, x));
             }
         }
     }
@@ -1057,8 +1098,13 @@ pub fn draw_music_timeline<'a>(
     );
 
     if let Some(pos) = response.hover_pos() {
-        if let Some(selected) = marker_hover {
-            draw_timeline_marker_label(&painter, &selected, pos, markers.clone());
+        if let Some((row_markers, x)) = marker_hover {
+            draw_timeline_marker_label(
+                &painter,
+                timeline_marker_hover(row_markers, x),
+                pos,
+                markers.clone(),
+            );
         }
         draw_timeline_metric_hover(
             &painter,
@@ -2860,7 +2906,7 @@ mod tests {
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             draw_timeline_marker_label(
                 ui.painter(),
-                &selected,
+                selected.iter().copied(),
                 egui::pos2(20.0, 20.0),
                 selected.iter().copied(),
             );
@@ -2964,43 +3010,86 @@ mod tests {
     }
 
     #[test]
+    fn timeline_marker_1360_visible_rows_single_scan_and_borrowed_groups() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 500.0));
+        let visits = std::cell::Cell::new(0);
+        let positioned = visible_timeline_markers(
+            (0..1000).rev().map(|i| {
+                visits.set(visits.get() + 1);
+                TimelineMarker {
+                    time: i as f64 * 0.1,
+                    kind: TimelineMarkerKind::Bookmark,
+                    name: None,
+                }
+            }),
+            Some(1..=2),
+            120.0,
+            30.0,
+            4,
+            rect,
+        );
+        assert_eq!(visits.get(), 1000);
+        assert_eq!(positioned.len(), 600);
+        assert!(positioned.iter().all(|m| (1..=2).contains(&m.0)));
+        assert!(
+            positioned
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 || w[0].1 <= w[1].1)
+        );
+        let mut consumed = 0;
+        for group in timeline_marker_groups(&positioned) {
+            assert!(std::ptr::eq(
+                group.as_ptr(),
+                positioned[consumed..].as_ptr()
+            ));
+            assert!(group.iter().all(|m| m.0 == group[0].0));
+            consumed += group.len();
+        }
+        assert_eq!(consumed, positioned.len());
+        let empty = visible_timeline_markers(std::iter::empty(), Some(0..=3), 120.0, 30.0, 4, rect);
+        assert_eq!(empty.capacity(), 0);
+        assert_eq!(timeline_marker_groups(&empty).count(), 0);
+    }
+
+    #[test]
     fn timeline_marker_1360_group_hover_and_shape_bound() {
         let marker = |time| TimelineMarker {
             time,
             kind: TimelineMarkerKind::Bookmark,
             name: None,
         };
-        let groups = timeline_marker_groups(vec![
-            (10.0, marker(1.0)),
-            (10.5, marker(2.0)),
-            (13.0, marker(3.0)),
-            (20.0, marker(4.0)),
-        ]);
-        assert_eq!(groups.len(), 3);
+        let groups = vec![
+            (0, 10.0, marker(1.0)),
+            (0, 10.5, marker(2.0)),
+            (0, 13.0, marker(3.0)),
+            (0, 20.0, marker(4.0)),
+        ];
+        assert_eq!(timeline_marker_groups(&groups).count(), 3);
         assert_eq!(
             timeline_marker_hover(&groups, 10.0)
-                .iter()
                 .map(|m| m.time)
                 .collect::<Vec<_>>(),
             vec![1.0, 2.0]
         );
-        assert_eq!(timeline_marker_hover(&groups, 11.5).len(), 3);
-        assert_eq!(timeline_marker_hover(&groups, 12.5)[0].time, 3.0);
-        assert!(timeline_marker_hover(&groups, 26.0).is_empty());
+        assert_eq!(timeline_marker_hover(&groups, 11.5).count(), 3);
+        assert_eq!(
+            timeline_marker_hover(&groups, 12.5).next().unwrap().time,
+            3.0
+        );
+        assert!(timeline_marker_hover(&groups, 26.0).next().is_none());
         let ctx = egui::Context::default();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 116.0));
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter_at(rect);
-            draw_timeline_markers(
-                &painter,
-                0,
-                rect,
+            let positioned = visible_timeline_markers(
+                (0..1000).map(|i| marker(i as f64 * 0.03)),
+                Some(0..=0),
                 30.0,
                 30.0,
                 1,
-                (0..1000).map(|i| marker(i as f64 * 0.03)),
-                None,
+                rect,
             );
+            draw_timeline_markers(&painter, rect, &positioned, None);
         });
         // Inspect actual painter output: exactly a line and triangle per group.
         let count = output.shapes.len();
