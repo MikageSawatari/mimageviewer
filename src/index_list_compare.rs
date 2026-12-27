@@ -108,17 +108,16 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
         root: scope.owned.root.clone(),
         exclusions: vec![],
     };
-    let Some(range) = intersection(
-        if empty_owned { &physical } else { scope.owned },
-        if empty_owned {
-            &OwnedRange {
-                root: scope.changed.root.clone(),
-                exclusions: vec![],
-            }
-        } else {
-            scope.changed
-        },
-    ) else {
+    let physical_changed = OwnedRange {
+        root: scope.changed.root.clone(),
+        exclusions: vec![],
+    };
+    let (owned, changed) = if empty_owned {
+        (&physical, &physical_changed)
+    } else {
+        (scope.owned, scope.changed)
+    };
+    let Some(range) = intersection(owned, changed) else {
         return Ok(result);
     };
     if scope.cancel.load(Ordering::Relaxed) {

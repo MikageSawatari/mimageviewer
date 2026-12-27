@@ -6,7 +6,7 @@ use crate::{
         self, Command, ListPlan, PlaceConfig, PlaceControl, PlaceEvent, PlaceSink, Startup,
     },
     index_list_feed::Event,
-    metadata_ownership::{MetadataOwnership, contains, overlaps, root_key},
+    metadata_ownership::{MetadataOwnership, contains, root_key},
     metadata_reconfiguration::{Configuration, Stores},
     similar_index::{SimilarIndexNotifier, SimilarWatchRegistration},
 };

@@ -512,7 +512,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     let directory = self
                         .io
                         .path_metadata(&path)
-                        .map(|m| m.is_dir() && added_or_renamed)
+                        .map(|m| m.is_dir() && added)
                         .unwrap_or(true);
                     if directory || kind == ChangeKind::Remove {
                         self.sink.event(PlaceEvent::FolderChange {
