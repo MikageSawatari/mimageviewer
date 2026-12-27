@@ -59,7 +59,9 @@ pub(crate) fn marker_target(
     } else {
         starts.iter().rposition(|t| *t <= pos).and_then(|c| {
             if pos - starts[c] < 0.5 {
-                c.checked_sub(1)
+                starts[..c]
+                    .iter()
+                    .rposition(|t| *t < starts[c] - SAME_POSITION_SECS)
             } else {
                 Some(c)
             }
@@ -507,6 +509,18 @@ mod tests {
         let conn = Connection::open_in_memory().expect("memory db");
         VideoBookmarkDb::init_schema(&conn).expect("schema");
         VideoBookmarkDb { conn }
+    }
+
+    #[test]
+    fn near_marker_1359_previous_skips_duplicate_positions_without_landed() {
+        assert_eq!(
+            marker_target(&[10.0, 30.0, 30.0], 30.2, None, false),
+            Some(MarkerTarget::Marker(0))
+        );
+        assert_eq!(
+            marker_target(&[299.6, 299.9, 299.9], 299.95, None, false),
+            Some(MarkerTarget::Marker(0))
+        );
     }
 
     #[test]
