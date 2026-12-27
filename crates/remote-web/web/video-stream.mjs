@@ -1820,6 +1820,7 @@ export class VideoStreamViewer {
     this.pointers = new Map();
     this.singlePointer = null;
     this.seekPreviewOwner = new VideoSeekPreviewOwner();
+    this.pendingRemoteSeek = null;
     this.seekThumbnailAbort = null;
     this.seekThumbnailObjectUrl = "";
     this.seekThumbnailClear = Promise.resolve();
@@ -2318,6 +2319,7 @@ export class VideoStreamViewer {
   }
 
   async start(positionSecs = null, restorePlaying = true, audioTrack = null) {
+    this.pendingRemoteSeek = null;
     this.seekDragState = { kind: "idle" };
     this.transitionPlaybackControl({
       type: "reset",
@@ -3139,7 +3141,7 @@ export class VideoStreamViewer {
       anchorMediaTimeSecs: this.timelineAnchor.mediaTimeSecs,
       seekableRanges: localRanges,
     });
-    if (plan.kind === "local") {
+    if (plan.kind === "local" && !this.pendingRemoteSeek) {
       this.seekTargetSample = {
         generation: this.generation,
         positionSecs: plan.positionSecs,
@@ -3155,15 +3157,20 @@ export class VideoStreamViewer {
       "シーク中"
     );
     if (!request) return;
+    // Previews can be replaced before seekTo; this token owns only the pending API response.
+    const pending = { session: this.session };
+    this.pendingRemoteSeek = pending;
     if (this.noticeKind === "waiting" || this.noticeKind === "buffering") this.hideNotice();
     let sought;
     try {
       sought = await this.requestWithWaiting(() => this.apiPostJson(
         "/api/video/seek",
-        { session: this.session, position_secs: plan.positionSecs },
+        { session: pending.session, position_secs: plan.positionSecs },
         this.abortController.signal
       ));
     } catch (error) {
+      if (this.destroyed || this.pendingRemoteSeek !== pending) return;
+      this.pendingRemoteSeek = null;
       this.cancelSeekPreview(request);
       if (error?.status === 409) {
         await this.restartAt(plan.positionSecs);
@@ -3171,6 +3178,8 @@ export class VideoStreamViewer {
       }
       throw error;
     }
+    if (this.destroyed || this.pendingRemoteSeek !== pending) return;
+    this.pendingRemoteSeek = null;
     this.generation = sought.generation;
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
     this.setTimelineAnchor(sought.generation, plan.positionSecs);
@@ -3633,6 +3642,7 @@ export class VideoStreamViewer {
 
   async restartAt(positionSecs, restorePlaying = this.playRequested, audioTrack = null) {
     if (this.restartRequest || this.destroyed) return;
+    this.pendingRemoteSeek = null;
     const restartRequest = { audioTrack };
     this.restartRequest = restartRequest;
     const oldSession = this.session;
@@ -4108,6 +4118,7 @@ export class VideoStreamViewer {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.pendingRemoteSeek = null;
     this.unsubscribeRemoteSessionState();
     this.abortController.abort();
     this.seekThumbnailAbort?.abort();
