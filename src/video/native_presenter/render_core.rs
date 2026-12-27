@@ -32277,7 +32277,8 @@ let ctx = &root_ui.ctx().clone();
                             egui::Pos2::ZERO,
                             egui::vec2(640.0, 360.0),
                         )),
-                        time: Some(0.0),
+                        // Continue from the previous batch; egui rejects a clock that goes back.
+                        time: Some(self.logical_passes as f64 / 60.0),
                         ..Default::default()
                     },
                     |root_ui| {
