@@ -434,6 +434,68 @@ pub(crate) fn completed_delete(
 }
 
 #[cfg(test)]
+pub(crate) fn spawn_with_recycler_for_test<F>(
+    paths: Vec<PathBuf>,
+    source_scopes: Vec<DeleteSourceScope>,
+    stack: Option<crate::filename_stack_ui::StackDeletionSource>,
+    recycle: F,
+) -> DeletePending
+where
+    F: FnMut(isize, &[PathBuf]) -> DeleteChunkOutcome + Send + 'static,
+{
+    let total = paths.len();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel();
+    let worker_scopes = source_scopes.clone();
+    std::thread::Builder::new()
+        .name("delete-worker-test".into())
+        .spawn(move || {
+            // Keep data_dir and all non-recycle callbacks aligned with run_worker.
+            let data_dir = crate::data_dir::get();
+            let purge_data_dir = data_dir.clone();
+            let has_pdf_passwords =
+                crate::pdf_passwords::PdfPasswordStore::has_entries_at(&data_dir);
+            run_worker_with_recycler_scoped(
+                &data_dir,
+                paths,
+                worker_scopes,
+                0,
+                cancel_worker,
+                tx,
+                has_pdf_passwords,
+                stack,
+                recycle,
+                collect_pdf_paths_for_delete,
+                |succeeded, pdf_paths, guard| {
+                    crate::rename_key_migration::purge_removed_scopes_guarded_at(
+                        &purge_data_dir,
+                        succeeded,
+                        pdf_paths,
+                        guard,
+                    )
+                },
+                |succeeded, pdf_paths| {
+                    crate::metadata_cleanup::journal_failed_delete_purge(
+                        &data_dir, succeeded, pdf_paths,
+                    )
+                },
+            );
+        })
+        .expect("start test delete worker");
+    DeletePending {
+        cancel,
+        rx,
+        total,
+        succeeded: Vec::new(),
+        failed: Vec::new(),
+        purged_pdf_password_paths: Vec::new(),
+        purge_deferred: false,
+        source_scopes,
+    }
+}
+
+#[cfg(test)]
 fn run_worker_with_recycler<F, C, P, J>(
     data_dir: &std::path::Path,
     paths: Vec<PathBuf>,
@@ -660,6 +722,11 @@ fn recycle_chunk(hwnd: isize, paths: &[PathBuf]) -> DeleteChunkOutcome {
 /// Append Undo must have an actual recycle item for each exact source. It never
 /// infers success from disappearance and never retries or falls back to deletion.
 pub(crate) fn recycle_required(hwnd: Option<isize>, paths: &[PathBuf]) -> DeleteChunkOutcome {
+    // Several tests check that append Undo is refused. If a refusal breaks, their
+    // worker must fail here instead of recycling files through the real Shell.
+    if cfg!(test) {
+        return DeleteChunkOutcome::all_failed(paths, "Shell recycle is disabled in tests".into());
+    }
     let mut result = DeleteChunkOutcome {
         succeeded: Vec::new(),
         failed: Vec::new(),
