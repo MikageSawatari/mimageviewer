@@ -5561,6 +5561,31 @@ step_frame は境界・表示待ちで拒否する判定の後に、再生開始
 presenter の時計書き込みの競合など、変更しない経路は [設計書 §8](framestep-1151-plan.md#8-割り切りと残件-統括へ報告)、
 音楽ビュー切替は同 §5 を参照。実装後のビルド・テスト・実機確認は設計担当へ引き継ぐ。
 
+## N コマ移動の基盤 (§1.1354、操作接続前)
+
+`step_frames` は N≤1 を既存 `step_frame` へ渡し、N≥2 は `frame_jump` の補助入力で
+パケット PTS を数える。表示順に重複を除き、discard・VP8 非表示・H.264 の対のフィールドを
+扱う。DTS で確定し、不明なら候補成立後に16映像パケットを読む。逆方向で不足すると探索幅を倍にする。
+要求全体の128 MB判定は AVIO の累積 `bytes_read` を使い、open/probe・`PacketReader::seek` の
+確認読み出し・探索幅の拡大を合算する。確認中も既存の取消コールバックで上限を確認する。
+FFmpeg の1回の open/seek/read 内の読み出しは途中で分割せず、戻った境界で上限を検出する。
+`video/frame_jump` perf は open/count 時間・読み出し量・パケット数・確定可否を記録し、失敗理由は通常ログへ残す。
+
+player は受信口・取消印・基準・方向・N・開始時のseek世代を1つの `Option` に持つ。
+数えている間は停止以外の時計・音声・seek世代を変更せず、連打を捨てる (K1/K5)。
+完了は既存 root wake、回収は `tick` の DSP 回収の隣。開始時と同じ世代で停止意図なら
+確定PTSへ停止シークを1回発行し、未確定なら平均fpsの概算を使う。丸め後に方向を逆転させない。
+丸めだけ `clamp_exact_frame_target` とし、通常の `seek_paused` と発行後の処理を共用する。
+所有値のDropで取消し、UIでjoin・待機・再試行はしない。demux/clock/engine/audio/decoderは変更しない。
+
+通常は `poll_main_video_context`、active detached は mounted context の `poll_video`、
+ParkedLive は `poll_parked_live_detached_windows` から各playerをtickする。
+`LogicOnly` はtickしない。非表示rootの停止中playerは常駐メディアwakeの対象外で、
+vendorの無い作業場所では完了時のroot wakeが描画パスへ届くかまでは未確認。
+実装時の確認はソースのみ。`frame_jump_1354_` テストは純粋なパケット列、既存playerの接続道具、
+既存TS/MP4素材の連続復号PTS正解列を使用し、この作業ではビルド・実行していない。
+操作・設定・小数秒表示は後段。HEVC非表示指定・不対フィールド等による数コマの差は設計の許容範囲。
+
 ## 音響調整の FX (§1.1142)
 
 native HUD と音楽 HUD は Norm の隣に FX を置き、狭幅では Limiter より先に落とす。App から渡す一時オフ / 有効な設定を確認済みの状態で点灯・斜線・消灯を導く。native は既存 metadata の比較で dirty にする。ブロックごとに一度読んだ値をローカルの両段で共有し、復帰 reset はそのブロックの permit を使う。権利・handoff・再生意図は変えない。詳細は [設計](audio-effects-bypass-1142-plan.md)。

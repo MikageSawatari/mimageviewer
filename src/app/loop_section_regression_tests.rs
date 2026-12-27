@@ -265,3 +265,62 @@ fn loop_section_1290_ab_repeat_keeps_raw_baseline_when_paused_at_b() {
         assert_eq!(player.position_secs(), 10.0, "{route:?}");
     }
 }
+
+#[test]
+fn frame_jump_1354_app_repeat_boundaries_match_ordinary_seek_after_play() {
+    for route in [Route::VideoBookmark, Route::VideoChapter] {
+        for ab in [
+            crate::video::AbRepeatState::Off,
+            crate::video::AbRepeatState::Active { a: 12.0, b: 18.0 },
+        ] {
+            for target in [6.0, 24.0] {
+                let (mut jumped, jump_idx) = fixture(route, 15.0);
+                let (mut ordinary, ordinary_idx) = fixture(route, 15.0);
+                for (app, idx, jump) in [
+                    (&mut jumped, jump_idx, true),
+                    (&mut ordinary, ordinary_idx, false),
+                ] {
+                    let player = app.fs_video_player(idx).unwrap();
+                    player.set_ab_repeat(ab);
+                    if jump {
+                        player.complete_frame_jump_for_test(
+                            if target < 15.0 { -1 } else { 1 },
+                            30,
+                            target,
+                        );
+                    } else {
+                        player.seek_paused(target);
+                    }
+                    land(app, idx, target);
+                    apply(app, idx, route);
+                    tick(app, idx, route);
+                    app.fs_video_player(idx)
+                        .unwrap()
+                        .set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+                    app.fs_video_player(idx)
+                        .unwrap()
+                        .set_frozen_position_for_test(target);
+                    apply(app, idx, route);
+                    tick(app, idx, route);
+                }
+                let jumped = jumped.fs_video_player(jump_idx).unwrap();
+                let ordinary = ordinary.fs_video_player(ordinary_idx).unwrap();
+                assert_eq!(
+                    jumped.loop_target_secs(),
+                    ordinary.loop_target_secs(),
+                    "{route:?}"
+                );
+                assert_eq!(jumped.ab_repeat(), ordinary.ab_repeat(), "{route:?}");
+                assert_eq!(
+                    jumped.intent_playing(),
+                    ordinary.intent_playing(),
+                    "{route:?}"
+                );
+                assert!(
+                    (jumped.position_secs() - ordinary.position_secs()).abs() < 0.01,
+                    "{route:?}"
+                );
+            }
+        }
+    }
+}
