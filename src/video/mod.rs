@@ -15048,6 +15048,8 @@ impl VideoPlayer {
             serial,
         });
         #[cfg(test)]
+        assert!(count > 1, "one frame must use step_frame");
+        #[cfg(test)]
         if frame_jump_player_tests::record_frame_move(direction, count) {
             return;
         }
