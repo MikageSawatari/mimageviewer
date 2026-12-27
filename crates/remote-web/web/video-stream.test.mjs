@@ -605,6 +605,151 @@ function rangeAwareSeekViewer({ hls = true, buffered = [[5, 130]] } = {}) {
   return { ...result, requests, ranges };
 }
 
+function deferredSeekViewer(hls = true) {
+  const result = rangeAwareSeekViewer({ hls, buffered: [[5, 70]] });
+  const { viewer } = result;
+  const pending = [], switches = [], errors = [], restarts = [], cancellations = [];
+  viewer.seekPreviewOwner = new VideoSeekPreviewOwner();
+  viewer.beginSeekPreview = VideoStreamViewer.prototype.beginSeekPreview;
+  viewer.beginRelativeSeekPreview = VideoStreamViewer.prototype.beginRelativeSeekPreview;
+  viewer.activateSeekPreview = (request) => request;
+  viewer.finishSeekPreview = (request) => viewer.seekPreviewOwner.playbackStarted(request);
+  viewer.cancelSeekPreview = (request) => {
+    cancellations.push(request);
+    viewer.seekPreviewOwner.requestFailed(request);
+  };
+  viewer.apiPostJson = (path, body) => new Promise((resolve, reject) => {
+    pending.push({ path, body, resolve, reject });
+  });
+  viewer.switchGeneration = async (target) => { switches.push(target); return true; };
+  viewer.showOperationalError = (error) => errors.push(error);
+  viewer.restartAt = async (...args) => restarts.push(args);
+  const snapshot = () => ({
+    generation: viewer.generation, anchor: viewer.timelineAnchor,
+    preview: viewer.seekPreviewOwner.current(), switches: [...switches],
+    cancellations: [...cancellations],
+  });
+  const reply = (index, generation) => pending[index].resolve({ generation, playlist: `/stream/${generation}` });
+  return { ...result, pending, switches, errors, restarts, cancellations, snapshot, reply };
+}
+
+for (const hls of [true, false]) {
+  for (const reverse of [false, true]) {
+    test(`${hls ? "hls" : "native"} pending seek forces API and ignores ${reverse ? "late" : "early"} old reply`, async () => {
+      const { viewer, pending, switches, snapshot, reply } = deferredSeekViewer(hls);
+      if (!hls) viewer.video.seekable = { length: 1, start: () => 5, end: () => 70 };
+      const first = viewer.seekTo(75);
+      const second = viewer.seekTo(65);
+      assert.deepEqual(pending.map(({ body }) => body.position_secs), [75, 65]);
+      const before = snapshot();
+      if (reverse) { reply(1, 9); await second; }
+      const beforeOld = snapshot();
+      reply(0, 8);
+      await first;
+      assert.deepEqual(snapshot(), beforeOld);
+      if (!reverse) {
+        assert.deepEqual(snapshot(), before);
+        reply(1, 9);
+        await second;
+      }
+      assert.equal(viewer.generation, 9);
+      assert.equal(viewer.timelineAnchor.sourcePositionSecs, 65);
+      assert.deepEqual(switches, [{ session: 12, generation: 9, url: "/stream/9" }]);
+      viewer.video.currentTime = 10;
+      viewer.video.buffered = { length: 1, start: () => 0, end: () => 70 };
+      viewer.video.seekable = viewer.video.buffered;
+      await viewer.seekTo(80);
+      assert.equal(viewer.video.currentTime, 15);
+      assert.equal(pending.length, 2);
+    });
+  }
+}
+
+for (const status of [409, 500]) {
+  for (const reverse of [false, true]) {
+    test(`obsolete seek failure ${status} is silent ${reverse ? "after" : "before"} latest reply`, async () => {
+      const { viewer, pending, errors, restarts, snapshot, reply } = deferredSeekViewer();
+      const first = viewer.seekTo(75).catch(viewer.showOperationalError);
+      const second = viewer.seekTo(100);
+      if (reverse) { reply(1, 9); await second; }
+      const before = snapshot();
+      pending[0].reject(Object.assign(new Error("old seek failed"), { status }));
+      await first;
+      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(restarts, []);
+      if (!reverse) { reply(1, 9); await second; }
+      assert.equal(viewer.timelineAnchor.sourcePositionSecs, 100);
+    });
+  }
+}
+
+for (const status of [409, 500]) {
+  test(`latest seek failure ${status} retains existing handling`, async () => {
+    const { viewer, pending, restarts, errors } = deferredSeekViewer();
+    const seeking = viewer.seekTo(75).catch(viewer.showOperationalError);
+    const failure = Object.assign(new Error("latest seek failed"), { status });
+    pending[0].reject(failure);
+    await seeking;
+    assert.deepEqual(restarts, status === 409 ? [[75]] : []);
+    assert.deepEqual(errors, status === 409 ? [] : [failure]);
+    await viewer.seekTo(60);
+    assert.equal(viewer.video.currentTime, 60);
+    assert.equal(pending.length, 1);
+  });
+}
+
+for (const lifecycle of ["start", "restartAt"]) {
+  test(`${lifecycle} invalidates a pending seek before another video is installed`, async () => {
+    const { viewer, reply, snapshot } = deferredSeekViewer();
+    const seeking = viewer.seekTo(75);
+    const stopped = new Error("stop before unrelated startup I/O");
+    viewer.transitionPlaybackControl = () => { throw stopped; };
+    viewer.clearPoll = () => { throw stopped; };
+    await assert.rejects(VideoStreamViewer.prototype[lifecycle].call(viewer, 100),
+      (error) => error === stopped);
+    viewer.session = 13;
+    viewer.generation = 20;
+    viewer.setTimelineAnchor(20, 100);
+    viewer.seekPreviewOwner.request(100);
+    const before = snapshot();
+    reply(0, 8);
+    await seeking;
+    assert.deepEqual(snapshot(), before);
+  });
+}
+
+test("relative seek execute preserves the second key press while the API is pending", async () => {
+  const { viewer, pending, reply, errors, snapshot } = deferredSeekViewer();
+  const execute = (seconds) => VideoStreamViewer.prototype.execute.call(viewer, {
+    name: CommandName.MEDIA_SEEK_RELATIVE, payload: { seconds },
+  });
+  assert.equal(execute(10), true);
+  assert.equal(execute(-10), true);
+  assert.deepEqual(pending.map(({ body }) => body.position_secs), [75, 65]);
+  const before = snapshot();
+  reply(0, 8);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(snapshot(), before);
+  reply(1, 9);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(viewer.timelineAnchor.sourcePositionSecs, 65);
+  assert.deepEqual(errors, []);
+});
+
+test("destroyed viewer ignores its pending seek reply", async () => {
+  const { viewer, reply, snapshot } = deferredSeekViewer();
+  const seeking = viewer.seekTo(75);
+  // Exercise destroy's invalidation, then stop before unrelated DOM cleanup.
+  const stopped = new Error("stop DOM cleanup");
+  viewer.unsubscribeRemoteSessionState = () => { throw stopped; };
+  assert.throws(() => VideoStreamViewer.prototype.destroy.call(viewer), (error) => error === stopped);
+  const before = snapshot();
+  reply(0, 8);
+  await seeking;
+  assert.deepEqual(snapshot(), before);
+});
+
 test("hls seek to discarded history requests the API without changing media time", async () => {
   const { viewer, requests } = rangeAwareSeekViewer();
   await viewer.seekTo(0);
