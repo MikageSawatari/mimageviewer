@@ -19008,7 +19008,6 @@ pub struct App {
     pub(crate) show_operation_customize: bool,
     pub(crate) operation_customize_state:
         Option<Box<crate::ui_dialogs::preferences::PreferencesState>>,
-    pub(crate) show_operation_customize_discard_confirm: bool,
 
     // ── 設定の復元ダイアログ ───────────────────────────────────────
     /// `設定` メニュー →「設定の復元…」で開くダイアログの可視フラグ。
@@ -23244,7 +23243,6 @@ impl App {
             preferences_requested_page: None,
             show_preferences_discard_confirm: false,
             show_operation_customize: false,
-            show_operation_customize_discard_confirm: false,
             show_settings_restore: false,
             settings_restore_state: Box::default(),
             settings_boot_problem_source,
@@ -26490,9 +26488,7 @@ impl App {
             self.collection_manager_open() => "collection_manager",
             self.collection_reorder_open() => "collection_reorder",
             self.show_settings_boot_problem_notice => "settings_boot_problem_notice",
-            self.operation_customize_reset_confirm_visible() => "operation_customize_reset_confirm",
             self.show_operation_customize => "operation_customize",
-            self.show_operation_customize_discard_confirm => "operation_customize_discard_confirm",
             self.mouse_nav_migration_prompt_visible() => "mouse_nav_migration_prompt",
             self.whats_new_visible() => "whats_new",
             self.network_data_dir_notice_visible() => "network_data_dir_notice",

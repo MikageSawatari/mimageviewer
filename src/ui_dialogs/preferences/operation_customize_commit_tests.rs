@@ -72,72 +72,62 @@ fn seekbar_wheel_both_dialog_commits_publish_policy_to_open_video() {
 }
 
 #[test]
-fn seekbar_wheel_edit_commit_and_cursor_effect_in_both_dialogs() {
+fn seekbar_wheel_edit_commit_and_cursor_effect_in_preferences() {
     use egui_kittest::kittest::Queryable;
-    for preferences in [false, true] {
-        let mut app = crate::app::setup_app_for_test();
-        let state = preferences_state_for_test(&app.settings);
-        let mut harness = crate::test_ui::builder()
-            .with_context_setup(crate::ui_fonts::configure_fonts)
-            .with_size(egui::vec2(640.0, 600.0))
-            .build_ui_state(
-                move |ui, state: &mut PreferencesState| {
-                    if preferences {
-                        draw_video_normal_wheel_action_settings(ui, &mut state.settings);
-                    } else {
-                        operation_customize::controls::page_mouse_buttons(ui, state);
-                    }
-                },
-                state,
-            );
-        harness.run();
-        harness
-            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "シークバーの上のホイール")
-            .click();
-        harness.run();
-        harness.get_by_label("上へ回すと右").click();
-        harness.run();
-        harness
-            .get_by_role_and_label(egui::accesskit::Role::SpinButton, "1 回で動く幅:")
-            .focus();
-        harness.run();
-        harness.get_by_label("1 回で動く幅:").type_text("17");
-        harness.run();
-        harness.key_press(egui::Key::Enter);
-        harness.run();
-        let edited = harness.state().settings.clone();
-        // The dialog's OK path receives the draft produced by real widgets.
-        let mut state = preferences_state_for_test(&app.settings);
-        state.settings = edited;
-        if preferences {
-            app.pref_state = Some(Box::new(state));
-            app.apply_preferences_dialog(&harness.ctx);
-        } else {
-            app.apply_operation_customize_state(Box::new(state));
-        }
-        assert_eq!(
-            app.settings.ring_shortcuts.seekbar_wheel_settings(),
-            (false, 17)
+    let mut app = crate::app::setup_app_for_test();
+    let state = preferences_state_for_test(&app.settings);
+    let mut harness = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(640.0, 600.0))
+        .build_ui_state(
+            move |ui, state: &mut PreferencesState| {
+                draw_video_normal_wheel_action_settings(ui, &mut state.settings);
+            },
+            state,
         );
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "シークバーの上のホイール")
+        .click();
+    harness.run();
+    harness.get_by_label("上へ回すと右").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "1 回で動く幅:")
+        .focus();
+    harness.run();
+    harness.get_by_label("1 回で動く幅:").type_text("17");
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let edited = harness.state().settings.clone();
+    // The dialog's OK path receives the draft produced by real widgets.
+    let mut state = preferences_state_for_test(&app.settings);
+    state.settings = edited;
+    app.pref_state = Some(Box::new(state));
+    app.apply_preferences_dialog(&harness.ctx);
+    assert_eq!(
+        app.settings.ring_shortcuts.seekbar_wheel_settings(),
+        (false, 17)
+    );
+    assert_eq!(
+        Settings::load().ring_shortcuts.seekbar_wheel_settings(),
+        (false, 17)
+    );
+    let ring = &app.settings.ring_shortcuts;
+    for (shift, ctrl, expected) in [(false, false, 17), (true, false, 34), (true, true, 1)] {
+        let mut remainder = crate::seekbar_wheel::WheelRemainder::default();
         assert_eq!(
-            Settings::load().ring_shortcuts.seekbar_wheel_settings(),
-            (false, 17)
+            crate::seekbar_wheel::seek_pixels(
+                &mut remainder,
+                120.0,
+                ring.seekbar_wheel_reverse,
+                ring.seekbar_wheel_pixels,
+                shift,
+                ctrl,
+            ),
+            expected
         );
-        let ring = &app.settings.ring_shortcuts;
-        for (shift, ctrl, expected) in [(false, false, 17), (true, false, 34), (true, true, 1)] {
-            let mut remainder = crate::seekbar_wheel::WheelRemainder::default();
-            assert_eq!(
-                crate::seekbar_wheel::seek_pixels(
-                    &mut remainder,
-                    120.0,
-                    ring.seekbar_wheel_reverse,
-                    ring.seekbar_wheel_pixels,
-                    shift,
-                    ctrl,
-                ),
-                expected
-            );
-        }
     }
 }
 
@@ -188,7 +178,7 @@ fn seekbar_wheel_pair_merges_independently_from_ring_and_normal_wheel() {
 mod gpu_tests {
     use super::*;
 
-    fn seekbar_settings_snapshot(preferences: bool, name: &str) {
+    fn seekbar_settings_snapshot(name: &str) {
         let settings = Settings::default();
         let state = preferences_state_for_test(&settings);
         let mut harness = crate::test_ui::builder()
@@ -196,14 +186,10 @@ mod gpu_tests {
                 crate::os_theme::apply_resolved(ctx, crate::os_theme::ResolvedTheme::Dark);
                 crate::ui_fonts::configure_fonts(ctx);
             })
-            .with_size(egui::vec2(680.0, if preferences { 1800.0 } else { 600.0 }))
+            .with_size(egui::vec2(680.0, 1800.0))
             .build_ui_state(
                 move |ui, state: &mut PreferencesState| {
-                    if preferences {
-                        pages::page_video(ui, state);
-                    } else {
-                        operation_customize::controls::page_mouse_buttons(ui, state);
-                    }
+                    pages::page_video(ui, state);
                 },
                 state,
             );
@@ -213,12 +199,7 @@ mod gpu_tests {
 
     #[test]
     fn seekbar_wheel_preferences_video_snapshot_dark() {
-        seekbar_settings_snapshot(true, "seekbar_wheel_preferences_video_dark");
-    }
-
-    #[test]
-    fn seekbar_wheel_operation_behavior_snapshot_dark() {
-        seekbar_settings_snapshot(false, "seekbar_wheel_operation_behavior_dark");
+        seekbar_settings_snapshot("seekbar_wheel_preferences_video_dark");
     }
 }
 
@@ -313,8 +294,33 @@ fn preferences_operation_customize_external_bundle_closes_without_discard_prompt
     let imported = changed_operation_bundle();
     app.apply_operation_customize_bundle(imported.clone());
 
-    app.request_close_operation_customize_dialog();
-    assert!(!app.show_operation_customize_discard_confirm);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            |ui, app: &mut &mut crate::app::App| app.show_operation_customize_dialog(ui.ctx()),
+            &mut *app,
+        );
+    h.run_steps(4);
+    {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("変更を捨てて閉じる").click();
+    }
+    h.run_steps(4);
+    drop(h);
+    assert!(
+        !app.operation_customize_state
+            .as_ref()
+            .is_some_and(|s| matches!(
+                s.operation_screen.small,
+                crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(
+                    crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard
+                )
+            ))
+    );
     assert!(!app.show_operation_customize);
     assert!(app.operation_customize_state.is_none());
     assert!(OperationCustomizeBundle::from_settings(&app.settings).settings_eq(&imported));
@@ -423,4 +429,47 @@ fn preferences_operation_customize_primary_click_resolves_all_session_values() {
             }
         }
     }
+}
+
+#[test]
+fn operation_screen_reset_all_and_save_preserve_preferences_owned_menus() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = crate::app::setup_app_for_test();
+    changed_operation_bundle().apply_to(&mut app.settings);
+    let menu = app.settings.menu_layout.clone();
+    let context_menu = app.settings.context_menu_layout.clone();
+    app.show_operation_customize = true;
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(|ctx| {
+            crate::ui_fonts::configure_fonts(ctx);
+            crate::ime_focus::install_ime_input_policy(ctx);
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, app| app.show_operation_customize_dialog(ui.ctx()), app);
+    h.run_steps(6);
+    h.get_by_label("動きの設定").click();
+    h.run_steps(4);
+    h.get_by_label("操作の設定をすべて戻す…").scroll_to_me();
+    h.run_steps(40);
+    h.get_by_label("操作の設定をすべて戻す…").click();
+    h.run_steps(4);
+    assert!(!h.query_all_by_role(egui::accesskit::Role::Label).any(|n| {
+        n.accesskit_node()
+            .value()
+            .is_some_and(|text| text.contains("メニューの設定"))
+    }));
+    h.get_by_label("戻す").click();
+    h.run_steps(4);
+    let state = h.state().operation_customize_state.as_ref().unwrap();
+    assert_eq!(state.settings.menu_layout, menu);
+    assert_eq!(state.settings.context_menu_layout, context_menu);
+    h.get_by_label("保存して閉じる").click();
+    h.run_steps(4);
+    assert!(!h.state().show_operation_customize);
+    let persisted = crate::settings_db::SettingsDb::open(h.state().tmp.path())
+        .unwrap()
+        .load_into_settings()
+        .unwrap();
+    assert_eq!(persisted.menu_layout, menu);
+    assert_eq!(persisted.context_menu_layout, context_menu);
 }

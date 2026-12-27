@@ -309,7 +309,7 @@ fn operations_slots_choices_match_ui_validators_and_reject_wrong_addresses() {
 }
 
 #[test]
-fn operations_all_slot_kinds_and_duplicate_gestures_round_trip_public_values() {
+fn operations_all_slot_kinds_round_trip_after_the_load_boundary() {
     let mut before = OperationCustomizeBundle::defaults();
     before.ring_shortcuts.mouse_gestures_image.bindings = vec![
         MouseGestureBinding::new(parse_pattern("DR").unwrap(), RingActionId::None),
@@ -318,6 +318,8 @@ fn operations_all_slot_kinds_and_duplicate_gestures_round_trip_public_values() {
             RingActionId::ImageCopyToClipboard,
         ),
     ];
+    // Released duplicates have already been normalized when the live bundle is read.
+    before.ring_shortcuts.sanitize();
     let request = edits(json!({"keys":{"FsCopyImage":["Ctrl+C"]}, "inputs":{
         "ring.image.up":"image_copy_to_clipboard", "mouse.image.middle":"image_copy_to_clipboard",
         "gesture.image":[{"pattern":"UR", "action":"none"}], "right_drag.image":"mouse_gesture",
@@ -334,7 +336,7 @@ fn operations_all_slot_kinds_and_duplicate_gestures_round_trip_public_values() {
         restored.ring_shortcuts.mouse_gestures_image.bindings,
         before.ring_shortcuts.mouse_gestures_image.bindings
     );
-    // The legacy duplicate-pattern behavior remains first-wins.
+    // The first None shadows the later action before the empty row is removed.
     assert_eq!(
         restored
             .ring_shortcuts
@@ -353,7 +355,17 @@ fn operations_every_slot_restores_public_values_and_null_resets_to_its_default()
             slot,
             Slot::Gesture(_) | Slot::Screen(_, ScreenSlot::Gesture)
         ) {
-            json!([{"pattern":"LRLR","action":"none"},{"pattern":"LRLR","action":"none"}])
+            {
+                let choice = slot
+                    .choices()
+                    .into_iter()
+                    .find(|c| c.value != json!("none") && c.value != json!("inherit"))
+                    .expect("selectable gesture action");
+                let value = json!([{"pattern":"LRLR","action":choice.value}]);
+                let mut probe = before.clone();
+                slot.assign(&mut probe, &value).unwrap();
+                value
+            }
         } else {
             slot.choices()
                 .into_iter()
@@ -1093,10 +1105,9 @@ fn operations_views_paginate_keys_inputs_conflicts_and_largest_choice_inventory(
 fn operations_single_oversized_gesture_becomes_too_long_without_losing_other_slots() {
     let mut bundle = OperationCustomizeBundle::defaults();
     bundle.ring_shortcuts.mouse_gestures_image.bindings =
-        vec![
-            MouseGestureBinding::new(parse_pattern("DR").unwrap(), RingActionId::None);
-            MAX_ITEM_CHARS
-        ];
+        crate::ring_shortcut::redesign_1319_tests::large_distinct_gesture_bindings();
+    let value = Slot::Gesture(RightDragContext::ImageFullscreen).value(&bundle);
+    assert!(mcp_content_chars(&value).unwrap() > MAX_ITEM_CHARS);
     let page = get_operations(&bundle, &query(json!({"view":"inputs"}))).unwrap();
     assert_eq!(page.items.len(), Slot::all().len().min(SETTINGS_PAGE_SIZE));
     assert!(
@@ -1317,4 +1328,73 @@ fn d3_operations_catalog_lists_unbound_actions_and_picker_search() {
         }
         assert!(rows.iter().all(|row| !row.label.contains("お気に入り巡回")));
     }
+}
+
+#[test]
+fn redesign_1319_agent_rejects_duplicate_shapes_and_accepts_base_none_as_absence() {
+    let before = OperationCustomizeBundle::defaults();
+    for name in [
+        "gesture.grid",
+        "gesture.image",
+        "gesture.video",
+        "gesture.edit",
+        "gesture.screen.page_overview",
+        "gesture.screen.erase",
+    ] {
+        let repeated = edits(
+            json!({"inputs":{name:[{"pattern":"DR","action":"none"},{"pattern":"DR","action":"copy_files"}]}}),
+        );
+        let error = prepare_edits(&before, &repeated).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("同じ形が 2 回あります"),
+            "{name}: {error:?}"
+        );
+    }
+    for (context, name) in [
+        (RightDragContext::Grid, "gesture.grid"),
+        (RightDragContext::ImageFullscreen, "gesture.image"),
+        (RightDragContext::VideoFullscreen, "gesture.video"),
+        (RightDragContext::EditMode, "gesture.edit"),
+    ] {
+        let (after, prepared) = prepare_edits(
+            &before,
+            &edits(json!({"inputs":{name:[{"pattern":"DR","action":"none"}]}})),
+        )
+        .unwrap();
+        assert!(
+            after
+                .ring_shortcuts
+                .mouse_gesture_profile(context)
+                .bindings
+                .is_empty()
+        );
+        let result = readback(&before, &after, &prepared);
+        for row in result.changed.iter().chain(&result.unchanged) {
+            assert_eq!(row.after, json!([]));
+        }
+        let (_, again) = prepare_edits(
+            &after,
+            &edits(json!({"inputs":{name:[{"pattern":"DR","action":"none"}]}})),
+        )
+        .unwrap();
+        assert!(again.changed.is_empty());
+        assert_eq!(again.unchanged[0].after, json!([]));
+    }
+    let (after, _) = prepare_edits(
+        &before,
+        &edits(json!({"inputs":{"gesture.screen.erase":[{"pattern":"DR","action":"none"}]}})),
+    )
+    .unwrap();
+    assert_eq!(
+        after.ring_shortcuts.screens[OperationScreenId::Erase.name()].gestures[0].action,
+        RingActionId::None
+    );
+}
+
+#[test]
+fn select_grid_option_label_describes_the_operation_target() {
+    assert_eq!(
+        Slot::Option(OptionSlot::SelectGrid).label(),
+        "一覧: リングやジェスチャの操作を、右ドラッグを始めた所のファイルに行う"
+    );
 }

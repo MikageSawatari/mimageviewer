@@ -54,6 +54,23 @@ fn harness(operation: bool) -> Harness {
 // Inspect immediately after each raw key pass, without settling away a leak.
 fn press(h: &mut Harness, operation: bool, key: egui::Key) {
     let ctx = h.ctx.clone();
+    // Each helper invocation is a distinct press; egui derives repeats from
+    // its held-key state, regardless of the event's supplied repeat field.
+    ctx.run_pass(
+        egui::RawInput {
+            screen_rect: Some(ctx.content_rect()),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| draw(h.state_mut(), ctx, operation),
+    )
+    .drop_without_applying_deltas();
     let _ = ctx
         .run_pass(
             egui::RawInput {
@@ -120,7 +137,14 @@ fn assert_dirty(app: &App, operation: bool) {
 
 fn discard_open(app: &App, operation: bool) -> bool {
     if operation {
-        app.show_operation_customize_discard_confirm
+        app.operation_customize_state.as_ref().is_some_and(|s| {
+            matches!(
+                s.operation_screen.small,
+                crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(
+                    crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard
+                )
+            )
+        })
     } else {
         app.show_preferences_discard_confirm
     }
@@ -130,7 +154,15 @@ fn reopen_child(h: &mut Harness, operation: bool, page: Option<usize>) {
     if let Some(variant) = page {
         set_child(h.state_mut(), variant);
     } else if operation {
-        h.state_mut().show_operation_customize_discard_confirm = true;
+        h.state_mut()
+            .operation_customize_state
+            .as_mut()
+            .unwrap()
+            .operation_screen
+            .small =
+            crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(
+                crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard,
+            );
     } else {
         h.state_mut().show_preferences_discard_confirm = true;
     }
@@ -138,22 +170,41 @@ fn reopen_child(h: &mut Harness, operation: bool, page: Option<usize>) {
 }
 
 fn assert_blocked_and_click_parent(h: &mut Harness, operation: bool, page: Option<usize>) {
-    assert!(h.get_by_label("  OK  ").accesskit_node().is_disabled());
+    assert!(
+        h.get_by_label(if operation {
+            "保存して閉じる"
+        } else {
+            "  OK  "
+        })
+        .accesskit_node()
+        .is_disabled()
+    );
     let layer = if operation {
-        egui::LayerId::new(
-            egui::Order::Middle,
-            egui::Id::unique("operation_customize_dialog_v2"),
-        )
+        egui::LayerId::new(egui::Order::Middle, egui::Id::unique("operation_screen"))
     } else {
         window_layer("環境設定")
     };
     assert_opaque(h, layer);
-    let pos = h.get_by_label("  OK  ").rect().center();
+    let pos = h
+        .get_by_label(if operation {
+            "保存して閉じる"
+        } else {
+            "  OK  "
+        })
+        .rect()
+        .center();
     click_at(h, pos);
     assert_dirty(h.state(), operation);
     // An ordinary Modal may dismiss on its backdrop; the parent must still
     // neither apply nor close. Reopen it before testing another parent target.
     reopen_child(h, operation, page);
+    if operation {
+        let pos = h.get_by_label("変更を捨てて閉じる").rect().center();
+        click_at(h, pos);
+        assert_dirty(h.state(), true);
+        reopen_child(h, true, page);
+        return;
+    }
     let pos = h
         .get_all_by_label("Close window")
         .find(|n| n.accesskit_node().is_disabled())
@@ -199,7 +250,15 @@ fn preferences_discard_children_restore_title_close_and_ok_without_applying() {
         let mut h = harness(operation);
         let live = serde_json::to_value(h.state().settings.preferences_snapshot()).unwrap();
         if operation {
-            h.state_mut().show_operation_customize_discard_confirm = true;
+            h.state_mut()
+                .operation_customize_state
+                .as_mut()
+                .unwrap()
+                .operation_screen
+                .small =
+                crate::ui_dialogs::preferences::operation_customize::screen::SmallWindow::Confirm(
+                    crate::ui_dialogs::preferences::operation_customize::screen::Confirm::Discard,
+                );
         } else {
             h.state_mut().show_preferences_discard_confirm = true;
         }
@@ -216,8 +275,20 @@ fn preferences_discard_children_restore_title_close_and_ok_without_applying() {
             live,
         );
         h.run_steps(12);
-        assert!(!h.get_by_label("  OK  ").accesskit_node().is_disabled());
-        let close = h.get_by_label("Close window");
+        assert!(
+            !h.get_by_label(if operation {
+                "保存して閉じる"
+            } else {
+                "  OK  "
+            })
+            .accesskit_node()
+            .is_disabled()
+        );
+        let close = h.get_by_label(if operation {
+            "変更を捨てて閉じる"
+        } else {
+            "Close window"
+        });
         assert!(!close.accesskit_node().is_disabled());
         let pos = close.rect().center();
         click_at(&mut h, pos);
@@ -233,7 +304,7 @@ fn preferences_discard_children_restore_title_close_and_ok_without_applying() {
             assert!(!discard_open(h.state(), true));
             assert_dirty(h.state(), true);
             h.run_steps(12);
-            let cancel = h.get_by_label("キャンセル").rect().center();
+            let cancel = h.get_by_label("変更を捨てて閉じる").rect().center();
             click_at(&mut h, cancel);
         } else {
             press(&mut h, false, egui::Key::Escape);
@@ -264,7 +335,14 @@ fn preferences_discard_children_restore_title_close_and_ok_without_applying() {
             )
             .unwrap()
         };
-        let ok = h.get_by_label("  OK  ").rect().center();
+        let ok = h
+            .get_by_label(if operation {
+                "保存して閉じる"
+            } else {
+                "  OK  "
+            })
+            .rect()
+            .center();
         click_at(&mut h, ok);
         let actual = if operation {
             assert!(!h.state().show_operation_customize);
@@ -372,10 +450,10 @@ mod gpu_tests {
 #[test]
 fn operation_customize_always_reopens_on_the_first_tab() {
     for (tab, close) in [
-        (OperationCustomizeTab::Input, "  OK  "),
-        (OperationCustomizeTab::Settings, "  OK  "),
-        (OperationCustomizeTab::Input, "破棄して閉じる"),
-        (OperationCustomizeTab::Settings, "破棄して閉じる"),
+        (operation_customize::screen::Tab::Input, "保存して閉じる"),
+        (operation_customize::screen::Tab::Settings, "保存して閉じる"),
+        (operation_customize::screen::Tab::Input, "捨てて閉じる"),
+        (operation_customize::screen::Tab::Settings, "捨てて閉じる"),
     ] {
         let mut h = harness(true);
         let label = tab.label();
@@ -386,11 +464,12 @@ fn operation_customize_always_reopens_on_the_first_tab() {
                 .operation_customize_state
                 .as_ref()
                 .unwrap()
-                .operation_tab
+                .operation_screen
+                .tab
         };
         assert_eq!(current(&h), tab);
-        if close == "破棄して閉じる" {
-            let cancel = h.get_by_label("キャンセル").rect().center();
+        if close == "捨てて閉じる" {
+            let cancel = h.get_by_label("変更を捨てて閉じる").rect().center();
             click_at(&mut h, cancel);
             h.run_steps(12);
         }
@@ -400,6 +479,58 @@ fn operation_customize_always_reopens_on_the_first_tab() {
         assert!(h.state().operation_customize_state.is_none());
         h.state_mut().show_operation_customize = true;
         h.run_steps(12);
-        assert_eq!(current(&h), OperationCustomizeTab::Commands);
+        assert_eq!(current(&h), operation_customize::screen::Tab::Operations);
     }
+}
+
+#[test]
+#[expect(
+    deprecated,
+    reason = "egui-winit still emits ImeEvent::Enabled/Disabled; tests mirror real input"
+)]
+fn operation_screen_app_ime_preedit_does_not_accept_or_cancel_the_small_window() {
+    use operation_customize::screen::{KeyPick, SmallWindow};
+    let mut h = harness(true);
+    h.state_mut()
+        .operation_customize_state
+        .as_mut()
+        .unwrap()
+        .operation_screen
+        .small = SmallWindow::KeyPick(KeyPick::new(crate::keymap::KeyAction::GridCopyPath));
+    h.run_steps(3);
+    h.event(egui::Event::Ime(egui::ImeEvent::Enabled));
+    h.run_steps(1);
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "へんかん".into(),
+        active_range_chars: None,
+    }));
+    h.run_steps(1);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        h.event(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+        assert!(matches!(
+            h.state()
+                .operation_customize_state
+                .as_ref()
+                .unwrap()
+                .operation_screen
+                .small,
+            SmallWindow::KeyPick(_)
+        ));
+        h.event(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+    assert_dirty(h.state(), true);
 }

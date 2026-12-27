@@ -58,3 +58,5 @@ D: 旧所有型と分岐、レコーダーの未使用action、描画経路の�
 
 
 静的照合の範囲（第6段）: by_input.rsはcommand_editor_for_actionの5引数、(action, notices)の2要素、候補書込の3引数、Arcの所有と選択値の借用を照合。by_operation.rs / key_status.rsは移動のbool返値と各描画停止、Assignの操作・画面の組を照合。controls.rs / mod.rsはAssignの全生成・全match、既存行の更新先とキャッシュ更新時の借用を照合。candidates.rsは無効Responseの所有と入力への共有借用を照合。model.rsは候補対象3種・入力の各分岐、行ID特定後に参照を残さないこと、設定更新後にbindingを所有してキャッシュへ渡すこと、Proposalの部分moveと残存フィールドの借用を照合。tests.rsは各呼出し・tuple・enum構築、state()から取った参照の最後の使用と次の可変アクセス、実際のeguiのButton / CheckBox役割を照合した。これはコンパイル結果の代用ではない。
+
+§1.1319 で旧い操作カスタマイズの場面を消した。ここに記した旧い場面・計測・試験名は当時の記録で、現在の検査の一覧ではない。

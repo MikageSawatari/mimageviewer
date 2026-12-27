@@ -1964,3 +1964,128 @@ mod tests {
         s
     }
 }
+
+#[cfg(test)]
+mod redesign_1319_tests {
+    use super::*;
+    #[test]
+    fn redesign_1319_backup_extraction_and_import_backup_use_the_same_boundary() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let mut settings = crate::settings::Settings::default();
+        let original = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        settings.ring_shortcuts = original.clone();
+        {
+            let db = crate::settings_db::SettingsDb::create_new(dir).unwrap();
+            db.save_full(&settings).unwrap();
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+        }
+        let raw = load_operation_customize(dir, &BackupSource::Bak(1)).unwrap();
+        let bundle = crate::ui_dialogs::settings_restore::normalize_operation_bundle(raw)
+            .unwrap()
+            .bundle;
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &bundle.ring_shortcuts,
+        );
+        let raw_bundle =
+            crate::operation_customize_share::OperationCustomizeBundle::from_settings(&settings);
+        let backup = backup_operation_customize_before_import(dir, &raw_bundle).unwrap();
+        let parsed =
+            crate::operation_customize_share::parse_json(&std::fs::read_to_string(backup).unwrap())
+                .unwrap();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &parsed.bundle.ring_shortcuts,
+        );
+    }
+    #[test]
+    fn redesign_1319_full_restore_is_normalized_on_the_real_settings_load() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        let dir = guard.path();
+        let original = crate::ring_shortcut::redesign_1319_tests::legacy_fixture();
+        let mut settings = crate::settings::Settings::default();
+        settings.ring_shortcuts = original.clone();
+        {
+            let db = crate::settings_db::SettingsDb::create_new(dir).unwrap();
+            db.save_full(&settings).unwrap();
+            db.backup_to(&dir.join("settings.db.bak1")).unwrap();
+            db.save_full(&crate::settings::Settings::default()).unwrap();
+        }
+        restore_from(dir, &BackupSource::Bak(1)).unwrap();
+        let loaded = crate::settings::Settings::load();
+        crate::ring_shortcut::redesign_1319_tests::assert_legacy_boundary(
+            &original,
+            &loaded.ring_shortcuts,
+        );
+    }
+}
+
+#[cfg(test)]
+mod review_stage1_count_tests {
+    use super::*;
+    use crate::ring_shortcut::{
+        MouseGestureBinding as Binding, MouseGestureDirection as D, RingActionId as A,
+    };
+    #[test]
+    fn gesture_warning_counts_follow_destination_and_shape_in_files_and_backups() {
+        let guard = crate::settings_db::DataDirOverrideGuard::new();
+        for added in [false, true] {
+            for bad in [
+                Binding::new(vec![], A::CopyFiles),
+                Binding::new(vec![D::Up], A::Unknown("future_action".into())),
+                Binding::new(
+                    vec![D::Up],
+                    if added {
+                        A::Key(crate::keymap::KeyAction::FsZoomMode)
+                    } else {
+                        A::VideoCapture
+                    },
+                ),
+            ] {
+                let dir = tempfile::tempdir_in(guard.path()).unwrap();
+                let mut settings = crate::settings::Settings::default();
+                let rows = vec![
+                    bad,
+                    Binding::new(
+                        vec![D::Down],
+                        if added {
+                            A::Key(crate::keymap::KeyAction::EraseUndo)
+                        } else {
+                            A::CopyFiles
+                        },
+                    ),
+                ];
+                if added {
+                    settings
+                        .ring_shortcuts
+                        .screens
+                        .entry("erase".into())
+                        .or_default()
+                        .gestures = rows;
+                } else {
+                    settings.ring_shortcuts.mouse_gestures_grid.bindings = rows;
+                }
+                let original =
+                    crate::operation_customize_share::OperationCustomizeBundle::from_settings(
+                        &settings,
+                    );
+                let shared =
+                    crate::ui_dialogs::settings_restore::normalize_operation_bundle(original)
+                        .unwrap();
+                assert_eq!(shared.ignored_items, 1, "added={added}");
+                {
+                    let db = crate::settings_db::SettingsDb::create_new(dir.path()).unwrap();
+                    db.save_full(&settings).unwrap();
+                    db.backup_to(&dir.path().join("settings.db.bak1")).unwrap();
+                }
+                let raw = load_operation_customize(dir.path(), &BackupSource::Bak(1)).unwrap();
+                let backup =
+                    crate::ui_dialogs::settings_restore::normalize_operation_bundle(raw).unwrap();
+                assert_eq!(backup.ignored_items, shared.ignored_items);
+                assert_eq!(backup.warnings, shared.warnings);
+                assert_eq!(backup.bundle.ring_shortcuts, shared.bundle.ring_shortcuts);
+            }
+        }
+    }
+}

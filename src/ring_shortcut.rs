@@ -392,6 +392,24 @@ pub fn parse_mouse_gesture_pattern(input: &str) -> Option<Vec<MouseGestureDirect
     normalize_mouse_gesture_pattern(out)
 }
 
+/// Display order only: stroke count, then Up, Down, Left, Right.
+pub fn compare_mouse_gesture_patterns(
+    a: &[MouseGestureDirection],
+    b: &[MouseGestureDirection],
+) -> std::cmp::Ordering {
+    fn rank(direction: &MouseGestureDirection) -> u8 {
+        match direction {
+            MouseGestureDirection::Up => 0,
+            MouseGestureDirection::Down => 1,
+            MouseGestureDirection::Left => 2,
+            MouseGestureDirection::Right => 3,
+        }
+    }
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().map(rank).cmp(b.iter().map(rank)))
+}
+
 pub fn normalize_mouse_gesture_pattern(
     pattern: Vec<MouseGestureDirection>,
 ) -> Option<Vec<MouseGestureDirection>> {
@@ -3687,12 +3705,6 @@ impl RingShortcutSettings {
         self.right_drag_mode(right_drag_context) == RightDragMode::RingShortcut
     }
 
-    fn sanitize_right_drag_mode(mode: &mut Option<RightDragMode>) {
-        if matches!(mode, Some(RightDragMode::Unknown(_))) {
-            *mode = Some(RightDragMode::Disabled);
-        }
-    }
-
     pub fn profile(&self, context: RingShortcutContext) -> &RingShortcutProfile {
         match context {
             RingShortcutContext::Grid => &self.grid,
@@ -3749,14 +3761,66 @@ impl RingShortcutSettings {
     pub fn sanitize(&mut self) {
         self.sanitize_with_screens(crate::assigned_route::NEW_ASSIGNMENT_SCREENS);
     }
+    /// Normalize shapes before the original snapshot: open assignments are rebuilt
+    /// from that snapshot, and must never revive a shadowed second row.
+    pub(crate) fn retain_first_gesture_rows(&mut self) -> Vec<(String, usize)> {
+        fn retain(rows: &mut Vec<MouseGestureBinding>) -> usize {
+            let mut seen = std::collections::HashSet::new();
+            let mut duplicates = 0;
+            rows.retain_mut(|row| {
+                let Some(pattern) = normalize_mouse_gesture_pattern(row.pattern.clone()) else {
+                    // Invalid rows are dropped by the existing validation below;
+                    // they never claim a shape or shadow a later valid row.
+                    return true;
+                };
+                row.pattern = pattern;
+                if !seen.insert(row.pattern.clone()) {
+                    duplicates += 1;
+                    return false;
+                }
+                true
+            });
+            duplicates
+        }
+        let mut removed = Vec::new();
+        for &context in RightDragContext::all() {
+            let count = retain(&mut self.mouse_gesture_profile_mut(context).bindings);
+            if count != 0 {
+                removed.push((format!("{context:?}"), count));
+            }
+        }
+        for (name, fields) in &mut self.screens {
+            let count = retain(&mut fields.gestures);
+            if count != 0 {
+                removed.push((name.clone(), count));
+            }
+        }
+        removed
+    }
+
+    /// Only the four non-inheriting profiles treat an explicit None as absence.
+    /// Call after action validation, and after retaining the first row.
+    pub(crate) fn remove_empty_gesture_rows(&mut self) -> Vec<(String, usize)> {
+        let mut removed = Vec::new();
+        for &context in RightDragContext::all() {
+            let rows = &mut self.mouse_gesture_profile_mut(context).bindings;
+            let before = rows.len();
+            rows.retain(|row| row.action != RingActionId::None);
+            if before != rows.len() {
+                removed.push((format!("{context:?}"), before - rows.len()));
+            }
+        }
+        removed
+    }
+
     pub fn sanitize_with_screens(&mut self, opened: &[crate::keymap::OperationScreenId]) {
+        let duplicates = self.retain_first_gesture_rows();
         crate::assigned_route::canonicalize_assignments(self, opened);
         let mut original = self.clone();
         self.gamepad_ring_enabled = true;
-        Self::sanitize_right_drag_mode(&mut self.right_drag_grid);
-        Self::sanitize_right_drag_mode(&mut self.right_drag_image);
-        Self::sanitize_right_drag_mode(&mut self.right_drag_video);
-        Self::sanitize_right_drag_mode(&mut self.right_drag_edit);
+        for &context in RightDragContext::all() {
+            self.set_right_drag_mode(context, self.right_drag_mode(context));
+        }
         // EditMode has no ring context. Imported/shared settings must be normalized
         // here as well as in the preferences combo, otherwise right drag silently
         // stops working until that page is opened.
@@ -3801,6 +3865,19 @@ impl RingShortcutSettings {
             MouseBackForwardActionId::None => {}
         }
         crate::assigned_route::sanitize_open_assignments(self, &original, opened);
+        let empty = self.remove_empty_gesture_rows();
+        let mut counts = std::collections::BTreeMap::new();
+        for (destination, count) in duplicates {
+            counts.entry(destination).or_insert((0, 0)).0 = count;
+        }
+        for (destination, count) in empty {
+            counts.entry(destination).or_insert((0, 0)).1 = count;
+        }
+        for (destination, (duplicates, empty)) in counts {
+            crate::logger::log(format!(
+                "[gesture normalization] destination={destination}, duplicates={duplicates}, empty={empty}"
+            ));
+        }
     }
 }
 
@@ -3809,10 +3886,10 @@ impl Default for RingShortcutSettings {
         Self {
             screens: Default::default(),
             mouse_flick_enabled: false,
-            right_drag_grid: None,
-            right_drag_image: None,
-            right_drag_video: None,
-            right_drag_edit: None,
+            right_drag_grid: Some(RightDragMode::Disabled),
+            right_drag_image: Some(RightDragMode::Disabled),
+            right_drag_video: Some(RightDragMode::Disabled),
+            right_drag_edit: Some(RightDragMode::Disabled),
             short_right_click_image: ViewerShortRightClickAction::default(),
             short_right_click_video: ViewerShortRightClickAction::default(),
             select_grid_item_on_right_drag_start: false,
@@ -4514,25 +4591,35 @@ mod tests {
                     .any(|b| b.pattern == pattern && b.action == RingActionId::CopyFiles)
             );
         }
-        // Only the repeated-direction pattern changes during current normalization.
+        // Normalize the repeated direction row, then discard it because the first URDL already owns the shape.
         let mut expected_current = bundle.ring_shortcuts.clone();
-        expected_current.mouse_gestures_image.bindings =
-            ["URDL", "ULDRU", "URURUR", "URDLURDL", "URDL"]
-                .iter()
-                .map(|p| {
-                    MouseGestureBinding::new(
-                        parse_mouse_gesture_pattern(p).unwrap(),
-                        RingActionId::CopyFiles,
-                    )
-                })
-                .collect();
+        expected_current.mouse_gestures_image.bindings = ["URDL", "ULDRU", "URURUR", "URDLURDL"]
+            .iter()
+            .map(|p| {
+                MouseGestureBinding::new(
+                    parse_mouse_gesture_pattern(p).unwrap(),
+                    RingActionId::CopyFiles,
+                )
+            })
+            .collect();
         assert_eq!(loaded.ring_shortcuts, expected_current);
         let mut old_loaded = loaded.ring_shortcuts.clone();
         old_cleanup(&mut old_loaded);
         let mut expected_old = expected_current;
-        expected_old.mouse_gestures_image.bindings = old.mouse_gestures_image.bindings.clone();
+        expected_old.mouse_gestures_image.bindings =
+            vec![old.mouse_gestures_image.bindings[0].clone()];
         assert_eq!(old_loaded, expected_old);
-        assert_eq!(old_loaded, old);
+        assert_eq!(old.mouse_gestures_image.bindings.len(), 2); // The frozen old reader still retains both rows.
+        assert_eq!(
+            old.mouse_gestures_image.bindings[0],
+            old.mouse_gestures_image.bindings[1]
+        );
+        let mut reconstructed_old = old_loaded.clone();
+        reconstructed_old
+            .mouse_gestures_image
+            .bindings
+            .push(old.mouse_gestures_image.bindings[1].clone());
+        assert_eq!(reconstructed_old, old); // All other old-reader values remain identical.
         assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
     }
 
@@ -4703,7 +4790,9 @@ mod tests {
         assert!(clean.mouse_nav_prompt_done);
         let mut legacy = RingShortcutSettings::default();
         assert!(!legacy.mouse_nav_prompt_done);
-        let missing: RingShortcutSettings = serde_json::from_str("{}").unwrap();
+        let mut missing: RingShortcutSettings = serde_json::from_str("{}").unwrap();
+        assert!(missing.right_drag_grid.is_none());
+        missing.sanitize();
         assert_eq!(missing, legacy);
         legacy.mouse_nav_prompt_done = true;
         assert_eq!(clean, legacy);
@@ -4877,8 +4966,9 @@ mod tests {
     }
     #[test]
     fn right_drag_modes_inherit_legacy_toggle_until_configured() {
-        let mut settings = RingShortcutSettings::default();
-        settings.mouse_flick_enabled = true;
+        // Missing fields still use the released flag; Default now explicitly disables.
+        let mut settings: RingShortcutSettings =
+            serde_json::from_str(r#"{"mouse_flick_enabled":true}"#).unwrap();
         assert_eq!(
             settings.right_drag_mode(RightDragContext::Grid),
             RightDragMode::RingShortcut
@@ -5414,12 +5504,20 @@ mod tests {
             settings.right_drag_mode(RightDragContext::ImageFullscreen),
             RightDragMode::MouseGesture
         );
-        let last = settings.mouse_gestures_grid.bindings.last().unwrap();
-        assert_eq!(
-            last.pattern,
-            vec![MouseGestureDirection::Up, MouseGestureDirection::Right]
+        // Unsupported first rows become None, then disappear at the boundary.
+        assert!(
+            !settings
+                .mouse_gestures_grid
+                .bindings
+                .iter()
+                .any(|b| b.pattern == [MouseGestureDirection::Up, MouseGestureDirection::Right])
         );
-        assert_eq!(last.action, RingActionId::None);
+        assert_eq!(
+            settings
+                .mouse_gestures_grid
+                .action_for_pattern(&[MouseGestureDirection::Up, MouseGestureDirection::Right,]),
+            RingActionId::None
+        );
     }
 
     #[test]
@@ -6022,7 +6120,7 @@ mod next_input_tests {
                 .mouse_gesture_profile_mut(drag)
                 .bindings
                 .push(MouseGestureBinding::new(
-                    vec![MouseGestureDirection::Up],
+                    vec![MouseGestureDirection::Up, MouseGestureDirection::Right],
                     action,
                 ));
         }
@@ -6328,3 +6426,6 @@ mod script_slot_action_tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod redesign_1319_tests;
