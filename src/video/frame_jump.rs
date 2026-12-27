@@ -27,7 +27,6 @@ enum Field {
 #[derive(Clone, Copy)]
 struct PacketInfo {
     pts: Option<f64>,
-    dts: Option<f64>,
     key: bool,
     discard: bool,
     visible: bool,
@@ -43,8 +42,7 @@ struct Counter {
     first_key: Option<f64>,
     times: Vec<f64>,
     field: Option<Field>,
-    missing_dts: bool,
-    tail: Option<usize>,
+    seen: Vec<f64>,
 }
 
 impl Counter {
@@ -57,18 +55,26 @@ impl Counter {
             first_key: None,
             times: Vec::new(),
             field: None,
-            missing_dts: false,
-            tail: None,
+            seen: Vec::new(),
         }
     }
 
     fn push(&mut self, packet: PacketInfo) -> Result<bool, &'static str> {
-        self.missing_dts |= packet.dts.is_none();
-        // Discard suppresses display, not the decode window's key boundary.
-        if packet.key && self.first_key.is_none() {
-            self.first_key = packet.pts.filter(|pts| pts.is_finite());
+        // Before the first key nothing belongs to a decodable window, even at head.
+        if self.first_key.is_none() {
+            if !packet.key {
+                return Ok(false);
+            }
+            self.first_key = Some(
+                packet
+                    .pts
+                    .filter(|p| p.is_finite())
+                    .ok_or("key missing PTS")?,
+            );
         }
-        // Fields are paired in decode order, including packets outside the window.
+        if packet.pts.is_some_and(|pts| pts < self.first_key.unwrap()) {
+            return Ok(false);
+        }
         let second_field = match (self.field.take(), packet.field) {
             (Some(Field::Top), Field::Bottom) | (Some(Field::Bottom), Field::Top) => true,
             (_, Field::Frame) => false,
@@ -77,48 +83,39 @@ impl Counter {
                 false
             }
         };
-        if !packet.discard && packet.visible && !second_field {
-            let pts = packet.pts.filter(|p| p.is_finite()).ok_or("missing PTS")?;
-            let in_window = self.head || self.first_key.is_some_and(|key| pts >= key);
-            let in_direction = if self.direction < 0 {
-                pts < self.base - EPS
-            } else {
-                pts > self.base + EPS
-            };
-            if in_window && in_direction {
-                if let Err(index) = self.times.binary_search_by(|p| p.total_cmp(&pts)) {
-                    self.times.insert(index, pts);
-                }
-            }
+        if packet.discard || !packet.visible || second_field {
+            return Ok(false);
+        }
+        let pts = packet.pts.filter(|p| p.is_finite()).ok_or("missing PTS")?;
+        match self.seen.binary_search_by(|p| p.total_cmp(&pts)) {
+            Ok(_) => return Ok(false),
+            Err(index) => self.seen.insert(index, pts),
+        }
+        let in_direction = if self.direction < 0 {
+            pts < self.base - EPS
+        } else {
+            pts > self.base + EPS
+        };
+        if in_direction {
+            let index = self
+                .times
+                .binary_search_by(|p| p.total_cmp(&pts))
+                .unwrap_err();
+            self.times.insert(index, pts);
         }
         let threshold = if self.direction < 0 {
             Some(self.base)
         } else {
             self.times.get(self.count - 1).copied()
         };
-        let ready =
-            threshold.is_some_and(|threshold| packet.dts.is_some_and(|dts| dts >= threshold));
-        if self.missing_dts {
-            // Without DTS, candidate availability starts a 16-video-packet tail.
-            let available = if self.direction < 0 {
-                packet.pts.is_some_and(|pts| pts >= self.base - EPS)
-            } else {
-                self.times.len() >= self.count
-            };
-            if let Some(remaining) = &mut self.tail {
-                *remaining -= 1;
-                return Ok(*remaining == 0);
-            }
-            if available {
-                self.tail = Some(16);
-            }
-            Ok(false)
-        } else {
-            Ok(ready)
-        }
+        // Re-evaluate all distinct displayed pictures when the Nth candidate moves down.
+        Ok(threshold.is_some_and(|threshold| {
+            self.seen.len() - self.seen.partition_point(|pts| *pts < threshold) >= 17
+        }))
     }
 
     fn finish(&self, eof: bool) -> Option<f64> {
+        self.first_key?;
         if self.direction < 0 {
             if self.times.len() >= self.count {
                 Some(self.times[self.times.len() - self.count])
@@ -218,9 +215,10 @@ impl Drop for FieldParser {
     }
 }
 
-fn io_bytes(pb: *mut ffmpeg::ffi::AVIOContext) -> u64 {
+fn io_bytes(context: *const ffmpeg::ffi::AVFormatContext) -> u64 {
     // Called only synchronously on the worker owning this open input.
     unsafe {
+        let pb = (*context).pb;
         if pb.is_null() {
             0
         } else {
@@ -257,28 +255,20 @@ fn resolve_with_budget(
     let mut packets = 0u64;
     let result = (|| -> Result<f64, String> {
         let mut input = input.map_err(|e| format!("open: {e}"))?;
-        let pb = unsafe { (*input.as_ptr()).pb };
+        let context = unsafe { input.as_ptr() };
         let result = (|| -> Result<f64, String> {
             let timeline = MediaTimeline::from_input(&input);
-            let stream = input
-                .streams()
-                .best(ffmpeg::media::Type::Video)
-                .ok_or("no video")?;
+            let stream = super::decoder::select_video_stream(&input).ok_or("no video")?;
             let index = stream.index();
             let tb = f64::from(stream.time_base());
             let codec = stream.parameters().id();
-            let mut parser = if codec == ffmpeg::codec::Id::H264 {
-                Some(FieldParser::new(stream.parameters())?)
-            } else {
-                None
-            };
             let mut reader = PacketReader::default();
             let mut width = count as f64 * interval * 1.5;
             loop {
                 if cancel.load(Ordering::Acquire) {
                     return Err("cancelled".into());
                 }
-                if io_bytes(pb) >= max_bytes {
+                if io_bytes(context) >= max_bytes {
                     return Err("read budget".into());
                 }
                 let start = if direction < 0 {
@@ -294,7 +284,7 @@ fn resolve_with_budget(
                     -1,
                     timeline.media_to_av_time_base(start),
                     Some(index),
-                    || cancel.load(Ordering::Acquire) || io_bytes(pb) >= max_bytes,
+                    || cancel.load(Ordering::Acquire) || io_bytes(context) >= max_bytes,
                 );
                 let (verified_packets, mut held_packets) = reader.read_counts();
                 packets += verified_packets;
@@ -302,7 +292,7 @@ fn resolve_with_budget(
                 if cancel.load(Ordering::Acquire) {
                     return Err("cancelled".into());
                 }
-                if io_bytes(pb) >= max_bytes {
+                if io_bytes(context) >= max_bytes {
                     return Err("read budget".into());
                 }
                 if matches!(outcome, SeekOutcome::Aborted | SeekOutcome::Unverified) {
@@ -310,11 +300,21 @@ fn resolve_with_budget(
                 }
                 let head = start == 0.0 || outcome == SeekOutcome::StartOfStream;
                 let mut counter = Counter::new(base, direction, count, head);
+                let mut parser = if codec == ffmpeg::codec::Id::H264 {
+                    Some(FieldParser::new(
+                        input
+                            .stream(index)
+                            .ok_or("video stream disappeared")?
+                            .parameters(),
+                    )?)
+                } else {
+                    None
+                };
                 loop {
                     if cancel.load(Ordering::Acquire) {
                         return Err("cancelled".into());
                     }
-                    if io_bytes(pb) >= max_bytes {
+                    if io_bytes(context) >= max_bytes {
                         return Err("read budget".into());
                     }
                     let next = reader.next(&mut input);
@@ -323,12 +323,15 @@ fn resolve_with_budget(
                     } else if matches!(next, Some(Ok(_))) {
                         packets += 1;
                     }
-                    if io_bytes(pb) >= max_bytes {
+                    if io_bytes(context) >= max_bytes {
                         return Err("read budget".into());
                     }
                     let Some(next) = next else {
                         if let Some(target) = counter.finish(true) {
                             return Ok(target);
+                        }
+                        if head {
+                            return Err("no decodable key".into());
                         }
                         break;
                     };
@@ -336,15 +339,12 @@ fn resolve_with_budget(
                     if cancel.load(Ordering::Acquire) {
                         return Err("cancelled".into());
                     }
-                    if stream != index {
+                    if stream != index || (counter.first_key.is_none() && !packet.is_key()) {
                         continue;
                     }
                     let info = PacketInfo {
                         pts: packet
                             .pts()
-                            .map(|p| timeline.raw_to_media_secs(p as f64 * tb)),
-                        dts: packet
-                            .dts()
                             .map(|p| timeline.raw_to_media_secs(p as f64 * tb)),
                         key: packet.is_key(),
                         discard: packet.flags().bits() & ffmpeg::ffi::AV_PKT_FLAG_DISCARD as i32
@@ -365,7 +365,7 @@ fn resolve_with_budget(
                 width *= 2.0;
             }
         })();
-        bytes = io_bytes(pb);
+        bytes = io_bytes(context);
         result
     })();
     if let Err(reason) = &result {
@@ -394,10 +394,9 @@ fn resolve_with_budget(
 mod tests {
     use super::*;
 
-    fn packet(pts: f64, dts: f64) -> PacketInfo {
+    fn packet(pts: f64, _dts: f64) -> PacketInfo {
         PacketInfo {
             pts: Some(pts),
-            dts: Some(dts),
             key: true,
             discard: false,
             visible: true,
@@ -560,7 +559,7 @@ mod tests {
                 name: "first key fence",
                 base: 5.0,
                 direction: -1,
-                count: 2,
+                count: 3,
                 head: false,
                 packets: vec![
                     preroll,
@@ -569,7 +568,7 @@ mod tests {
                     packet(4.0, 4.0),
                     packet(5.0, 5.0),
                 ],
-                expected: Some(3.0),
+                expected: None,
             },
             Case {
                 name: "must widen",
@@ -604,21 +603,30 @@ mod tests {
     }
 
     #[test]
-    fn frame_jump_1354_missing_dts_tail_and_missing_pts() {
+    fn frame_jump_1354_displayed_guard_and_missing_pts() {
         for direction in [-1, 1] {
             let mut counter = Counter::new(2.0, direction, 2, true);
-            let mut missing = packet(0.0, 0.0);
-            missing.dts = None;
-            assert!(!counter.push(missing).unwrap());
+            assert!(!counter.push(packet(0.0, 0.0)).unwrap());
             assert!(!counter.push(packet(1.0, 1.0)).unwrap());
-            assert!(!counter.push(packet(3.0, 2.0)).unwrap());
             if direction > 0 {
-                assert!(!counter.push(packet(4.0, 3.0)).unwrap());
+                assert!(!counter.push(packet(3.0, 0.0)).unwrap());
             }
-            for _ in 0..15 {
-                assert!(!counter.push(packet(5.0, 4.0)).unwrap());
+            // All 17 must be distinct displayed frames, regardless of DTS.
+            for i in 0..16 {
+                assert!(
+                    !counter
+                        .push(packet(
+                            if direction < 0 { 3.0 } else { 4.0 } + i as f64,
+                            -100.0
+                        ))
+                        .unwrap()
+                );
             }
-            assert!(counter.push(packet(5.0, 4.0)).unwrap());
+            assert!(
+                counter
+                    .push(packet(if direction < 0 { 19.0 } else { 20.0 }, -100.0))
+                    .unwrap()
+            );
             assert_eq!(
                 counter.finish(false),
                 Some(if direction < 0 { 0.0 } else { 4.0 })
@@ -627,6 +635,8 @@ mod tests {
         let mut counter = Counter::new(0.0, 1, 2, true);
         let mut missing = packet(1.0, 1.0);
         missing.pts = None;
+        assert_eq!(counter.push(missing), Err("key missing PTS"));
+        counter.push(packet(0.0, 0.0)).unwrap();
         assert_eq!(counter.push(missing), Err("missing PTS"));
         for (data, expected) in [
             (None, false),
@@ -641,6 +651,81 @@ mod tests {
     }
 
     #[test]
+    fn frame_jump_1354_guard_depth_and_moving_threshold() {
+        for direction in [-1, 1] {
+            let mut counter = Counter::new(0.0, direction, 2, true);
+            counter.push(packet(-100.0, 0.0)).unwrap();
+            for i in 0..16 {
+                assert!(!counter.push(packet(100.0 + i as f64, 0.0)).unwrap());
+            }
+            // A late picture may still change the target after 16 future pictures.
+            assert!(
+                !counter
+                    .push(packet(if direction < 0 { -2.0 } else { 1.0 }, 0.0))
+                    .unwrap()
+            );
+            let done = counter
+                .push(packet(if direction < 0 { -1.0 } else { 2.0 }, 0.0))
+                .unwrap();
+            if direction < 0 {
+                assert!(!done);
+                assert!(counter.push(packet(116.0, 0.0)).unwrap());
+            } else {
+                assert!(done);
+            }
+            assert_eq!(
+                counter.finish(false),
+                Some(if direction < 0 { -2.0 } else { 2.0 })
+            );
+        }
+    }
+
+    #[test]
+    fn frame_jump_1354_only_displayed_distinct_pictures_advance_guard() {
+        let mut counter = Counter::new(0.0, 1, 2, true);
+        counter.push(packet(0.0, 0.0)).unwrap();
+        counter.push(packet(1.0, 0.0)).unwrap();
+        for i in 2..18 {
+            let mut top = packet(i as f64, 0.0);
+            top.field = Field::Top;
+            assert!(!counter.push(top).unwrap());
+            let mut bottom = packet(i as f64 + 0.25, 0.0);
+            bottom.field = Field::Bottom;
+            assert!(!counter.push(bottom).unwrap());
+            assert!(!counter.push(packet(i as f64, 0.0)).unwrap());
+            let mut discarded = packet(100.0 + i as f64, 0.0);
+            discarded.discard = true;
+            assert!(!counter.push(discarded).unwrap());
+            discarded.discard = false;
+            discarded.visible = false;
+            assert!(!counter.push(discarded).unwrap());
+        }
+        assert!(counter.push(packet(18.0, 0.0)).unwrap());
+    }
+
+    #[test]
+    fn frame_jump_1354_head_key_fence_ignores_orphan_and_missing_pts() {
+        for head in [false, true] {
+            let mut counter = Counter::new(5.0, -1, 3, head);
+            let mut orphan = packet(1.0, 0.0);
+            orphan.key = false;
+            orphan.field = Field::Bottom;
+            orphan.pts = None;
+            assert!(!counter.push(orphan).unwrap());
+            assert_eq!(counter.finish(true), None);
+            let mut top = packet(3.0, 0.0);
+            top.field = Field::Top;
+            counter.push(top).unwrap();
+            let mut bottom = packet(3.5, 0.0);
+            bottom.field = Field::Bottom;
+            counter.push(bottom).unwrap();
+            counter.push(packet(4.0, 0.0)).unwrap();
+            assert_eq!(counter.times, vec![3.0, 4.0]);
+            assert_eq!(counter.finish(true), if head { Some(3.0) } else { None });
+        }
+    }
+
+    #[test]
     fn frame_jump_1354_fixtures_match_sequential_decode_pts() {
         use crate::video::keyframe_seek_test_support::Fixture;
         let cancel = AtomicBool::new(false);
@@ -649,6 +734,7 @@ mod tests {
             "h264-small.ts",
             "mpeg2-large.ts",
             "long-gop.ts",
+            "mid-gop.ts",
         ] {
             let fixture = Fixture::load(name);
             for base_index in [0, fixture.frames.len() / 2, fixture.frames.len() - 2] {
@@ -680,7 +766,7 @@ mod tests {
     fn frame_jump_1354_budget_and_cancel_never_select_partial_window() {
         let fixture = crate::video::keyframe_seek_test_support::Fixture::load("long-gop.ts");
         let input = ffmpeg::format::input(&fixture.path).unwrap();
-        let after_open = io_bytes(unsafe { (*input.as_ptr()).pb });
+        let after_open = io_bytes(unsafe { input.as_ptr() });
         drop(input);
         for direction in [-1, 1] {
             // Probe is allowed, but the verified seek / subsequent windows

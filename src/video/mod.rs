@@ -13764,6 +13764,7 @@ impl VideoPlayer {
         if audio.has_dsp_token() {
             return false;
         }
+        self.cancel_frame_jump();
         {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &mut *acquisition {
@@ -14137,6 +14138,7 @@ impl VideoPlayer {
     }
 
     pub fn register_playback_start(&self, origin: PlaybackStartOrigin) {
+        self.cancel_frame_jump();
         self.engine.lock().unwrap().register_playback_start(origin);
     }
 
@@ -14206,6 +14208,9 @@ impl VideoPlayer {
     }
 
     pub fn set_playing_internal(&self, p: bool, continuation: InternalContinuation) {
+        if p {
+            self.cancel_frame_jump();
+        }
         #[cfg(windows)]
         if !p && self.cancel_dsp_acquisition() {
             self.engine
@@ -14424,6 +14429,7 @@ impl VideoPlayer {
     }
 
     fn note_playback_move(&self, origin: SeekOrigin) {
+        self.cancel_frame_jump();
         let is_loop = match origin {
             SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Transport) => false,
             SeekOrigin::Internal(InternalContinuation::Loop) => true,
@@ -14910,6 +14916,7 @@ impl VideoPlayer {
     }
 
     fn seek_paused_clamped(&self, clamped: f64) {
+        self.cancel_frame_jump();
         self.clock.request_seek(clamped);
         self.record_issued_seek(clamped);
         self.clear_audio_output_buffer();
@@ -14997,16 +15004,21 @@ impl VideoPlayer {
         if !self.info.as_ref().is_some_and(|info| info.has_video) {
             return;
         }
-        let mut pending = self.frame_jump.lock().unwrap();
-        if pending.is_some() {
+        if self.frame_jump.lock().unwrap().is_some() {
             return;
         }
         if count <= 1 {
-            drop(pending);
             self.step_frame(direction);
             return;
         }
-        if direction == 0 || self.clock.is_seeking() {
+        if direction == 0
+            || (self.clock.is_seeking()
+                && frame_step_waiting_for_display(
+                    self.frame_step_base(),
+                    self.frame_step_issued_display_seq.load(Ordering::Acquire),
+                    self.displayed_frame_seq.load(Ordering::Acquire),
+                ))
+        {
             return;
         }
         let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
@@ -15029,7 +15041,7 @@ impl VideoPlayer {
         let interval = frame_step_interval_secs(self.info.as_ref().unwrap().avg_fps);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = crossbeam_channel::bounded(1);
-        *pending = Some(frame_jump::Pending {
+        *self.frame_jump.lock().unwrap() = Some(frame_jump::Pending {
             rx,
             cancel: cancel.clone(),
             base,
@@ -15037,11 +15049,31 @@ impl VideoPlayer {
             count,
             serial,
         });
-        drop(pending);
         launch(self, base, direction, count, interval, cancel, tx);
     }
 
+    fn cancel_frame_jump(&self) {
+        self.frame_jump.lock().unwrap().take();
+    }
+
     fn poll_frame_jump(&self) {
+        #[cfg(windows)]
+        let dsp_pending = !matches!(*self.dsp_handoff.lock().unwrap(), LocalDspAcquisition::Idle);
+        #[cfg(not(windows))]
+        let dsp_pending = false;
+        let serial = self.current_seek_serial();
+        let invalid = self.intent_playing() || dsp_pending;
+        {
+            let mut slot = self.frame_jump.lock().unwrap();
+            if invalid
+                || slot
+                    .as_ref()
+                    .is_some_and(|pending| pending.serial != serial)
+            {
+                slot.take();
+                return;
+            }
+        }
         let ready = {
             let mut slot = self.frame_jump.lock().unwrap();
             let Some(pending) = slot.as_ref() else {
@@ -15064,9 +15096,12 @@ impl VideoPlayer {
         }
         let interval =
             frame_step_interval_secs(self.info.as_ref().map_or(0.0, |info| info.avg_fps));
-        let target = self.clamp_exact_frame_target(target.unwrap_or_else(|| {
-            pending.base + f64::from(pending.direction) * pending.count as f64 * interval
-        }));
+        let target = match target {
+            Some(target) => self.clamp_exact_frame_target(target),
+            None => self.clamp_seek_target(
+                pending.base + f64::from(pending.direction) * pending.count as f64 * interval,
+            ),
+        };
         if (target - pending.base) * f64::from(pending.direction) <= 0.0 {
             return;
         }
@@ -15077,10 +15112,19 @@ impl VideoPlayer {
         self.note_playback_move(SeekOrigin::User);
         self.clear_frame_step_target();
         self.seek_paused_exact_internal(target);
+        self.frame_step_base_bits
+            .store(target.to_bits(), Ordering::Release);
+        self.frame_step_issued_display_seq.store(
+            self.displayed_frame_seq.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
     /// 前後 1 フレームへ移動し、一時停止する。
     pub fn step_frame(&self, direction: i32) {
+        if self.frame_jump.lock().unwrap().is_some() {
+            return;
+        }
         if direction == 0 {
             return;
         }

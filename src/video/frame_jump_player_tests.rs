@@ -9,6 +9,36 @@ impl VideoPlayer {
     }
 }
 
+#[test]
+fn frame_jump_1354_mid_gop_first_picture_reverse_is_inert() {
+    let fixture = keyframe_seek_test_support::Fixture::load("mid-gop.ts");
+    let base = fixture.frames[0].media_secs;
+    for direction in [-1, 1] {
+        let target = frame_jump::resolve(
+            &fixture.path,
+            base,
+            direction,
+            2,
+            1.0 / 30.0,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let player = VideoPlayer::video_only_disconnected_for_test(fixture.path.clone());
+        player.set_position_for_test(base);
+        player.set_last_displayed_pts_for_test(base);
+        let serial = player.current_seek_serial();
+        player.complete_frame_jump_for_test(direction, 2, target);
+        assert_eq!(
+            player.current_seek_serial(),
+            serial + u64::from(direction > 0)
+        );
+        assert_eq!(
+            target,
+            fixture.frames[if direction < 0 { 0 } else { 2 }].media_secs
+        );
+    }
+}
+
 fn player() -> VideoPlayer {
     let player = VideoPlayer::video_only_disconnected_for_test("frame-jump.mp4".into());
     player.set_position_for_test(10.0);
@@ -38,6 +68,7 @@ fn frame_jump_1354_pending_is_inert_and_repeat_is_dropped() {
     player.clock.set_audio_raw_pending_secs(0.25);
     let (_tx, _) = begin(&player, -1, 30);
     player.step_frames_launch(1, 5, |_, _, _, _, _, _, _| panic!("repeat launched"));
+    player.step_frame(1);
     player.step_frames_launch(1, 1, |_, _, _, _, _, _, _| panic!("single repeat launched"));
     player.poll_frame_jump();
     assert_eq!(player.current_seek_serial(), epoch);
@@ -63,12 +94,142 @@ fn frame_jump_1354_stale_seek_play_and_close() {
             player.set_playing(true);
         }
         let serial = player.current_seek_serial();
-        tx.send(Some(9.0)).unwrap();
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(tx.send(Some(9.0)).is_err());
         player.poll_frame_jump();
         assert_eq!(player.current_seek_serial(), serial, "{route}");
         assert!(player.frame_jump.lock().unwrap().is_none());
         assert!(cancel.load(Ordering::Acquire));
     }
+}
+
+#[test]
+fn frame_jump_1354_play_pause_invalidates_before_result_and_allows_new_request() {
+    for route in ["play_pause", "seek", "immediate", "relative", "remote"] {
+        let player = player();
+        let (tx, cancel) = begin(&player, -1, 30);
+        match route {
+            "play_pause" => {
+                player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+                player.set_playing_with_origin(false, PlaybackStartOrigin::UserPlay);
+            }
+            "seek" => player.seek(12.0, SeekPlayback::PreserveIntent, SeekOrigin::User),
+            "immediate" => {
+                player.seek_immediate(12.0, SeekPlayback::PreserveIntent, SeekOrigin::User)
+            }
+            "relative" => {
+                player.seek_relative(2.0, SeekPlayback::PreserveIntent, SeekOrigin::User);
+            }
+            "remote" => player.seek_for_remote_streaming(12.0),
+            _ => unreachable!(),
+        }
+        assert!(cancel.load(Ordering::Acquire), "{route}");
+        let pos = player.position();
+        let serial = player.current_seek_serial();
+        assert!(tx.send(Some(9.0)).is_err());
+        player.poll_frame_jump();
+        assert_eq!(player.position(), pos);
+        assert_eq!(player.current_seek_serial(), serial);
+        player.set_playing(false);
+        let (_tx, new_cancel) = begin(&player, -1, 5);
+        assert!(!new_cancel.load(Ordering::Acquire));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn frame_jump_1354_dsp_play_and_seek_invalidate_before_result() {
+    for route in ["play", "seek"] {
+        let mut player = VideoPlayer::stream_ready_disconnected_for_test("dsp-jump.mp4".into());
+        player.enable_dsp_acquisition_for_test();
+        player.set_position_for_test(10.0);
+        player.set_last_displayed_pts_for_test(10.0);
+        let (tx, cancel) = begin(&player, -1, 30);
+        let info = player.info.take(); // Deterministically retain the DSP metadata handoff.
+        if route == "play" {
+            player.set_playing_with_origin(true, PlaybackStartOrigin::UserPlay);
+        } else {
+            player.seek(20.0, SeekPlayback::StartPlayback, SeekOrigin::User);
+        }
+        assert!(matches!(
+            *player.dsp_handoff.lock().unwrap(),
+            LocalDspAcquisition::AwaitingMetadata(_)
+        ));
+        assert!(cancel.load(Ordering::Acquire));
+        let position = player.position();
+        assert!(tx.send(Some(9.0)).is_err());
+        player.poll_frame_jump();
+        assert_eq!(player.position(), position);
+        assert!(matches!(
+            *player.dsp_handoff.lock().unwrap(),
+            LocalDspAcquisition::AwaitingMetadata(_)
+        ));
+        player.info = info;
+        let (_tx, cancel) = begin(&player, -1, 5);
+        assert!(!cancel.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn frame_jump_1354_poll_discards_invalid_unfinished_request() {
+    for route in ["generation", "intent", "dsp"] {
+        let player = player();
+        let (_tx, cancel) = begin(&player, -1, 5);
+        match route {
+            "generation" => {
+                player.clock.request_seek(12.0);
+            }
+            "intent" => player
+                .engine
+                .lock()
+                .unwrap()
+                .apply_internal_continuation(true, InternalContinuation::Transport),
+            "dsp" => {
+                #[cfg(windows)]
+                {
+                    *player.dsp_handoff.lock().unwrap() =
+                        LocalDspAcquisition::AwaitingMetadata(LocalDspPosition::Exact(12.0));
+                }
+                #[cfg(not(windows))]
+                {
+                    continue;
+                }
+            }
+            _ => unreachable!(),
+        }
+        player.poll_frame_jump();
+        assert!(cancel.load(Ordering::Acquire), "{route}");
+        assert!(player.frame_jump.lock().unwrap().is_none());
+    }
+}
+
+#[test]
+fn frame_jump_1354_landing_wait_covers_both_counts_and_releases() {
+    for displayed in [true, false] {
+        let player = player();
+        player.complete_frame_jump_for_test(1, 30, 11.0);
+        let serial = player.current_seek_serial();
+        player.step_frame(1);
+        player.step_frames_launch(1, 5, |_, _, _, _, _, _, _| panic!("landing repeat"));
+        assert_eq!(player.current_seek_serial(), serial);
+        if displayed {
+            player.set_last_displayed_pts_for_test(11.0);
+            player.displayed_frame_seq.fetch_add(1, Ordering::Release);
+        }
+        // No picture / EOF uses the same override release as one-frame stepping.
+        player.clock.clear_seek_target_override(serial);
+        let (_tx, _) = begin(&player, 1, 5);
+        assert_eq!(
+            player.frame_jump.lock().unwrap().as_ref().unwrap().base,
+            11.0
+        );
+    }
+    let player = player();
+    player.complete_frame_jump_for_test(1, 30, 11.0);
+    player.set_last_displayed_pts_for_test(11.0);
+    player.displayed_frame_seq.fetch_add(1, Ordering::Release);
+    player.step_frame(1);
+    assert_eq!(player.frame_step_base(), Some(11.0));
 }
 
 #[test]
@@ -106,6 +267,8 @@ fn frame_jump_1354_fallback_and_direction_after_clamp() {
     for (base, direction, expected) in [
         (10.0, -1, 9.0),
         (10.0, 1, 11.0),
+        (29.8, 1, 29.9),
+        (29.95, 1, 29.95),
         (30.0, 1, 30.0),
         (31.0, 1, 31.0),
         (0.0, -1, 0.0),

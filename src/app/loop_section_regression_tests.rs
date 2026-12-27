@@ -282,6 +282,8 @@ fn frame_jump_1354_app_repeat_boundaries_match_ordinary_seek_after_play() {
                 ] {
                     let player = app.fs_video_player(idx).unwrap();
                     player.set_ab_repeat(ab);
+                    player.set_last_displayed_pts_for_test(15.0);
+                    let serial = player.current_seek_serial();
                     if jump {
                         player.complete_frame_jump_for_test(
                             if target < 15.0 { -1 } else { 1 },
@@ -291,6 +293,8 @@ fn frame_jump_1354_app_repeat_boundaries_match_ordinary_seek_after_play() {
                     } else {
                         player.seek_paused(target);
                     }
+                    assert_eq!(player.current_seek_serial(), serial + 1);
+                    assert_eq!(player.user_seek_base_secs_for_test(), target);
                     land(app, idx, target);
                     apply(app, idx, route);
                     tick(app, idx, route);
