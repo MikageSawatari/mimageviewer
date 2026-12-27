@@ -5910,7 +5910,6 @@ impl App {
             Ev::Window(WinEv::MouseButton(button))
                 if button.button == NativeVideoMouseButton::Left
                     && button.down == down
-                    && !button.double_click
         )
     }
 
@@ -6089,9 +6088,7 @@ impl App {
         let parked = self.native_video_parked_live_input_window_id;
         let eaten = matches!(event, WinEv::MouseActivationEaten(_));
         let left = match event {
-            WinEv::MouseButton(button)
-                if button.button == NativeVideoMouseButton::Left && !button.double_click =>
-            {
+            WinEv::MouseButton(button) if button.button == NativeVideoMouseButton::Left => {
                 Some(button.down)
             }
             _ => None,
