@@ -5232,7 +5232,7 @@ codex exec --sandbox read-only -o /tmp/codex-video.txt \
 桁数が同じなら位置の数字が変わっても隣の部品は動かない。既存の省略順序に渡した実測幅で
 狭幅へ切り替える（K1・K4）。新しい compact 状態・同期 owner・周期 repaint は足さない（K5）。
 ウィンドウ所有・detached 述語・viewport 経路は変更しない。
-回帰テストは `time_millis_1354_`。実装時点ではテスト未実行、画像未生成、実機未確認。
+回帰テストは `time_millis_1354_`。結果はバックログの §1.1354。実機は未確認。
 
 利用者がeef62147fの約820px窓で、3音声トラックの動画の時間とループ / 連続再生が
 重なり、「音声 N」も消えることを実機確認した。これは音楽ビューとは別のnative動画HUD。
@@ -5623,9 +5623,10 @@ player は受信口・取消印・基準・方向・N・開始時のseek世代�
 tickでも結果未着のまま世代違い・再生意図・DSP取得待ちを検出して破棄する。開始時と同じ世代で停止意図なら
 確定PTSへ停止シークを1回発行し、未確定なら平均fpsの概算を使う。丸め後に方向を逆転させない。
 確定Pは `clamp_exact_frame_target`、未確定の概算は通常の `clamp_seek_target` で丸める。
-durationを越える実在Pは、engineの `handle_seek_request` 自体が [0,duration] に丸めるため今回は通さない。
-この末尾制限にはengineとの整合が別途必要。通常の `seek_paused` と発行後の処理を共用し、
-着地時に既存の `frame_step_base` と表示seqを登録する。1コマ・Nコマ双方を絵が来るまで拒否し、
+durationを越える実在Pも、engineの `handle_seek_request` の丸めと行き先をそろえるため [0,duration] に丸める。
+この時はPより手前の絵で止まることがある。外すにはengineとの整合が別途必要。通常の `seek_paused` と発行後の処理を共用し、
+発行時に、既存の `frame_step_base` へ**動く前の位置** (1コマと同じ。行き先ではない) を、あわせて表示seqを登録する。
+絵が出ないまま待ちが解けた時は、次の押下がまだ表示中の絵から始まる。1コマ・Nコマ双方を絵が来るまで拒否し、
 override解除で待ちも解ける点は既存1コマと同じ。UIでjoin・待機・再試行はしない。
 demux/clock/engine/audio/decoderの動作は変更せず、decoderでは映像ストリーム選択関数だけを切り出す。
 
@@ -5634,7 +5635,7 @@ ParkedLive は `poll_parked_live_detached_windows` から各playerをtickする�
 `LogicOnly` はtickしない。非表示rootの停止中playerは常駐メディアwakeの対象外で、
 vendorの無い作業場所では完了時のroot wakeが描画パスへ届くかまでは未確認。
 実装時の確認はソースのみ。`frame_jump_1354_` テストは純粋なパケット列、既存playerの接続道具、
-既存TS/MP4素材の連続復号PTS正解列・本体復号出力の画素番号を使用し、この作業ではビルド・実行していない。
+既存TS/MP4素材の連続復号PTS正解列・本体復号出力の画素番号を使用する。結果はバックログの §1.1354。
 操作・設定・小数秒表示は後段。HEVC非表示指定・不対フィールド等による数コマの差は設計の許容範囲。
 
 ## 音響調整の FX (§1.1142)

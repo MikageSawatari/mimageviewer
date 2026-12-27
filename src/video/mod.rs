@@ -15114,8 +15114,10 @@ impl VideoPlayer {
         self.note_playback_move(SeekOrigin::User);
         self.clear_frame_step_target();
         self.seek_paused_exact_internal(target);
+        // Keep the picture we left, as one-frame stepping does. If no picture comes,
+        // the next press must start from what is still shown, not from `target`.
         self.frame_step_base_bits
-            .store(target.to_bits(), Ordering::Release);
+            .store(pending.base.to_bits(), Ordering::Release);
         self.frame_step_issued_display_seq.store(
             self.displayed_frame_seq.load(Ordering::Acquire),
             Ordering::Release,

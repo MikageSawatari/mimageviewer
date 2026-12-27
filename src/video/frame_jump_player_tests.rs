@@ -218,11 +218,17 @@ fn frame_jump_1354_landing_wait_covers_both_counts_and_releases() {
         }
         // No picture / EOF uses the same override release as one-frame stepping.
         player.clock.clear_seek_target_override(serial);
+        // Without a new picture, both kinds of press start from the one still shown.
+        let shown = if displayed { 11.0 } else { 10.0 };
         let (_tx, _) = begin(&player, 1, 5);
         assert_eq!(
             player.frame_jump.lock().unwrap().as_ref().unwrap().base,
-            11.0
+            shown
         );
+        player.cancel_frame_jump();
+        player.step_frame(-1);
+        assert_eq!(player.current_seek_serial(), serial + 1);
+        assert_eq!(player.frame_step_base(), Some(shown));
     }
     let player = player();
     player.complete_frame_jump_for_test(1, 30, 11.0);
