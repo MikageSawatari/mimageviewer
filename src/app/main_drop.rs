@@ -335,14 +335,8 @@ impl App {
     ) -> CapturedMainDropGeometry {
         let list_presented = main_chrome_drawn;
         #[cfg(windows)]
-        let list_presented = list_presented
-            && !(self.video_presentation_transition.is_transitioning()
-                && (self
-                    .video_presentation_transition
-                    .last_committed_presentation()
-                    == super::ViewerPresentation::MainWindow
-                    || self.video_presentation_transition.target()
-                        == super::ViewerPresentation::MainWindow));
+        let list_presented =
+            list_presented && !self.video_switch_involves_main_window_in_any_context();
         let mut geometry = DropGeometry {
             list_presented,
             pane_rect: egui::Rect::NOTHING,
