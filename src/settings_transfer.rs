@@ -579,6 +579,7 @@ preferences_policy! {
         still_seek_hover_preview_mode: StillSeekHoverPreviewMode => ("静止画シークのホバープレビュー", |_, _| true, plain, plain);
         still_seek_bar_with_strip: StillSeekBarWithStrip => ("静止画サムネイル列とシークバー", |_, _| true, plain, plain);
         video_volume: f64 => ("動画の音量", |v, _raw| (0.0..=VIDEO_VOLUME_MAX).contains(v) && raw_range(_raw, 0.0, VIDEO_VOLUME_MAX), plain, plain);
+        video_time_show_millis: bool => @prefs("再生時間を小数点以下 3 桁まで表示する", "video/time-millis", |_, _| true, plain, plain);
         video_seek_small_secs: u32 => ("動画の小シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
         video_seek_medium_secs: u32 => ("動画の中シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
         video_seek_large_secs: u32 => ("動画の大シーク量", |v, _raw| (VIDEO_SEEK_SECONDS_MIN..=VIDEO_SEEK_SECONDS_MAX).contains(v), plain, plain);
@@ -1614,6 +1615,55 @@ mod tests {
     }
 
     #[test]
+    fn time_millis_1354_transfer_reset_mcp_and_override() {
+        let source = Settings {
+            video_time_show_millis: true,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let raw: Value = serde_json::from_str(&exported.json).unwrap();
+        assert_eq!(raw["preferences"]["video_time_show_millis"], true);
+        let mut destination = Settings::default();
+        let report = parse_preferences(&exported.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(report.issues.is_empty());
+        assert!(destination.video_time_show_millis);
+
+        let defaults = export_preferences(&Settings::default()).unwrap();
+        parse_preferences(&defaults.json)
+            .unwrap()
+            .apply_to(&mut destination);
+        assert!(
+            !destination.video_time_show_millis,
+            "reset via default preferences"
+        );
+        for enabled in [false, true] {
+            let mut overridden = Settings::default();
+            crate::settings_override::apply(
+                &mut overridden,
+                &std::ffi::OsString::from(json!({"video_time_show_millis": enabled}).to_string()),
+                true,
+            )
+            .unwrap();
+            assert_eq!(overridden.video_time_show_millis, enabled);
+            destination.video_time_show_millis = enabled;
+            parse_preferences(INITIAL_V1)
+                .unwrap()
+                .apply_to(&mut destination);
+            assert_eq!(destination.video_time_show_millis, enabled);
+            let values = json!({"video_time_show_millis": !enabled});
+            let candidate = stage1_validate(&destination, values.as_object().unwrap()).unwrap();
+            assert_eq!(candidate.video_time_show_millis, !enabled);
+            let row = capture_stage1(&candidate, false, false)
+                .into_iter()
+                .find(|row| row.key == "video_time_show_millis")
+                .unwrap();
+            assert_eq!(row.value, json!(!enabled));
+        }
+    }
+
+    #[test]
     fn music_click_1211_transfer_roundtrip_missing_and_stage1() {
         let source = Settings {
             video_click_toggles_playback: false,
@@ -2558,6 +2608,7 @@ mod tests {
             &[StillSeekBarWithStrip::Show, StillSeekBarWithStrip::Hide],
         );
         settings.video_click_toggles_playback = false;
+        settings.video_time_show_millis = !settings.video_time_show_millis;
         settings.video_volume = if settings.video_volume == VIDEO_VOLUME_MAX {
             0.0
         } else {
@@ -3571,13 +3622,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 572); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 573); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            203 // Includes video_speed_cycle (§1.1141), fullscreen_progress_style, the §1.1147 preference, thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+            204 // Includes video_time_show_millis (§1.1354).
         );
         assert_eq!(
             entries
@@ -3670,7 +3721,7 @@ mod tests {
             );
         }
         // Three still-chrome fields are grouped into one wire key.
-        assert_eq!(wire.len(), 201); // 203 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(wire.len(), 202); // 204 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();

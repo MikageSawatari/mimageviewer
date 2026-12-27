@@ -666,6 +666,7 @@ impl NativeBarLockState {
 /// Raw policy owned by the source's viewer context. Resolve at the render destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeChromePolicy {
+    pub video_time_show_millis: bool,
     pub seekbar_wheel_reverse: bool,
     pub seekbar_wheel_pixels: u32,
     pub progress_style: crate::settings::FullscreenProgressStyle,
@@ -681,6 +682,7 @@ pub struct NativeChromePolicy {
 impl Default for NativeChromePolicy {
     fn default() -> Self {
         Self {
+            video_time_show_millis: false,
             seekbar_wheel_reverse: crate::ring_shortcut::default_seekbar_wheel_reverse(),
             seekbar_wheel_pixels: crate::ring_shortcut::SEEKBAR_WHEEL_DEFAULT_PIXELS,
             progress_style: Default::default(),

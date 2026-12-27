@@ -32,6 +32,56 @@ pub(crate) fn format_time_millis(secs: f64) -> String {
     }
 }
 
+// Quantize before formatting so cache identity and the visible value agree. Cap at
+// the last whole millisecond only when the source duration is known.
+pub(crate) fn playback_position_millis(position: f64, duration: f64) -> u64 {
+    let position = (finite_nonnegative(position) * 1000.0).round() as u64;
+    if duration.is_finite() && duration > 0.0 {
+        position.min((duration * 1000.0).floor() as u64)
+    } else {
+        position
+    }
+}
+
+pub(crate) fn format_playback_position(
+    position: f64,
+    duration: f64,
+    show_millis: bool,
+    legacy: impl FnOnce(f64) -> String,
+) -> String {
+    if show_millis {
+        format_time_millis(playback_position_millis(position, duration) as f64 / 1000.0)
+    } else {
+        legacy(position)
+    }
+}
+
+// Reserve by duration, not the current position. HUD digits use a fixed family;
+// measure all repeated digits to cover proportional digits as well as hour growth.
+pub(crate) fn playback_time_widths(
+    duration: f64,
+    duration_label: &str,
+    measure: impl Fn(&str) -> f32,
+) -> (f32, f32) {
+    let template = format_time_millis(duration);
+    (0..=9).fold((0.0_f32, 0.0_f32), |(full, short), digit| {
+        let text: String = template
+            .chars()
+            .map(|c| {
+                if c.is_ascii_digit() {
+                    char::from(b'0' + digit)
+                } else {
+                    c
+                }
+            })
+            .collect();
+        (
+            full.max(measure(&format!("{text} / {duration_label}"))),
+            short.max(measure(&text)),
+        )
+    })
+}
+
 pub(crate) fn format_jump_entry_time(
     secs: f64,
     all_positions: impl IntoIterator<Item = f64>,
@@ -54,6 +104,122 @@ pub(crate) fn format_jump_entry_time(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_millis_1354_unknown_duration_keeps_position() {
+        for duration in [0.0, -1.0, f64::NAN] {
+            for (position, expected) in [(83.678, "1:23.678"), (5025.678, "1:23:45.678")] {
+                assert_eq!(
+                    format_playback_position(position, duration, true, format_time),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn time_millis_1354_format_rounding_and_duration_cap() {
+        for (position, duration, expected) in [
+            (0.0, 300.0, "0:00.000"),
+            (59.9996, 300.0, "1:00.000"),
+            (5025.678, 9296.0, "1:23:45.678"),
+            (83.456, 83.456, "1:23.456"),
+            (83.4568, 83.4568, "1:23.456"),
+            (84.0, 83.4568, "1:23.456"),
+            (-1.0, 300.0, "0:00.000"),
+            (f64::NAN, 300.0, "0:00.000"),
+        ] {
+            assert_eq!(
+                format_playback_position(position, duration, true, format_time),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn time_millis_1354_off_preserves_legacy_and_jump_entries() {
+        for value in [0.0, 59.9996, 5025.678, -1.0, f64::NAN] {
+            assert_eq!(
+                format_playback_position(value, 10.0, false, format_time),
+                format_time(value)
+            );
+            // Each caller retains its own legacy rounding, even beyond duration.
+            let floor = |s: f64| format!("{}", s.max(0.0).floor() as u64);
+            assert_eq!(
+                format_playback_position(value, 10.0, false, floor),
+                floor(value)
+            );
+        }
+        assert_eq!(format_jump_entry_time(80.0, [80.0, 80.04]), "1:20.000");
+        assert_eq!(format_jump_entry_time(80.04, [80.0, 80.04]), "1:20.040");
+        assert_eq!(format_jump_entry_time(600.0, [600.0]), "10:00");
+    }
+
+    #[test]
+    fn time_millis_1354_wiring_and_excluded_surfaces() {
+        // Source-level wiring checks complement CPU rendering tests. They do not
+        // claim to exercise HWNDs, parked viewer lifecycle or native notifications.
+        let fullscreen = include_str!("ui_fullscreen.rs");
+        let parked = fullscreen
+            .split("fn draw_parked_live_music_window(")
+            .nth(1)
+            .unwrap()
+            .split("\n    fn ")
+            .next()
+            .unwrap();
+        assert!(
+            parked.contains("chrome.video_time_show_millis = self.settings.video_time_show_millis")
+        );
+        assert!(parked.contains("format_playback_position("));
+        assert!(parked.contains("self.settings.video_time_show_millis,"));
+        assert!(parked.contains("let duration = format_duration_mm_ss(info.duration_secs)"));
+        let producer = include_str!("app/native_video.rs")
+            .split("fn native_chrome_snapshot_for_generation(")
+            .nth(1)
+            .unwrap()
+            .split("fn sync_mounted_native_chrome_policy(")
+            .next()
+            .unwrap();
+        assert!(producer.contains("video_time_show_millis: self.settings.video_time_show_millis"));
+        for source in [
+            include_str!("ui_music_timeline.rs"),
+            include_str!("app/duration_metadata.rs"),
+            include_str!("app/transcript_display.rs"),
+            include_str!("remote_ipc/video_stream.rs"),
+            include_str!("remote_ipc/video_jump.rs"),
+        ] {
+            assert!(!source.contains("video_time_show_millis"));
+            assert!(!source.contains("format_playback_position"));
+        }
+        let overlay = include_str!("video/native_presenter/overlay_draw.rs");
+        // Tile top bar and navigation preview keep their independent formatters.
+        let unchanged = overlay
+            .split("fn draw_native_top_bar_tile(")
+            .nth(1)
+            .unwrap()
+            .split("fn draw_native_vst3_panel(")
+            .next()
+            .unwrap();
+        assert!(!unchanged.contains("format_playback_position"));
+        let entries = overlay
+            .split("fn format_native_jump_entry_time(")
+            .nth(1)
+            .unwrap()
+            .split("fn format_tile_interval(")
+            .next()
+            .unwrap();
+        assert!(entries.contains("format_jump_entry_time"));
+        assert!(!entries.contains("format_playback_position"));
+        let core = include_str!("video/native_presenter/render_core.rs");
+        let preview = core
+            .split("fn paint_native_seek_preview(")
+            .nth(1)
+            .unwrap()
+            .split("fn set_seek_preview_target(")
+            .next()
+            .unwrap();
+        assert!(!preview.contains("format_playback_position"));
+    }
 
     #[test]
     fn jump_time_uses_millis_for_fractional_or_duplicate_seconds() {

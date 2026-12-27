@@ -668,6 +668,98 @@ fn format_hms(secs: f64) -> String {
     }
 }
 
+#[cfg(all(test, windows))]
+mod time_millis_1354_tests {
+    use super::*;
+
+    #[test]
+    fn time_millis_1354_unknown_duration_keeps_position() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut chrome = music_hud_snapshot_chrome();
+            chrome.video_time_show_millis = true;
+            chrome.duration_secs = 0.0;
+            let measure = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text.into(),
+                        crate::ui_fonts::hud_text_font(14.0),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            };
+            for (position, expected) in [(83.678, "1:23.678"), (5025.678, "1:23:45.678")] {
+                chrome.position_secs = position;
+                let metrics = measure_music_hud_row(ui, &chrome, &[]);
+                assert_eq!(metrics.short_time, expected);
+                assert_eq!(metrics.time_text, format!("{expected} / 0:00"));
+                assert!(
+                    metrics.widths[MusicHudItem::Time as usize].unwrap()
+                        >= measure(&metrics.time_text)
+                );
+                assert!(metrics.short_width >= measure(&metrics.short_time));
+                let mut saw_full = false;
+                let mut saw_short = false;
+                for width in 100..=2000 {
+                    let row =
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 28.0));
+                    let layout = music_hud_row_layout(row, metrics.clone());
+                    if let Some(rect) = layout.rects[MusicHudItem::Time as usize] {
+                        assert!(measure(&layout.time_text) <= rect.width() + 0.001);
+                        saw_full |= layout.time_text == metrics.time_text;
+                        saw_short |= layout.time_text == metrics.short_time;
+                    }
+                }
+                assert!(saw_full && saw_short);
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    fn time_millis_1354_music_full_short_legacy_and_stable_widths() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut chrome = music_hud_snapshot_chrome();
+            chrome.position_secs = 83.678;
+            chrome.duration_secs = 9296.0;
+            let legacy = measure_music_hud_row(ui, &chrome, &[]);
+            assert_eq!(legacy.time_text, "1:23 / 2:34:56");
+            assert_eq!(legacy.short_time, "1:23");
+            chrome.video_time_show_millis = true;
+            let early = measure_music_hud_row(ui, &chrome, &[]);
+            assert_eq!(early.time_text, "1:23.678 / 2:34:56");
+            chrome.position_secs = 5025.678;
+            let long = measure_music_hud_row(ui, &chrome, &[]);
+            assert_eq!(long.time_text, "1:23:45.678 / 2:34:56");
+            assert_eq!(early.widths, long.widths);
+            assert_eq!(early.short_width, long.short_width);
+            let mut saw_short = false;
+            for width in 100..=2000 {
+                let row =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 28.0));
+                let layout = music_hud_row_layout(row, long.clone());
+                saw_short |= layout.time_text == "1:23:45.678"
+                    && layout.rects[MusicHudItem::Time as usize].is_some();
+                for (i, a) in layout.rects.iter().enumerate() {
+                    if let Some(a) = a {
+                        assert!(a.left() >= -0.001 && a.right() <= width as f32 + 0.001);
+                        for b in layout.rects.iter().skip(i + 1).flatten() {
+                            let overlap = a.intersect(*b);
+                            assert!(overlap.width() <= 0.001 || overlap.height() <= 0.001);
+                        }
+                    }
+                }
+            }
+            assert!(saw_short);
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+}
+
 /// 音楽ビュー左パネルの表示オプション。
 ///
 /// 通常の音声ファイルは従来どおりブックマークだけを見出しなしで表示する。再生中の
@@ -979,15 +1071,38 @@ fn measure_music_hud_row(
     };
     let text = format!(
         "{} / {}",
-        format_hms(chrome.position_secs),
+        crate::video_jump::format_playback_position(
+            chrome.position_secs,
+            chrome.duration_secs,
+            chrome.video_time_show_millis,
+            format_hms
+        ),
         format_hms(chrome.duration_secs)
     );
-    let short = format_hms(chrome.position_secs);
+    let short = crate::video_jump::format_playback_position(
+        chrome.position_secs,
+        chrome.duration_secs,
+        chrome.video_time_show_millis,
+        format_hms,
+    );
+    let (time_width, short_width) = if chrome.video_time_show_millis {
+        let (full, position) = crate::video_jump::playback_time_widths(
+            chrome.duration_secs,
+            &format_hms(chrome.duration_secs),
+            |text| measure(text, 14.0),
+        );
+        (
+            full.max(measure(&text, 14.0)),
+            position.max(measure(&short, 14.0)),
+        )
+    } else {
+        (measure(&text, 14.0), measure(&short, 14.0))
+    };
     let mut metrics = MusicHudRowMetrics::new(
         text.clone(),
-        measure(&text, 14.0),
+        time_width,
         short.clone(),
-        measure(&short, 14.0),
+        short_width,
         tracks.len() >= 2,
     );
     for (item, text, size) in [
@@ -4483,6 +4598,7 @@ fn draw_music_normalize_progress(
 #[cfg(windows)]
 pub(crate) fn music_hud_snapshot_chrome() -> MusicChromeViewState {
     MusicChromeViewState {
+        video_time_show_millis: false,
         title: "Music".into(),
         position_secs: 5.0,
         duration_secs: 216.0,

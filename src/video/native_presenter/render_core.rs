@@ -3445,6 +3445,7 @@ struct NativeEguiOverlayState {
     /// 直前の render_once で実際に描画した上部バーの可視状態。
     /// top_bar_visible は hover ヒステリシス用に残し、region はこの snapshot を参照する。
     top_bar_drawn_visible: bool,
+    video_time_show_millis: bool,
     progress_style: crate::settings::FullscreenProgressStyle,
     native_seek_presentation: FsProgressStyle,
     /// 直前の render_once で実際に描画した下部バーの可視状態。
@@ -13141,6 +13142,7 @@ impl NativeEguiOverlayState {
             seek_strip_pending_inventory: None,
             jump_textures: HashMap::new(),
             top_bar_drawn_visible: false,
+            video_time_show_millis: false,
             progress_style: crate::settings::FullscreenProgressStyle::Standard,
             native_seek_presentation: FsProgressStyle::Standard,
             bottom_hud_visible: false,
@@ -14794,6 +14796,10 @@ impl NativeEguiOverlayState {
     }
 
     fn set_chrome_state(&mut self, state: crate::video::NativeChromeState) {
+        if self.video_time_show_millis != state.policy.video_time_show_millis {
+            self.video_time_show_millis = state.policy.video_time_show_millis;
+            self.dirty = true;
+        }
         self.seekbar_wheel_reverse = state.policy.seekbar_wheel_reverse;
         self.seekbar_wheel_pixels = state.policy.seekbar_wheel_pixels;
         if self.left_panel_locked != state.policy.left_locked {
@@ -17602,6 +17608,7 @@ impl NativeEguiOverlayState {
                         overlay_height_points,
                         position_secs,
                         duration_secs,
+                        self.video_time_show_millis,
                         video_metadata.as_ref(),
                         panorama_pose,
                         video_zoom_scale,
@@ -17984,6 +17991,7 @@ impl NativeEguiOverlayState {
                                     btn_size,
                                     position_secs,
                                     duration_secs,
+                                    self.video_time_show_millis,
                                     playback_speed,
                                     volume,
                                     ordinal,
@@ -21264,6 +21272,7 @@ fn draw_native_bottom_snapshot_with_popup(
             rows.button_size,
             5.0,
             30.0,
+            false,
             1.0,
             1.0,
             Some(1),
@@ -24920,6 +24929,71 @@ mod chrome_suppression_interaction_tests {
         assert!(overlay.frame_step_hold.is_none());
         frame(&mut overlay);
         assert!(!overlay.egui_ctx.read_response(id).unwrap().enabled());
+    }
+
+    #[test]
+    fn time_millis_1354_native_policy_pause_seek_and_draw() {
+        let (mut overlay, mut chrome) = fixture(false);
+        chrome.policy.bars.top_locked = true;
+        overlay.set_chrome_state(chrome);
+        chrome.policy.video_time_show_millis = true;
+        overlay.dirty = false;
+        overlay.set_chrome_state(chrome);
+        assert!(overlay.dirty, "paused settings change must invalidate HUD");
+        overlay.set_metadata(Some(native_hud_multitrack_fixture_metadata()));
+        overlay.resize_dimensions(2000, 360);
+        overlay.update_video_state(
+            150.111, 150.111, 600.0, false, 1.0, false, 0, 1.0, false, false, 1,
+        );
+        for _ in 0..4 {
+            frame(&mut overlay);
+        }
+        let output = frame(&mut overlay);
+        let texts: Vec<_> = output
+            .full_output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"2:30.111 / 10:00"));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("2:30.111") && !t.contains('/')),
+            "top second line"
+        );
+        drop(output);
+        overlay.dirty = false;
+        overlay.update_video_state(
+            150.144, 150.144, 600.0, false, 1.0, false, 0, 1.0, false, false, 2,
+        );
+        assert!(overlay.dirty, "same-second paused frame seek");
+        let output = frame(&mut overlay);
+        assert!(output.full_output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "2:30.144 / 10:00")
+        ));
+        drop(output);
+        // Enter playback first, then isolate a normal sub-threshold clock update.
+        overlay.update_video_state(
+            150.144, 150.144, 600.0, true, 1.0, false, 0, 1.0, false, false, 2,
+        );
+        overlay.dirty = false;
+        overlay.update_video_state(
+            150.154, 150.154, 600.0, true, 1.0, false, 0, 1.0, false, false, 2,
+        );
+        assert!(
+            !overlay.dirty,
+            "millis must not increase playback repaint frequency"
+        );
+        chrome.policy.video_time_show_millis = false;
+        overlay.set_chrome_state(chrome);
+        let output = frame(&mut overlay);
+        assert!(output.full_output.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "2:30 / 10:00")
+        ));
     }
 
     #[test]

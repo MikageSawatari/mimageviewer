@@ -10294,6 +10294,7 @@ impl App {
             });
         crate::video::NativeChromeSnapshot {
             policy: crate::video::NativeChromePolicy {
+                video_time_show_millis: self.settings.video_time_show_millis,
                 seekbar_wheel_reverse: self.settings.ring_shortcuts.seekbar_wheel_reverse,
                 seekbar_wheel_pixels: self.settings.ring_shortcuts.seekbar_wheel_pixels,
                 bars: self.native_bar_lock_state(),
