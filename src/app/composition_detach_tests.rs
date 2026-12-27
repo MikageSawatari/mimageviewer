@@ -89,9 +89,15 @@ fn assert_migrations_unconsumed(fixture: &PlainFolderFixture) {
     }
     assert_eq!(fixture.app.rename_migration_queue.len(), 1);
     assert_eq!(fixture.app.rename_migration_queue[0], fixture.queued);
+    // The enqueue time is deliberately not persisted, so a reloaded job counts as a replay.
+    let persisted = [&fixture.in_flight, &fixture.queued].map(|job| {
+        let mut job = job.clone();
+        job.enqueued_at_ms = None;
+        job
+    });
     assert_eq!(
         crate::rename_key_migration::journal_load(fixture.app.tmp.path()).unwrap(),
-        vec![fixture.in_flight.clone(), fixture.queued.clone()],
+        persisted,
         "unfinished generic work remains in its existing durable journal"
     );
 }

@@ -489,12 +489,19 @@ fn cancel_drops_both_receivers_without_waiting_or_replacing_accepted_rows() {
         ),
         "prepare sender must be retired"
     );
-    assert!(
-        output_tx
-            .send(SearchPrepareOutput::EverythingFailed("late".into()))
-            .is_err(),
-        "late worker completion must have no receiver"
-    );
+    // Another thread retires the pair, command sender first, so the output receiver can
+    // outlive the disconnect seen above for a moment.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while output_tx
+        .send(SearchPrepareOutput::EverythingFailed("late".into()))
+        .is_ok()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "late worker completion must have no receiver"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(!app.everything_search_progress_visible());
     assert_eq!(app.items, old_rows);
     assert_eq!(app.items_generation, old_generation);

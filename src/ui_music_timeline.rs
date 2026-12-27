@@ -77,9 +77,39 @@ pub const MUSIC_VIEW_BG: egui::Color32 = egui::Color32::from_gray(18);
 
 // ── row raster cache + worker ──
 
+#[derive(Clone, Copy)]
+struct MusicTimelineDrawnView {
+    graph: egui::Rect,
+    clip: egui::Rect,
+    position: f64,
+    row_secs: f64,
+    rows: usize,
+}
+
+impl MusicTimelineDrawnView {
+    fn row_visible(self, position: f64) -> bool {
+        let row_h = TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP + TIMELINE_METRICS_H;
+        timeline_playhead_row_rect(
+            self.graph,
+            position,
+            self.row_secs,
+            row_h,
+            TIMELINE_ROW_GAP,
+            self.rows,
+        )
+        .is_some_and(|row| self.clip.intersects(row))
+    }
+
+    fn repeat_return_needs_center(self, target: f64) -> bool {
+        self.row_visible(self.position) && !self.row_visible(target)
+    }
+}
+
 #[derive(Default)]
 pub struct TimelineTextureCache {
     key: Option<TimelineTextureCacheKey>,
+    last_drawn_view: Option<MusicTimelineDrawnView>,
+    seen_moves: crate::video::playback_moves::PlaybackMoves,
     rows: Vec<Option<TimelineRowTexture>>,
     pending: Vec<Option<TimelinePendingRow>>,
     row_versions: Vec<u64>,
@@ -168,6 +198,22 @@ impl TimelineTextureCacheKey {
 }
 
 impl TimelineTextureCache {
+    pub(crate) fn note_moves(&mut self, moves: crate::video::playback_moves::PlaybackMoves) {
+        self.seen_moves = moves;
+    }
+
+    pub(crate) fn needs_move_center(
+        &self,
+        moves: crate::video::playback_moves::PlaybackMoves,
+        target: f64,
+    ) -> bool {
+        moves.moves != self.seen_moves.moves
+            || (moves.loop_returns != self.seen_moves.loop_returns
+                && self
+                    .last_drawn_view
+                    .is_some_and(|view| view.repeat_return_needs_center(target)))
+    }
+
     /// Seed PNG fixtures with the production row rasterizer after the actual
     /// view has resolved its cache key. No worker timing or repaint wait is used.
     #[cfg(all(test, windows))]
@@ -227,6 +273,8 @@ impl TimelineTextureCache {
         self.pending.clear();
         self.row_versions.clear();
         self.last_analysis_version = 0;
+        self.last_drawn_view = None;
+        self.seen_moves = Default::default();
     }
 
     /// 解析結果の版数が変わったら（progressive partial → 成長 / partial → final）、
@@ -662,6 +710,13 @@ pub fn draw_music_timeline(
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
+    cache.last_drawn_view = Some(MusicTimelineDrawnView {
+        graph: graph_rect,
+        clip: clip_rect,
+        position: position_secs,
+        row_secs,
+        rows,
+    });
     let mut auto_scrolled = false;
     if let Some(playhead_rect) =
         timeline_playhead_row_rect(graph_rect, position_secs, row_secs, row_h, row_gap, rows)
@@ -796,6 +851,18 @@ pub fn draw_music_timeline(
             row_secs,
             duration_secs,
         );
+    }
+    #[cfg(test)]
+    {
+        // `Response` also locks the context, so read it before entering `data_mut`.
+        let probe = (
+            response.is_pointer_button_down_on(),
+            response.dragged_by(egui::PointerButton::Primary),
+            seek_request,
+        );
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique("music_timeline_primary_seek_probe"), probe)
+        });
     }
     let background_clicked = response.clicked()
         && response.interact_pointer_pos().is_some()
@@ -3956,5 +4023,66 @@ mod tests {
             let p = image.pixels()[1 * 10 + x];
             assert_eq!(p, egui::Color32::BLACK, "music view x={x} must stay plain");
         }
+    }
+}
+
+#[cfg(test)]
+mod center_repeat_tests {
+    use super::*;
+
+    #[test]
+    fn music_timeline_repeat_centers_only_visible_to_invisible_return() {
+        let stride =
+            TIMELINE_WAVEFORM_H + TIMELINE_INNER_GAP + TIMELINE_METRICS_H + TIMELINE_ROW_GAP;
+        let view = MusicTimelineDrawnView {
+            graph: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 40.0 * stride)),
+            clip: egui::Rect::from_min_size(
+                egui::pos2(0.0, 10.0 * stride),
+                egui::vec2(600.0, 3.0 * stride),
+            ),
+            position: 315.0,
+            row_secs: 30.0,
+            rows: 40,
+        };
+        assert!(view.repeat_return_needs_center(0.0));
+        assert!(!view.repeat_return_needs_center(345.0));
+        let browsing = MusicTimelineDrawnView {
+            position: 900.0,
+            ..view
+        };
+        assert!(!browsing.repeat_return_needs_center(0.0));
+        assert!(!browsing.repeat_return_needs_center(315.0));
+        let mut cache = TimelineTextureCache::default();
+        cache.last_drawn_view = Some(view);
+        assert!(cache.needs_move_center(
+            crate::video::playback_moves::PlaybackMoves {
+                moves: 0,
+                loop_returns: 1
+            },
+            0.0
+        ));
+        let loop_move = crate::video::playback_moves::PlaybackMoves {
+            moves: 0,
+            loop_returns: 1,
+        };
+        cache.note_moves(loop_move);
+        assert!(!cache.needs_move_center(loop_move, 0.0));
+        cache.last_drawn_view = Some(browsing);
+        let another_loop = crate::video::playback_moves::PlaybackMoves {
+            moves: 0,
+            loop_returns: 2,
+        };
+        assert!(!cache.needs_move_center(another_loop, 0.0));
+        cache.note_moves(another_loop);
+        let ordinary_and_loop = crate::video::playback_moves::PlaybackMoves {
+            moves: 1,
+            loop_returns: 3,
+        };
+        assert!(cache.needs_move_center(ordinary_and_loop, 0.0));
+        cache.note_moves(ordinary_and_loop);
+        assert!(!cache.needs_move_center(ordinary_and_loop, 0.0));
+        cache.clear();
+        assert!(!cache.needs_move_center(loop_move, 0.0));
+        assert!(cache.needs_move_center(ordinary_and_loop, 0.0));
     }
 }

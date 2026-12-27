@@ -3635,9 +3635,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -8078,8 +8077,8 @@ impl App {
             (
                 player.path().clone(),
                 crate::video::decoder::boundary_starts_from_chapters(chapters),
-                player.user_seek_base_secs(),
-                player.position_secs(),
+                player.marker_selection_position_secs(),
+                player.loop_position_secs(),
                 player.current_seek_serial(),
             )
         };
@@ -8139,12 +8138,19 @@ impl App {
         // Phase 1: player + cache から必要データを snapshot。再生中でなければ何もしない。
         // 一時停止 / scrub 中は baseline だけ最新位置に更新 (Codex P2 第7ラウンド —
         // 一時停止中に境界手前へ scrub すると即ループ開始点へ戻されるのを防ぐ)。
+        // A-B は実位置で判定する。停止中の baseline も揃えないと B ちょうどで止めた時に B を越える。
+        let ab = self.player_ab_repeat(fs_idx);
+        let ab_active = matches!(ab, crate::video::AbRepeatState::Active { .. });
         let (cur, serial, is_playing, speed) = {
             let Some(FsCacheEntry::Video { player, .. }) = self.fs_cache.get(&fs_idx) else {
                 return None;
             };
             (
-                player.position_secs(),
+                if ab_active {
+                    player.position_secs()
+                } else {
+                    player.loop_position_secs()
+                },
                 player.current_seek_serial(),
                 player.is_playing(),
                 player.playback_speed(),
@@ -8155,7 +8161,7 @@ impl App {
             return None;
         }
 
-        if let crate::video::AbRepeatState::Active { a, b } = self.player_ab_repeat(fs_idx) {
+        if let crate::video::AbRepeatState::Active { a, b } = ab {
             return self.tick_ab_repeat_boundary(fs_idx, cur, serial, speed, a, b);
         }
         let display_mode = self.settings.video_loop_mode;
@@ -17450,9 +17456,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -19353,6 +19358,10 @@ mod close_return_target_admission_tests {
 }
 
 #[cfg(all(test, windows))]
+#[path = "loop_section_regression_tests.rs"]
+mod loop_section_regression_tests;
+
+#[cfg(all(test, windows))]
 mod configurable_video_seek_dispatch_tests {
     use super::*;
 
@@ -20570,7 +20579,7 @@ mod configurable_video_seek_dispatch_tests {
         }
     }
 
-    fn setup_seek_app() -> (crate::app::AppTestEnvForTest, usize) {
+    pub(super) fn setup_seek_app() -> (crate::app::AppTestEnvForTest, usize) {
         let mut app = crate::app::setup_app_for_test();
         app.settings.video_seek_small_secs = 3;
         app.settings.video_seek_medium_secs = 17;

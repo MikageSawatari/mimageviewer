@@ -3,7 +3,6 @@ pub(super) fn error(e: &change::KeyError) -> String {
     match e {
         change::KeyError::Full => "3 つまでです。先に外してください".into(),
         change::KeyError::Invalid(e) => controls::key_input_error_message(e).into(),
-        change::KeyError::Peer { reason, .. } => controls::key_input_error_message(reason).into(),
     }
 }
 pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
@@ -15,7 +14,14 @@ pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
                     .desired_width(width)
                     .align(egui::Align2::LEFT_CENTER)
             });
-            super::super::access(&response, "追加するキー");
+            super::super::access(
+                &response,
+                if k.purpose == KeyPurpose::Inspect {
+                    "調べるキー"
+                } else {
+                    "追加するキー"
+                },
+            );
             if response.changed() {
                 k.remove_peers = false;
                 k.preview = None;
@@ -36,6 +42,8 @@ pub(super) fn body(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &mut KeyPick) {
         ui.add(
             egui::Label::new(if k.mode == EntryMode::Text {
                 "使えるキーの名前を入力します (例: Ctrl+K)"
+            } else if k.purpose == KeyPurpose::Inspect {
+                "調べたいキーを押すか、下の図から選びます"
             } else {
                 "追加したいキーを押すか、下の図から選びます"
             })
@@ -335,14 +343,11 @@ pub(super) fn result(ui: &mut egui::Ui, s: &Settings, k: &mut KeyPick) {
                     ui.label(message);
                 }
             }
-            if let Some(e) = &addition.blocked_peer {
-                ui.colored_label(ui.visuals().warn_fg_color, error(e));
-            }
         }
     }
 }
 
-pub(super) fn inspect_result(ui: &mut egui::Ui, map: &Keymap, k: &KeyPick) {
+pub(super) fn inspect_result(ui: &mut egui::Ui, key_owners: &KeyOwners, k: &KeyPick) {
     if let KeyValue::Rejected(message) = &k.value {
         ui.label(message);
         return;
@@ -353,7 +358,13 @@ pub(super) fn inspect_result(ui: &mut egui::Ui, map: &Keymap, k: &KeyPick) {
     }
     match crate::keymap::parse_operation_chord(k.key_text()) {
         Ok(chord) => {
-            let owners = controls::actions_for_chord(map, chord, None);
+            let owners: Vec<_> = key_owners
+                .get(&chord)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|a| a.is_user_facing())
+                .collect();
             if owners.is_empty() {
                 ui.label("今はどの操作にも使われていません");
             }

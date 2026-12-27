@@ -46,6 +46,8 @@ pub struct BookAppendSummary {
     pub first_path: Option<PathBuf>,
     pub edit_copies: Vec<BookPathMapping>,
     pub semantic_copies: Vec<BookPathMapping>,
+    /// Only successfully published video destinations; playback memory is never copied.
+    pub created_videos: Vec<BookPathMapping>,
     pub erase_fallback_pages: usize,
     pub ai_notes: crate::ai::upscale_selection::AiNoteCounts,
     pub skipped_hidden: usize,
@@ -1196,6 +1198,18 @@ pub fn normalize_book_name(input: &str) -> String {
     sanitize_filename(input, DEFAULT_BOOK_NAME)
 }
 
+pub(crate) const UNMODIFIABLE_BOOK_NAME: &str =
+    "この名前の本は mIV では変更できません。エクスプローラーでフォルダの名前を変えてください";
+
+/// Existing shelf names must never be resolved as a different, sanitized name.
+/// New names still go through `normalize_book_name` at their input boundary.
+pub(crate) fn validate_existing_book_name(name: &str) -> Result<(), String> {
+    if normalize_book_name(name) != name {
+        return Err(UNMODIFIABLE_BOOK_NAME.into());
+    }
+    Ok(())
+}
+
 pub fn book_folder(root: &Path, name: &str) -> PathBuf {
     root.join(normalize_book_name(name))
 }
@@ -1445,6 +1459,7 @@ pub(crate) fn rename_book(
     old_name: &str,
     new_name: &str,
 ) -> Result<BookOpResult, String> {
+    validate_existing_book_name(old_name)?;
     let before = crate::book_order::read_snapshot(root);
     let result = rename_book_at(&crate::data_dir::get(), root, old_name, new_name)?;
     let mutation = match &result {
@@ -1465,7 +1480,8 @@ pub(crate) fn rename_book_at(
     old_name: &str,
     new_name: &str,
 ) -> Result<BookOpResult, String> {
-    let old_name = normalize_book_name(old_name);
+    validate_existing_book_name(old_name)?;
+    let old_name = old_name.to_owned();
     let new_name = normalize_book_name(new_name);
     let from = book_folder(root, &old_name);
     let to = book_folder(root, &new_name);
@@ -1561,6 +1577,7 @@ pub(crate) fn rename_book_at(
 }
 
 pub(crate) fn delete_book(root: &Path, name: &str) -> Result<BookOpResult, String> {
+    validate_existing_book_name(name)?;
     let before = crate::book_order::read_snapshot(root);
     let result = delete_book_at(&crate::data_dir::get(), root, name)?;
     let mutation = crate::book_order::BookShelfMutation::Deleted(normalize_book_name(name));
@@ -1588,7 +1605,8 @@ fn delete_book_at_with_fs(
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     remove: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<BookOpResult, String> {
-    let name = normalize_book_name(name);
+    validate_existing_book_name(name)?;
+    let name = name.to_owned();
     let path = book_folder(root, &name);
     ensure_direct_book_target(root, &path)?;
     ensure_books_recovered(data_dir, &[&path])?;
@@ -1702,6 +1720,7 @@ fn append_pages_with_control(
     raw: Option<&crate::raw::RawDecodeContext>,
     export_cancel: Option<&AtomicBool>,
 ) -> Result<BookOpResult, String> {
+    validate_existing_book_name(&book_name)?;
     // Existing-book Append changes pages, not shelf membership. Keep its
     // count-delta terminal independent of every other book's page enumeration.
     let folder = book_folder(&root, &book_name);
@@ -1809,6 +1828,7 @@ fn append_pages_controlled(
     mut observe: impl FnMut(AppendPageBoundary, &Path),
     export_cancel: Option<&AtomicBool>,
 ) -> Result<BookOpResult, String> {
+    validate_existing_book_name(&book_name)?;
     if export_cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
         return Err(EXPORT_APPEND_CANCELLED.into());
     }
@@ -1870,6 +1890,7 @@ fn append_pages_controlled(
     let mut first_path = None;
     let mut edit_copies = Vec::new();
     let mut semantic_copies = Vec::new();
+    let mut created_videos = Vec::new();
     let mut erase_fallback_pages = 0;
     let mut ai_notes = crate::ai::upscale_selection::AiNoteCounts::default();
     let mut restore_declines =
@@ -1950,6 +1971,10 @@ fn append_pages_controlled(
             }
         }
         if is_book_video_path(&dest) {
+            created_videos.push(BookPathMapping {
+                from: byte_copy_source.clone().unwrap_or_else(|| dest.clone()),
+                to: dest.clone(),
+            });
             cache_errors.extend(video_cache_invalidation::invalidate_changed_video_paths(
                 &data_dir,
                 std::slice::from_ref(&dest),
@@ -1996,6 +2021,7 @@ fn append_pages_controlled(
         first_path,
         edit_copies,
         semantic_copies,
+        created_videos,
         erase_fallback_pages,
         ai_notes,
         skipped_hidden,
@@ -2124,7 +2150,7 @@ fn transfer_pages_between_books_with_identity(
         return Err("本にページがありません".to_string());
     }
     ensure_direct_book_target(&root, &source_folder)?;
-    let target_book_name = normalize_book_name(&target_book_name);
+    validate_existing_book_name(&target_book_name)?;
     let target_folder = book_folder(&root, &target_book_name);
     ensure_direct_book_target(&root, &target_folder)?;
     ensure_books_recovered(data_dir, &[&source_folder, &target_folder])?;
@@ -3566,7 +3592,7 @@ fn compose_book_page_with_cancel(
         {
             match crate::export_crop::CropDb::open_at(db_path) {
                 Ok(db) => {
-                    if let Err(error) = db.set(page_key, resolved) {
+                    if let Err(error) = db.adopt_source_size(page_key, crop, resolved) {
                         crate::logger::log(format!(
                             "books: failed to adopt legacy crop source size key={page_key} error={error}"
                         ));
@@ -7430,6 +7456,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_crop_adoption_by_composite_keeps_a_newer_row() {
+        // 1.1322: the row was changed or removed after this export took its snapshot.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("export_crop.db");
+        let key = "c:/legacy-changed.png";
+        let legacy = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 2.0,
+                min_y: 1.0,
+                max_x: 6.0,
+                max_y: 3.0,
+            },
+            aspect_mode: crate::export_crop::CropAspectMode::Free,
+            source_size: None,
+        };
+        let changed = crate::export_crop::CropSettings {
+            rect: crate::export_crop::CropRect {
+                min_x: 0.0,
+                ..legacy.rect
+            },
+            source_size: Some([8, 4]),
+            ..legacy
+        };
+        let db = crate::export_crop::CropDb::open_at(&db_path).unwrap();
+        for newer in [None, Some(changed)] {
+            match newer {
+                Some(newer) => db.set(key, newer).unwrap(),
+                None => db.remove(key).unwrap(),
+            }
+            let mut edits = empty_baked_edits();
+            edits.export_crop = Some(legacy);
+            edits.crop_legacy_writeback = Some((db_path.clone(), key.to_string()));
+            let base = egui::ColorImage::filled([8, 4], egui::Color32::WHITE);
+
+            let result = compose_book_page(base, &edits).unwrap();
+
+            assert_eq!(result.image.resolution(), [4, 2]);
+            assert_eq!(db.get(key), newer);
+        }
+    }
+
+    #[test]
     fn refused_legacy_crop_basis_preserves_existing_db_row() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("export_crop.db");
@@ -7563,6 +7631,64 @@ mod tests {
     fn sanitize_book_name_preserves_japanese_and_replaces_windows_invalids() {
         assert_eq!(normalize_book_name("  名前:なし?  "), "名前_なし_");
         assert_eq!(normalize_book_name("..."), DEFAULT_BOOK_NAME);
+    }
+
+    #[test]
+    fn section1348_existing_book_mutations_never_resolve_a_different_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("books");
+        let data = tmp.path().join("data");
+        for name in [".旅行", "旅行"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join("0001_page.jpg"), name.as_bytes()).unwrap();
+        }
+        let src = tmp.path().join("incoming.jpg");
+        fs::write(&src, b"incoming").unwrap();
+        assert_eq!(
+            append_pages_at(
+                data.clone(),
+                root.clone(),
+                ".旅行".into(),
+                vec![BookPageSource::File {
+                    src,
+                    original_name: "incoming.jpg".into(),
+                }]
+            )
+            .unwrap_err(),
+            UNMODIFIABLE_BOOK_NAME
+        );
+        assert_eq!(
+            delete_book_at(&data, &root, ".旅行").unwrap_err(),
+            UNMODIFIABLE_BOOK_NAME
+        );
+        assert_eq!(
+            rename_book_at(&data, &root, ".旅行", "renamed").unwrap_err(),
+            UNMODIFIABLE_BOOK_NAME
+        );
+        for name in [".旅行", "旅行"] {
+            assert_eq!(
+                fs::read(root.join(name).join("0001_page.jpg")).unwrap(),
+                name.as_bytes()
+            );
+            assert_eq!(fs::read_dir(root.join(name)).unwrap().count(), 1);
+        }
+        assert!(!root.join("renamed").exists());
+        assert!(
+            !data.exists(),
+            "refusal must precede mutation of metadata stores"
+        );
+    }
+
+    #[test]
+    fn section1348_new_book_and_rename_input_still_normalize_whitespace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("books");
+        let data = tmp.path().join("data");
+        create_book_unordered_at(&data, &root, "  旅行  ").unwrap();
+        assert!(root.join("旅行").is_dir());
+        rename_book_at(&data, &root, "旅行", "  新しい旅行  ").unwrap();
+        assert!(!root.join("旅行").exists());
+        assert!(root.join("新しい旅行").is_dir());
     }
 
     #[test]

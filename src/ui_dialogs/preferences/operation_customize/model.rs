@@ -26,22 +26,6 @@ impl CandidateTarget {
     }
 }
 
-pub fn gesture_rows(settings: &RingShortcutSettings, screen: Screen) -> &[MouseGestureBinding] {
-    if screen.is_added() {
-        settings
-            .screens
-            .get(screen.name())
-            .map(|f| f.gestures.as_slice())
-            .unwrap_or_default()
-    } else {
-        &settings
-            .mouse_gesture_profile(super::controls::right_drag_context_for_ring_context(
-                route::legacy_context(screen),
-            ))
-            .bindings
-    }
-}
-
 /// All keyboard writes, including restores, validate the complete replacement.
 pub fn write_keys(
     settings: &mut crate::keymap::KeymapSettings,

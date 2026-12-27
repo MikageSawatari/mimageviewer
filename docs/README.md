@@ -5,6 +5,7 @@
 ## 設計ドキュメント (これから作業する前に)
 
 **迷ったらまず [architecture-overview.md](architecture-overview.md) から。**
+**動き (仕様) を決めるときは、先に [behavior-principles.md](behavior-principles.md) (判断基準) を読む。**
 
 | ドキュメント | 読むべきタイミング |
 | --- | --- |
@@ -67,6 +68,7 @@
 | [display-pipeline.md](display-pipeline.md) | サムネイル表示・フルスクリーン描画を触るとき。**補正/AI/回転の適用順の決定版** |
 | [section403-front-popup-input-investigation.md](section403-front-popup-input-investigation.md) | §1.403 予定の調査。静止画の前面 UI / layer / input gate と raw consumer の到達表、3件の実描画再現テスト、所有単位の所見。未修正 |
 | [audio-output-1114-plan.md](audio-output-1114-plan.md) | §1.1114 音声の出力先 (機器の選択・WASAPI 排他・ASIO)。出力機器の単一所有者 `audio-device` スレッド、開いた stream のレートを運ぶ ticket、起動時に決めるレート (出力も mIV Sound も終了まで同じ、設定の変更は再起動で反映)、失敗の戻り方、ASIO SDK の規約調査と契約の手順。設計 ACCEPT (独立設計レビュー r5、2026-12-16)。実装は統括の指示待ち |
+| [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md) | §1.1351 動画を閉じるとき、機器のバッファに残った前の音を無音で流し切ってから止める。原因 (コードと再現テスト)、無音の数え方、待つ場所 (`audio-device` の `Release`)、使い勝手の変化 |
 | [audio-album-art-plan.md](audio-album-art-plan.md) | **§1.347 利用者実機確認の成功記録、共有設定を「表示 → サムネイル」へ移設・動画と音声の画像省略一致を確認 (§22)、Remote受付証明/ZIP RAW継続の修正・検証と取消保証の文書訂正 (§21)、bounded Rust gateの受入証拠 (§20)、前実装検証 (§19)、FFmpeg gate失敗履歴 (§15)**。動画と共通の同名 sidecar と MP3 埋め込み画像を本体・Remote の一覧に表示する仕様・実装と検証記録。既存設定・画像行省略・出所と更新、3 択の音声表示マーク、Rust APIC 読取の依存比較・割当前上限と新 gate、再生時割当の別観測、終端状態、catalog、IPC 版、2026-10-08 利用者訂正 (手動 pin は範囲外) |
 | [final-cover-spread-plan.md](final-cover-spread-plan.md) | 末尾に表紙を添える見開きの実装・検証記録。本体・連結読み・Remoteで共有する描画構成、読書位置と表示役割の分離、全体/本別設定 |
 | [one-page-step-plan.md](one-page-step-plan.md) | §1.796 見開きのまま1ページ送り。保存しないcontextごとの起点、構成ありの本の受付、表示単位への反映、受理済み切替での退役、演出中の保留と検証記録 |
@@ -154,6 +156,7 @@
 | [web-remote-left-panel-plan.md](web-remote-left-panel-plan.md) | リモートの左パネル (場所 / 検索 / タグ / お気に入り / 本棚) の範囲と、本体一覧との差 |
 | [web-remote-ai-plan.md](web-remote-ai-plan.md) | **段 3b-0〜3b-2 実装・実機確認済み。JPEG 転送 / 端末別画質 mode は実装済み・実機確認待ち**。remote AI アップスケール / デノイズの PC modal 排他、共有 canonical decoder、接続取得 / 切断 drain barrier、App 所有 singleton Runtime、stable remote key、HTTP job、Web UI、画面消灯復帰、VRAM、撤退条件 |
 | [local-vlm-caption-plan.md](local-vlm-caption-plan.md) | ローカル AI 説明文の正本。V1-3 の独立レビュー済み設計は §21.7。V1-3b の worker 内包・protocol 2・source identity・分割モデル取得・GPU 判定・初回案内・設定ページの実装と検証記録は §21.8。作成ジョブ (V1-3c) の受付・進捗・中止と検証記録は §21.9。実モデルの公開、表紙 (V1-4)、検索/MCP は別段階 |
+| [video-caption-1154-research.md](video-caption-1154-research.md) | 動画の説明文と、言い回しに強い検索の調査と設計案 (§1.1154、着手は未定) |
 | [local-asr-transcript-plan.md](local-asr-transcript-plan.md) | ローカル文字起こし (whisper、動画・音声) の計画。worker・client・GPU・モデル取得の [区切り1](local-asr-t1-chunk1-report.md)、作成ジョブ・DB等の [区切り2](local-asr-t1-chunk2-report.md)、表示cache・動画/音楽panelの [区切り3](local-asr-t1-chunk3-report.md)。MCP・検索は後続 |
 | [local-vlm-v0-procedure.md](local-vlm-v0-procedure.md) | **手順の下書き (2026-11-02、未実行)**。ローカル AI 説明文の V0。Qwen3.5-4B/9B と Gemma 4 E4B の比較、VLM・AI 補正・表示用テクスチャの VRAM を同じ物差しで計測、利用者による目隠しの品質比較、4B 固定と U1 の判断基準 |
 | [mcp-integration-plan.md](mcp-integration-plan.md) | AI 連携 (MCP)。stdio の別 exe と本体の agent lane (Remote IPC とは別の pipe・版)、Remote 操作権との関係、安全性。§44 は動画・音声の埋め込み情報、画像・動画の投稿情報、横の JSON/TXT の独立許可、catalog 保存。§1.957 は実装済み・検証待ちで、記録と未実施事項は §44.17 |
@@ -204,6 +207,7 @@
 | [fullscreen-locked-chrome-suppression-plan.md](fullscreen-locked-chrome-suppression-plan.md) | §1.344 の決定仕様と実装記録。F11 の正確な表示先から導く実効ロック、native 動画・F12・描画/予約/hit の共通契約。2026-10-08に利用者判断・構造合意済み |
 | [fullscreen-specified-scale-plan.md](fullscreen-specified-scale-plan.md) | §1.342 の決定仕様と実装記録（2026-10-10の利用者改訂まで反映）。初期幅・高さ80％、表示領域％ / logical point相当のpx、AI前原寸の共通最大倍率（既定5倍）・OFF値保持・PDF需要の収束、連結の中央pair基準、favorite保存 / 共通値転送 |
 | [rename-stale-destination-plan.md](rename-stale-destination-plan.md) | **実装済み (v6.6.0)**。§1.1227 名前の変更で、変更先に残っていた別のファイルの★・タグ・編集と入れ替わる件。残った行を別の名前へよけてから移し、`mimageviewer.dat` の行も付け替える |
+| [collection-rename-merge-plan.md](collection-rename-merge-plan.md) | **§1.1228、実装済み (実機では未確認)**。名前の変更で、付け替え先と同じ参照がコレクションに残っているとき、1 つにまとめる。重なりで全体を断らず、起動のたびに失敗を繰り返さない |
 | [converted-archive-rename-keys-plan.md](converted-archive-rename-keys-plan.md) | §1.886 RAR・7z など変換して開く書庫を mIV の中で改名・移動したとき、変換キャッシュ ZIP のパスをキーにした行 (読書位置・ページの編集など) も同じ transaction で移す。改名の worker が配下を FS から列挙して journal に記録、移行 job がストアごとに `cache(old)` → `cache(new)` を移す |
 | [edit-content-identity-plan.md](edit-content-identity-plan.md) | **Phase 1 実装済み・実機確認済み (A1〜A6)**。OS 側でファイルを移動・コピーしたときに、内容ハッシュで編集内容 (補正 / 消しゴム / モザイク / 注釈 / トリミング / ★ / タグ) を再結合して復元する機能。size → 先頭 64KB → 全体の 3 段照合、`rename_key_migration::STORES` 駆動の batch copy、変換アーカイブの 4 面キー、モーダル確認ウィンドウ |
 | [next-release-backlog.md](next-release-backlog.md) | **次リリース検討バックログ**。いま着手できる未対応の P2/P3、ユーザー要望、依存ライブラリ更新、リリース手順の未解決点だけを恒久管理。完了した項目はこのファイルから削除する |
@@ -329,6 +333,8 @@
 | [audio-normalize-scan-bench.md](audio-normalize-scan-bench.md) | 音量ノーマライズ初回スキャン待ち時間の実測用 CLI (`normalize_scan_bench`) と、HDD 上の動画で逐次 / 並列スキャンを比較するときの読み方 |
 | [effetune-integration-plan.md](effetune-integration-plan.md) | 音響調整 (EffeTune Mixwright) の独立DSP段・GUI・状態保存・Remote共有と配布契約。§10は全bundle同梱・署名・CRT配置とportable非同梱、§17はタスクバー表示設定・native caption・通常矩形配送。§17.10は実機確認後の専用音符icon、ボタン入力の寿命、OFFでも通常captionを維持するShell登録と検証台帳。§17.11は最小化中のplugin allocation禁止とprotocol v7互換性判定、§17.12は利用者決定の表示・前面化専用ボタンと前面判定/Hide経路の撤去 |
 | [effetune-fork-plan.md](effetune-fork-plan.md) | 音響調整の派生版 (Mixwright を mIV 用の別名でビルドして配る) の計画。名前とクレジット、クラス ID、保存先を mIV のデータフォルダへ移す方法と出荷済みデータの移行、ポータブル版での有効化、派生版のソースとビルド・配布の検査、ProcessContext に曲の位置を入れる修正、マニュアルの作り直し、作者への連絡 |
+| [sound-latency-limit-plan.md](sound-latency-limit-plan.md) | 音響調整とユーザー VST の遅れの合計が 2 秒の上限を超えたとき、停止せずに素通しにして構成と窓を残す設計 (§1.1310)。reset の扱い、Remote、知らせの文、テスト |
+| [vst3-auto-bypass-host-plan.md](vst3-auto-bypass-host-plan.md) | 遅れの上限で自動オフにしたユーザー VST3 を VST3 host にも伝える設計 (§1.1316)。送るのは画面のスレッドだけ、入口の一覧、テスト |
 | [miv-sound-build.md](miv-sound-build.md) | mIV Sound の候補ビルド・確認・明示承認の手順、候補 ID と構成・登録テストに結び付く ctest 記録、Cargo の候補指定、配布原本・バックアップ、F2b との境界 |
 | [effetune-lyrics-trial-plan.md](effetune-lyrics-trial-plan.md) | 音響調整の Visualizer 歌詞 (Lyrics) をホストから渡す試作。同期方式の比較 (再生時計の通知 / ProcessContext)、mIV と Mixwright 試作ブランチの変更、確認手順。作者への相談前の検証用で配布しない |
 | [music-integration-plan.md](music-integration-plan.md) | **主要 Inc 実装完了**。`VideoPlayer` 再利用による音声再生、音楽ビュー、ブックマーク、VST3、動画→音声モードの統合契約と継続保守事項 |

@@ -832,6 +832,8 @@ un-hide して映像が出ている間は発火させる。新しい動画への
 見本が消えたら、固定した欄を前へ戻す (以前は欄が出直すときに前へ出ていた)。
 固定かつ可視の欄と見本が重なる部分は、ピン・しおりより先に左右別のクリック・ドラッグ判定を登録し、下の欄や動画へ抜かさない。
 ホイールは実描画の見本の矩形、および `layer_id_at` がストリップの層を返す位置では欄へ送らず、従来の動画・ストリップの経路へ渡す。
+§1.1318: `NativeEguiOverlayState::side_panel_rects` が解決済みストリップ高を除いた左右の矩形を描画・クリック・ホイール・HUD入力範囲へ渡す (最低高さ優先)。ホバー開始と現在章の帯は、最低高さを含まない `side_panel_bottom_inset` から求める。詳細: [backlog §1.1318](next-release-backlog.md)。
+§1.1318 追補: ホバー維持だけは `side_panel_hover_sustain_rects` がv6.6.0の範囲 (ストリップ高を引かない欄矩形＋既存の余白) を返し、欄からストリップへ移動中の表示を保つ。HUD自体の220pt・タッチ・固定の規則は変えず、低い窓でも欄なしなら従来の範囲で隠れる。
 固定の lifecycle (ファイル移動で維持、フルスクリーン退出で
 解除、window ごとに独立) は静止画と共通で、
 [fullscreen-side-panel-mode-plan.md §6.6](fullscreen-side-panel-mode-plan.md) を正本とする。
@@ -1624,8 +1626,8 @@ playhead を中心へ戻し、ドラッグ中だけ追従を detach、release �
 HUD の vector film-strip button はメニューを開き、非表示・4 表示・5 高さを直接選べる
 (巡回は `Shift+S`)。OFF は非アクティブ、waveform はフィルム上の vector 音符で区別する。
 ストリップ本体にはモード切替 UI を置かず、全域を
-ドラッグ面にする。左右パネルの端 hover band はストリップ表示中だけ選んだ高さのぶん上へ退避し、
-非表示時は従来の HUD 上端境界を保つ。hover の単発 preview と tile overlay は排他的に扱う。
+ドラッグ面にする。左右パネルの端 hover band は、ストリップがある時、またはストリップ固定中に素材待ちの場所を確保している時に、解決済みの高さのぶん上へ退避する。
+前フレームのHUD表示は見ず、それ以外は従来のHUD上端境界を保つ (音声・タイル・移動プレビューは対象外)。hover の単発 preview と tile overlay は排他的に扱う。
 
 **D17 の共有 1 枚プレビュー**: seek bar と seek strip は presenter-local な同じ preview target を
 更新し、`ThumbnailWorker` の latest-wins request、許容値計算、texture、描画出口を共有する。
@@ -2341,6 +2343,12 @@ IsFormatSupported は S_OK だけを対応とし、S_FALSE・形式非対応以�
 失敗した renderer の終了後に候補専用の空の AudioBuffer を作り直し、失効済みなら復活させない。
 service の `ledger.rs` は endpoint ごとの共有本数と排他の有無を所有する。既存の排他があれば新要求だけ音なし、
 共有が一本でもあれば排他の初期化を試さず共有へ戻す。物理 stream の破棄後に台帳から除き、既存 player を奪わない。
+**止める前に無音を流し切る (§1.1351)。** `AudioBuffer` は「最後に音を書いてから続いた無音」と「1 回で書いた最大量」を、`fill_output` の
+どの出口でも同じ lock の中で数える (書いた列が全部ゼロのときだけ足す)。`audio-device` スレッドは `Release` で、機器のバッファ + 50 ms の
+無音が書かれるまで `Condvar` で待ってから物理 stream を破棄する。共有・排他とも同じ経路で、足りていれば待たない。
+書き込みが来なくなれば必要量 + 500 ms で打ち切ってログに残す。待たないのは機器の喪失と service の停止だけで、閉じる途中に先に届く
+`Lost(DecodeEnded)` では待つ。旧 player を捨てる入口は `request.close()` に揃え、先に物理 stream だけを止める命令は持たない。
+設計: [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)。
 warm-up の共有も台帳に数える。v6.4 は ASIO の feature と backend を持たず、全 feature を有効にしても ASIO は表示しない。
 設定値の Asio は保持し、保存されていた場合は音なしと通知。環境設定の無関係な編集ではその値を変更しない。
 通知の重複履歴は共通 service が所有し、受け取り時の一か所で判定する。キーは解決済み endpoint ID
@@ -3862,9 +3870,9 @@ Chapter/Bookmark を Full に降格する (= 再生挙動だけ Full と等価�
 
 ループ復帰 seek 先は `VideoPlayer::loop_target_bits: AtomicU64` (秒、`f64::to_bits`) に持つ。
 `EngineActor::OpenOptions.loop_enabled` は触らず、EOF 経路は `VideoPlayer::tick` 側で
-`loop_target_secs()` → `clamp_seek_target` → `clock.request_seek` の順で呼ぶ。
+`loop_target_secs()` → `clamp_loop_seek_target` → `clock.request_seek` の順で呼ぶ。
 入力サニタイズ (NaN/inf/負値) は setter で済ませ、duration クランプは EOF 直前に既存の
-`clamp_seek_target` を経由する。
+`clamp_loop_seek_target` を経由する。
 
 CH/BM ループは「次境界の手前で現区間の開始へ seek」を `tick_native_video_loop_boundary`
 (`app/native_video.rs`) が `poll_video` Phase 3 (= native_events 反映後) で行う。判定は
@@ -3883,6 +3891,25 @@ Phase 2 で `handle_native_video_output_event` (= 入力イベント反映)、�
 XButton の context-owned hold を tickし、Phase 3 で `tick_native_video_loop_boundary` (= 境界 tick)。
 UP terminal がrepeatより先に確定し、repeatは既存 `next_repaint` deadlineへ合流する。順序は P2/P3を
 入れ替えると serial guardが直近 seekを検出できないため固定。
+
+### ループの位置と波形の移動回数 (§1.1290 / §1.1295)
+
+`loop_position_secs()` は、今の serial と一致し中断されていない `last_issued` の目標と時計の
+大きい方を返す。区間や requested は保存しない。動画・音楽の apply と境界 tick に使い、
+A-B の間は、停止中の baseline も含めて実位置だけを使う。
+
+`marker_selection_position_secs()` は保留中の目標、DSP の保持位置、ループ位置の順で選ぶ。
+一覧の印と波形の中央寄せに使う。native は `user_seek_coalesce` の Arc だけを共有し、保留目標か
+同じループ位置の規則を使う。DSP は渡さず、印だけで再生中の毎コマの描き直しを起こさない。
+
+`PlaybackMoves` は通常の移動とループ戻りを別々に数える。保留を実際に捨てた時も通常の移動を
+1 回数える。波形は source ごとの seen と比較して描画時の選択位置へ 1 回寄せ、波形の直接操作は
+回数を消費する。通常の移動は metadata を待ち、長さは player・probe・解析の順に使う。行秒数変更の
+一度だけの中央寄せは従来の描画条件を保つ。開いた時も一度だけ寄せ、音声トラックの変更では寄せない。
+
+- v6.6.0 と同じ動き: 着地が次の区間まで行き過ぎた時は次の区間になる (とても短い区間だけ)。
+- v6.6.0 と同じ動き: ブックマークの位置ちょうどで止めたまま音声トラックなどを変えると、1 つ前の区間になり得る。
+- v6.6.0 と同じ動き: コマ送りで境目を越え、その絵が出る前に再生を再開すると、1 つ前の区間の先頭へ戻り得る。
 
 ### A-B リピート (§1.1143)
 
@@ -4275,8 +4302,9 @@ clock に追従しているが (= pacing は 0)、audio は clock より数秒�
 
 ### `AudioOutput::drop` の pump join は UI thread をブロックしない
 
-`AudioOutput::drop` は (a) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、
-(b) cpal `Stream` を pause + drop、(c) pump thread を join、の 3 段で終了する。
+`AudioOutput::drop` は (a) 要求を `close()` して source を失効させ (以後の callback は無音だけを書く)、`audio-device` スレッドへ
+`Release` を送る、(b) `cancel` フラグ + `shutdown_tx` で pump 停止を要求、(c) pump thread を join、の 3 段で終了する。
+物理 stream は service が無音を流し切ってから破棄する (§1.1351)。UI はその待ちに関わらない。
 
 (c) を **同期 join** で行うと、pump 自身が back-pressure deadlock (decoder/engine
 side の停滞で `audio_tx` を drain できず、demux も詰まる連鎖) に陥っていた場合に
@@ -4295,13 +4323,13 @@ if let Some(p) = self.pump.take() {
 ```
 
 `NativeVideoOutput::drop` で先行採用していたパターンと揃える。万一 pump が exit
-できなくても join thread が park 状態で残るだけで UI には影響しない。pause + drop
-で cpal callback は確実に止まっているので音は二重再生されない。
+できなくても join thread が park 状態で残るだけで UI には影響しない。callback は (a) の失効の後は
+無音しか書かないので、流し切りの間に次の動画が始まっても旧い音は加わらない。
 
 ### audio buffer clear の atomic 整合性
 
-`AudioOutput::clear_buffer` は seek / Norm / fast-swap / shutdown で呼ばれる。
-clear 直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
+`AudioOutput::clear_buffer` は seek など、player を使い続けるときに呼ばれる。player を捨てる fast-swap / shutdown は
+`request.close()` による失効を使い、キューと残量は pump の終了処理が片付ける。どちらでも、音を捨てた直後は **新しい audio frame が届くまで `audio_audible_pts` の旧値を残してはいけない**
 (さもないと次の present が旧 audio_pts と新 video_pts を比較して偽の巨大 offset を
 出す)。`AudioDiagnostics::clear_audio_position()` で
 `audio_audible_pts_valid=false` / `audio_audible_pts=NaN` / `av_offset_ms=NaN` /
@@ -4505,7 +4533,7 @@ r4 を cargo fmt した 0100f5814 は、設計担当が関連 nextest 52 件成�
 | `underrun_begin` | pump (callback edge) | silence 出力開始 (active false → true) | `edge_wall_ns`, `edge_age_ms` |
 | `underrun_end` | pump (callback edge) | silence 出力終了 (active true → false) | `edge_wall_ns`, `edge_age_ms` |
 | `audio_pts_jump` | pump (callback edge) | `set_audio_pts` 大ジャンプ (\|requested\|>5ms or cap 乖離) | `requested_pts`, `prev_now`, `after_now`, `requested_delta_ms`, `applied_delta_ms`, `edge_wall_ns`, `edge_age_ms` |
-| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | seek / fast-swap / shutdown 共通の汎用名。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
+| `buffer_clear` | UI スレッド (`clear_audio_output_buffer`) | player を使い続ける seek など共通の汎用名 (player を捨てる fast-swap / shutdown は失効で止め、この event は出ない。§1.1351)。旧版では Norm でも発火していたが 2026-05-11 に削除 (= 5+ 秒 A/V offset バグの直接原因だったため) | `processed_secs_before`, `raw_pending_secs_before`, `audio_tx_queued_before`, `now_secs_at_clear` |
 
 ### 音声途切れの診断追補 (dupe / 2026-09-09)
 

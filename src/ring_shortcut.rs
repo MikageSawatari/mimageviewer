@@ -3157,6 +3157,10 @@ pub const SEEKBAR_WHEEL_DEFAULT_PIXELS: u32 = 5;
 pub const SEEKBAR_WHEEL_MIN_PIXELS: u32 = 1;
 pub const SEEKBAR_WHEEL_MAX_PIXELS: u32 = 100;
 
+pub(crate) fn default_seekbar_wheel_reverse() -> bool {
+    true
+}
+
 fn default_seekbar_wheel_pixels() -> u32 {
     SEEKBAR_WHEEL_DEFAULT_PIXELS
 }
@@ -3567,7 +3571,7 @@ pub struct RingShortcutSettings {
     #[serde(default = "default_video_normal_wheel_alt_seek_secs")]
     pub video_normal_wheel_alt_seek_secs: u32,
     /// Wheel-up moves left instead of right over a seek row.
-    #[serde(default)]
+    #[serde(default = "default_seekbar_wheel_reverse")]
     pub seekbar_wheel_reverse: bool,
     /// Physical pixels per notch; consumers clamp the effective width to 1..=100.
     #[serde(default = "default_seekbar_wheel_pixels")]
@@ -3899,7 +3903,7 @@ impl Default for RingShortcutSettings {
             video_normal_wheel_action: VideoNormalWheelActionId::default(),
             video_normal_wheel_seek_secs: VIDEO_NORMAL_WHEEL_SEEK_DEFAULT_SECS,
             video_normal_wheel_alt_seek_secs: VIDEO_NORMAL_WHEEL_ALT_SEEK_DEFAULT_SECS,
-            seekbar_wheel_reverse: false,
+            seekbar_wheel_reverse: default_seekbar_wheel_reverse(),
             seekbar_wheel_pixels: SEEKBAR_WHEEL_DEFAULT_PIXELS,
             mouse_back_forward_action: MouseBackForwardActionId::None,
             mouse_buttons_grid: default_mouse_button_profile(),
@@ -4617,6 +4621,25 @@ mod tests {
             .push(old.mouse_gestures_image.bindings[1].clone());
         assert_eq!(reconstructed_old, old); // All other old-reader values remain identical.
         assert!(parse_mouse_gesture_pattern("URDLURDLU").is_none());
+    }
+
+    #[test]
+    fn seekbar_wheel_missing_saved_setting_defaults_to_reverse() {
+        let defaults = RingShortcutSettings::default();
+        assert_eq!(defaults.seekbar_wheel_settings(), (true, 5));
+        let mut saved = serde_json::to_value(&defaults).unwrap();
+        saved
+            .as_object_mut()
+            .unwrap()
+            .remove("seekbar_wheel_reverse");
+        let loaded: RingShortcutSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.seekbar_wheel_settings(), (true, 5));
+        for reverse in [false, true] {
+            let mut saved = serde_json::to_value(&defaults).unwrap();
+            saved["seekbar_wheel_reverse"] = serde_json::json!(reverse);
+            let loaded: RingShortcutSettings = serde_json::from_value(saved).unwrap();
+            assert_eq!(loaded.seekbar_wheel_reverse, reverse);
+        }
     }
 
     #[test]

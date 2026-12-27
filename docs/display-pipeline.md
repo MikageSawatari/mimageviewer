@@ -1073,7 +1073,25 @@ idle frame で本全体を再走査しない。本体側の見開き解決規則
 プレビューの 1 枚は `StillSeekPreviewPage { texture, rotation }` として渡す。吹き出し・画像枠は
 `rotated_display_size` で 90° / 270° の縦横を入れ替えてから決め、描画は本体・列と共通の
 `draw_rotated_image` を使う。見開きも画面上の左右順を保ち、2 枚それぞれの回転と寸法を使う。
-テクスチャまたは回転が未取得のプレビュー枠は「読み込み中…」とする。
+§1.1342: 列のセルの上下・左右両端の範囲内では、横位置から最も近いセルを選ぶ。
+隙間の中央は画面上の左セルとし、クリックにも同じ規則を使う。上下や両端の外は対象なし。
+鍵・閉じるボタンの除外と呼び出し側は変更しない。
+
+列・バーの hover preview は全ページのテクスチャと回転がそろってから絵を採用する。
+`StillSeekPreview` が表示状態 (`StillSeekPreviewState`) と出所の印を一体で所有する。表示状態は直前の絵と連続した未取得期間の開始時刻を持ち、
+未取得中はその絵・寸法を保つ。0.3 秒後は同じ寸法で「読み込み中…」に替える。
+対象が変わっても待機開始時刻を変えず、ページ番号と横位置は現在の対象に追従する。
+Waiting の間は毎 frame、残り時間 (`since + 0.3 - now`) の `request_repaint_after` を頼み直す。
+短い予約に置き換えられても期限を保ち、残りが 0 以下なら Loading へ移る。予約はポップアップを実際に描けたときだけ行い、即時の repaint は足さず、ほかの状態では予約しない。Loading ではページ数にかかわらず、保持した画像枠の中央に「読み込み中…」を 1 つ描く。Initial のページごとの表示は従来どおり。
+完全な絵をまだ出していない間は従来の未取得表示を使う。
+出所の印は、描いたビューポート ID・そのビューポートの cumulative_pass_nr・items_generation をまとめる。次に使うとき、ビューポートと世代が同じで pass の差がちょうど 1 の場合だけ引き継ぐ。それ以外は Empty から始める。描かない pass をはさむ動画・ページ一覧・終了や置換の途中の return も同じ規則で扱う。同じ世代の並び・フィルタ変更には追加の失効を設けない。終了・park・sidecar_restore の破棄は絵のメモリ解放のために残す。
+App と ViewerContextBundle の `fs_seek_preview` は `fs_seek_gesture` と同じ swap・移譲に含める。
+描画経路では同じ pass 内の二重呼び出しはなく、差 0 は認めない。egui はビューポートごとの end_pass で pass 番号を 1 増やす。request_discard の再試行も次の pass なので、そこで描く場合は差 1 として引き継ぐ。
+読み込み要求・回転 worker・同期 I/O は変更しない。
+回帰は `still_seek_gap_nearest_cell_and_vertical_bounds`、`still_seek_preview_wait_deadline_spread_and_reopen`、
+`still_seek_real_overlay_gap_and_pending_keep_picture_size`、
+`viewer_context_still_seek_preview_mount_close_and_pause_are_isolated`。
+出所と実描画の追加回帰は `still_seek_preview_origin_requires_consecutive_matching_pass`、`still_seek_real_overlay_skipped_pass_and_generation_drop_picture`、`still_seek_real_overlay_discard_retry_inherits_previous_pass`、`still_seek_real_overlay_no_space_does_not_schedule_preview`、`still_seek_real_overlay_gap_click_chooses_nearest_page`。番号・横位置・保持画像・Loading の単一表示と残り時間の予約は RawInput.time と egui の repaint observer で検査する。ボタン除外は既存の `hidden_bar_strip_controls_own_clicks_and_body_drag_crosses_overlays` が対象。
 `still_seek_preview_size` と `still_seek_preview_size_values` は吹き出しの表示寸法だけを変え、
 既定の最小 90 / 小 117 / 中 144 / 大 180 / 最大 360pt は従来の画像枠高 180pt の
 0.5 / 0.65 / 0.8 / 1 / 2 倍に当たる。画像枠の最大幅は高さ × 240/180 とする。

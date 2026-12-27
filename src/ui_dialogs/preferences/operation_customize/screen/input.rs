@@ -95,7 +95,20 @@ pub(super) fn summaries(
                 )
             })
             .collect();
-        let text = if values.iter().all(|v| v == &values[0]) {
+        let extra = Screen::all().filter(|s| s.is_added()).any(|screen| {
+            change::saved_value(
+                &s.ring_shortcuts,
+                change::Destination::Screen(screen),
+                &assignment::input(&input),
+            ) != change::SavedValue::Absent
+        });
+        let common = values.iter().all(|v| v == "なし")
+            && change::saved_value(
+                &s.ring_shortcuts,
+                change::Destination::EditCommon,
+                &assignment::input(&input),
+            ) != change::SavedValue::Absent;
+        let text = if !extra && !common && values.iter().all(|v| v == &values[0]) {
             values[0].clone()
         } else {
             "画面ごと".into()
@@ -142,7 +155,17 @@ fn select(ui: &mut egui::Ui, _s: &Settings, state: &mut State, input: model::Inp
                 + 8.0
         })
         .fold(0.0, f32::max);
-    if let Some(pattern) = state.cache.as_ref().unwrap().patterns.last() {
+    for pattern in state
+        .cache
+        .as_ref()
+        .unwrap()
+        .patterns
+        .iter()
+        .chain(match &state.input {
+            model::Input::Gesture(p) => Some(p),
+            _ => None,
+        })
+    {
         name_width = name_width.max(
             ui.painter()
                 .layout_no_wrap(format_mouse_gesture_pattern(pattern), font.clone(), color)
@@ -373,17 +396,12 @@ fn common_row(
 ) {
     let current = change::saved_value(&s.ring_shortcuts, change::Destination::EditCommon, input);
     let assigned = matches!(&current, change::SavedValue::Action(_));
-    let text = match current {
+    let text = match &current {
         change::SavedValue::Action(a) => row_owner::label(&a, Screen::Erase),
         _ => "なし".into(),
     };
-    let reason = assignment::mode_reason(
-        &s.ring_shortcuts.right_drag_mode(RightDragContext::EditMode),
-        input.kind(),
-        s.gamepad_enabled,
-        ui.available_width() >= 730.0,
-    )
-    .unwrap_or_default();
+    let reason = assignment::common_reason(s, &as_model(input), ui.available_width() >= 730.0)
+        .unwrap_or_default();
     ui.horizontal(|ui| {
         wrapped_label(ui, 120.0, "編集画面で共通");
         let width = (ui.available_width() - note_width - 78.0).max(40.0).floor();
@@ -432,15 +450,15 @@ fn assignment_row(
 ) {
     let m = as_model(input);
     let resolved = model::resolved(&s.ring_shortcuts, screen, &m, OPEN);
-    let mut name = row_owner::label(&resolved.action, screen);
-    if resolved.source == route::AssignmentSource::Image {
-        name = format!("画像と同じ ({name})");
-    }
-    if resolved.source == route::AssignmentSource::EditCommon {
-        name = format!("共通と同じ ({name})");
-    }
+    let name = row_owner::inherited_label(&resolved, screen);
+    let full_note =
+        assignment::annotation(s, screen, &m, ui.available_width() >= 730.0).unwrap_or_default();
     let reason =
-        assignment::reason(s, screen, &m, ui.available_width() >= 730.0).unwrap_or_default();
+        if ui.available_width() < 730.0 && assignment::reason(s, screen, &m, false).is_none() {
+            String::new()
+        } else {
+            full_note.clone()
+        };
     let works = resolved.action != RingActionId::None
         && resolved
             .unavailable_message(screen, input.kind(), OPEN)
@@ -449,7 +467,7 @@ fn assignment_row(
     ui.horizontal(|ui| {
         wrapped_label(ui, 120.0, screen.label());
         let width = (ui.available_width() - note_width - 78.0).max(40.0).floor();
-        super::super::left_centered_label(
+        let value_response = super::super::left_centered_label(
             ui,
             egui::vec2(width, ui.spacing().interact_size.y),
             egui::Label::new(egui::RichText::new(&name).color(if works {
@@ -459,7 +477,12 @@ fn assignment_row(
             }))
             .truncate(),
         )
-        .on_hover_text(&name);
+        .on_hover_text(format!("{name} {full_note}"));
+        value_response
+            .ctx
+            .accesskit_node_builder(value_response.id, |node| {
+                node.set_description(format!("{name} {full_note}"));
+            });
         let change = ui.button("変更…");
         super::super::access(
             &change,
@@ -594,10 +617,9 @@ fn keyboard(ui: &mut egui::Ui, s: &mut Settings, state: &mut State) {
                 ),
             );
             if remove.clicked() {
-                if let Ok(keys) = change::remove_key(&s.keymap, a, chord) {
-                    s.keymap = keys;
-                    state.changed();
-                }
+                let keys = change::remove_key(&s.keymap, a, chord);
+                s.keymap = keys;
+                state.changed();
             }
             let mut job = Vec::new();
             for part in notices.split_inclusive('、') {

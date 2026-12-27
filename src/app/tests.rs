@@ -8097,7 +8097,8 @@ fn edit_preview_close_observes_a_materialized_generation_after_direct_entry_loss
     );
 }
 
-fn phase_a_seed_shared_preview() -> (phase_c_support::AppTestEnv, PathBuf, String) {
+pub(in crate::app) fn phase_a_seed_shared_preview() -> (phase_c_support::AppTestEnv, PathBuf, String)
+{
     let mut app = phase_c_support::setup_app();
     app.settings.edit_preview_cache_enabled = true;
     assert!(app.edit_preview_cache.is_some());
@@ -11370,10 +11371,6 @@ fn effetune_tooltip_uses_user_reasons_without_diagnostic_details() {
         (
             EffetuneFailure::ProcessFailed(diagnostic.into()),
             "音声処理に失敗しました",
-        ),
-        (
-            EffetuneFailure::LatencyExceeded { total_secs: 2.1 },
-            "音声処理の遅延が上限を超えました",
         ),
         (
             EffetuneFailure::HostLost(diagnostic.into()),
@@ -47211,15 +47208,19 @@ mod favorite_adjustment_defaults_tests {
         assert!(mappings[0].tree);
         assert_eq!(mappings[0].old_path, old_root);
         assert_eq!(mappings[0].new_path, books_root.join("New"));
-        let batch =
-            CollectionSourceMigrationBatch::from_trusted_paths(mappings.iter().map(|mapping| {
+        let batch = CollectionSourceMigrationBatch::from_trusted_paths(
+            mappings.iter().map(|mapping| {
                 (
                     mapping.old_path.as_path(),
                     mapping.new_path.as_path(),
                     CollectionSourceMigrationScope::Tree,
                 )
-            }))
-            .unwrap();
+            }),
+            crate::collection_store::CollectionMigrationOrigin::CurrentRename {
+                renamed_at_ms: i64::MAX,
+            },
+        )
+        .unwrap();
         client
             .migrate_source_batch(batch)
             .unwrap()
@@ -47947,6 +47948,10 @@ mod favorite_adjustment_defaults_tests {
             app.rename_migration_queue
                 .iter()
                 .cloned()
+                .map(|mut job| {
+                    job.enqueued_at_ms = None;
+                    job
+                })
                 .collect::<Vec<_>>()
         );
     }
@@ -122558,6 +122563,10 @@ mod audio_idle_upgrade_tests;
 #[cfg(windows)]
 #[path = "tests/effetune_auto_open.rs"]
 mod effetune_auto_open_tests;
+
+#[cfg(windows)]
+#[path = "tests/auto_bypass_host.rs"]
+mod auto_bypass_host_tests;
 
 #[path = "tests/merge_adoption.rs"]
 mod merge_adoption_tests;

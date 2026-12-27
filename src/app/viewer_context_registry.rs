@@ -2065,7 +2065,10 @@ impl App {
         ]));
     }
 
-    fn invalidate_thumb_adjust_for_page_keys(&mut self, keys: &std::collections::HashSet<String>) {
+    pub(super) fn invalidate_thumb_adjust_for_page_keys(
+        &mut self,
+        keys: &std::collections::HashSet<String>,
+    ) {
         if keys.is_empty() {
             return;
         }
@@ -2841,6 +2844,7 @@ pub(in crate::app) struct ViewerContextBundle {
     fs_vertical_scroll: f32,
     fs_seek_drag_active: bool,
     fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture,
+    fs_seek_preview: crate::ui_fullscreen::StillSeekPreview,
     fs_seek_overlay_visible: bool,
     fs_vertical_cache_keep_set: std::collections::HashSet<usize>,
     pending_fs_page_turn_ready: Option<crate::ui_fullscreen::PendingFsPageTurnReady>,
@@ -4336,6 +4340,7 @@ impl ViewerContextBundle {
             fs_vertical_scroll: 0.0,
             fs_seek_drag_active: false,
             fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture::Idle,
+            fs_seek_preview: Default::default(),
             fs_seek_overlay_visible: false,
             fs_vertical_cache_keep_set: std::collections::HashSet::new(),
             pending_fs_page_turn_ready: None,
@@ -4482,6 +4487,7 @@ impl App {
         self.slideshow_scroll_range_cache = None;
         self.fs_seek_drag_active = false;
         self.fs_seek_gesture.interrupt();
+        self.fs_seek_preview = Default::default();
         self.fs_seek_overlay_visible = false;
         self.pending_auto_fs_open = false;
         self.pending_return_to_parent.cancel_live_request();
@@ -4777,6 +4783,7 @@ impl App {
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
+            fs_seek_preview,
             fs_seek_overlay_visible,
             fs_vertical_cache_keep_set,
             pending_fs_page_turn_ready,
@@ -5120,6 +5127,7 @@ impl App {
         swap_field!(fs_vertical_scroll);
         swap_field!(fs_seek_drag_active);
         swap_field!(fs_seek_gesture);
+        swap_field!(fs_seek_preview);
         swap_field!(fs_seek_overlay_visible);
         swap_field!(fs_vertical_cache_keep_set);
         swap_field!(pending_fs_page_turn_ready);
@@ -5565,6 +5573,7 @@ impl App {
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
+            fs_seek_preview,
             fs_seek_overlay_visible,
             fs_vertical_cache_keep_set,
             pending_fs_page_turn_ready,
@@ -5808,6 +5817,7 @@ impl App {
             fs_vertical_scroll,
             fs_seek_drag_active,
             fs_seek_gesture,
+            fs_seek_preview,
             fs_seek_overlay_visible,
             fs_vertical_cache_keep_set,
             pending_fs_page_turn_ready,
@@ -9425,6 +9435,7 @@ mod tests {
                 first_path: Some(destination),
                 edit_copies: Vec::new(),
                 semantic_copies: Vec::new(),
+                created_videos: Vec::new(),
                 erase_fallback_pages: 0,
                 skipped_hidden: 0,
                 undo_files: None,
@@ -12061,6 +12072,56 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn viewer_context_still_seek_preview_mount_close_and_pause_are_isolated() {
+        use crate::ui_fullscreen::StillSeekPreviewState;
+        let mut app = crate::app::setup_app_for_test();
+        let a = app.build_window_context_for_test(1701, |app| {
+            app.fs_seek_preview.state = StillSeekPreviewState::Waiting {
+                pages: vec![],
+                since: 12.0,
+            };
+        });
+        let b = app.build_window_context_for_test(1702, |app| {
+            assert!(matches!(
+                app.fs_seek_preview.state,
+                StillSeekPreviewState::Empty
+            ));
+            app.fs_seek_preview.state = StillSeekPreviewState::Loading(vec![]);
+            app.pause_mounted_background_work_keep_current_frame();
+            assert!(matches!(
+                app.fs_seek_preview.state,
+                StillSeekPreviewState::Empty
+            ));
+        });
+        for _ in 0..2 {
+            app.with_viewer_context(a, |app| {
+                assert!(matches!(
+                    app.fs_seek_preview.state,
+                    StillSeekPreviewState::Waiting { since: 12.0, .. }
+                ));
+            })
+            .unwrap();
+            app.with_viewer_context(b, |app| {
+                assert!(matches!(
+                    app.fs_seek_preview.state,
+                    StillSeekPreviewState::Empty
+                ));
+            })
+            .unwrap();
+        }
+        app.close_and_retire_context(b, "seek_preview_test", |app| app.close_fullscreen(), |_| ())
+            .unwrap();
+        app.with_viewer_context(a, |app| {
+            assert!(matches!(
+                app.fs_seek_preview.state,
+                StillSeekPreviewState::Waiting { since: 12.0, .. }
+            ));
+        })
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn viewer_context_still_seek_centers_survive_mount_and_close() {
         use crate::ui_fullscreen::StillSeekGesture;
         for b_page in [3, 7] {
@@ -12159,7 +12220,12 @@ mod tests {
             .collect();
         app.ensure_still_seek_thumbnail_requests(&ctx, &[2, 3]);
         app.fs_seek_gesture = still_seek_committed_center(7);
+        app.fs_seek_preview.state = crate::ui_fullscreen::StillSeekPreviewState::Loading(vec![]);
         let mut fork = app.split_current_context_preserving_main_grid();
+        assert!(matches!(
+            app.fs_seek_preview.state,
+            crate::ui_fullscreen::StillSeekPreviewState::Empty
+        ));
         assert_eq!(
             app.fs_seek_gesture,
             crate::ui_fullscreen::StillSeekGesture::Idle,
@@ -12168,6 +12234,10 @@ mod tests {
         let main_projection = app.still_seek_thumbnail_pages_shared.clone();
         app.swap_viewer_context_bundle(&mut fork);
         assert_eq!(app.fs_seek_gesture, still_seek_committed_center(7));
+        assert!(matches!(
+            app.fs_seek_preview.state,
+            crate::ui_fullscreen::StillSeekPreviewState::Loading(_)
+        ));
         assert!(!Arc::ptr_eq(
             &main_projection,
             &app.still_seek_thumbnail_pages_shared

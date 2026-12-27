@@ -257,6 +257,7 @@ const PUBLIC_API_ALLOWLIST: &[&str] = &[
     "inherent fn    App ::  pub (super) fn cancel_superseded_page_edit_producers (& mut self , key : & str , layers : & local_adjust_core :: LocalAdjustmentLayers , accepted : bool ,)",
     "inherent fn    App ::  pub (crate) fn publish_accepted_adjustment_page_edits (& mut self , documents : & HashMap < String , Option < crate :: adjustment :: AdjustParams > > ,)",
     "inherent fn    App ::  pub (crate) fn invalidate_thumb_adjust_for_page_key (& mut self , key : & str)",
+    "inherent fn    App ::  pub (super) fn invalidate_thumb_adjust_for_page_keys (& mut self , keys : & std :: collections :: HashSet < String > ,)",
     "inherent fn    App ::  pub (super) fn evict_pinned_adjustment_materializations (& mut self , keys : & std :: collections :: HashSet < String > ,)",
     "inherent fn    App ::  pub (super) fn publish_finished_adjustment_page_edit (& mut self , owner : & PageEditOwner , params : & Option < crate :: adjustment :: AdjustParams > ,)",
     "inherent fn    App ::  pub (super) fn publish_accepted_local_page_edits (& mut self , documents : & HashMap < String , local_adjust_core :: LocalAdjustmentLayers > ,)",

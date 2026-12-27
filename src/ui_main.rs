@@ -13061,10 +13061,29 @@ impl App {
         (fav_nav, sort_changed)
     }
 
+    pub(crate) fn admit_existing_book_name(&mut self, name: &str) -> bool {
+        if let Err(reason) = crate::books::validate_existing_book_name(name) {
+            self.show_feedback_warning(reason);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn toggle_book_pin(&mut self, name: String) {
+        if let Some(pos) = self.settings.pinned_books.iter().position(|b| b == &name) {
+            self.settings.pinned_books.remove(pos);
+        } else {
+            self.settings.pinned_books.push(name);
+        }
+        self.settings.save();
+    }
+
     /// Accepted target changes share a boundary across menu, manager, and
     /// toolbar. Reselecting the same effective folder is a read-only no-op.
     pub(crate) fn select_book_append_target(&mut self, name: String) -> bool {
-        let name = crate::books::normalize_book_name(&name);
+        if !self.admit_existing_book_name(&name) {
+            return false;
+        }
         if name.is_empty()
             || crate::folder_tree::path_eq(
                 &crate::books::book_folder(&self.book_root_path(), &name),
@@ -13254,12 +13273,7 @@ impl App {
             self.select_book_append_target(name);
         }
         if let Some(name) = actions.pin {
-            if let Some(pos) = self.settings.pinned_books.iter().position(|b| b == &name) {
-                self.settings.pinned_books.remove(pos);
-            } else {
-                self.settings.pinned_books.push(name);
-            }
-            self.settings.save();
+            self.toggle_book_pin(name);
         }
         if let Some((old_name, new_name)) = actions.rename {
             self.start_book_rename(ctx, old_name, new_name);
@@ -15788,7 +15802,7 @@ egui::ComboBox::from_id_salt("toolbar_subfolder_order_combo")
         }
         // ピン留め本: 左クリック=開く / 右クリック=選択を追加。
         if let Some(name) = toolbar_book_pin_open {
-            toolbar_fav_nav = Some(crate::books::book_folder(&self.book_root_path(), &name));
+            toolbar_fav_nav = Some(self.book_root_path().join(&name));
         }
         if let Some(name) = toolbar_book_pin_add.filter(|_| self.grid_item_input_allowed()) {
             self.add_grid_selection_to_named_book(ctx, name);
@@ -29825,6 +29839,9 @@ mod rating_filter_op_tests {
 
 #[cfg(test)]
 mod book_append_target_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
 
     fn install_receipt(app: &mut crate::app::AppTestEnvForTest) {
         let root = app.tmp.path().join("target-select-books");
@@ -29887,6 +29904,172 @@ mod book_append_target_tests {
                 assert!(app.book_append_undo_receipt.is_none());
             }
         }
+    }
+
+    fn section1348_legacy_book_fixture() -> crate::app::AppTestEnvForTest {
+        let mut app = crate::app::setup_app_for_test();
+        let root = app.tmp.path().join("legacy-book-ui");
+        for name in [".旅行", "旅行"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("sentinel.txt"), name.as_bytes()).unwrap();
+        }
+        app.settings.book_root = Some(root.clone());
+        app.settings.active_book_name = "旅行".into();
+        app.settings.pinned_books.clear();
+        // A saved/stale shelf row must go through the same admission as a fresh row.
+        // Keep one row so each real control has an unambiguous accessible label.
+        let mut snapshot = crate::book_order::read_snapshot(&root).unwrap();
+        snapshot.rows = vec![crate::books::BookInfo {
+            name: ".旅行".into(),
+            path: root.join(".旅行"),
+            page_count: 0,
+        }];
+        app.book_shelf.snapshot = Some(snapshot);
+        app.feedback_toasts_for_test.clear();
+        app
+    }
+
+    fn section1348_assert_legacy_rejected(app: &crate::app::AppTestEnvForTest) {
+        assert!(
+            app.book_op_pending.is_none(),
+            "must reject before starting a worker"
+        );
+        assert!(app.book_structural_op.is_none());
+        assert!(app.book_video_append_confirmation.is_none());
+        assert!(
+            app.feedback_toasts_for_test
+                .iter()
+                .any(|(text, _)| { text == crate::books::UNMODIFIABLE_BOOK_NAME }),
+            "the entry must report the legacy-name rejection"
+        );
+        let root = app.book_root_path();
+        for name in [".旅行", "旅行"] {
+            assert_eq!(
+                std::fs::read(root.join(name).join("sentinel.txt")).unwrap(),
+                name.as_bytes(),
+            );
+        }
+        assert!(!root.join("変更後").exists());
+    }
+
+    #[test]
+    fn section1348_manager_real_controls_reject_legacy_book_without_normalizing_it() {
+        for label in ["追加先の本にする", "名前変更", "削除"] {
+            let mut env = section1348_legacy_book_fixture();
+            env.show_book_manager = true;
+            env.book_manager_rename_inputs
+                .insert(".旅行".into(), "変更後".into());
+            let app = Rc::new(RefCell::new(env));
+            let render = Rc::clone(&app);
+            let mut harness = crate::test_ui::builder()
+                .with_context_setup(crate::ui_fonts::configure_fonts)
+                .with_size(egui::vec2(1200.0, 800.0))
+                .build_ui(move |ui| render.borrow_mut().draw_book_manager(ui.ctx()));
+            harness.run();
+            if label == "名前変更" {
+                harness
+                    .get_by_role_and_label(egui::accesskit::Role::Button, label)
+                    .click();
+            } else {
+                harness.get_by_label(label).click();
+            }
+            harness.run();
+            if label == "削除" {
+                assert_eq!(
+                    app.borrow().book_manager_delete_confirm.as_deref(),
+                    Some(".旅行")
+                );
+                // The modal follows the manager in the accessibility tree.
+                harness.get_all_by_label("削除").last().unwrap().click();
+                harness.run();
+            }
+            let app = app.borrow();
+            section1348_assert_legacy_rejected(&app);
+            assert_eq!(app.settings.active_book_name, "旅行", "control={label}");
+            assert!(app.settings.pinned_books.is_empty(), "control={label}");
+        }
+    }
+
+    #[test]
+    fn section1348_manager_pin_and_unpin_preserve_the_other_book() {
+        let mut env = section1348_legacy_book_fixture();
+        env.show_book_manager = true;
+        env.settings.pinned_books = vec!["旅行".into()];
+        let app = Rc::new(RefCell::new(env));
+        let render = Rc::clone(&app);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui(move |ui| render.borrow_mut().draw_book_manager(ui.ctx()));
+        harness.run();
+        harness.get_by_label("固定").click();
+        harness.run();
+        assert_eq!(app.borrow().settings.pinned_books, ["旅行", ".旅行"]);
+        harness.get_by_label("固定").click();
+        harness.run();
+        let app = app.borrow();
+        assert_eq!(app.settings.pinned_books, ["旅行"]);
+        assert!(app.book_op_pending.is_none());
+        assert!(app.feedback_toasts_for_test.is_empty());
+        for name in [".旅行", "旅行"] {
+            assert_eq!(
+                std::fs::read(app.book_root_path().join(name).join("sentinel.txt")).unwrap(),
+                name.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn section1348_toolbar_pin_secondary_click_rejects_legacy_book_before_selection_work() {
+        use crate::settings::ToolbarSectionId as TS;
+        let mut env = section1348_legacy_book_fixture();
+        for &section in TS::default_order() {
+            set_toolbar_section_visible(&mut env.settings, section, false);
+        }
+        env.settings.show_toolbar_bookshelf = true;
+        env.settings.toolbar_bookshelf_display = crate::settings::ToolbarSectionDisplay::Buttons;
+        env.settings.toolbar_bookshelf_collapsed = false;
+        env.settings.pinned_books = vec![".旅行".into()];
+        env.selected = None;
+        env.checked.clear();
+        let app = Rc::new(RefCell::new(env));
+        let render = Rc::clone(&app);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&opened);
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(1200.0, 400.0))
+            .build_ui(move |ui| {
+                crate::test_ui::full_viewport_ui(ui, |ui| {
+                    if let Some(path) = render.borrow_mut().render_toolbar(ui).0 {
+                        captured.borrow_mut().push(path);
+                    }
+                });
+            });
+        harness.run();
+        harness.get_by_label(".旅行").click_secondary();
+        harness.run();
+        section1348_assert_legacy_rejected(&app.borrow());
+        assert_eq!(app.borrow().settings.pinned_books, [".旅行"]);
+        harness.get_by_label(".旅行").click();
+        harness.run();
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [app.borrow().book_root_path().join(".旅行")]
+        );
+    }
+
+    #[test]
+    fn section1348_named_add_shared_admission_rejects_legacy_book_before_selection() {
+        let mut app = section1348_legacy_book_fixture();
+        app.selected = None;
+        app.checked.clear();
+        // Shelf menus and pinned toolbar additions share this named-book entry.
+        // No selection distinguishes its admission from the later selection warning.
+        app.add_grid_selection_to_named_book(&egui::Context::default(), ".旅行".into());
+        section1348_assert_legacy_rejected(&app);
+        assert_eq!(app.settings.active_book_name, "旅行");
     }
 }
 

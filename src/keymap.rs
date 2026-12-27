@@ -1180,7 +1180,7 @@ impl Chord {
         }
     }
 
-    const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
+    pub(crate) const fn key_modifiers(self) -> Option<(bool, bool, bool)> {
         match self {
             Self::Key {
                 ctrl, shift, alt, ..
@@ -13289,7 +13289,9 @@ fn parse_setting_chords(
                     ));
                     continue;
                 }
-                chords.push(chord);
+                if !chords.contains(&chord) {
+                    chords.push(chord);
+                }
             }
             Err(msg) => warnings.push(format!(
                 "settings: '{}'.{} ignored: {}",

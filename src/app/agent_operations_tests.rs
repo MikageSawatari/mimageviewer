@@ -284,7 +284,7 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     let result = app
         .agent_set_operations(
             &edits(json!({"inputs":{
-                "option.seekbar_wheel_reverse":true, "option.seekbar_wheel_pixels":37
+                "option.seekbar_wheel_reverse":false, "option.seekbar_wheel_pixels":37
             }})),
             "seekbar-wheel",
         )
@@ -292,13 +292,13 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     assert_eq!(result.changed.len(), 2);
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     assert_eq!(
         crate::settings::Settings::load()
             .ring_shortcuts
             .seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     let page = app
         .agent_get_operations(
@@ -317,7 +317,7 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
         })
         .collect();
     assert_eq!(values.len(), 2);
-    assert_eq!(values["option.seekbar_wheel_reverse"], json!(true));
+    assert_eq!(values["option.seekbar_wheel_reverse"], json!(false));
     assert_eq!(values["option.seekbar_wheel_pixels"], json!(37));
     app.settings.ai_feature_mode = crate::settings::AiFeatureMode::Light;
     app.agent_set_settings(
@@ -328,14 +328,14 @@ fn agent_operations_seekbar_wheel_readback_persistence_and_settings_projection()
     .unwrap();
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
     let snapshot = app.settings.preferences_snapshot();
     app.install_headless_preferences_state(snapshot);
     app.apply_preferences_dialog(&ctx);
     assert_eq!(
         app.settings.ring_shortcuts.seekbar_wheel_settings(),
-        (true, 37)
+        (false, 37)
     );
 }
 

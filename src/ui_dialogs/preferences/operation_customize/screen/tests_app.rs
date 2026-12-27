@@ -590,7 +590,7 @@ fn operation_screen_app_wheel_widgets_save_reload_and_drive_seek_pixels() {
     h.get_by_label("シークバーの上のホイール").scroll_to_me();
     h.run_steps(40);
     click(&mut h, "シークバーの上のホイール");
-    click(&mut h, "上へ回すと左");
+    click(&mut h, "上へ回すと右");
     h.get_by_label("1 回で動く幅:").focus();
     h.run_steps(1);
     key(&mut h, egui::Key::A, egui::Modifiers::CTRL);
@@ -598,8 +598,8 @@ fn operation_screen_app_wheel_widgets_save_reload_and_drive_seek_pixels() {
     key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     commit(&mut h);
     let db = saved(&h);
-    assert_eq!(db.ring_shortcuts.seekbar_wheel_settings(), (true, 17));
-    for (shift, ctrl, expected) in [(false, false, -17), (true, false, -34), (true, true, -1)] {
+    assert_eq!(db.ring_shortcuts.seekbar_wheel_settings(), (false, 17));
+    for (shift, ctrl, expected) in [(false, false, 17), (true, false, 34), (true, true, 1)] {
         assert_eq!(
             crate::seekbar_wheel::seek_pixels(
                 &mut crate::seekbar_wheel::WheelRemainder::default(),

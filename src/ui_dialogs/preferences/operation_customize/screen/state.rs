@@ -71,7 +71,7 @@ impl State {
     }
     pub(crate) fn dirty(&self, s: &Settings) -> bool {
         self.initial.keymap != s.keymap
-            || self.initial.ring_shortcuts != s.ring_shortcuts
+            || !change::assignments_equal(&self.initial.ring_shortcuts, &s.ring_shortcuts)
             || self.initial.gamepad_enabled != s.gamepad_enabled
             || self.initial.fullscreen_primary_click != s.fullscreen_primary_click
     }
@@ -115,6 +115,7 @@ pub(crate) struct KeyPick {
     pub value: KeyValue,
     pub remove_peers: bool,
     pub modifiers: [bool; 3],
+    pub(super) egui_held: [bool; 3],
     pub(crate) preview: Option<KeyPreview>,
 }
 #[derive(Clone, PartialEq)]
@@ -131,6 +132,7 @@ impl KeyPick {
             value: KeyValue::Chosen(String::new()),
             remove_peers: false,
             modifiers: [false; 3],
+            egui_held: [false; 3],
             preview: None,
         }
     }
@@ -363,9 +365,10 @@ pub(crate) enum AssignmentFilter {
     Ring,
     ChangedKeys,
     Conflicts,
+    Inactive,
 }
 impl AssignmentFilter {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::All,
         Self::Any,
         Self::Keys,
@@ -374,6 +377,7 @@ impl AssignmentFilter {
         Self::Ring,
         Self::ChangedKeys,
         Self::Conflicts,
+        Self::Inactive,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -385,6 +389,7 @@ impl AssignmentFilter {
             Self::Ring => "リングあり",
             Self::ChangedKeys => "キーを変更済み",
             Self::Conflicts => "キーが重なっている",
+            Self::Inactive => "働いていない割り当てあり",
         }
     }
 }

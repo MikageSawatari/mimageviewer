@@ -353,9 +353,7 @@ mod tests {
     }
 
     struct Stream;
-    impl PhysicalOutput for Stream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for Stream {}
     #[test]
     fn device_thread_running_output_before_resolution_never_waits_on_fifo() {
         let service = AudioDeviceService::spawn();

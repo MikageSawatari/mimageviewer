@@ -191,7 +191,7 @@ fn operation_screen_page_link_states_cover_input_kinds() {
         let action = RingActionId::ToggleDetachedViewer;
         assert_eq!(
             assignment::linked_page(&s, None, &action, input.kind()),
-            assignment::PageLink::Unselected
+            assignment::PageLink::Linked
         );
         let decision = assignment::linked_page(&s, Some(&input), &action, input.kind());
         if matches!(input, change::Input::Button(MouseButtonSlot::Back)) {
@@ -244,11 +244,22 @@ fn operation_screen_settings_left_click_and_video_combos_are_local() {
         expected.ring_shortcuts.video_normal_wheel_action = *action;
         assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
     }
-    click!(h, "シークバーの上のホイール");
-    h.run_steps(2);
-    click!(h, "上へ回すと左");
-    expected.ring_shortcuts.seekbar_wheel_reverse = true;
-    assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
+    // The closed list must name the saved direction, not only write it.
+    for (name, reverse) in [("上へ回すと右", false), ("上へ回すと左", true)] {
+        click!(h, "シークバーの上のホイール");
+        h.run_steps(2);
+        click!(h, name);
+        h.run_steps(3);
+        expected.ring_shortcuts.seekbar_wheel_reverse = reverse;
+        assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
+        assert_eq!(
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "シークバーの上のホイール")
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some(name)
+        );
+    }
 }
 #[test]
 fn operation_screen_page_link_captions_and_commit_agree() {
@@ -448,7 +459,7 @@ fn operation_screen_page_link_back_is_independent_and_choices_do_not_move() {
     h.state_mut().0.state.small = SmallWindow::InputAdd(a);
     h.run_steps(3);
     assert!(
-        h.query_all_by_label("画像")
+        h.query_all_by_label("画像 (ページ一覧も同じ)")
             .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
     );
     let footer = h.get_by_label("追加").rect();
@@ -478,6 +489,10 @@ fn operation_screen_page_link_back_is_independent_and_choices_do_not_move() {
     click!(
         h,
         &format!("追加する入力: {}", MouseButtonSlot::Back.label())
+    );
+    assert!(
+        h.query_all_by_label("画像")
+            .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
     );
     assert!(
         h.query_all_by_label("ページ一覧 (戻る・進むは画像と連動しません)")
@@ -835,4 +850,60 @@ fn operation_screen_settings_legacy_markers_are_not_keys_but_follow_the_old_rese
     click!(h, "戻す");
     assert_eq!(h.state().0.settings.keymap, expected.keymap);
     assert_eq!(h.state().0.settings.ring_shortcuts, expected.ring_shortcuts);
+}
+
+#[test]
+fn operation_screen_settings_reset_omits_inert_keys_and_names_empty_and_unreadable_values() {
+    let default_action = KeyAction::GridToggleDetailsView;
+    assert_eq!(
+        Keymap::default().chord_labels(default_action),
+        vec!["Alt+-".to_owned()]
+    );
+    for case in 0..3 {
+        let mut s = Settings::default();
+        OperationCustomizeBundle::defaults().apply_to(&mut s);
+        let action = if case == 1 {
+            default_action
+        } else {
+            KeyAction::ScriptSlot1
+        };
+        s.keymap.overrides.push(crate::keymap::KeyBindingOverride {
+            action: action.ini_name().into(),
+            chords: if case == 2 {
+                vec!["not-a-key".into()]
+            } else {
+                Vec::new()
+            },
+        });
+        let keys = settings_page::reset(&s, true);
+        let all = settings_page::reset(&s, false);
+        assert_eq!(keys.changed, case != 0);
+        assert_eq!(all.changed, case != 0);
+        assert_eq!(
+            all.rows.iter().find(|(name, _)| name == "キー").unwrap().1,
+            if case == 0 { "0" } else { "1" }
+        );
+        if case == 0 {
+            assert_eq!(keys.rows.len(), 1);
+            assert_eq!(keys.after.keymap, s.keymap);
+            continue;
+        }
+        assert_eq!(keys.rows.len(), 2);
+        let expected = if case == 1 {
+            "なし → Alt+-"
+        } else {
+            "not-a-key → なし"
+        };
+        assert_eq!(keys.rows[1].1, expected);
+        let mut h = harness!("empty", egui::vec2(1093.0, 614.0), 1.0);
+        h.state_mut().0.settings = s;
+        h.state_mut().0.state.small =
+            SmallWindow::Confirm(Confirm::Reset(std::sync::Arc::new(keys)));
+        h.run_steps(3);
+        assert!(
+            h.query_all_by_role(egui::accesskit::Role::Label)
+                .any(|n| !n.accesskit_node().is_disabled()
+                    && n.accesskit_node().value().as_deref() == Some(expected))
+        );
+    }
 }

@@ -21,9 +21,7 @@ mod tests {
         loss: Mutex<Option<Lost>>,
     }
     struct Stream(Arc<Fake>);
-    impl PhysicalOutput for Stream {
-        fn pause(&self) {}
-    }
+    impl PhysicalOutput for Stream {}
     impl Drop for Stream {
         fn drop(&mut self) {
             self.0.drops.fetch_add(1, Ordering::SeqCst);
@@ -330,7 +328,7 @@ pub(in crate::video) fn open(
     request: Weak<AudioOutputRequest>,
     selection: &OutputSelection,
     target: Target,
-    source: &Mutex<crate::video::audio::AudioBuffer>,
+    source: &Arc<Mutex<crate::video::audio::AudioBuffer>>,
     mut physical: impl FnMut(
         BackendKind,
         &Target,
@@ -370,10 +368,11 @@ pub(in crate::video) fn open(
         match attempt(BackendKind::WasapiExclusive) {
             Ok((stream, format)) => {
                 return Ok((
-                    ledger::lease(
+                    ledger::lease_with_drain(
                         stream,
                         target.endpoint.clone(),
                         BackendKind::WasapiExclusive,
+                        Some((Arc::clone(source), format.device_buffer_duration)),
                     ),
                     format,
                 ));
@@ -394,7 +393,12 @@ pub(in crate::video) fn open(
     format.fallback_notice =
         reason.and_then(|reason| selection.fallback_notice(&target.label, &reason));
     Ok((
-        ledger::lease(stream, target.endpoint.clone(), BackendKind::SharedCpal),
+        ledger::lease_with_drain(
+            stream,
+            target.endpoint.clone(),
+            BackendKind::SharedCpal,
+            Some((Arc::clone(source), format.device_buffer_duration)),
+        ),
         format,
     ))
 }

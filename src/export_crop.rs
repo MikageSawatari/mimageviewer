@@ -939,6 +939,51 @@ impl CropDb {
         Ok(())
     }
 
+    /// 読み取った legacy 行が残っている場合だけ、基準寸法を補う。
+    /// 未知の比率キーは Free として読まれるが、元のキーを壊さないよう更新しない。
+    pub(crate) fn adopt_source_size(
+        &self,
+        page_key: &str,
+        read: CropSettings,
+        adopted: CropSettings,
+    ) -> Result<bool, rusqlite::Error> {
+        if read.valid_source_size().is_some() {
+            return Ok(false);
+        }
+        let Some([width, height]) = adopted.valid_source_size() else {
+            return Ok(false);
+        };
+        let _page_edit_write =
+            crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin_for_key(page_key);
+        // 条件には補正前の f32 をそのまま bind する。各書き手が bind した f32 と一致し、
+        // adopted の sanitize による端の補正があっても、読んだ行だけを更新できる。
+        let updated = self.conn.execute(
+            "UPDATE export_crop_pages
+             SET min_x = ?2, min_y = ?3, max_x = ?4, max_y = ?5,
+                 source_width = ?6, source_height = ?7, updated_at = unixepoch()
+             WHERE page_path = ?1
+               AND (source_width IS NULL OR source_height IS NULL
+                    OR source_width <= 0 OR source_height <= 0)
+               AND min_x = ?8 AND min_y = ?9 AND max_x = ?10 AND max_y = ?11
+               AND aspect_mode = ?12",
+            rusqlite::params![
+                page_key,
+                adopted.rect.min_x,
+                adopted.rect.min_y,
+                adopted.rect.max_x,
+                adopted.rect.max_y,
+                width as i64,
+                height as i64,
+                read.rect.min_x,
+                read.rect.min_y,
+                read.rect.max_x,
+                read.rect.max_y,
+                read.aspect_mode.stable_key(),
+            ],
+        )?;
+        Ok(updated == 1)
+    }
+
     pub fn remove(&self, page_key: &str) -> Result<(), rusqlite::Error> {
         let _page_edit_write =
             crate::page_edit_write_epoch::PAGE_EDIT_WRITES.begin_for_key(page_key);
@@ -1758,6 +1803,223 @@ mod tests {
         let adopted = refused.with_legacy_source_size([4_540, 6_920]);
         assert_eq!(adopted.source_size, Some([4_540, 6_920]));
         assert_eq!(adopted.rect, legacy.rect);
+    }
+
+    #[test]
+    fn legacy_crop_adoption_matches_fractional_f32_from_old_and_current_writers() {
+        for old_schema in [true, false] {
+            for aspect_mode in [
+                CropAspectMode::Free,
+                CropAspectMode::Keep,
+                CropAspectMode::Ratio4x3,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("crop.db");
+                let original = CropSettings {
+                    rect: CropRect {
+                        min_x: 0.1,
+                        min_y: 7.7,
+                        max_x: 113.37,
+                        max_y: 90.2,
+                    },
+                    aspect_mode,
+                    source_size: None,
+                };
+                if old_schema {
+                    let legacy = rusqlite::Connection::open(&path).unwrap();
+                    legacy
+                        .execute_batch(
+                            "CREATE TABLE export_crop_pages (
+                            page_path TEXT PRIMARY KEY,
+                            min_x REAL NOT NULL, min_y REAL NOT NULL,
+                            max_x REAL NOT NULL, max_y REAL NOT NULL,
+                            aspect_mode TEXT NOT NULL DEFAULT 'free',
+                            updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+                         );",
+                        )
+                        .unwrap();
+                    // v2.13.0 の set と同じく、座標を f32 のまま bind する。
+                    legacy
+                        .execute(
+                            "INSERT INTO export_crop_pages
+                            (page_path, min_x, min_y, max_x, max_y, aspect_mode)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            rusqlite::params![
+                                "page",
+                                original.rect.min_x,
+                                original.rect.min_y,
+                                original.rect.max_x,
+                                original.rect.max_y,
+                                original.aspect_mode.stable_key(),
+                            ],
+                        )
+                        .unwrap();
+                }
+                let db = CropDb::open_at(&path).unwrap();
+                if !old_schema {
+                    db.set("page", original).unwrap();
+                }
+                db.conn
+                    .execute("UPDATE export_crop_pages SET updated_at = 1", [])
+                    .unwrap();
+                let read = db.get("page").unwrap();
+                assert_eq!(read, original);
+                let adopted = read.with_legacy_source_size([113, 100]);
+                assert_ne!(
+                    adopted.rect, read.rect,
+                    "adoption sanitizes the 0.37px overhang"
+                );
+                assert!(db.adopt_source_size("page", read, adopted).unwrap());
+                assert_eq!(db.get("page"), Some(adopted));
+                let updated_at: i64 = db
+                    .conn
+                    .query_row("SELECT updated_at FROM export_crop_pages", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                assert!(updated_at > 1);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_crop_adoption_rejected_updates_leave_the_entire_row_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CropDb::open_at(&dir.path().join("crop.db")).unwrap();
+        let original = CropSettings {
+            rect: CropRect {
+                min_x: 0.1,
+                min_y: 7.7,
+                max_x: 113.37,
+                max_y: 90.2,
+            },
+            aspect_mode: CropAspectMode::Keep,
+            source_size: None,
+        };
+        let adopted = original.with_legacy_source_size([200, 100]);
+        let rows = || {
+            db.conn
+                .prepare("SELECT * FROM export_crop_pages")
+                .unwrap()
+                .query_map([], |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|index| row.get::<_, rusqlite::types::Value>(index))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        for case in [
+            "missing",
+            "min_x",
+            "min_y",
+            "max_x",
+            "max_y",
+            "aspect",
+            "sized",
+            "read_sized",
+            "adopted_unsized",
+            "unknown_aspect",
+        ] {
+            db.set("page", original).unwrap();
+            let mut read = original;
+            let mut candidate = adopted;
+            match case {
+                "missing" => db.remove("page").unwrap(),
+                "min_x" => {
+                    db.conn
+                        .execute("UPDATE export_crop_pages SET min_x = 2", [])
+                        .unwrap();
+                }
+                "min_y" => {
+                    db.conn
+                        .execute("UPDATE export_crop_pages SET min_y = 2", [])
+                        .unwrap();
+                }
+                "max_x" => {
+                    db.conn
+                        .execute("UPDATE export_crop_pages SET max_x = 120", [])
+                        .unwrap();
+                }
+                "max_y" => {
+                    db.conn
+                        .execute("UPDATE export_crop_pages SET max_y = 95", [])
+                        .unwrap();
+                }
+                "aspect" => {
+                    db.conn
+                        .execute("UPDATE export_crop_pages SET aspect_mode = 'free'", [])
+                        .unwrap();
+                }
+                "sized" => db.set("page", adopted).unwrap(),
+                "read_sized" => read = adopted,
+                "adopted_unsized" => candidate = original,
+                "unknown_aspect" => {
+                    db.conn
+                        .execute(
+                            "UPDATE export_crop_pages SET aspect_mode = 'future-ratio'",
+                            [],
+                        )
+                        .unwrap();
+                    read = db.get("page").unwrap();
+                    assert_eq!(read.aspect_mode, CropAspectMode::Free);
+                    candidate = read.with_legacy_source_size([200, 100]);
+                }
+                _ => unreachable!(),
+            }
+            db.conn
+                .execute("UPDATE export_crop_pages SET updated_at = 1", [])
+                .unwrap();
+            let before = rows();
+            assert!(
+                !db.adopt_source_size("page", read, candidate).unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                rows(),
+                before,
+                "{case}: includes updated_at and the raw aspect key"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_crop_adoption_accepts_missing_or_nonpositive_source_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CropDb::open_at(&dir.path().join("crop.db")).unwrap();
+        let original = CropSettings {
+            rect: CropRect {
+                min_x: 0.1,
+                min_y: 0.1,
+                max_x: 10.1,
+                max_y: 20.1,
+            },
+            aspect_mode: CropAspectMode::Free,
+            source_size: None,
+        };
+        for (width, height) in [
+            (None, None),
+            (None, Some(100)),
+            (Some(100), None),
+            (Some(0), Some(100)),
+            (Some(100), Some(0)),
+            (Some(-1), Some(100)),
+            (Some(100), Some(-1)),
+        ] {
+            db.set("page", original).unwrap();
+            db.conn
+                .execute(
+                    "UPDATE export_crop_pages SET source_width = ?1, source_height = ?2",
+                    rusqlite::params![width, height],
+                )
+                .unwrap();
+            let read = db.get("page").unwrap();
+            assert_eq!(read.source_size, None);
+            let adopted = read.with_legacy_source_size([100, 100]);
+            assert!(db.adopt_source_size("page", read, adopted).unwrap());
+            assert_eq!(db.get("page"), Some(adopted));
+        }
     }
 
     #[test]

@@ -41,14 +41,15 @@
 <a href="spatial-multiband-balance.html" class="sub">Multiband Balance</a>
 <a href="spatial-phase-select-eq.html" class="sub active" aria-current="page">Phase Select EQ</a>
 <a href="spatial-spatial-mapper.html" class="sub">Spatial Mapper</a>
+<a href="spatial-speaker-virtualizer.html" class="sub">Speaker Virtualizer</a>
 <a href="spatial-stereo-blend.html" class="sub">Stereo Blend</a>
 <a href="visualizer.html">Visualizerガイド - スペクトラム・VUメーター・アルバムアートを表示する音楽ビジュアライザー</a>
 <a href="license.html">MIT License</a>
   </nav></aside>
   <main class="content">
-    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/0ffa5c709ed1f1c99e5c94149ccd45c15e501e9d/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
+    <div class="box info"><div class="box-body">mIV Sound は EffeTune / EffeTune Mixwright (作者: Frieve、MIT License) を元にした mImageViewer 専用の派生版です。<a href="https://github.com/MikageSawatari/miv-sound">mIV Sound のソース</a>を公開しています。この説明は EffeTune の<a href="https://github.com/Frieve-A/effetune/tree/87c8771ab952a8018d7373c8a5c8baa865ddecab/docs/i18n/ja">公式ドキュメント</a> (<a href="license.html">MIT License</a>) を音響調整に合わせて転載・一部修正したものです。</div></div>
 <h1 id="phase-select-eq" class="page-title">Phase Select EQ</h1>
-<div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract、5.1 Upmix、7.1.4 Upmix など、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。</div></div>
+<div class="box info"><div class="box-body">mImageViewer の音響調整は左右2チャンネルで処理します。Spatial Mapper の Center Extract や多チャンネルへのアップミックスなど、3チャンネル以上のバスを必要とする操作や構成例は使用できません。以下の説明では、ステレオで使用できる設定を選んでください。</div></div>
 <p><a href="spatial.html">カテゴリの説明とプラグイン一覧</a></p>
 <p>Phase Select EQは、<strong>周波数</strong>、<strong>左右の絶対位相差</strong>、<strong>左右のレベルバランス</strong>の3つで同時に選んだステレオの周波数成分をブーストまたはカットします。左右のチャンネルに同じ正のゲイン倍率をかけるため、位相を回転させたり変えたりせずに、狙った空間成分のレベルだけを調整します。通常の周波数だけを基準にするEQでは、中央のボーカルや楽器と、同じ周波数帯にある左右に広がった音や片側に振られた音を分けられない場合に使います。</p>
 <p>独立した5つのBandを使用でき、各Bandには、Gainがそのまま適用される内側の <strong>Core</strong> と、倍率が100%へ滑らかに移行する外側の <strong>Transition</strong> があります。重なったBandのゲインは乗算されるため、複数のブーストを重ねると0 dBFSを超えることがあります。十分なヘッドルームを確保し、バイパスと比較してください。Phase Select EQはFFT解析によるレイテンシー（48 kHzで5,120サンプル、約106.7 ms。44.1 kHzでは約116.1 ms）を加えます。この遅延は <strong>総遅延</strong> に含まれて表示され、リアルタイムモニタリングや映像との同期に影響する場合があります。</p>

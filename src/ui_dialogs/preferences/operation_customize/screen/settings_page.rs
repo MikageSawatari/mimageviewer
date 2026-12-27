@@ -16,8 +16,22 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
     }
     let mut rows = vec![("操作".into(), "今 → 既定".into())];
     let defaults = Keymap::for_assignment_preview(&after.keymap);
+    let current = Keymap::for_assignment_preview(&s.keymap);
     for entry in &s.keymap.overrides {
         let action = KeyAction::parse_ini_name(&entry.action);
+        let readable = action.is_some_and(|action| {
+            entry
+                .chords
+                .iter()
+                .all(|text| crate::keymap::parse_chord_for_action(action, text).is_ok())
+        });
+        if let Some(action) = action {
+            if readable && current.effective_chords(action) == defaults.effective_chords(action) {
+                // No effective change: retain the inert saved spelling as well.
+                after.keymap.overrides.push(entry.clone());
+                continue;
+            }
+        }
         let label = action
             .map(controls::contextual_key_action_label)
             .unwrap_or_else(|| entry.action.clone());
@@ -32,7 +46,14 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
             })
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "なし".into());
-        rows.push((label, format!("{} → {}", entry.chords.join("、"), new)));
+        let before = if entry.chords.is_empty()
+            || (readable && action.is_some_and(|a| current.effective_chords(a).is_empty()))
+        {
+            "なし".into()
+        } else {
+            entry.chords.join("、")
+        };
+        rows.push((label, format!("{before} → {new}")));
     }
     // Migration metadata is reset with the bundle, but is not a visible key.
     let key_changes = rows.len() - 1;
@@ -118,7 +139,7 @@ pub(super) fn reset(s: &Settings, keys_only: bool) -> ResetDraft {
 }
 fn same(a: &Settings, b: &Settings) -> bool {
     a.keymap == b.keymap
-        && a.ring_shortcuts == b.ring_shortcuts
+        && change::assignments_equal(&a.ring_shortcuts, &b.ring_shortcuts)
         && a.gamepad_enabled == b.gamepad_enabled
         && a.fullscreen_primary_click == b.fullscreen_primary_click
 }
@@ -352,7 +373,7 @@ fn video_wheel(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
     let label = ui.label(egui::RichText::new("シークバーの上").strong());
     let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
     let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
-        .selected_text(controls::SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
+        .selected_text(controls::SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(!*reverse)].1)
         .show_ui(ui, |ui| {
             for (direction, label) in controls::SEEKBAR_WHEEL_DIRECTION_CHOICES {
                 ui.selectable_value(reverse, direction, label);

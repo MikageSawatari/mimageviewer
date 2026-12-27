@@ -505,3 +505,160 @@ fn book_video_completion_case_only_book_rename_retains_playback_memory() {
         Some(&10),
     );
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AppendCompletionKind {
+    User,
+    LoopAnim,
+    Flipbook,
+}
+
+/// Exercise raw-file Append and both export envelopes with stale state left by
+/// an externally removed page. All files and the configured shelf are disposable.
+fn append_reused_video_memory_fixture(kind: AppendCompletionKind) {
+    let mut app = setup_app_for_test();
+    let root = app.tmp.path().join("append-books");
+    let folder = root.join("target");
+    let other_folder = root.join("other");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&other_folder).unwrap();
+    app.settings.book_root = Some(root.clone());
+    app.book_shelf.snapshot = Some(crate::book_order::read_snapshot(&root).unwrap());
+
+    let existing = folder.join("0001_existing.mp4");
+    let replaced = folder.join("0002_clip.mp4");
+    let other = other_folder.join("0002_clip.mp4");
+    let source = app.tmp.path().join("clip.mp4");
+    for path in [&existing, &replaced, &other, &source] {
+        std::fs::write(path, b"video").unwrap();
+        seed(&mut app, path, 23.0, true, 3);
+    }
+    // External removal leaves the in-memory records, then Append reuses the name.
+    std::fs::remove_file(&replaced).unwrap();
+    std::fs::write(&source, b"different new video").unwrap();
+    let target = app.reserve_book_export("target".into()).unwrap();
+    if kind == AppendCompletionKind::User {
+        let BookOpIntent::Append { origin, .. } = &mut app.book_op_pending.as_mut().unwrap().intent
+        else {
+            panic!("Append reservation expected");
+        };
+        *origin = crate::books::BookAppendOrigin::User;
+    }
+    let result = if kind != AppendCompletionKind::User {
+        let summary = crate::books::append_exported_file(
+            crate::data_dir::get(),
+            root,
+            "target".into(),
+            source.clone(),
+            "clip.mp4".into(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(summary.created_videos.len(), 1);
+        assert_eq!(summary.created_videos[0].to, replaced);
+        assert!(summary.edit_copies.is_empty());
+        assert!(summary.semantic_copies.is_empty());
+        if kind == AppendCompletionKind::Flipbook {
+            let (applied, _rx) = mpsc::channel();
+            BookOpResult::FlipbookExport {
+                append: Some(Box::new(summary)),
+                outcome: crate::flipbook::export_worker::FlipbookExportOutcome::Published(
+                    crate::depth_export::DepthExportSummary {
+                        output: replaced.clone(),
+                        bytes: Some(5),
+                        skipped: false,
+                    },
+                ),
+                applied,
+            }
+        } else {
+            let (applied, _rx) = mpsc::channel();
+            BookOpResult::LoopAnimExport {
+                append: Some(Box::new(summary)),
+                outcome: crate::loop_anim::export::LoopAnimExportOutcome::Published {
+                    path: replaced.clone(),
+                    bytes: Some(5),
+                    recipe: crate::loop_anim::export::RecipeSave::Saved {
+                        effects: Default::default(),
+                    },
+                },
+                applied,
+            }
+        }
+    } else {
+        let second_source = app.tmp.path().join("tail.mkv");
+        let second_target = folder.join("0003_tail.mkv");
+        std::fs::write(&second_source, b"second video").unwrap();
+        seed(&mut app, &second_target, 45.0, true, 4);
+        let result = crate::books::append_pages_at(
+            crate::data_dir::get(),
+            root,
+            "target".into(),
+            vec![
+                crate::books::BookPageSource::File {
+                    src: source.clone(),
+                    original_name: "clip.mp4".into(),
+                },
+                crate::books::BookPageSource::File {
+                    src: second_source,
+                    original_name: "tail.mkv".into(),
+                },
+            ],
+        )
+        .unwrap();
+        let BookOpResult::Append(summary) = &result else {
+            panic!("Append result expected");
+        };
+        assert_eq!(summary.created_videos.len(), 2);
+        assert_eq!(summary.created_videos[0].to, replaced);
+        assert_eq!(summary.created_videos[1].to, second_target);
+        assert!(summary.edit_copies.is_empty());
+        assert!(summary.semantic_copies.is_empty());
+        result
+    };
+    target.tx.send(Ok(result)).unwrap();
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.book_op_pending.is_some() {
+        app.poll_book_op_pending(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut cleared = vec![replaced.clone()];
+    if kind == AppendCompletionKind::User {
+        cleared.push(folder.join("0003_tail.mkv"));
+    }
+    for path in cleared {
+        assert!(path.is_file());
+        assert_eq!(position(&app, &path), None);
+        assert!(!app.settings.video_watched_to_end.contains(&key(&path)));
+        assert!(
+            !app.settings
+                .video_audio_track_choices
+                .contains_key(&key(&path))
+        );
+    }
+    for path in [&existing, &other, &source] {
+        assert_eq!(position(&app, path), Some(23.0));
+        assert!(app.settings.video_watched_to_end.contains(&key(path)));
+        assert_eq!(
+            app.settings.video_audio_track_choices[&key(path)].stream_index,
+            3
+        );
+    }
+}
+
+#[test]
+fn book_video_completion_append_clears_reused_names_and_preserves_other_book() {
+    append_reused_video_memory_fixture(AppendCompletionKind::User);
+}
+
+#[test]
+fn book_video_completion_loop_anim_export_clears_reused_names_and_preserves_other_book() {
+    append_reused_video_memory_fixture(AppendCompletionKind::LoopAnim);
+}
+
+#[test]
+fn book_video_completion_flipbook_export_clears_reused_names_and_preserves_other_book() {
+    append_reused_video_memory_fixture(AppendCompletionKind::Flipbook);
+}

@@ -879,3 +879,37 @@ footer_state_testsは環境設定のCreative LUT入力待ちだけを扱い、op
 - 画像の変化は 13 枚で、キーの重なり・使えないキーの文の警告色と、右ドラッグ開始時の選択の文言だけ。
 - 流して見つかった製品側の誤りは 1 件: 同じ操作の別のキーに重なりがあると、関係のない矢印の説明まで警告色になっていた。色分けを無くした。
 - §1.1340 は「操作の設定の処理中は開かずに知らせを出す」形で防いだ。新しい状態は足していない。
+
+## 仕上げのレビューで直したこと
+
+- A・B: `row_owner::resolved_target` へ保存元からの行の所有者計算を集約。呼び出しはcatalog::build、stored_settingsのボタン・リング・ジェスチャ、gesture::occupied。候補のtarget/acceptsは従来どおり表示先。共通の実行可否はcommon_execution、引き継ぎ名はinherited_labelへ集約し、入力の表・結果・候補で共用。
+- C: 同じ系列か同じ操作かの比較で、選択の保持と色を統一。絞り込みで消えた候補・特別行はキーの下書きごと選択を消す。
+- D: 実効キーの読取りで重複を飛ばし、remove_keyは残る実効キーを書くだけの非失敗の関数に。blocked_peerとKeyError::Peerを削除。既存の重複相手の試験は成功して残りを保つ検査へ改名。
+- E・F: 描き直しは形の変更と保存先ごとの操作を表示。入れ替えの案内は占有時だけ。左の要約は追加画面・共通の保存値も反映し、選択中の未登録の形も名前の幅へ含む。外す確認は連動する画面を含み、リング追加は高さ550へ。Unselectedは削除。
+- G〜J: ジェスチャの順番を無視する比較、条件の注記、修飾つきEnterの取り込み、Inspectのcache逆引き、働いていない割り当ての絞り込み。条件は730pt未満の入力表ではhover・読み上げへ回す。描画用cacheの既存の破棄経路で用途の変更を反映。
+- 試験: `operation_screen_review_` で始まるinherited_owner、common_names、filtered_choices、duplicate_keys、restore_gesture_order、saved_conditions、modified_enter、redraw、summaryの9本を追加。PageLinkの既存試験は、未選択もLinkedという設計へ更新。
+- 検収で足した直し: 詳細の行は理由だけでなく条件も同じ画面だけをまとめる (画像と動画に同じ操作がある時に、画像だけの条件が動画にも付いていた)。修飾つき Enter は Enter のイベント自身の修飾キーで判定する。使われなくなった model::gesture_rows と controls::right_drag_context_for_ring_context を削除。
+- 結果: 関連テスト 2809 件・画像 127 件が成功。画像は 23 枚が変わり、画像と同じ編集画面の表示、未選択の時の「画像 (ページ一覧も同じ)」、リングの 8 方向が収まる高さ、保存後の条件の文によるもの。実機では未確認。
+
+## 再確認のレビューで直したこと
+
+- 候補の系列計算をRow.ownerへ統一。保持・色・番号で共用し、同一操作の行を選択色で優先する。選んだ系列は1回だけ求め、全候補の文字列や割り当ては再計算しない。
+- 実際に画像を引き継ぐ編集画面だけで6画面のまとめを判断。
+- キーの取り込み時に修飾キーを同期し、Enterより前の通常キーを優先。
+- 編集共通に保存されているが誰も引き継がない操作を、既存のcatalog計算で保存元の行として残す。空の影響画面を持つ共通行の名前・理由・×・inactiveを扱い、screens[0]を除去。共通の理由は入力側と共用。
+- 画面の絞り込みにInputGroup.screensの割り当てを含める。K2（表示と結果の一致）に沿う。
+- `operation_screen_recheck_` の native_families、mixed_image_inheritance、inspect、shadowed_common、screen_filter の5試験を追加。既存の番号変更試験は保存まで通す形へ変更。
+- 検収で足した直し: `Chord::key_modifiers` を crate 内へ公開。試験は、同時のキーを同じコマへ入れる・候補の検索語を操作の名前にする・編集画面でも使える操作 (右に90度回転) を使う形へ直した。編集画面に個別に付けた画像の操作は、回転のように画面ごとのキーの持ち主が異なる時は別の行になる。「フォルダ履歴を戻る」のように持ち主が共通なら同じ行に混ざる。試験は両方の保存値からホイールクリックの行を求める。
+- 結果: 関連テストと画像 127 件が成功し、変わった画像は無い。実機では未確認。
+
+再確認の追補: 候補の保持・色はvisible/specialから選ぶ1行に統一しexact_visibleを削除。Windowsの取り込みは最初の非繰り返しだけを採用し、決定用のEnterの情報も同じ列から読む。修飾キーは解除時も保持状態を更新し、新しい押下だけで選び直す。編集共通の補足に保存元・理由を表示し、短い理由を同じ関数とnote_widthへ追加。
+試験: mixed_image_inheritanceの材料をGridHistoryBackとImageRotateRightの両方にし、ホイールクリックで行を限定。直接作ったRowと誤った説明を削除。`operation_screen_recheck_current_number_never_represents_a_different_selection`、`operation_screen_recheck_windows_capture_uses_first_nonrepeat_edge_and_native_order`（Windows限定）、`operation_screen_recheck_modifier_releases_preserve_the_chord_until_a_new_press`、`operation_screen_recheck_shadowed_common_description_names_the_source_and_reason`を追加。既存の編集共通の描画試験は狭い時の理由へ期待を更新。
+
+mov77の置き換え: mov76で足したenter_facts・capture_modifiers・capture_modifier、controlsのpoll_command_chord_capture・CommandChordCapture・is_win32_modifier_keyを削除し、screen/key_press.rsのPress作成と純粋なdecideへ統一。KeyPick.egui_heldだけを追加し、egui列作成側が終了時の修飾状態で更新。選択中の組modifiersは離しでは変更しない。
+Windowsの通常押下が無い時だけegui通常キーを補い、修飾押下はWindows列だけを使う。採用後は両列の通常押下・繰り返しを取り除くため、補った同じ押下を次のコマへ保持しない。eguiの修飾差もegui_held更新で二重計上しない。A・D・Eの製品・試験は維持。
+試験: key_press/tests.rsへdecideの全用途の順序表、egui変換表、Windows変換表、コマをまたぐ解除の4試験を追加。eguiイベントには右左の区別が無いため、右Ctrlの名前は純粋な表とWindowsの表・窓で見る。対象外キーの元の文は経路別のまま、表では断りという結果と修飾状態を照合。窓のWindows入力試験と修飾解除試験は残す。表と重なるoperation_screen_review_modified_enter_and_simultaneous_key_edges_are_capturedとoperation_screen_recheck_inspect_keeps_simultaneous_chords_and_earlier_key_winsは削除。RawInput.modifiersの4か所をModifiersChangedへ修正。
+
+検収の追補: KeyPick Capture以外へ足したnative_enterを削除し、Enterはegui eventsだけへ復帰。復帰表の空の現在値を「なし」にし、読める同値の上書きは表・件数から除いて写しへ残す。Inspectの案内と文字欄の読み上げ名を用途別に。右修飾はKeyEdgeの共通VK＋extended/scan_codeをmodifier1か所で判定（既存の左右復号関数は無し。メッセージ復号のkey_edge_from_messageは非公開なので、試験は同じフィールドの列から行う）。選択色の試験の使用中番号は20へ変更。
+追加試験: operation_screen_settings_reset_omits_inert_keys_and_names_empty_and_unreadable_values、operation_screen_recheck_inspect_and_assign_prompts_name_their_purpose、operation_screen_recheck_native_modifier_sides_follow_message_fields_and_altgr。窓の右Ctrlも共通VK＋extendedに更新。
+
+結果 (2026-12-28): 関連テスト 2827 件が成功し、画像 127 件に変わったものは無い。独立レビューは Astra の再確認 (REVISE、P2 3・P3 2) と、その直しへの Sol / xhigh の確認 (REVISE、P2 1・P3 1) までで終え、最後の直し (右の修飾キー、既定へ戻す窓、案内の文) は設計担当が差分とテストで検収した。実機は、直す前の `d9be05d5c` で確認 A が期待どおり 44・違う 1 (再生速度の件で割り当ての外)。直した版は未確認。

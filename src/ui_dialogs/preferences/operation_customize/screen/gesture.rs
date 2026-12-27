@@ -7,7 +7,9 @@ pub(super) fn occupied(s: &Settings, g: &GestureDraw) -> bool {
             &model::Input::Gesture(g.pattern.clone()),
             OPEN,
         );
-        old.action != RingActionId::None && row_owner::target(&old.action, screen) != g.add.target
+        old.action != RingActionId::None
+            && row_owner::resolved_target(&old, screen, route::AssignmentInput::Gesture)
+                != g.add.target
     })
 }
 

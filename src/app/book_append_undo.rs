@@ -256,6 +256,9 @@ impl App {
         &mut self,
         summary: &crate::books::BookAppendSummary,
     ) {
+        // The worker reports only videos actually published by this append.
+        // A reused filename must not inherit the removed video's playback state.
+        self.clear_book_video_copy_destinations(&summary.created_videos);
         let report = &summary.metadata_copy;
         if report.captions_changed {
             self.notify_derived_text_changed();
@@ -367,6 +370,7 @@ mod tests {
             first_path: Some(destination),
             edit_copies: Vec::new(),
             semantic_copies: Vec::new(),
+            created_videos: Vec::new(),
             erase_fallback_pages: 0,
             skipped_hidden: 0,
             undo_files: Some(receipt.files),

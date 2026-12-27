@@ -133,7 +133,10 @@ impl CollectionSourceMigration {
 }
 
 impl super::CollectionSourceMigrationBatch {
-    pub fn from_trusted_paths<I, O, N>(mappings: I) -> Result<Self, CollectionStoreError>
+    pub fn from_trusted_paths<I, O, N>(
+        mappings: I,
+        origin: super::CollectionMigrationOrigin,
+    ) -> Result<Self, CollectionStoreError>
     where
         I: IntoIterator<Item = (O, N, CollectionSourceMigrationScope)>,
         O: AsRef<Path>,
@@ -148,7 +151,7 @@ impl super::CollectionSourceMigrationBatch {
                 "collection source migration batch is empty".into(),
             ));
         }
-        Ok(Self { migrations })
+        Ok(Self { migrations, origin })
     }
 
     pub fn len(&self) -> usize {

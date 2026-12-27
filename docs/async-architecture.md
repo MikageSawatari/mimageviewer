@@ -1631,7 +1631,7 @@ session 取消で通知・未開始仕事を失効させ、最後の fetch / sav
 | サイドカー復元確認 / parse 再利用 | `std::thread` (`sidecar-restore-recheck`) + mpsc + `Arc<AtomicBool>` | App-global restore request ごとに最大 1 | `Quiescing` 後の strict flush / writer idle、全 bytes SHA-256、edit/tag marker、source revalidation を worker が所有する。同一 raw folder path・data directory・family・disk token の clean parse だけを `SidecarProbeReuseCache`（4 folder、単体 192 MiB、合計 256 MiB）から再利用する。正規化 folder key は marker 用で、`App.sidecars` の writable owner identity は raw `PathBuf` 完全一致。worker は pending/failed writer を最優先し、その後の長さまたは mtime 不一致だけを hash 前の miss にする。一致時は全 bytes hash と strict fallback を省略しない。warm hit が遅着・取消で未採用なら既存 proof を LRU 昇格なしで維持し、cold 未採用候補は publish しない。dirty/warning/failed は proof を失効し、大きな候補・退役 Arc は既存 payload drop worker へ渡す |
 | 明示メタ情報転送 | `std::thread` (`metadata-export` / `metadata-import-preview` / `metadata-import` / `metadata-import-refresh`) + mpsc + `AtomicBool` | 完全モーダル中にimport本体と終端refreshを直列で最大 1 | `mimageviewer.meta.miv` の再帰列挙、JSON / media-kind / file-size検証・原子的exportと、評価 / タグ / ブックマーク / 見開き / 表示トリム / 回転 / ページ編集 / サムネピンDBのimportをUI thread外で行う。変換archiveはsource containerとcache ZIP pageのaliasをportable identityへ変換する。列挙は`read_dir`を逐次消費し、メタ情報DBは一時scope表とpath indexで列挙済み項目だけを読む。開始前にpending view-trimをメモリsnapshotとしてworkerへ渡す。main / active detached / paused detachedのXMP rating readerは取消し、既存metadata writer / rename migrationとともにdrainする。転送完了・開始失敗・待機cancel後はrating readerを全contextへ再生成する。dirtyな`mimageviewer.dat`群とAppのTagsDb connectionも所有権ごとimport workerへ移してflush / journal-mode handoff / 再openを行い、いずれかのflush失敗時はDB更新を開始しない。importは15ストアをattached connectionへまとめ、256項目 / 実record 64 MiB / 500 msの外側transactionと項目SAVEPOINTを使う。target照合はファイル本体を読まず相対path / kind / sizeを使う。family削除はindex range seek、sidecar syncはfolder / section単位、file種別外storeはskipする。異常終了では現在batch、項目エラーでは当該SAVEPOINTだけをrollbackし、明示cancelでは現在batchもcommitする。動画ピン変更はitem成功後もbatch内に留め、外側COMMIT成功分だけを`ImportSummary`の確定件数へ加える。UIが最初のImport結果を受理した時だけApp-globalなCollection thumbnail-source epochを進め、終端refreshの再試行では進めない。epochはprepare再利用keyに含め、全viewer contextのReady / Empty presentationと旧epochのPreparingだけを失効する。RequestNeeded / Snapshotのleaseとreceiver、Failed / Deleted、項目binding、物理child、player、navigation ownerは保持する。DB更新中は既存UI cacheを変更しない。終端時だけ影響viewer contextの現在キーとfolder-pin identityを3 ms / 2048項目ずつcompact snapshot化し、refresh workerがDBを一括再取得し、folder pin の FS／cascade／catalog／動画 seed の準備も共通 pin materialization 境界で行う。UI は準備済み private cache と scalar owner identity のみ受け取り、live cache を worker に変更させない。タグcacheは未タグキーも空Vecの読込済みsentinelとして含める。page-state importは永続edit-preview cacheのclear ACKを待ち、main / active detached / paused detachedへ失効を伝播し、旧/新編集状態の和に当たるmaterialized thumbnailを再要求する。UIは要求構築時に焼き込んだViewerContextIdのresidenceがMounted / AtRestで、かつitems generation一致後、各contextをmount中にcache swapとvisible/facet/details/selection再計算、およびXMP rating hydrationの再生成を行う。旧XMPタグ自動seedのworker・context owner・待機は2026-09-12に撤去した。mainも適用時のbindingではなく要求時のregistry.main()をidentityとして保持する。Retiredへの遅延結果はdebug記録だけで破棄し、Unknown / Building / Retiringは不変条件違反として診断して破棄する。外部snapshotによる表示再計算はApp-globalなfacet scope / suppressionを同期せず、不一致ならモーダル中に再取得する。video pin削除も全対象動画の再生成として表現する。終端refreshはimport本体と別cancel tokenを持ち、終了・破棄時はcontext/DB chunk境界で中断して巨大な途中結果をworker側でdropする。本体と終端refreshの段階時間は常時logと任意の構造化perf logへ記録する |
 | テキスト注釈ベイク | `std::thread` (`comic-bake`) + mpsc | 閲覧時最大 2 | Ctrl+T 注釈を final composite 上へ焼き込む。閲覧時は stamp 画像の cache miss デコードも worker 側で行い、完了時に `comic_stamp_cache` へ merge する。編集中はライブ追従を優先し、プレビュー解像度で同期ベイクする |
-| 音声出力 service / warm-up | `std::thread` (`audio-device`) + FIFO | プロセスに 1 本 | endpoint の解決・形式取得・物理 stream の作成と破棄・環境設定の Enumerate を所有する。共有・排他は設定の機器 ID または開く時点の既定 endpoint ID に固定する。Enumerate の排他形式問い合わせは機器を占有しない。R は一度だけ公開し、service 内からの参照は待機せず未公開ならその場で解決する。UI は公開済み R と一覧の受信結果だけを読む。warm-up も同じ所有者で開き、150ms の保持中も後続 Open を処理する。demux が初回の出力を待ち、UI は待たない。player の失効は FIFO を待たず source lock 内で行う |
+| 音声出力 service / warm-up | `std::thread` (`audio-device`) + FIFO | プロセスに 1 本 | endpoint の解決・形式取得・物理 stream の作成と破棄・環境設定の Enumerate を所有する。共有・排他は設定の機器 ID または開く時点の既定 endpoint ID に固定する。Enumerate の排他形式問い合わせは機器を占有しない。R は一度だけ公開し、service 内からの参照は待機せず未公開ならその場で解決する。UI は公開済み R と一覧の受信結果だけを読む。warm-up も同じ所有者で開き、150ms の保持中も後続 Open を処理する。demux が初回の出力を待ち、UI は待たない。player の失効は FIFO を待たず source lock 内で行う。`Release` では、失効後の callback が機器のバッファ + 50 ms の無音を書くまで `AudioBuffer` の `Condvar` で待ってから物理 stream を破棄する (§1.1351。lock は待つ間手放す。書き込みが来なければ必要量 + 500 ms で打ち切り、機器の喪失と service の停止では待たない)。後続の `Open` は FIFO でその後 |
 | WASAPI 排他の描画 | `std::thread` (`audio-exclusive`) + 音声 event / 停止 event | 排他 stream ごとに 1 本 | COM・endpoint/client の取得・alignment 再初期化・初回書き込み・開始・解放は描画スレッドで完結する。MMCSS Pro Audio。音声 event の待ちは最大 2 周期 + 200 ms、途絶・HRESULT の失敗は既存の出力喪失へ合流。service が停止 event と join を所有し、UI は待たない。service の endpoint 台帳は共有本数と排他の有無を数え、先行 player を止めずに新要求の方式を決める。物理 stream を解放してから台帳の所有を外す |
 | 動画サムネイル | `std::thread` | 1 | Windows Shell API を逐次呼び出し |
 | シークサムネイル | `std::thread` (`video-thumb`) | 動画 1 つにつき 1 本 | desktop / mIV Remote の seek hover preview と左 jump panel warmup のサムネイル抽出。要求ごとの許容値で実 PTS cache を range 検索し、backward seek の着地点が範囲内なら採用、範囲外なら target まで進める。pending / in-flight は typed latest-wins state が所有する。初回 cache miss で同じ動画ファイルを別 `Input` と長寿命の補助 video decoder で開く。HW decode 有効時は FFmpeg-owned D3D11VA を優先し、RGBA 生成は CPU readback + swscale。失敗時は worker 内で SW decode にフォールバックし、本編 fast-swap の `LIVE_VIDEO_DECODE_THREADS` には入れない |
@@ -1827,6 +1827,32 @@ ZIP 自動/pin 代表を `process_load_request` の `RawThumbHandoff::DedicatedW
 既存 scan_id / scope signature / 代表 identity による適用境界と grid の RAW 所有状態は変更しない。
 
 ## 2. スレッド間通信
+
+### サイドカー復元と編集プレビュー (§1.1219、2026-12-26)
+
+`sidecar-restore-commit` は commit の確定差分から mask / conceal / local-adjust / crop /
+comic の鍵の和を取り、送信専用 `EditPreviewInvalidator` で `DeleteImported` を既存 FIFO に送る。
+プレビュー worker は行の DELETE を commit し、接続 mutex 内で epoch を進めてから lock を離す。
+ファイルの後始末は best effort (失敗はログのみ) とし、通知→成功 ACK を送る。DB 失敗だけは Err。
+commit worker が ACK を待ってから Running の結果を返し、UI は再開前に通知を回収する。
+空差分は何も消さず、adjusted は固定代表の補正更新へ渡す。probe で編集取り込みが必要なら
+サービス未取得時は開始しない。probe 後の sidecar 変更でサービス無しの編集差分が生じても
+panic せず、既存の Warning として通知する。
+通知の適用は mounted と at rest の全 context を既存 mount 境界で巡回する。鍵の集合に対し
+各一覧・代表キーを一度ずつ走査し、対象番号を一括退去する。各読込キューの除外も一度だけ行う。
+adjusted は通常ページの補正済みテクスチャと固定代表を全 context で失効する。
+閉じる／ページ替えの保存時は、共通の最新有無にある local-adjust / mask / conceal / crop が
+context 側に欠けていれば `skip_stale_context_editing_state` を記録し、Save も Delete も送らない。
+これにより取り込み前の別窓から古いプレビューが復活しない。反映後の保存は通常の判定へ戻る。
+取り込みの実行中かどうかは判定に使わない。フォルダ単位で止めると対象外のページの保存まで失われるため。
+削除 ACK から共通の有無への反映までに別窓が閉じる経路は §1.1327 に残る。
+注釈は共通集合に鍵があって文書項目が未読込なら同じ Skip とし、空 Vec の明示削除は拒まない。
+旧 epoch の後着サムネイルは既存受理境界で拒否する。独立した preview-clear phase は持たない。
+結果を返さない commit 停止だけは live / discarded とも復旧 worker が全件 clear の ACK を待つ。
+UI thread の待機は追加しない。編集の commit 後、プレビュー削除の完了前に終了すると (トレイからの終了を含む)、
+取り込んだページの古いプレビューが残り得る。v6.6.0 は取り込み前に全件を消していたので残らず、この点は前より悪い。
+編集は失われず、全画面で開いて戻ると直る。これと削除失敗は既定のまれな失敗の扱いとし、
+復旧状態・再試行を増やさない。既存のモーダル復元へ集約するため、新たな並行操作は許可しない。
 
 ### 2.1 共有アトミック
 

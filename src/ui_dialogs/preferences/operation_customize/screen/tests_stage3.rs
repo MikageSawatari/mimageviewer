@@ -261,7 +261,7 @@ fn operation_screen_input_linked_page_cases() {
             f.state.changed();
         }
         h.run_steps(3);
-        let linked = selected && !independent && accepted;
+        let linked = accepted && (!selected || !independent);
         assert!(
             h.query_all_by_label(assignment::image_name(linked))
                 .any(|n| n.accesskit_node().role() == egui::accesskit::Role::CheckBox)
@@ -922,7 +922,18 @@ fn operation_screen_input_action_pick_number_changes_the_action_without_moving_t
         window
     );
     assert_eq!(h.get_by_label("変更").rect(), footer);
-    press!(h, "やめる");
+    let chosen = action.clone();
+    press!(h, "変更");
+    assert_eq!(
+        model::resolved(
+            &h.state().0.settings.ring_shortcuts,
+            Screen::Grid,
+            &model::Input::Button(MouseButtonSlot::Middle),
+            OPEN
+        )
+        .action,
+        chosen
+    );
 }
 
 #[test]

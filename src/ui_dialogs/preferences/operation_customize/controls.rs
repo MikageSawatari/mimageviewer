@@ -11,7 +11,7 @@ use crate::ring_shortcut::{
 };
 
 pub(crate) const SEEKBAR_WHEEL_DIRECTION_CHOICES: [(bool, &str); 2] =
-    [(false, "上へ回すと右"), (true, "上へ回すと左")];
+    [(true, "上へ回すと左"), (false, "上へ回すと右")];
 
 pub(crate) fn draw_video_normal_wheel_action_settings(
     ui: &mut egui::Ui,
@@ -64,7 +64,7 @@ pub(crate) fn draw_video_normal_wheel_action_settings(
     let label = ui.label(egui::RichText::new("シークバーの上のホイール").strong());
     let reverse = &mut settings.ring_shortcuts.seekbar_wheel_reverse;
     let combo = egui::ComboBox::from_id_salt("seekbar_wheel_reverse")
-        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(*reverse)].1)
+        .selected_text(SEEKBAR_WHEEL_DIRECTION_CHOICES[usize::from(!*reverse)].1)
         .show_ui(ui, |ui| {
             for (direction, label) in SEEKBAR_WHEEL_DIRECTION_CHOICES {
                 ui.selectable_value(reverse, direction, label);
@@ -343,16 +343,6 @@ pub(crate) fn actions_for_chord(
         .collect()
 }
 
-pub(crate) fn right_drag_context_for_ring_context(
-    context: RingShortcutContext,
-) -> RightDragContext {
-    match context {
-        RingShortcutContext::Grid => RightDragContext::Grid,
-        RingShortcutContext::ImageFullscreen => RightDragContext::ImageFullscreen,
-        RingShortcutContext::VideoFullscreen => RightDragContext::VideoFullscreen,
-    }
-}
-
 pub(crate) fn command_slot_message(
     conflicts: &[BindingConflict],
     action: KeyAction,
@@ -435,96 +425,6 @@ pub(super) fn key_input_error_message(error: &str) -> &'static str {
     } else {
         "使えない書き方です"
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CommandChordCapture {
-    Captured(String),
-    Cancelled,
-    Rejected(String),
-}
-
-pub(crate) fn poll_command_chord_capture(
-    ctx: &egui::Context,
-    action: KeyAction,
-    keyboard_capture_blocked: bool,
-) -> Option<CommandChordCapture> {
-    if keyboard_capture_blocked {
-        return None;
-    }
-    #[cfg(windows)]
-    if crate::key_input::is_frame_active(ctx.viewport_id()) {
-        let mut result = None;
-        crate::key_input::consume_key_down(ctx.viewport_id(), false, |edge| {
-            if is_win32_modifier_key(edge.virtual_key) {
-                return false;
-            }
-            let Some(name) = KeyName::from_win32(edge.virtual_key, edge.scan_code, edge.extended)
-            else {
-                result = Some(CommandChordCapture::Rejected(format!(
-                    "このキーは割り当て対象外です: VK=0x{:02X}, scan=0x{:02X}",
-                    edge.virtual_key, edge.scan_code
-                )));
-                return true;
-            };
-            if name == KeyName::Esc {
-                result = Some(CommandChordCapture::Cancelled);
-                return true;
-            }
-            let chord = Chord::new(edge.ctrl, edge.shift, edge.alt, name);
-            let label = chord.display_name();
-            result = Some(match parse_chord_for_action(action, &label) {
-                Ok(_) => CommandChordCapture::Captured(label),
-                Err(error) => CommandChordCapture::Rejected(key_input_error_message(&error).into()),
-            });
-            true
-        });
-        return result;
-    }
-    ctx.input_mut(|i| {
-        let mut result = None;
-        i.events.retain(|event| {
-            if result.is_some() {
-                return true;
-            }
-            let egui::Event::Key {
-                key,
-                pressed,
-                repeat,
-                modifiers,
-                ..
-            } = event
-            else {
-                return true;
-            };
-            if !*pressed || *repeat {
-                return true;
-            }
-            if *key == egui::Key::Escape {
-                result = Some(CommandChordCapture::Cancelled);
-                return false;
-            }
-            let Some(name) = KeyName::from_egui(*key) else {
-                result = Some(CommandChordCapture::Rejected(format!(
-                    "このキーは割り当て対象外です: {key:?}"
-                )));
-                return false;
-            };
-            let chord = Chord::new(modifiers.ctrl, modifiers.shift, modifiers.alt, name);
-            let label = chord.display_name();
-            result = Some(match parse_chord_for_action(action, &label) {
-                Ok(_) => CommandChordCapture::Captured(label),
-                Err(error) => CommandChordCapture::Rejected(key_input_error_message(&error).into()),
-            });
-            false
-        });
-        result
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn is_win32_modifier_key(virtual_key: u32) -> bool {
-    matches!(virtual_key, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5)
 }
 
 pub(crate) fn binding_conflict_kind_label(kind: BindingConflictKind) -> &'static str {

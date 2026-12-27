@@ -114,7 +114,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
                     .contains(&query),
                 };
             let screen = state.filters.screen.is_none_or(|screen| {
-                matches!(r.target, Target::Key(k) if route::action_screens(k).contains(&screen))
+                r.mouse.iter().chain(&r.gestures).chain(&r.ring).any(|g| g.screens.contains(&screen)) || matches!(r.target, Target::Key(k) if route::action_screens(k).contains(&screen))
                     || route::AssignmentInput::all()
                         .iter()
                         .any(|&kind| row_owner::accepts(&r.target, screen, kind, OPEN))
@@ -137,6 +137,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &Settings, state: &mut State) {
                     AssignmentFilter::ChangedKeys => matches!(r.target, Target::Key(k)
                         if s.keymap.overrides.iter().any(|v| v.action == k.ini_name())),
                     AssignmentFilter::Conflicts => r.conflict,
+                    AssignmentFilter::Inactive => r.inactive,
                 }
         })
         .collect();
@@ -457,6 +458,10 @@ fn full_groups(s: &Settings, rows: &[super::super::catalog::InputGroup]) -> Stri
     } else {
         rows.iter()
             .map(|g| {
+                if g.screens.is_empty() {
+                    let reason = assignment::common_reason(s, &g.input, true).unwrap_or_default();
+                    return format!("{} (編集画面で共通: {reason})", g.input.label());
+                }
                 format!(
                     "{} ({})",
                     g.input.label(),

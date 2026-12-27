@@ -19,6 +19,7 @@ pub struct Row {
     pub gestures: Vec<InputGroup>,
     pub ring: Vec<InputGroup>,
     pub conflict: bool,
+    pub inactive: bool,
 }
 pub(super) fn visible_assignment(
     assigned: &route::ResolvedAssignment,
@@ -26,12 +27,17 @@ pub(super) fn visible_assignment(
     input: &Input,
     opened: &[Screen],
 ) -> bool {
-    !matches!(
-        assigned.source,
-        route::AssignmentSource::Image | route::AssignmentSource::EditCommon
-    ) || assigned
-        .unavailable_message(screen, input.kind(), opened)
-        .is_none()
+    if assigned.source == route::AssignmentSource::EditCommon
+        && row_owner::common_execution(&assigned.action, input.kind(), opened).is_ok()
+    {
+        return assigned
+            .unavailable_message(screen, input.kind(), opened)
+            .is_none();
+    }
+    !matches!(assigned.source, route::AssignmentSource::Image)
+        || assigned
+            .unavailable_message(screen, input.kind(), opened)
+            .is_none()
 }
 
 pub(super) fn screens(settings: &Settings, opened: &[Screen]) -> Vec<Screen> {
@@ -60,6 +66,7 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
             mouse: vec![],
             gestures: vec![],
             ring: vec![],
+            inactive: false,
             conflict: conflicts
                 .iter()
                 .any(|c| c.action == a || c.other_action == Some(a)),
@@ -83,6 +90,7 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
                     gestures: vec![],
                     ring: vec![],
                     conflict: false,
+                    inactive: false,
                 });
             }
         }
@@ -107,6 +115,7 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
                         gestures: vec![],
                         ring: vec![],
                         conflict: false,
+                        inactive: false,
                     });
                 }
             }
@@ -132,8 +141,8 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
             if !visible_assignment(&assigned, s, &input, opened) {
                 continue;
             }
-            let action = route::canonical(assigned.action, s, input.kind());
-            let owner = row_owner::target(&action, s);
+            let owner = row_owner::resolved_target(&assigned, s, input.kind());
+            let action = assigned.action;
             // Keep an unsupported saved native value visible, with its reason
             // in the editor, rather than attributing it to unrelated key rows.
             if !values.iter().any(|r| r.target == owner) {
@@ -147,6 +156,7 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
                     gestures: vec![],
                     ring: vec![],
                     conflict: false,
+                    inactive: false,
                 });
             }
             for row in values.iter_mut().filter(|r| r.target == owner) {
@@ -167,9 +177,61 @@ pub(super) fn build(settings: &Settings, opened: &[Screen]) -> Arc<Vec<Row>> {
             }
         }
     }
+    for binding in &settings.ring_shortcuts.mouse_gestures_edit.bindings {
+        let input = Input::Gesture(binding.pattern.clone());
+        if binding.action == RingActionId::None
+            || Screen::all().filter(|s| s.is_edit()).any(|s| {
+                model::resolved(&settings.ring_shortcuts, s, &input, opened).source
+                    == route::AssignmentSource::EditCommon
+            })
+        {
+            continue;
+        }
+        let assigned = route::ResolvedAssignment {
+            action: binding.action.clone(),
+            source: route::AssignmentSource::EditCommon,
+        };
+        let owner = row_owner::resolved_target(&assigned, Screen::Erase, input.kind());
+        if !values.iter().any(|r| r.target == owner) {
+            values.push(Row {
+                target: owner.clone(),
+                label: row_owner::label(&binding.action, Screen::Erase),
+                place: String::new(),
+                category: candidates::category(&binding.action, Screen::Erase),
+                keys: vec![],
+                mouse: vec![],
+                gestures: vec![],
+                ring: vec![],
+                conflict: false,
+                inactive: true,
+            });
+        }
+        values
+            .iter_mut()
+            .find(|r| r.target == owner)
+            .unwrap()
+            .gestures
+            .push(InputGroup {
+                input,
+                screens: Vec::new(),
+            });
+    }
     let screens = screens(settings, opened);
     for row in &mut values {
         row.place = row_owner::place(&row.target, &screens, opened);
+        row.inactive = row
+            .mouse
+            .iter()
+            .chain(&row.gestures)
+            .chain(&row.ring)
+            .any(|g| {
+                (g.screens.is_empty()
+                    && super::screen::assignment::common_reason(settings, &g.input, true).is_some())
+                    || g.screens.iter().any(|&screen| {
+                        super::screen::assignment::reason(settings, screen, &g.input, true)
+                            .is_some()
+                    })
+            });
     }
     Arc::new(values)
 }

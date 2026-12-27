@@ -91,6 +91,7 @@ impl App {
         &mut self,
         name: String,
     ) -> Result<crate::book_export::BookExportTarget, String> {
+        crate::books::validate_existing_book_name(&name)?;
         if let Some(reason) = self.book_export_refusal() {
             return Err(reason.into());
         }
@@ -103,7 +104,7 @@ impl App {
         let scope = self.shelf_scope();
         let root = scope.root.clone();
         if !crate::folder_tree::path_eq(&row.path, &crate::books::book_folder(&root, &name)) {
-            return Err("この本には書き出せません。別の本を選んでください".into());
+            return Err(crate::books::UNMODIFIABLE_BOOK_NAME.into());
         }
         if !self.admit_book_append_followup_mutation() {
             // Admission already displayed its refusal.
@@ -160,7 +161,7 @@ mod tests {
         let revision = app.book_append_undo_revision;
         assert_eq!(
             app.reserve_book_export(".旅行".into()).err().unwrap(),
-            "この本には書き出せません。別の本を選んでください"
+            crate::books::UNMODIFIABLE_BOOK_NAME
         );
         assert!(app.book_op_pending.is_none());
         assert_eq!(app.book_append_undo_revision, revision);

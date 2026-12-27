@@ -27,7 +27,7 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 MANUAL = ROOT / "htdocs/mimageviewer/manual"
 RULES = ROOT / "docs/effetune-docs-overrides"
-DEFAULT_SOURCE = ROOT / "third_party/effetune-docs/0ffa5c70"
+DEFAULT_SOURCE = ROOT / "third_party/effetune-docs/87c8771a"
 UPSTREAM = "https://effetune.frieve.com"
 VERSION_PATTERN = r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?'
 REDIRECT_BEGIN = '  # BEGIN GENERATED EFFETUNE REDIRECTS'
@@ -334,13 +334,18 @@ class Converter:
                 continue
             heading = re.fullmatch(r'(#{1,6}) +(.*)', line)
             if heading:
-                ident = heading_id(heading[2])
+                title = heading[2]
+                explicit = re.fullmatch(r'(.*?) \{#([\w-]+)\}', title)
+                if explicit:
+                    title, ident = explicit.groups()
+                else:
+                    ident = heading_id(title)
                 count = self.used_ids.get(ident, 0)
                 self.used_ids[ident] = count + 1
                 actual = ident + (f'-{count}' if count else '')
                 level = len(heading[1])
                 cls = ' class="page-title"' if level == 1 else ''
-                output.append(f'<h{level} id="{actual}"{cls}>' + self.inline(heading[2]) + f'</h{level}>')
+                output.append(f'<h{level} id="{actual}"{cls}>' + self.inline(title) + f'</h{level}>')
                 i += 1
                 continue
             if re.fullmatch(r'(?:---+|\*\*\*+|___+)\s*', line):

@@ -80,3 +80,5 @@ detached の述語・viewport・窓の寿命・placement には触れない。`d
 - 実機 (サブ PC2 の Claude の報告、2026-12-24、v660-i、master 2e8a711ad): 固定してシークしたとき、欄も映像の端も動かなかった。
   ストリップの画像が無い端では見本が出ず、欄が前に来る (前の版も同じ)。
   別に、一時停止中に固定を切り替えた後の最初のシークで映像が一瞬消えるのが見つかり、§1.1257 で直した ([video-surface-swap-order-1257-plan.md](video-surface-swap-order-1257-plan.md))。
+
+§1.1318 追補: 欄はストリップ上端の 2pt 上で終える (最低高さ優先)。見本の重なり・低い窓の層とホイールの規則は維持する。矩形の正本は `side_panel_rects`。詳細: [backlog §1.1318](next-release-backlog.md)。
