@@ -558,11 +558,7 @@ pub(super) fn cases() -> Vec<Case> {
                 name: "export complete",
                 marker: "42",
                 apply: export_complete,
-                // Busy has no action row; completion introduces Close. The modal's
-                // own position must still remain fixed and is compared by the harness.
-                anchors: vec![Anchor::None(
-                    "Completion introduces the Close row; busy has no matching action",
-                )],
+                anchors: vec![Anchor::Widget(Role::Button, "閉じる")],
                 allow_width: None,
                 exercise_choices: false,
                 idle_frames: 60,

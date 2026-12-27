@@ -244,12 +244,22 @@ fn draw_destination(
     }
     if let BatchDestination::SameAsSource { subfolder } = destination {
         let label = ui.label("サブフォルダ (空なら元のフォルダの直下)");
-        let mut output = crate::ime_focus::show_singleline(ui, subfolder, None, |edit| {
-            edit.desired_width(f32::INFINITY)
+        let row_height = super::startup_dialog_button_rows_height(ui, &["変更..."]);
+        ui.horizontal(|ui| {
+            // Match the destination field row that also contains the folder button.
+            ui.set_min_height(row_height);
+            let mut output = crate::ime_focus::show_singleline(ui, subfolder, None, |edit| {
+                edit.desired_width(f32::INFINITY)
+            });
+            output.response.response = output.response.response.labelled_by(label.id);
+            crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, subfolder);
+            owner.text(&output.response);
         });
-        output.response.response = output.response.response.labelled_by(label.id);
-        crate::ui_helpers::singleline_text_edit_context_menu(ui, &mut output, subfolder);
-        owner.text(&output.response);
+        let mut keep_structure = false;
+        ui.add_visible(
+            false,
+            egui::Checkbox::new(&mut keep_structure, "元のフォルダ構造を保つ"),
+        );
     }
 }
 

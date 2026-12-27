@@ -454,26 +454,23 @@ fn draw_selection_contents(
             }
         });
     ui.separator();
-    match phase {
-        SelectionPhase::Fetching => {
-            let selected = selected_count(cells, *minimum);
-            ui.horizontal(|ui| {
-                let label = format!("選んだ {selected} 枚を保存");
-                let save = ui.add_enabled(
-                    fetch_complete && selected > 0,
-                    egui::Button::new(label.as_str()),
-                );
-                #[cfg(all(windows, feature = "test-script"))]
-                crate::test_script::register_clickable_widget(&label, &save);
-                actions.save = save.clicked();
-                actions.close |= ui.button("閉じる").clicked();
-            });
-        }
-        SelectionPhase::Saving { completed, total } => {
-            ui.label(format!("保存中: {completed} / {total} 枚"));
-            ui.add_enabled(false, egui::Button::new("閉じる"));
-        }
+    if let SelectionPhase::Saving { completed, total } = phase {
+        ui.label(format!("保存中: {completed} / {total} 枚"));
     }
+    let selected = selected_count(cells, *minimum);
+    ui.horizontal(|ui| {
+        let label = format!("選んだ {selected} 枚を保存");
+        let save = ui.add_enabled(
+            can_close && fetch_complete && selected > 0,
+            egui::Button::new(label.as_str()),
+        );
+        #[cfg(all(windows, feature = "test-script"))]
+        crate::test_script::register_clickable_widget(&label, &save);
+        actions.save = save.clicked();
+        actions.close |= ui
+            .add_enabled(can_close, egui::Button::new("閉じる"))
+            .clicked();
+    });
 
     actions
 }
@@ -584,6 +581,89 @@ mod tests {
     use super::*;
     use base64::Engine;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn clipboard_saving_buttons_are_disabled_and_do_not_request_actions() {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, (app, actions): &mut (crate::app::AppTestEnvForTest, SelectionActions)| {
+                    let ctx = ui.ctx().clone();
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(&ctx, true);
+                    }
+                    let selection = app.capture_selection.as_mut().unwrap();
+                    let next = draw_selection_contents(
+                        ui,
+                        &ctx,
+                        "example.invalid",
+                        0,
+                        &mut selection.cells,
+                        &mut selection.minimum,
+                        selection.phase,
+                        selection.fetched,
+                        selection.fetch_complete,
+                    );
+                    actions.save |= next.save;
+                    actions.close |= next.close;
+                },
+                (app, SelectionActions::default()),
+            );
+        harness.run_steps(4);
+        for label in ["選んだ 1 枚を保存", "閉じる"] {
+            assert!(harness.get_by_label(label).accesskit_node().is_disabled());
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+            assert!(!harness.state().1.save);
+            assert!(!harness.state().1.close);
+        }
+    }
+
+    #[test]
+    fn clipboard_saving_keeps_both_action_buttons_in_place() {
+        let app = crate::app::setup_app_for_test();
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut crate::app::AppTestEnvForTest| {
+                    if app.capture_selection.is_none() {
+                        app.dialog_stability_clipboard(ui.ctx(), false);
+                    }
+                    app.show_capture_selection_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.run_steps(4);
+        let save = harness.get_by_label("選んだ 1 枚を保存").rect();
+        let close = harness.get_by_label("閉じる").rect();
+        harness
+            .state_mut()
+            .capture_selection
+            .as_mut()
+            .unwrap()
+            .phase = SelectionPhase::Saving {
+            completed: 0,
+            total: 1,
+        };
+        harness.run_steps(4);
+        assert_eq!(harness.get_by_label("選んだ 1 枚を保存").rect(), save);
+        assert_eq!(harness.get_by_label("閉じる").rect(), close);
+        assert!(
+            harness
+                .get_by_label("選んだ 1 枚を保存")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(
+            harness
+                .get_by_label("閉じる")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
 
     fn settle_pointer_target(
         harness: &mut egui_kittest::Harness<'_, crate::app::AppTestEnvForTest>,
@@ -979,8 +1059,8 @@ impl App {
             session: CaptureFetchSession::dialog_stability_fixture(ctx.clone()),
             phase: if saving {
                 SelectionPhase::Saving {
-                    completed: 1,
-                    total: 2,
+                    completed: 0,
+                    total: 1,
                 }
             } else {
                 SelectionPhase::Fetching
