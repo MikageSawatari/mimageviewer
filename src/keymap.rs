@@ -8542,6 +8542,7 @@ impl KeyAction {
             GlobalEverythingSearch => ChordList::one(Chord::ctrl(R)),
             GlobalOpenFolder => ChordList::one(Chord::ctrl(O)),
             ToggleDetachedViewerMode => ChordList::one(Chord::key(F12)),
+            ToggleOtherMediaPlayback => ChordList::one(Chord::shift(Space)),
             ViewCvdSimToggle => ChordList::one(Chord::ctrl_alt(V)),
             ToggleAlwaysOnTop
             | ViewCvdSimCycle
@@ -8549,7 +8550,6 @@ impl KeyAction {
             | ViewCvdSimDeutan
             | ViewCvdSimTritan
             | ViewCvdSimAchromat
-            | ToggleOtherMediaPlayback
             | ClearVideoMediaMemory
             | ClearBookResumePositions
             | ScriptSlot1
@@ -9258,6 +9258,7 @@ impl KeyAction {
 #[derive(Clone, Debug)]
 pub struct Keymap {
     overrides: HashMap<KeyAction, Vec<Chord>>,
+    resolved_overrides: HashMap<KeyAction, Vec<Chord>>,
     warnings: Vec<String>,
     plain_arrow_candidates: [Vec<KeyAction>; 4],
 }
@@ -10079,12 +10080,42 @@ pub fn format_shortcut_label(label: &str, keys: Option<&str>) -> String {
     }
 }
 
+// New defaults in this list yield to any explicit assignment, across all screens.
+// Raw overrides remain untouched: yielding is neither customization nor persistence.
+const YIELDING_DEFAULT_ACTIONS: &[KeyAction] = &[KeyAction::ToggleOtherMediaPlayback];
+
+#[cfg(test)]
+#[path = "keymap/yielding_defaults_tests.rs"]
+mod yielding_defaults_tests;
+
+fn resolve_yielding_defaults(
+    overrides: &HashMap<KeyAction, Vec<Chord>>,
+) -> HashMap<KeyAction, Vec<Chord>> {
+    let mut resolved = overrides.clone();
+    for &action in YIELDING_DEFAULT_ACTIONS {
+        if overrides.contains_key(&action) {
+            continue;
+        }
+        let defaults: Vec<_> = action.default_chords().iter().collect();
+        let retained: Vec<_> = defaults
+            .iter()
+            .copied()
+            .filter(|chord| !overrides.values().any(|custom| custom.contains(chord)))
+            .collect();
+        if retained != defaults {
+            resolved.insert(action, retained);
+        }
+    }
+    resolved
+}
+
 impl Keymap {
     fn with_arrow_candidates(
         overrides: HashMap<KeyAction, Vec<Chord>>,
         warnings: Vec<String>,
     ) -> Self {
         let mut result = Self {
+            resolved_overrides: resolve_yielding_defaults(&overrides),
             overrides,
             warnings,
             plain_arrow_candidates: Default::default(),
@@ -10389,7 +10420,7 @@ impl Keymap {
     }
 
     pub fn effective_chords(&self, action: KeyAction) -> Vec<Chord> {
-        self.overrides
+        self.resolved_overrides
             .get(&action)
             .cloned()
             .unwrap_or_else(|| action.default_chords().iter().collect())
@@ -11347,7 +11378,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11486,7 +11517,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.consume_chord_no_repeat(ctx, chord) {
                     #[cfg(windows)]
@@ -11535,7 +11566,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "test-script");
             return true;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             for chord in chords.iter().copied() {
                 if self.pressed_chord(ctx, chord) {
                     #[cfg(windows)]
@@ -11577,7 +11608,7 @@ impl Keymap {
         action: KeyAction,
     ) -> bool {
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11601,7 +11632,7 @@ impl Keymap {
         if !permit.allows(ctx) || crate::keyboard_input::keymap_owner_blocks_shortcuts(ctx) {
             return false;
         }
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11726,7 +11757,7 @@ impl Keymap {
         }
         #[cfg(windows)]
         if crate::key_input::is_frame_active(ctx.viewport_id()) {
-            let chords: Vec<Chord> = if let Some(chords) = self.overrides.get(&action) {
+            let chords: Vec<Chord> = if let Some(chords) = self.resolved_overrides.get(&action) {
                 chords.iter().copied().collect()
             } else {
                 action.default_chords().iter().collect()
@@ -11758,7 +11789,7 @@ impl Keymap {
         // Numpad0-9 は to_egui が上段 Num0-9 へ畳むため、ここで使うと「テンキー割当なのに
         // 上段数字キーのイベントを消費 / fast-tap 誤発火」になる。fast-tap 救済から除外し、
         // hold 判定は key_held_chord の OS 直読み (固有 VK) に任せる (review-v2.3.0 hunt P2)。
-        let keys: Vec<egui::Key> = if let Some(chords) = self.overrides.get(&action) {
+        let keys: Vec<egui::Key> = if let Some(chords) = self.resolved_overrides.get(&action) {
             chords
                 .iter()
                 .filter_map(|c| c.key_name().and_then(KeyName::egui_key_for_hold_edges))
@@ -11843,7 +11874,7 @@ impl Keymap {
         permit: crate::keyboard_input::FocusedKeyStatePermit,
         action: KeyAction,
     ) -> bool {
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11874,7 +11905,7 @@ impl Keymap {
             crate::ime_focus::typing_probe::action(action, "native_parts_match");
         }
         debug_assert_eq!(action.trigger(), KeyTrigger::Press);
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             return chords
                 .iter()
                 .copied()
@@ -11905,7 +11936,7 @@ impl Keymap {
                 key.alt,
             )
         };
-        if let Some(chords) = self.overrides.get(&action) {
+        if let Some(chords) = self.resolved_overrides.get(&action) {
             if let Some(chord) = chords.iter().copied().find(|chord| matches(*chord)) {
                 crate::key_debug::record_consumed_action(
                     action,
@@ -11948,7 +11979,7 @@ impl Keymap {
             .copied()
             .filter(|action| native_video_shortcut_action(*action))
         {
-            if let Some(override_chords) = self.overrides.get(&action) {
+            if let Some(override_chords) = self.resolved_overrides.get(&action) {
                 chords.extend(override_chords.iter().copied());
             } else {
                 chords.extend(action.default_chords().iter());

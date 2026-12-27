@@ -1417,6 +1417,35 @@ mod tests;
 mod input_assignment_1212_agent {
     use super::*;
     #[test]
+    fn shared_media_get_operations_reports_yielded_default_without_customization() {
+        let mut bundle = OperationCustomizeBundle::defaults();
+        bundle.keymap.set_override_chords(
+            KeyAction::GridToggleCheck,
+            vec![Chord::shift(crate::keymap::KeyName::Space)],
+        );
+        let query: OperationsQuery =
+            serde_json::from_value(json!({"view":"keys","actions":["ToggleOtherMediaPlayback"]}))
+                .unwrap();
+        let page = get_operations_with_screens(
+            &bundle,
+            &query,
+            crate::assigned_route::NEW_ASSIGNMENT_SCREENS,
+        )
+        .unwrap();
+        let row = page
+            .items
+            .into_iter()
+            .find_map(|row| match row {
+                PageRow::Value(OperationRow::Key(row)) => Some(row),
+                _ => None,
+            })
+            .unwrap();
+        assert!(row.keys.is_empty());
+        assert!(!row.customized);
+        assert_eq!(row.default, vec!["Shift+Space"]);
+        assert_eq!(bundle.keymap.overrides.len(), 1);
+    }
+    #[test]
     fn input_assignment_1212_edit_common_reverse_lookup() {
         let open = [OperationScreenId::Text];
         let before = OperationCustomizeBundle::defaults();

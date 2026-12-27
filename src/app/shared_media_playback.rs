@@ -140,6 +140,142 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn adopt_target(app: &mut App) -> super::ViewerContextId {
+        app.build_window_context_for_test(13380, |app| {
+            install(app, true);
+            player(app)
+                .confirm_playback_start_for_test(crate::video::PlaybackStartOrigin::NewSource);
+            let identity = player(app).media_identity();
+            let success = player(app).take_playback_success().unwrap();
+            app.publish_mounted_local_now_playing(&[(0, identity, success)]);
+        })
+    }
+
+    #[cfg(windows)]
+    fn begin_space(ctx: &egui::Context, shift: bool) {
+        ctx.begin_pass(egui::RawInput {
+            focused: true,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: Some(egui::Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: if shift {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                },
+            }],
+            ..Default::default()
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_default_shift_space_and_plain_space_have_separate_effects() {
+        for surface in ["grid", "image", "music", "native"] {
+            for shift in [false, true] {
+                let mut app = setup_app_for_test();
+                let target = adopt_target(&mut app);
+                app.keymap = crate::keymap::Keymap::default();
+                app.checked.clear();
+                if matches!(surface, "music" | "native") {
+                    install(&mut app, surface == "music");
+                } else {
+                    app.items = vec![GridItem::Image(PathBuf::from("space.png"))];
+                    app.selected = Some(0);
+                    app.fullscreen_idx = (surface == "image").then_some(0);
+                    app.visible_indices = vec![0];
+                    app.thumbnails = vec![ThumbnailState::Pending];
+                }
+                let source_playing =
+                    matches!(surface, "music" | "native").then(|| player(&app).intent_playing());
+                let ctx = egui::Context::default();
+                begin_space(&ctx, shift);
+                match surface {
+                    "grid" => {
+                        app.input_main_grid_shortcuts(&ctx, false);
+                        app.handle_keyboard(&ctx);
+                    }
+                    "native" => {
+                        app.handle_native_video_key_event(
+                            &ctx,
+                            0,
+                            crate::video::native_window::NativeVideoKeyEvent {
+                                receipt: crate::mouse_seek_debug::test_receipt(1),
+                                virtual_key: 0x20,
+                                scan_code: 0,
+                                extended: false,
+                                shift,
+                                ctrl: false,
+                                alt: false,
+                                repeat: false,
+                            },
+                        );
+                    }
+                    _ => {
+                        app.handle_fs_key_input(&ctx, 0, false);
+                    }
+                }
+                assert_eq!(
+                    app.with_viewer_context(target, |app| player(app).intent_playing())
+                        .unwrap(),
+                    !shift,
+                    "{surface}: shift={shift}"
+                );
+                if let Some(before) = source_playing {
+                    assert_eq!(
+                        player(&app).intent_playing(),
+                        if shift { before } else { !before },
+                        "{surface}"
+                    );
+                } else {
+                    assert_eq!(app.checked.contains(&0), !shift, "{surface}");
+                }
+                ctx.end_pass().drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_media_default_yields_to_user_grid_check_and_image_previous_page() {
+        for image in [false, true] {
+            let mut app = setup_app_for_test();
+            let target = adopt_target(&mut app);
+            app.items = vec![
+                GridItem::Image(PathBuf::from("one.png")),
+                GridItem::Image(PathBuf::from("two.png")),
+            ];
+            app.selected = Some(1);
+            app.visible_indices = vec![0, 1];
+            app.thumbnails = vec![ThumbnailState::Pending, ThumbnailState::Pending];
+            app.checked.clear();
+            app.fullscreen_idx = image.then_some(1);
+            app.keymap = crate::keymap::Keymap::from_ini_str(if image {
+                "[FsImage]\nFsPagePrev = Shift+Space\n"
+            } else {
+                "[Grid]\nGridToggleCheck = Shift+Space\n"
+            });
+            let ctx = egui::Context::default();
+            begin_space(&ctx, true);
+            if image {
+                let action = app.handle_fs_key_input(&ctx, 1, false);
+                assert_eq!(action.page_nav, crate::ui_fullscreen::FsPageNav::Delta(-1));
+            } else {
+                app.input_main_grid_shortcuts(&ctx, false);
+                app.handle_keyboard(&ctx);
+                assert!(app.checked.contains(&1));
+            }
+            assert!(
+                app.with_viewer_context(target, |app| player(app).intent_playing())
+                    .unwrap()
+            );
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn shared_media_grid_toggles_only_owner_and_restores_context() {
         let _input = crate::key_input::lock_test_input();
@@ -263,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_media_action_is_unassigned_global_and_assignable() {
+    fn shared_media_action_defaults_to_shift_space_and_is_assignable() {
         use crate::keymap::{
             KeyAction, KeyContext, KeyTrigger, Keymap, KeymapSettings, OperationScreenId as Screen,
         };
@@ -271,9 +407,14 @@ mod tests {
         assert!(KeyAction::all().contains(&action));
         assert_eq!(action.context(), KeyContext::Global);
         assert_eq!(action.trigger(), KeyTrigger::Press);
-        assert!(action.default_chords().is_empty());
+        assert_eq!(
+            Keymap::default().ui_chord_label(action).as_deref(),
+            Some("Shift+Space")
+        );
         assert_eq!(KeyAction::from_ini_name(action.ini_name()), Some(action));
-        assert!(Keymap::default_reference_ini().contains("# ToggleOtherMediaPlayback = none"));
+        assert!(
+            Keymap::default_reference_ini().contains("# ToggleOtherMediaPlayback = Shift+Space")
+        );
         let bound = Keymap::from_ini_str("[Global]\nToggleOtherMediaPlayback = F16\n");
         let restored = Keymap::from_settings(&KeymapSettings::from_keymap(&bound));
         assert_eq!(
