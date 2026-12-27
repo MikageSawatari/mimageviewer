@@ -19,6 +19,7 @@
 //! `cargo check` で型エラーが出たらそこを最初に疑うこと。
 
 use super::media_timeline::MediaTimeline;
+use ffmpeg_the_third as ffmpeg;
 
 #[cfg(test)]
 #[path = "timeline_origin_tests.rs"]
@@ -2853,6 +2854,24 @@ struct VideoSetup {
     hw_probe: D3d11vaProbe,
 }
 
+/// Shared timed-video selection; cover art is never playback video.
+pub(super) fn select_video_stream(
+    input: &ffmpeg::format::context::Input,
+) -> Option<ffmpeg::format::stream::Stream<'_>> {
+    use ffmpeg::media::Type as MediaType;
+    let is_real_video_stream = |s: &ffmpeg::format::stream::Stream| {
+        s.parameters().medium() == MediaType::Video
+            && !s
+                .disposition()
+                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC)
+    };
+    input
+        .streams()
+        .best(MediaType::Video)
+        .filter(&is_real_video_stream)
+        .or_else(|| input.streams().find(&is_real_video_stream))
+}
+
 fn run_decoder(
     path: PathBuf,
     clock: Arc<AvClock>,
@@ -2964,17 +2983,7 @@ fn run_decoder(
     // `best(Video)` が万一 attached-pic を返しても、その裏に本物の video があれば拾えるよう
     // find() で再探索する。`best()` を単に filter するだけだと、real video + cover art で
     // best が attached-pic を返した場合に real video を取り逃す。
-    let is_real_video_stream = |s: &ffmpeg::format::stream::Stream| {
-        s.parameters().medium() == MediaType::Video
-            && !s
-                .disposition()
-                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC)
-    };
-    let selected_video_stream = input
-        .streams()
-        .best(MediaType::Video)
-        .filter(&is_real_video_stream)
-        .or_else(|| input.streams().find(&is_real_video_stream));
+    let selected_video_stream = select_video_stream(&input);
     let video_setup: Option<VideoSetup> = match selected_video_stream {
         Some(video_stream) => {
             let video_stream_idx = video_stream.index();
@@ -10614,9 +10623,7 @@ pub(in crate::video) mod audio_track_fixture_tests {
     ) -> Arc<crate::video::audio_device::AudioOutputRequest> {
         use crate::video::audio_device::*;
         struct Stream;
-        impl PhysicalOutput for Stream {
-            fn pause(&self) {}
-        }
+        impl PhysicalOutput for Stream {}
         let request = AudioOutputRequest::new(events, false);
         request.arm(
             Box::new(SharedCpal(|| {

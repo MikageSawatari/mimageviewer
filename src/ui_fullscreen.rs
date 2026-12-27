@@ -12471,6 +12471,7 @@ struct ParkedLiveMusicWindowLayout {
 // からも参照されるため cfg(windows) を付けない。review-v2.3.0 P3)。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MusicChromeViewState {
+    pub(crate) video_time_show_millis: bool,
     pub(crate) title: String,
     pub(crate) position_secs: f64,
     pub(crate) duration_secs: f64,
@@ -12503,6 +12504,22 @@ impl MusicChromeViewState {
         self.show_back_to_video = false;
         self.show_vst = false;
         self.show_row_stepper = false;
+    }
+}
+
+#[cfg(test)]
+mod time_millis_1354_active_music_tests {
+    #[test]
+    fn time_millis_1354_active_music_chrome_receives_setting() {
+        let mut app = crate::app::setup_app_for_test();
+        for enabled in [false, true] {
+            app.settings.video_time_show_millis = enabled;
+            let chrome =
+                app.active_music_chrome_view_state(0, "Music".into(), 83.678, 30.0, false, true);
+            assert_eq!(chrome.video_time_show_millis, enabled);
+            assert_eq!(chrome.position_secs, 83.678);
+            assert_eq!(chrome.duration_secs, 30.0);
+        }
     }
 }
 
@@ -26159,6 +26176,7 @@ impl App {
         let normalize_ui_state = self.normalize_ui_state_for_player(fs_idx);
         let bookmark_secs: Vec<f64> = self.music_bookmarks.iter().map(|b| b.pts_secs).collect();
         MusicChromeViewState {
+            video_time_show_millis: self.settings.video_time_show_millis,
             title,
             position_secs,
             duration_secs,
@@ -26198,6 +26216,7 @@ impl App {
         info: &crate::app::ParkedLiveMusicWindowInfo,
     ) -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: info.title.clone(),
             position_secs: info.position_secs,
             duration_secs: info.duration_secs,
@@ -26356,6 +26375,7 @@ impl App {
             return;
         };
         let mut chrome = Self::parked_live_music_chrome_view_state(info);
+        chrome.video_time_show_millis = self.settings.video_time_show_millis;
         chrome.audio_effects = self.audio_effects_hud_state();
         chrome.continuous_mode = self.video_continuous_mode;
         let chrome_response = self.draw_music_top_chrome(
@@ -26395,7 +26415,11 @@ impl App {
                 egui::Color32::from_gray(168),
             );
             if info.duration_secs > 0.0 {
-                let position = format_duration_mm_ss(info.position_secs);
+                let position = crate::video_jump::format_playback_position(
+                    info.position_secs,
+                    self.settings.video_time_show_millis,
+                    format_duration_mm_ss,
+                );
                 let duration = format_duration_mm_ss(info.duration_secs);
                 painter.text(
                     egui::pos2(central_rect.center().x, icon_rect.bottom() + 50.0),
@@ -117392,6 +117416,7 @@ mod music_overflow_tests {
 
     fn chrome() -> MusicChromeViewState {
         MusicChromeViewState {
+            video_time_show_millis: false,
             title: "音楽の配色・長いタイトル.flac".to_owned(),
             position_secs: 30.0,
             duration_secs: 120.0,

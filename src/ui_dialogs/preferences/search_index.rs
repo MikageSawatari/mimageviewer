@@ -1960,6 +1960,22 @@ pub(super) const PREF_SEARCH_INDEX: &[PrefSearchEntry] = &[
         ]
     ),
     entry!(
+        "video/time-millis",
+        Video,
+        "再生時間を小数点以下 3 桁まで表示する",
+        [
+            "動画",
+            "音楽",
+            "音声",
+            "再生位置",
+            "時間",
+            "小数秒",
+            "ミリ秒",
+            "millis",
+            "ms"
+        ]
+    ),
+    entry!(
         "video/seek-steps",
         Video,
         "相対シークの秒数",
@@ -2971,6 +2987,19 @@ mod tests {
         assert!(
             PAGES_SOURCE.contains("音楽の波形のクリックは、この設定に関係なく再生位置の移動です。")
         );
+    }
+
+    #[test]
+    fn time_millis_1354_search_anchor_and_terms() {
+        for query in ["小数秒", "ミリ秒", "音楽 再生位置", "millis"] {
+            let entry = search_preferences(query, test_tree_position)
+                .into_iter()
+                .find(|entry| entry.anchor == "video/time-millis")
+                .unwrap();
+            assert_eq!(entry.page, PreferencesPage::Video);
+        }
+        assert!(PAGES_SOURCE.contains("anchored(ui, state, \"video/time-millis\""));
+        assert!(PAGES_SOURCE.contains("&mut state.settings.video_time_show_millis"));
     }
 
     #[test]

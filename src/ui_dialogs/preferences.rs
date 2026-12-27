@@ -12260,6 +12260,29 @@ mod tests {
     }
 
     #[test]
+    fn time_millis_1354_preferences_checkbox() {
+        use egui_kittest::kittest::Queryable;
+        let mut state = preferences_state_for_test(&Settings::default());
+        state.selected = PreferencesPage::Video;
+        let mut harness = crate::test_ui::builder()
+            .with_context_setup(crate::ui_fonts::configure_fonts)
+            .with_size(egui::vec2(600.0, 4000.0))
+            .build_ui_state(
+                |root_ui, state| {
+                    egui::CentralPanel::default().show(root_ui, |ui| draw_page(ui, state, false));
+                },
+                state,
+            );
+        harness.run();
+        assert!(!harness.state().settings.video_time_show_millis);
+        harness
+            .get_by_label("再生時間を小数点以下 3 桁まで表示する")
+            .click();
+        harness.run();
+        assert!(harness.state().settings.video_time_show_millis);
+    }
+
+    #[test]
     fn preferences_video_seek_strip_height_settings_snapshot_regular_width() {
         video_seek_strip_height_settings_snapshot(
             egui::vec2(520.0, 620.0),

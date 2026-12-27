@@ -901,7 +901,7 @@ R の公開を待つのは bridge の読み込み worker。demux は出力の初
 
 §1.1114 の共有・排他音声出力は `audio-device` の FIFO で機器の解決・形式取得・開閉を行う。
 UI は要求を作って送るだけで待たず、demux が初回の確定を待つ。終了は source の短い buffer lock で即時失効し、
-物理 stream の drop / join は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。
+物理 stream の drop / join と、その前に無音を流し切る待ち (§1.1351) は service に任せる。warm-up の150msは受信期限として扱い、後続要求を止めない。
 `audio_out` の device_request / device_open / output_ready / output_revoke と、要求 ID に結び付けた
 実サンプル消費の最初・最後の時刻で、待ち行列・open・解放と曲間を区別する。
 排他は service が `audio-exclusive` を起動し、COM/client の取得から解放までその描画スレッドで行う。

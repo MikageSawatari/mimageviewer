@@ -46,6 +46,9 @@ pub mod display_metadata;
 pub mod dsp;
 pub mod engine;
 pub mod ffmpeg_loader;
+mod frame_jump;
+#[cfg(test)]
+mod frame_jump_player_tests;
 #[cfg(windows)]
 mod frame_refresh;
 mod frame_selection;
@@ -463,6 +466,7 @@ pub struct VideoPlayer {
     /// 最後の frame-step seek 発行時点での表示済みフレーム sequence。
     /// 長押し repeat はこの値から `displayed_frame_seq` が進むまで次 target を出さない。
     frame_step_issued_display_seq: AtomicU64,
+    frame_jump: Mutex<Option<frame_jump::Pending>>,
     /// Native overlay HUD が UI thread を経由せず duration を読めるように共有する。
     /// f64::to_bits() / from_bits() で保持し、InfoReceived 時に一度更新する。
     #[cfg(windows)]
@@ -662,6 +666,7 @@ impl NativeBarLockState {
 /// Raw policy owned by the source's viewer context. Resolve at the render destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeChromePolicy {
+    pub video_time_show_millis: bool,
     pub seekbar_wheel_reverse: bool,
     pub seekbar_wheel_pixels: u32,
     pub progress_style: crate::settings::FullscreenProgressStyle,
@@ -677,6 +682,7 @@ pub struct NativeChromePolicy {
 impl Default for NativeChromePolicy {
     fn default() -> Self {
         Self {
+            video_time_show_millis: false,
             seekbar_wheel_reverse: crate::ring_shortcut::default_seekbar_wheel_reverse(),
             seekbar_wheel_pixels: crate::ring_shortcut::SEEKBAR_WHEEL_DEFAULT_PIXELS,
             progress_style: Default::default(),
@@ -12046,6 +12052,7 @@ impl VideoPlayer {
             frame_step_base_bits: AtomicU64::new(f64::NAN.to_bits()),
             frame_step_active: Arc::new(AtomicBool::new(false)),
             frame_step_issued_display_seq: AtomicU64::new(FRAME_STEP_NO_PENDING_SEQ),
+            frame_jump: Mutex::new(None),
             #[cfg(windows)]
             duration_secs_bits: Arc::new(AtomicU64::new(0.0_f64.to_bits())),
             #[cfg(windows)]
@@ -12764,6 +12771,7 @@ impl VideoPlayer {
                 frame_step_base_bits: AtomicU64::new(f64::NAN.to_bits()),
                 frame_step_active: Arc::new(AtomicBool::new(false)),
                 frame_step_issued_display_seq: AtomicU64::new(FRAME_STEP_NO_PENDING_SEQ),
+                frame_jump: Mutex::new(None),
                 decoder_dropped_full_count: Arc::new(AtomicU64::new(0)),
                 ui_dropped_past_count: AtomicU64::new(0),
                 cancel: Arc::new(AtomicBool::new(true)),
@@ -13043,6 +13051,7 @@ impl VideoPlayer {
             frame_step_base_bits: AtomicU64::new(f64::NAN.to_bits()),
             frame_step_active,
             frame_step_issued_display_seq: AtomicU64::new(FRAME_STEP_NO_PENDING_SEQ),
+            frame_jump: Mutex::new(None),
             #[cfg(windows)]
             duration_secs_bits,
             decoder_dropped_full_count,
@@ -13757,6 +13766,7 @@ impl VideoPlayer {
         if audio.has_dsp_token() {
             return false;
         }
+        self.cancel_frame_jump();
         {
             let mut acquisition = self.dsp_handoff.lock().unwrap();
             match &mut *acquisition {
@@ -14130,6 +14140,7 @@ impl VideoPlayer {
     }
 
     pub fn register_playback_start(&self, origin: PlaybackStartOrigin) {
+        self.cancel_frame_jump();
         self.engine.lock().unwrap().register_playback_start(origin);
     }
 
@@ -14199,6 +14210,9 @@ impl VideoPlayer {
     }
 
     pub fn set_playing_internal(&self, p: bool, continuation: InternalContinuation) {
+        if p {
+            self.cancel_frame_jump();
+        }
         #[cfg(windows)]
         if !p && self.cancel_dsp_acquisition() {
             self.engine
@@ -14273,9 +14287,9 @@ impl VideoPlayer {
         }
     }
 
-    pub(crate) fn pause_audio_output(&self) {
-        if let Some(audio) = &self.audio {
-            audio.pause_stream();
+    pub(crate) fn close_audio_output(&self) {
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
         }
     }
 
@@ -14417,6 +14431,7 @@ impl VideoPlayer {
     }
 
     fn note_playback_move(&self, origin: SeekOrigin) {
+        self.cancel_frame_jump();
         let is_loop = match origin {
             SeekOrigin::User | SeekOrigin::Internal(InternalContinuation::Transport) => false,
             SeekOrigin::Internal(InternalContinuation::Loop) => true,
@@ -14894,6 +14909,16 @@ impl VideoPlayer {
     fn seek_paused_internal(&self, target_secs: f64) {
         self.clear_pending_user_seek();
         let clamped = self.clamp_seek_target(target_secs);
+        self.seek_paused_clamped(clamped);
+    }
+
+    fn seek_paused_exact_internal(&self, target_secs: f64) {
+        self.clear_pending_user_seek();
+        self.seek_paused_clamped(self.clamp_exact_frame_target(target_secs));
+    }
+
+    fn seek_paused_clamped(&self, clamped: f64) {
+        self.cancel_frame_jump();
         self.clock.request_seek(clamped);
         self.record_issued_seek(clamped);
         self.clear_audio_output_buffer();
@@ -14936,8 +14961,172 @@ impl VideoPlayer {
             });
     }
 
+    /// §1.1354 packet-counted multi-frame stepping. UI/keymap wiring is a later stage.
+    #[allow(
+        dead_code,
+        reason = "§1.1354 stage 1 supplies the mechanism before command wiring"
+    )]
+    pub fn step_frames(&self, direction: i32, count: usize) {
+        self.step_frames_launch(
+            direction,
+            count,
+            |player, base, direction, count, interval, cancel, tx| {
+                let path = player.path.clone();
+                let wake = player.ui_wake.clone();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("video-frame-jump".into())
+                    .spawn(move || {
+                        let target =
+                            frame_jump::resolve(&path, base, direction, count, interval, &cancel);
+                        let _ = tx.send(target);
+                        wake.wake();
+                    })
+                {
+                    crate::logger::log(format!("frame_jump: worker spawn: {error}"));
+                    player.ui_wake.wake();
+                }
+            },
+        );
+    }
+
+    fn step_frames_launch(
+        &self,
+        direction: i32,
+        count: usize,
+        launch: impl FnOnce(
+            &Self,
+            f64,
+            i32,
+            usize,
+            f64,
+            Arc<AtomicBool>,
+            crossbeam_channel::Sender<Option<f64>>,
+        ),
+    ) {
+        if !self.info.as_ref().is_some_and(|info| info.has_video) {
+            return;
+        }
+        if self.frame_jump.lock().unwrap().is_some() {
+            return;
+        }
+        if count <= 1 {
+            self.step_frame(direction);
+            return;
+        }
+        if direction == 0
+            || (self.clock.is_seeking()
+                && frame_step_waiting_for_display(
+                    self.frame_step_base(),
+                    self.frame_step_issued_display_seq.load(Ordering::Acquire),
+                    self.displayed_frame_seq.load(Ordering::Acquire),
+                ))
+        {
+            return;
+        }
+        let displayed_seq = self.displayed_frame_seq.load(Ordering::Acquire);
+        let issued_seq = self.frame_step_issued_display_seq.load(Ordering::Acquire);
+        let pending_base = self
+            .frame_step_base()
+            .filter(|_| issued_seq == FRAME_STEP_NO_PENDING_SEQ || issued_seq == displayed_seq);
+        let base = frame_step_base_secs(
+            pending_base,
+            self.last_displayed_pts_secs(),
+            self.position(),
+        );
+        self.set_playing(false);
+        self.engine.lock().unwrap().discard_playback_start();
+        self.clear_pending_user_seek();
+        #[cfg(windows)]
+        self.cancel_dsp_acquisition();
+        let serial = self.current_seek_serial();
+        let direction = direction.signum();
+        let interval = frame_step_interval_secs(self.info.as_ref().unwrap().avg_fps);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        *self.frame_jump.lock().unwrap() = Some(frame_jump::Pending {
+            rx,
+            cancel: cancel.clone(),
+            base,
+            direction,
+            count,
+            serial,
+        });
+        launch(self, base, direction, count, interval, cancel, tx);
+    }
+
+    fn cancel_frame_jump(&self) {
+        self.frame_jump.lock().unwrap().take();
+    }
+
+    fn poll_frame_jump(&self) {
+        #[cfg(windows)]
+        let dsp_pending = !matches!(*self.dsp_handoff.lock().unwrap(), LocalDspAcquisition::Idle);
+        #[cfg(not(windows))]
+        let dsp_pending = false;
+        let serial = self.current_seek_serial();
+        let invalid = self.intent_playing() || dsp_pending;
+        {
+            let mut slot = self.frame_jump.lock().unwrap();
+            if invalid
+                || slot
+                    .as_ref()
+                    .is_some_and(|pending| pending.serial != serial)
+            {
+                slot.take();
+                return;
+            }
+        }
+        let ready = {
+            let mut slot = self.frame_jump.lock().unwrap();
+            let Some(pending) = slot.as_ref() else {
+                return;
+            };
+            match pending.rx.try_recv() {
+                Ok(target) => Some((slot.take().unwrap(), target)),
+                Err(crossbeam_channel::TryRecvError::Empty) => None,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    crate::logger::log("frame_jump: worker disconnected".to_owned());
+                    Some((slot.take().unwrap(), None))
+                }
+            }
+        };
+        let Some((pending, target)) = ready else {
+            return;
+        };
+        if pending.serial != self.current_seek_serial() || self.intent_playing() {
+            return;
+        }
+        let interval =
+            frame_step_interval_secs(self.info.as_ref().map_or(0.0, |info| info.avg_fps));
+        let target = match target {
+            Some(target) => self.clamp_exact_frame_target(target),
+            None => self.clamp_seek_target(
+                pending.base + f64::from(pending.direction) * pending.count as f64 * interval,
+            ),
+        };
+        if (target - pending.base) * f64::from(pending.direction) <= 0.0 {
+            return;
+        }
+        self.engine.lock().unwrap().discard_playback_start();
+        #[cfg(windows)]
+        self.cancel_dsp_acquisition();
+        self.clear_pending_user_seek();
+        self.note_playback_move(SeekOrigin::User);
+        self.clear_frame_step_target();
+        self.seek_paused_exact_internal(target);
+        self.frame_step_base_bits
+            .store(target.to_bits(), Ordering::Release);
+        self.frame_step_issued_display_seq.store(
+            self.displayed_frame_seq.load(Ordering::Acquire),
+            Ordering::Release,
+        );
+    }
+
     /// 前後 1 フレームへ移動し、一時停止する。
     pub fn step_frame(&self, direction: i32) {
+        if self.frame_jump.lock().unwrap().is_some() {
+            return;
+        }
         if direction == 0 {
             return;
         }
@@ -16099,6 +16288,7 @@ impl VideoPlayer {
         self.start_dsp_acquisition_after_metadata();
         #[cfg(windows)]
         self.poll_dsp_acquisition();
+        self.poll_frame_jump();
         #[cfg(windows)]
         let newly_applicable = self
             .audio
@@ -17062,11 +17252,7 @@ impl VideoPlayer {
         #[cfg(windows)]
         self.cancel_dsp_acquisition();
         self.stop_video_output();
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        self.close_audio_output();
         self.audio.take();
         self.thumb_worker.take();
         #[cfg(windows)]
@@ -17078,14 +17264,9 @@ impl VideoPlayer {
         }
     }
 
-    /// Drop 前に明示的に呼ぶと、AudioOutput の停止 (cpal Stream pause/drop +
-    /// pump スレッド join) を Drop 順より早く実行できる。
-    ///
-    /// マウスホイール等で次の動画に瞬時に切り替わる時、 fs_cache 上の旧 entry の
-    /// Drop が「フィールド宣言順」(audio が後ろのため最後) で行われると、cpal stream
-    /// が止まるまでの数百 ms のあいだ前動画の音声が hardware buffer から流れ続ける
-    /// 現象が観測される。先に shutdown() を呼ぶことで、entry を
-    /// fs_cache から消す瞬間に音声が止まる。
+    /// Drop 前に明示的に呼ぶと、音声の要求を先に失効させて pump を終了できる。
+    /// 物理ストリームは audio-device スレッドが必要な無音を流してから解放する。
+    /// UI はその完了を待たず、次の動画の準備を進める。
     pub fn shutdown(&mut self) {
         self.engine.lock().unwrap().discard_playback_start();
         self.cancel
@@ -17098,13 +17279,8 @@ impl VideoPlayer {
             }
             native_drain_unpresented_queue(&mut self.future_frames);
         }
-        // AudioOutput を先に drop して cpal stream を止める。
-        // Drop で pump も join される。
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        // キューを消すより先に失効させ、以後の pump / callback を無音にする。
+        self.close_audio_output();
         self.audio.take();
     }
 }
@@ -17123,11 +17299,7 @@ impl Drop for VideoPlayer {
             }
             native_drain_unpresented_queue(&mut self.future_frames);
         }
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        self.close_audio_output();
         self.audio.take();
         // decoder thread は cancel フラグを見て終了
     }
@@ -20473,9 +20645,7 @@ mod tests {
         use crate::video::audio_device::*;
         use std::sync::atomic::{AtomicBool, Ordering};
         struct FakeStream;
-        impl PhysicalOutput for FakeStream {
-            fn pause(&self) {}
-        }
+        impl PhysicalOutput for FakeStream {}
         for has_video in [false, true] {
             for lost_before_info in [false, true] {
                 let mut player =

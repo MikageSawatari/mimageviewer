@@ -3635,9 +3635,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,
@@ -10294,6 +10293,7 @@ impl App {
             });
         crate::video::NativeChromeSnapshot {
             policy: crate::video::NativeChromePolicy {
+                video_time_show_millis: self.settings.video_time_show_millis,
                 seekbar_wheel_reverse: self.settings.ring_shortcuts.seekbar_wheel_reverse,
                 seekbar_wheel_pixels: self.settings.ring_shortcuts.seekbar_wheel_pixels,
                 bars: self.native_bar_lock_state(),
@@ -17453,9 +17453,8 @@ impl App {
         );
         let native_output = match self.fs_cache.get_mut(&from_idx) {
             Some(FsCacheEntry::Video { player, .. }) => {
-                player.pause_audio_output();
+                player.close_audio_output();
                 player.set_playing_with_origin(false, crate::video::PlaybackStartOrigin::UserPlay);
-                player.clear_audio_output_buffer();
                 player.take_native_output()
             }
             _ => None,

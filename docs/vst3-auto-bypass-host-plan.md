@@ -1,10 +1,10 @@
 # 自動でオフにしたユーザー VST3 を、VST3 host にも伝える (§1.1316)
 
-状態: 設計と実装 (2026-12-26、レビュー後に自動オフを決める時点を直した)。実機は未確認。§1.1310 ([sound-latency-limit-plan.md](sound-latency-limit-plan.md)) の後に、別のコミットで行う。
+状態: 設計と実装 (2026-12-26、レビュー後に自動オフを決める時点を直した)。サブ PC の Claude が 2026-12-26 に、直す前 (v6.6.0) のずれと直した後の動きを確認 (`release-verification-records.md` の v6.8.0 の D)。master に取り込み済み。§1.1310 ([sound-latency-limit-plan.md](sound-latency-limit-plan.md)) の後に、別のコミットで行った。
 設計: ClaudeCode Opus 5.6 / high。レビューは GPT-6.1 Sol / xhigh を 1 回と agy。実装は Codex GPT-6.1 Sol / high。
 変えるのは mIV 側だけ。VST3 host・IPC の形・mIV Sound は変えない。
 
-## 1. 何が起きているか (コードの読み。実機は未確認)
+## 1. 何が起きていたか (直す前のコードの読み。サブ PC の Claude が v6.6.0 で映像と音のずれを観測)
 
 - ユーザー VST3 の遅れの合計が 2 秒を超えると、`DspBridge::total_latency_samples` が遅れの大きいものから `bypass` にする。変えるのは mIV 側の記録だけで、host に `set_bypass` を送らない。手動のオン・オフ (`DspBridge::set_bypass`) は送る。
 - ユーザー VST3 は 1 つの host で並びごと処理し、host は自分の `plugin_bypass_` だけを見る。このため、ほかに有効な VST3 があると、自動でオフにしたものも処理され続ける。

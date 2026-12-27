@@ -1,7 +1,7 @@
 # 依存物の更新 — 2026-12-24 (v6.7)
 
 backlog §1.1270 の記録。利用者の決定 (2026-12-24): PDFium と、`cargo update` の範囲の Rust の部品を v6.7 で上げる。
-EffeTune (§1.1271)・egui 0.38.1 (§1.1272)・mimalloc (§1.1273) は v6.8。取得 (PDFium・crates.io) は同じ決定で了承済み。
+EffeTune (旧 §1.1271、[派生版の計画](effetune-fork-plan.md) §23)・egui 0.38.1 (§1.1272)・mimalloc (§1.1273) は v6.8。取得 (PDFium・crates.io) は同じ決定で了承済み。
 版・資産の同一性・変更点・検証の範囲を書き、公開・配布の完了記録ではない。作業ブランチは `chore/deps-1270`
 (worktree `G:\home\mimageviewer-deps1270`、master `b0346d51e` から)。作業は ClaudeCode。
 

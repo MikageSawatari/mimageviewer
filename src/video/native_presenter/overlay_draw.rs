@@ -5107,6 +5107,7 @@ pub(super) fn draw_native_top_bar(
     overlay_height_points: f32,
     position_secs: f64,
     duration_secs: f64,
+    show_millis: bool,
     metadata: Option<&NativeOverlayMetadata>,
     panorama_pose: Option<crate::panorama::PanoPose>,
     video_zoom_scale: Option<f32>,
@@ -5192,12 +5193,20 @@ pub(super) fn draw_native_top_bar(
                     m.height,
                     format_fps(m.avg_fps),
                     m.video_codec,
-                    format_overlay_time(position_secs)
+                    crate::video_jump::format_playback_position(
+                        position_secs,
+                        show_millis,
+                        format_overlay_time
+                    )
                 )
             } else {
                 format!(
                     "{} / {}",
-                    format_overlay_time(position_secs),
+                    crate::video_jump::format_playback_position(
+                        position_secs,
+                        show_millis,
+                        format_overlay_time
+                    ),
                     format_overlay_time(duration_secs)
                 )
             };
@@ -9045,6 +9054,7 @@ pub(crate) mod tests {
                         80.0,
                         0.0,
                         100.0,
+                        false,
                         None,
                         None,
                         None,
@@ -9129,6 +9139,7 @@ pub(crate) mod tests {
                 80.0,
                 0.0,
                 100.0,
+                false,
                 None,
                 None,
                 None,
@@ -9454,6 +9465,7 @@ pub(crate) mod tests {
                         80.0,
                         0.0,
                         100.0,
+                        false,
                         metadata,
                         None,
                         None,
@@ -9554,6 +9566,7 @@ pub(crate) mod tests {
                     80.0,
                     0.0,
                     100.0,
+                    false,
                     metadata.as_ref(),
                     None,
                     None,
@@ -9680,6 +9693,7 @@ pub(crate) mod tests {
                     80.0,
                     0.0,
                     metadata.duration_secs,
+                    false,
                     Some(metadata),
                     panorama_pose,
                     video_zoom_scale,
@@ -10124,6 +10138,7 @@ pub(crate) mod tests {
                         64.0,
                         71.0,
                         100.0,
+                        false,
                         None,
                         None,
                         None,
@@ -11029,6 +11044,7 @@ pub(crate) mod tests {
                         330.0,
                         71.0,
                         100.0,
+                        false,
                         Some(&metadata),
                         None,
                         None,
