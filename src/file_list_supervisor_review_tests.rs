@@ -1,5 +1,193 @@
 // Included inside supervisor::tests to reuse the deterministic watcher and clock.
 #[test]
+fn held_offline_or_repairing_start_forces_one_walk_despite_matching_mark() {
+    for recover_while_held in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("new.jpg"), b"image").unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        db.mark_walked(&root, "f").unwrap();
+        let sink = Sink::default();
+        let clock = TestClock::default();
+        let factory = Factory {
+            answers: VecDeque::from([false, true]),
+            ..Default::default()
+        };
+        let (tx, _) = crossbeam_channel::unbounded();
+        let mut cfg = config(&root, true);
+        cfg.startup = Startup::SkipMatching;
+        let mut runtime = Runtime::new(
+            &db,
+            cfg,
+            sink.clone(),
+            factory,
+            clock.clone(),
+            CountingIo::default(),
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        if recover_while_held {
+            clock.0.store(1, Ordering::SeqCst);
+            runtime.health();
+            assert!(matches!(runtime.watch, WatchState::Repairing(_)));
+        } else {
+            assert!(matches!(runtime.watch, WatchState::Offline { .. }));
+        }
+        runtime.command(Command::Start);
+        assert_eq!(runtime.work.len(), 1);
+        assert!(db.walked(&root).unwrap().is_none());
+        {
+            let events = sink.0.lock().unwrap();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, PlaceEvent::Initial { .. }))
+                    .count(),
+                1
+            );
+            assert!(events.iter().any(|e| matches!(
+                e,
+                PlaceEvent::Initial {
+                    walk: true,
+                    available: true,
+                    ..
+                }
+            )));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, PlaceEvent::WalkStarted(_)))
+                    .count(),
+                1
+            );
+            assert!(!events.iter().any(|e| matches!(e, PlaceEvent::WatchReady)));
+        }
+        drain(&mut runtime);
+        assert_eq!(runtime.io.reads.borrow().as_slice(), &[root.clone()]);
+        assert_eq!(db.directory_images(&root).unwrap().len(), 1);
+        if recover_while_held {
+            let events = sink.0.lock().unwrap();
+            let ready = events
+                .iter()
+                .position(|e| matches!(e, PlaceEvent::WatchReady))
+                .unwrap();
+            assert!(matches!(
+                &events[ready - 1],
+                PlaceEvent::WalkFinished {
+                    outcome: WalkOutcome::Complete,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn inner_origin_finishes_before_the_outer_origin_starts_reading() {
+    for incomplete in [false, true] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("outer");
+        let inner = root.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(root.join("outer.jpg"), b"outer").unwrap();
+        std::fs::write(inner.join("inner.jpg"), b"inner").unwrap();
+        let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+        let mut cfg = config(&root, true);
+        cfg.lists[0].roots = vec![
+            WalkRoot {
+                place: root_key(&root),
+                path: root.clone(),
+                range: OwnedRange {
+                    root: root_key(&root),
+                    exclusions: vec![root_key(&inner)],
+                },
+            },
+            WalkRoot {
+                place: root_key(&root),
+                path: inner.clone(),
+                range: OwnedRange {
+                    root: root_key(&inner),
+                    exclusions: vec![],
+                },
+            },
+        ];
+        let sink = Sink::default();
+        let (tx, _) = crossbeam_channel::unbounded();
+        let io = CountingIo {
+            fault: if incomplete {
+                crate::file_list_scan::tests::Fault::Read(inner.clone())
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        };
+        let mut runtime = Runtime::new(
+            &db,
+            cfg,
+            sink.clone(),
+            Factory::default(),
+            TestClock::default(),
+            io,
+            tx,
+            (
+                Arc::new(GlobalIoSemaphore::new(1)),
+                Arc::new(AtomicBool::new(false)),
+            ),
+        );
+        runtime.command(Command::Start);
+        runtime.step(&GlobalIoSemaphore::new(1), &AtomicBool::new(false));
+        assert_eq!(runtime.io.reads.borrow().as_slice(), &[inner.clone()]);
+        assert_eq!(runtime.work.len(), 1);
+        {
+            let events = sink.0.lock().unwrap();
+            let origins = events
+                .iter()
+                .filter_map(|e| match e {
+                    PlaceEvent::OriginFinished { range, outcome } => Some((range, outcome)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(origins.len(), 1);
+            assert_eq!(origins[0].0.root, root_key(&inner));
+            assert_eq!(
+                origins[0].1,
+                &if incomplete {
+                    WalkOutcome::Incomplete
+                } else {
+                    WalkOutcome::Complete
+                }
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, PlaceEvent::WalkFinished { .. }))
+            );
+        }
+        drain(&mut runtime);
+        let events = sink.0.lock().unwrap();
+        let origins = events
+            .iter()
+            .filter_map(|e| match e {
+                PlaceEvent::OriginFinished { range, .. } => Some(range.root.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // The last origin is reported only by the final completion, once.
+        assert_eq!(origins, vec![root_key(&inner)]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, PlaceEvent::WalkFinished { .. }))
+                .count(),
+            1
+        );
+    }
+}
+#[test]
 fn unreadable_recheck_cannot_start_an_inventory_index_compare_loop() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("photos");

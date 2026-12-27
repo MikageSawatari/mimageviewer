@@ -1,5 +1,28 @@
 // Included inside metadata_reconfiguration::tests.
 #[test]
+fn global_check_requests_one_user_check_even_without_watch_registrations() {
+    let t = tempfile::tempdir().unwrap();
+    let mut stores = stores(t.path());
+    let similar = crate::similar_index::SimilarIndexManager::new(t.path().join("similar"));
+    stores.similar = Some(similar.notifier());
+    let (entered, ready) = mpsc::channel();
+    let (release, wait) = crossbeam_channel::bounded(0);
+    let checkpoint = Arc::new(move |_: &Configuration, phase: &'static str| {
+        if phase == "before_snapshot" {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+    });
+    let mut runtime =
+        Runtime::start_inner(stores, Configuration::new(&[], vec![]), Some(checkpoint)).unwrap();
+    ready.recv_timeout(Duration::from_secs(60)).unwrap();
+    runtime.request_full_check();
+    release.send(()).unwrap();
+    runtime.wait_full_check_dispatched_for_test();
+    assert_eq!(similar.full_check_request_count_for_test(), 1);
+    runtime.shutdown();
+}
+#[test]
 fn favorite_checks_queue_without_an_index_handle_and_full_supersedes_them() {
     let t = tempfile::tempdir().unwrap();
     let stores = stores(t.path());

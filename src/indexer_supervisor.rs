@@ -31,8 +31,10 @@ pub enum FullScanOutcome {
 use crate::ingest_worker::{IngestSession, IngestStats};
 use crate::io_semaphore::{GlobalIoSemaphore, IoPriority};
 #[cfg(test)]
+use crate::search_walker;
+use crate::search_walker::CandidateFile;
+#[cfg(test)]
 use crate::search_walker::ScanParams;
-use crate::search_walker::{self, CandidateFile};
 use crate::search_watcher::ChangeKind;
 #[cfg(test)]
 use crate::search_watcher::{DebouncedChange, OVERFLOW_MARKER_PATH};
@@ -93,6 +95,7 @@ pub struct SupervisorStats {
 }
 
 /// UI → Supervisor へのコマンド。
+#[cfg(test)]
 pub enum SupervisorCommand {
     /// 完全再スキャン (初期スキャンと同じ動作を手動トリガ)
     FullRescan,
@@ -109,6 +112,8 @@ pub struct SupervisorControl {
     cancel: Arc<AtomicBool>,
     stats: Arc<Mutex<SupervisorStats>>,
     progress: ProgressReporter,
+    #[cfg(test)]
+    test_request: Option<Arc<dyn Fn(SupervisorCommand) + Send + Sync>>,
 }
 
 impl SupervisorControl {
@@ -128,22 +133,20 @@ impl SupervisorControl {
         s
     }
 
+    #[cfg(test)]
     pub fn request_full_rescan(&self) {
         self.request(SupervisorCommand::FullRescan);
     }
+    #[cfg(test)]
     pub fn request_metadata_full_rescan(&self) {
         self.request(SupervisorCommand::MetadataFullRescan);
     }
-
+    #[cfg(test)]
     fn request(&self, command: SupervisorCommand) {
         if !self.cancel.load(Ordering::SeqCst) {
-            self.feed(match command {
-                SupervisorCommand::FullRescan => crate::index_list_feed::Event::Full,
-                SupervisorCommand::MetadataFullRescan => {
-                    crate::index_list_feed::Event::MetadataFull
-                }
-                SupervisorCommand::Stop => crate::index_list_feed::Event::Stop,
-            });
+            if let Some(request) = &self.test_request {
+                request(command);
+            }
         }
     }
 
@@ -270,12 +273,25 @@ pub(crate) fn spawn_connected(
     let progress = ProgressReporter::new();
     let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
     let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    let test_request = {
+        let request = request.clone();
+        let path = params.favorite_root.clone();
+        Arc::new(move |c| {
+            request(match c {
+                SupervisorCommand::Stop => crate::file_list_supervisor::Command::Stop,
+                _ => crate::file_list_supervisor::Command::Walk(path.clone()),
+            })
+        }) as Arc<dyn Fn(SupervisorCommand) + Send + Sync>
+    };
     let control = SupervisorControl {
         favorite_id: params.favorite_id,
         feed_tx,
         cancel: cancel.clone(),
         stats: stats.clone(),
         progress: progress.clone(),
+        #[cfg(test)]
+        test_request: Some(test_request),
     };
     let thread = std::thread::Builder::new()
         .name(format!("indexer-{}", params.favorite_id))
@@ -335,8 +351,10 @@ pub fn spawn(
         router.callback(),
     );
     let feeds = std::collections::HashMap::from([(handle.favorite_id, handle.feed_sender())]);
-    let mut owner =
-        crate::file_list_runtime::Owner::prepare(&config, feeds, &stores, false, router).unwrap();
+    let mut owner = crate::file_list_runtime::Owner::prepare_group_with_source(
+        &config, feeds, &stores, false, router, None, None,
+    )
+    .unwrap();
     owner.start();
     handle.fixture_owner = Some(owner);
     handle
@@ -409,34 +427,40 @@ fn supervisor_loop(
     };
     let router = crate::file_list_runtime::Router::default();
     let (feed_tx, feed_rx) = crossbeam_channel::unbounded();
-    let mut owner = crate::file_list_runtime::Owner::prepare(
+    let mut owner = crate::file_list_runtime::Owner::prepare_group_with_source(
         &config,
         std::collections::HashMap::from([(favorite_id, feed_tx.clone())]),
         &stores,
         false,
         router.clone(),
+        None,
+        None,
     )
     .unwrap();
-    let path = owner.db_path.clone();
+    let path = params
+        .derived_text_paths
+        .path(crate::derived_text::DerivedTextKind::Caption)
+        .parent()
+        .unwrap()
+        .join("file_list.db");
     owner.start();
     let request = router.callback();
     let bridge_cancel = cancel.clone();
+    let bridge_root = params.favorite_root.clone();
     let bridge = std::thread::spawn(move || {
         while !bridge_cancel.load(Ordering::Relaxed) {
             if let Ok(command) = cmd_rx.try_recv() {
-                let event = match command {
-                    SupervisorCommand::FullRescan => crate::index_list_feed::Event::Full,
-                    SupervisorCommand::MetadataFullRescan => {
-                        crate::index_list_feed::Event::MetadataFull
+                match command {
+                    SupervisorCommand::Stop => {
+                        let _ = feed_tx.send(crate::index_list_feed::Event::Stop);
+                        break;
                     }
-                    SupervisorCommand::Stop => crate::index_list_feed::Event::Stop,
-                };
-                let stop = matches!(event, crate::index_list_feed::Event::Stop);
-                let _ = feed_tx.send(event);
-                if stop {
-                    break;
+                    _ => router.request(crate::file_list_supervisor::Command::Walk(
+                        bridge_root.clone(),
+                    )),
                 }
             }
+
             if let Ok(c) = change_rx.recv_timeout(Duration::from_millis(20)) {
                 if c.path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                     router.request(crate::file_list_supervisor::Command::Full);
@@ -471,6 +495,7 @@ fn supervisor_loop(
 }
 
 /// Sample before reading pending rows. Never consume a write published during reflection.
+#[cfg(test)]
 fn poll_derived_text_epoch(epoch: &AtomicU64, seen: &mut u64, reflect: impl FnOnce()) {
     let current = epoch.load(Ordering::Acquire);
     if current != *seen {
@@ -1672,7 +1697,7 @@ mod tests {
     fn control_stop_is_nonblocking_when_notification_queue_is_full() {
         let (tx, rx) = bounded(4);
         for _ in 0..4 {
-            tx.try_send(crate::index_list_feed::Event::Full)
+            tx.try_send(crate::index_list_feed::Event::Overflow)
                 .ok()
                 .unwrap();
         }
@@ -1682,6 +1707,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(Mutex::new(SupervisorStats::default())),
             progress: ProgressReporter::new(),
+            test_request: None,
         };
         let worker_control = control.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();

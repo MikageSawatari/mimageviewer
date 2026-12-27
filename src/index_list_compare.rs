@@ -77,6 +77,7 @@ pub(crate) struct CompareScope<'a> {
     pub cancel: &'a AtomicBool,
 }
 
+#[cfg(test)]
 pub(crate) fn compare<E: std::fmt::Display>(
     list: &FileListDb,
     meta: &FtsMetaDb,

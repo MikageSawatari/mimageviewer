@@ -5,7 +5,7 @@ use crate::metadata_ownership::{MetadataOwnership, contains};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
-const MIGRATED: &str = "fts_inventory_migrated_v1";
+pub(crate) const MIGRATED: &str = "fts_inventory_migrated_v1";
 const BATCH: usize = 256;
 
 #[cfg(test)]

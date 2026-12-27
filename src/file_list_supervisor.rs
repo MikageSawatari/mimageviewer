@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WalkOutcome {
     Complete,
     Incomplete,
@@ -54,6 +54,11 @@ pub(crate) enum PlaceEvent {
     },
     Overflow,
     WalkStarted(OwnedRange),
+    /// One traversal origin has finished; an outer origin may still be queued.
+    OriginFinished {
+        range: OwnedRange,
+        outcome: WalkOutcome,
+    },
     WalkFinished {
         range: OwnedRange,
         outcome: WalkOutcome,
@@ -125,6 +130,10 @@ pub(crate) enum Command {
     Walk(PathBuf),
     Recheck(PathBuf),
     Stop,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "pause wake-up command is used in T3-b")
+    )]
     Pulse,
 }
 enum Phase {
@@ -345,7 +354,8 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     };
                     match self.db.expect("list database").walked(&plan.place.path) {
                         Ok(mark) => {
-                            let walk = !matches!(self.config.startup, Startup::SkipMatching)
+                            let walk = !matches!(self.watch, WatchState::Active(_))
+                                || !matches!(self.config.startup, Startup::SkipMatching)
                                 || mark.as_deref() != Some(plan.fingerprint.as_str());
                             self.sink.event(PlaceEvent::Initial {
                                 range,
@@ -365,9 +375,6 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                             self.failure(&plan.place, e);
                         }
                     }
-                }
-                if matches!(self.watch, WatchState::Repairing(_)) {
-                    self.full();
                 }
                 for command in pending {
                     self.command(command);
@@ -581,6 +588,30 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
         };
         let result = front.session.step(&self.io, sem, cancel);
         let done = result.is_err() || front.session.is_finished();
+        // The final completion covers whatever settled last; do not compare it twice.
+        let settled = if done {
+            Vec::new()
+        } else {
+            front.session.take_finished_roots()
+        };
+        for (range, complete) in settled {
+            self.sink.event(PlaceEvent::WalkObservation {
+                observations: front.session.observations(),
+                range: range.clone(),
+                total_scanned: front.session.total_scanned,
+                diag: front.session.diag,
+            });
+            self.sink.event(PlaceEvent::OriginFinished {
+                range,
+                outcome: if cancel.load(Ordering::Relaxed) {
+                    WalkOutcome::Cancelled
+                } else if complete {
+                    WalkOutcome::Complete
+                } else {
+                    WalkOutcome::Incomplete
+                },
+            });
+        }
         if done {
             let work = self.work.pop_front().expect("front work");
             let outcome = if cancel.load(Ordering::Relaxed) {
@@ -608,10 +639,7 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                     total_scanned: work.session.total_scanned,
                     diag: work.session.diag,
                 });
-                self.sink.event(PlaceEvent::WalkFinished {
-                    range,
-                    outcome: outcome.clone(),
-                });
+                self.sink.event(PlaceEvent::WalkFinished { range, outcome });
             }
             self.ready_after_repair();
         }
@@ -1471,7 +1499,7 @@ pub(crate) mod tests {
                     .iter()
                     .map(|p| root_key(p))
                     .collect::<Vec<_>>(),
-                vec![root_key(&root), root_key(&inner)]
+                vec![root_key(&inner), root_key(&root)]
             );
         }
     }

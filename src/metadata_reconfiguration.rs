@@ -449,10 +449,16 @@ fn cleanup_derived_text_removed(
     }
 }
 
-fn dispatch_full_check(stores: &Stores, view: &mut View) {
-    let _ = stores;
+fn dispatch_full_check(
+    stores: &Stores,
+    view: &mut View,
+    places: Option<&crate::file_list_runtime::Owner>,
+) {
     match std::mem::take(&mut view.checks) {
         PendingChecks::All => {
+            if let Some(similar) = &stores.similar {
+                similar.request_full_all();
+            }
             view.place_router
                 .request(crate::file_list_supervisor::Command::Full);
             #[cfg(test)]
@@ -462,6 +468,9 @@ fn dispatch_full_check(stores: &Stores, view: &mut View) {
         }
         PendingChecks::Favorites(ids) => {
             for favorite in view.favorites.iter().filter(|f| ids.contains(&f.id)) {
+                if let Some(owner) = places {
+                    owner.request_favorite(favorite.id);
+                }
                 view.place_router
                     .request(crate::file_list_supervisor::Command::Walk(
                         favorite.path.clone(),
@@ -491,7 +500,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
                 break;
             }
             if view.pending.is_none() {
-                dispatch_full_check(&stores, &mut view);
+                dispatch_full_check(&stores, &mut view, places.as_ref());
                 shared.changed.notify_all();
                 continue;
             }
@@ -817,7 +826,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
         old = next;
         let mut view = shared.state.lock().unwrap();
         if !matches!(view.checks, PendingChecks::Idle) && view.pending.is_none() {
-            dispatch_full_check(&stores, &mut view);
+            dispatch_full_check(&stores, &mut view, places.as_ref());
         }
         view.busy = false;
         shared.changed.notify_all();
@@ -860,7 +869,7 @@ fn run(stores: Stores, shared: Arc<Shared>, startup_skip_offline_change_scan: bo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::mpsc;
     fn favorite(id: u128, path: PathBuf, on: bool) -> FavoriteEntry {
@@ -875,7 +884,7 @@ mod tests {
             auto_index_thumbs: false,
         }
     }
-    fn stores(tmp: &std::path::Path) -> Stores {
+    pub(crate) fn stores(tmp: &std::path::Path) -> Stores {
         stores_with_writer(tmp, |fts| fts.writer().unwrap())
     }
     fn stores_with_writer(

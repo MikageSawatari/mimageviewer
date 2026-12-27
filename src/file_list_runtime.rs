@@ -50,18 +50,8 @@ impl Router {
                 Command::Full => Command::Full,
                 Command::Stop => Command::Stop,
                 Command::Start => Command::Start,
-                Command::Pulse => Command::Pulse,
+                Command::Pulse => continue,
             };
-            if matches!(&command, Command::Full | Command::Walk(_)) {
-                if let Some(n) = &route.notifier {
-                    for (_, p, r) in &route.registrations {
-                        if !matches!(&command,Command::Walk(w) if !overlaps(&root_key(w),&root_key(p)))
-                        {
-                            n.request_full(r);
-                        }
-                    }
-                }
-            }
             if matches!(&command, Command::Stop) {
                 route
                     .cancel
@@ -344,21 +334,42 @@ impl Owner {
                     |root| fingerprint(root, config, &extensions),
                 )
             } else {
-                crate::file_list_migration::migrate(
-                    &db,
-                    &stores.meta.database_path().map_err(|e| e.to_string())?,
-                    &places,
-                    &config.ownership,
-                    &extensions,
-                    |root| fingerprint(root, config, &extensions),
-                )
+                stores.meta.database_path().and_then(|path| {
+                    crate::file_list_migration::migrate(
+                        &db,
+                        &path,
+                        &places,
+                        &config.ownership,
+                        &extensions,
+                        |root| fingerprint(root, config, &extensions),
+                    )
+                })
             };
             if let Err(e) = migration {
-                let _ = owner.join_until(Instant::now() + std::time::Duration::from_secs(4));
-                return Err(e.to_string());
+                crate::logger::log(format!("file list migration failed; walking instead: {e}"));
+                for place in &places.list {
+                    if let Err(error) = db.clear_walked(&place.path) {
+                        crate::logger::log(format!("file list migration invalidation: {error}"));
+                    }
+                }
+                if let Err(error) = db.set_state(crate::file_list_migration::MIGRATED, "1") {
+                    crate::logger::log(format!("file list migration marker: {error}"));
+                }
             }
         }
         Ok(owner)
+    }
+    pub(crate) fn request_favorite(&self, id: Uuid) {
+        if let Some(notifier) = &self.notifier {
+            if let Some((_, _, registration)) = self
+                .entries
+                .iter()
+                .flat_map(|e| &e.registrations)
+                .find(|(favorite, _, _)| *favorite == id)
+            {
+                notifier.request_full(registration);
+            }
+        }
     }
     pub(crate) fn start(&mut self) {
         for (feed, range) in self.unavailable.drain(..) {
@@ -530,10 +541,16 @@ impl PlaceSink for RoutingSink {
             PlaceEvent::WalkStarted(range) => {
                 self.broadcast(&range, || Event::WalkStarted(range.clone()))
             }
+            PlaceEvent::OriginFinished { range, outcome } => {
+                self.broadcast(&range, || Event::OriginFinished {
+                    range: range.clone(),
+                    outcome,
+                })
+            }
             PlaceEvent::WalkFinished { range, outcome } => {
                 self.broadcast(&range, || Event::WalkFinished {
                     range: range.clone(),
-                    outcome: outcome.clone(),
+                    outcome,
                 })
             }
             PlaceEvent::WalkObservation {
@@ -864,4 +881,5 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Stop)));
         assert!(rx.try_recv().is_err());
     }
+    include!("file_list_runtime_fixes_tests.rs");
 }

@@ -347,3 +347,89 @@ fn absent_sidecar_with_old_subtree_still_refreshes_the_sibling_signature() {
     assert!(db.read_range(&scope(&sidecar)).unwrap().is_empty());
     assert_eq!(db.directory_images(t.path()).unwrap()[0].sig_size, 5);
 }
+
+#[test]
+fn inner_origin_finishes_before_the_outer_origin_is_read_and_keeps_its_own_visited_set() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let inner = root.join("inner");
+    let alias = root.join("alias");
+    fs::create_dir_all(inner.join("deep")).unwrap();
+    fs::create_dir(&alias).unwrap();
+    fs::write(inner.join("a.jpg"), b"image").unwrap();
+    fs::write(inner.join("deep/b.jpg"), b"image").unwrap();
+    fs::write(alias.join("a.jpg"), b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut scan = ScanSession::begin(
+        &db,
+        &root,
+        vec![
+            origin(&root, &root, vec![root_key(&inner)]),
+            origin(&root, &inner, vec![]),
+        ],
+        vec![],
+        WalkExtent::Partial,
+    )
+    .unwrap();
+    let io = CountingIo {
+        fault: Fault::Alias {
+            path: alias.clone(),
+            target: inner.clone(),
+        },
+        ..Default::default()
+    };
+    assert!(scan.take_finished_roots().is_empty());
+    scan.step(&io, &GlobalIoSemaphore::new(1), &AtomicBool::new(false))
+        .unwrap();
+    assert!(scan.take_finished_roots().is_empty());
+    scan.step(&io, &GlobalIoSemaphore::new(1), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(scan.take_finished_roots(), vec![(scope(&inner), true)]);
+    assert_eq!(*io.reads.borrow(), vec![inner.clone(), inner.join("deep")]);
+    assert!(scan.take_finished_roots().is_empty());
+    assert!(!scan.is_finished());
+    drain(&mut scan, &io);
+    let done = scan.take_finished_roots();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].0.root, root_key(&root));
+    assert!(done[0].1);
+    assert_eq!(io.reads.borrow().iter().filter(|p| *p == &alias).count(), 1);
+    assert_eq!(db.read_range(&scope(&alias)).unwrap().len(), 1);
+    assert!(scan.take_finished_roots().is_empty());
+}
+#[test]
+fn unreadable_inner_origin_reports_incomplete_without_poisoning_the_outer_origin() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    let inner = root.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    fs::write(root.join("outer.jpg"), b"image").unwrap();
+    let db = FileListDb::open_at(&t.path().join("list.db")).unwrap();
+    let mut scan = ScanSession::begin(
+        &db,
+        &root,
+        vec![
+            origin(&root, &root, vec![root_key(&inner)]),
+            origin(&root, &inner, vec![]),
+        ],
+        vec![],
+        WalkExtent::Full {
+            fingerprint: "f".into(),
+        },
+    )
+    .unwrap();
+    let io = CountingIo {
+        fault: Fault::Read(inner.clone()),
+        ..Default::default()
+    };
+    scan.step(&io, &GlobalIoSemaphore::new(1), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(scan.take_finished_roots(), vec![(scope(&inner), false)]);
+    assert_eq!(*io.reads.borrow(), vec![inner]);
+    drain(&mut scan, &io);
+    let done = scan.take_finished_roots();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].0.root, root_key(&root));
+    assert!(done[0].1);
+    assert!(db.walked(&root).unwrap().is_none());
+}

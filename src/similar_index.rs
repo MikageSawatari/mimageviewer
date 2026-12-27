@@ -2360,6 +2360,11 @@ impl ArrayRefreshNotifier {
     }
 }
 
+#[cfg(test)]
+fn manual_full_requests() -> &'static std::sync::Mutex<Vec<Uuid>> {
+    static REQUESTS: std::sync::OnceLock<std::sync::Mutex<Vec<Uuid>>> = std::sync::OnceLock::new();
+    REQUESTS.get_or_init(Default::default)
+}
 impl SimilarIndexNotifier {
     pub(crate) fn set_skip_offline_change_scan(&self, skip: bool) {
         if let Some(scheduler) = self.scheduler.upgrade() {
@@ -2486,7 +2491,21 @@ impl SimilarIndexNotifier {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn manual_full_requests_for_test(&self, id: Uuid) -> usize {
+        manual_full_requests()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| **record == id)
+            .count()
+    }
     pub fn request_full(&self, registration: &SimilarWatchRegistration) {
+        #[cfg(test)]
+        manual_full_requests()
+            .lock()
+            .unwrap()
+            .push(registration.favorite_id);
         if let Some(scheduler) = self.scheduler.upgrade() {
             scheduler.request_full(registration, FullReason::Manual);
         }
@@ -11673,6 +11692,38 @@ mod tests {
             .take_next_job()
             .expect("recovery Full is actually reserved");
         assert!(plan.running.repairs_watch_gap);
+    }
+
+    #[test]
+    fn user_check_reserves_once_without_cancelling_the_active_reconcile() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = SimilarIndexManager::new(temp.path().to_path_buf());
+        let id = Uuid::new_v4();
+        let root = temp.path().join("library");
+        let mut state = coordinator_state_with_watch(id, &root, WatchHealth::Ready);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.phase = SchedulerPhase::Running(RunningReconcileJob {
+            kind: ReconcileJobKind::Delta,
+            config_epoch: 7,
+            start_event_seq: 0,
+            repairs_watch_gap: false,
+            cancel: cancel.clone(),
+        });
+        *manager.scheduler.state.lock().unwrap() = state;
+        manager.notifier().request_full_all();
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_eq!(manager.full_check_request_count_for_test(), 1);
+        assert_eq!(
+            manager
+                .scheduler
+                .state
+                .lock()
+                .unwrap()
+                .pending_full
+                .unwrap()
+                .reason,
+            FullReason::UserCheck
+        );
     }
 
     #[test]

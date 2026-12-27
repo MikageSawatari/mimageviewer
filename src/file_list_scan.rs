@@ -33,6 +33,8 @@ pub(crate) struct ScanSession<'a> {
     pub total_scanned: usize,
     pub diag: ScanDiag,
     origin_stats: Vec<(usize, ScanDiag)>,
+    reported_origins: HashSet<usize>,
+    failed_origins: HashSet<usize>,
     common_excluded: Vec<PathBuf>,
     protected: Vec<String>,
     coalesced: BTreeMap<String, WalkRoot>,
@@ -53,7 +55,14 @@ impl<'a> ScanSession<'a> {
         common_excluded: Vec<PathBuf>,
         extent: WalkExtent,
     ) -> rusqlite::Result<Self> {
-        roots.sort_by(|a, b| a.range.root.cmp(&b.range.root));
+        roots.sort_by(|a, b| {
+            b.range
+                .root
+                .split('/')
+                .count()
+                .cmp(&a.range.root.split('/').count())
+                .then_with(|| a.range.root.cmp(&b.range.root))
+        });
         roots.dedup_by(|a, b| a.range.root == b.range.root);
         if roots.is_empty()
             || roots
@@ -90,6 +99,8 @@ impl<'a> ScanSession<'a> {
             total_scanned: 0,
             diag: ScanDiag::default(),
             origin_stats,
+            reported_origins: HashSet::new(),
+            failed_origins: HashSet::new(),
             common_excluded,
             protected: Vec::new(),
             coalesced: BTreeMap::new(),
@@ -106,6 +117,7 @@ impl<'a> ScanSession<'a> {
     ) -> rusqlite::Result<Option<FolderStep>> {
         let result = self.step_inner(io, sem, cancel);
         if result.is_err() {
+            self.fail_unreported_origins();
             self.failures += 1;
             self.queue.clear();
             self.coalesced.clear();
@@ -130,10 +142,34 @@ impl<'a> ScanSession<'a> {
             .map(|(r, (n, d))| (r.range.clone(), *n, *d))
             .collect()
     }
+    /// Drain only origins whose work has settled, without waiting for the place.
+    pub(crate) fn take_finished_roots(&mut self) -> Vec<(OwnedRange, bool)> {
+        let mut done = Vec::new();
+        for (index, root) in self.roots.iter().enumerate() {
+            if self.reported_origins.contains(&index)
+                || self.queue.iter().any(|entry| entry.origin == index)
+                || self.coalesced.keys().any(|key| root.range.contains(key))
+            {
+                continue;
+            }
+            let complete = !self.failed_origins.contains(&index)
+                && !self.visited[index].is_empty()
+                && self.origin_stats[index].1.completeness() == ObservationCompleteness::Complete;
+            self.reported_origins.insert(index);
+            done.push((root.range.clone(), complete));
+        }
+        done
+    }
     pub(crate) fn set_protected_roots(&mut self, roots: Vec<String>) {
         self.protected = roots;
     }
+    fn fail_unreported_origins(&mut self) {
+        let reported = &self.reported_origins;
+        self.failed_origins
+            .extend((0..self.roots.len()).filter(|i| !reported.contains(i)));
+    }
     pub(crate) fn record_failure(&mut self) {
+        self.fail_unreported_origins();
         self.failures += 1;
         self.restore_mark = None;
     }
@@ -163,7 +199,15 @@ impl<'a> ScanSession<'a> {
         self.visited.push(HashSet::new());
         self.origin_stats.push((0, ScanDiag::default()));
     }
-    pub(crate) fn extend_roots(&mut self, roots: Vec<WalkRoot>) {
+    pub(crate) fn extend_roots(&mut self, mut roots: Vec<WalkRoot>) {
+        roots.sort_by(|a, b| {
+            b.range
+                .root
+                .split('/')
+                .count()
+                .cmp(&a.range.root.split('/').count())
+                .then_with(|| a.range.root.cmp(&b.range.root))
+        });
         for root in roots {
             if self.has_unread(&root.range.root) {
                 self.coalesced.insert(root.range.root.clone(), root);
@@ -197,6 +241,7 @@ impl<'a> ScanSession<'a> {
         cancel: &AtomicBool,
     ) -> rusqlite::Result<Option<FolderStep>> {
         if cancel.load(Ordering::Relaxed) {
+            self.fail_unreported_origins();
             self.queue.clear();
             self.coalesced.clear();
             self.failures += 1;
@@ -256,6 +301,7 @@ impl<'a> ScanSession<'a> {
             self.diag.metadata_errors += diag.metadata_errors;
             self.diag.depth_limit_hits += diag.depth_limit_hits;
             if cancel.load(Ordering::Relaxed) {
+                self.fail_unreported_origins();
                 self.failures += 1;
                 self.queue.clear();
                 self.coalesced.clear();
@@ -576,7 +622,7 @@ pub(crate) mod tests {
         root_key(a) == root_key(b)
     }
     #[test]
-    fn depth_first_preserves_sibling_and_outer_before_inner_origin_order_with_cached_keys() {
+    fn depth_first_preserves_siblings_and_inner_before_outer_origin_order_with_cached_keys() {
         #[derive(Default)]
         struct OrderedIo {
             reads: RefCell<Vec<PathBuf>>,
@@ -628,13 +674,13 @@ pub(crate) mod tests {
             );
         }
         let expected = [
+            inner.clone(),
+            inner.join("deep"),
             root.clone(),
             root.join("a"),
             root.join("a/deep"),
             root.join("b"),
             root.join("b/deep"),
-            inner.clone(),
-            inner.join("deep"),
         ];
         assert_eq!(
             io.reads

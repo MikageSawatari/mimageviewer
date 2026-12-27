@@ -622,6 +622,7 @@ impl FtsMetaDb {
     }
 
     /// root 単位の完全走査の印。root は metadata_ownership::root_key で正規化する。
+    #[cfg(test)]
     pub(crate) fn scanned_once(&self, root: &str) -> rusqlite::Result<Option<String>> {
         self.conn
             .lock()
@@ -636,6 +637,7 @@ impl FtsMetaDb {
 
     /// 別指紋の Full は旧索引を書き換える前に完走印を失効させる。
     /// 同一指紋の Full の取消・失敗は、以前の完走印を保持する。
+    #[cfg(test)]
     pub(crate) fn prepare_full_scan(&self, root: &str, fingerprint: &str) -> rusqlite::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -657,13 +659,6 @@ impl FtsMetaDb {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retain the clear side of the root scanned-once marker lifecycle; production invalidation integration is reviewed separately"
-        )
-    )]
     pub(crate) fn clear_scanned_once_for_root(&self, root: &str) -> rusqlite::Result<()> {
         self.conn
             .lock()
