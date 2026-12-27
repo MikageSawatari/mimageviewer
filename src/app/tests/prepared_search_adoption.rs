@@ -1001,3 +1001,58 @@ fn tag_empty_results_escape_and_close_button_restore_saved_folder_and_expansion(
         }
     }
 }
+
+#[test]
+fn stale_context_edit_1321_tag_view_first_read_survives_an_accepted_edit() {
+    let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
+    // The edit is accepted while the row keys or the database are being read.
+    for polls in [0, 1] {
+        let mut app = setup_app_for_test();
+        app.tag_view.active = true;
+        app.tag_view.last_executed = "alpha".into();
+        let paths = ["edited.jpg", "other.jpg"].map(|name| app.tmp.path().join(name));
+        let result = |app: &App| {
+            PreparedTagViewResult::prepare(
+                tag_result(
+                    paths
+                        .iter()
+                        .map(|path| tagged(path.clone(), TagViewItemKind::Image, 11))
+                        .collect(),
+                ),
+                &app.settings,
+            )
+        };
+        let initial = result(&app);
+        app.apply_prepared_tag_view_result(initial);
+        let crop = |width| {
+            crate::export_crop::CropSettings::authored(
+                crate::export_crop::CropRect::full(width, 100),
+                crate::export_crop::CropAspectMode::Free,
+                [100, 100],
+            )
+        };
+        let [edited, other] = [0, 1].map(|idx| app.page_path_key(idx).unwrap());
+        let db = app.export_crop_db.as_ref().unwrap();
+        db.set(&edited, crop(40)).unwrap();
+
+        let repeated = result(&app);
+        app.apply_prepared_tag_view_result(repeated);
+        assert!(app.page_edit_snapshot.is_none());
+        let ctx = egui::Context::default();
+        for _ in 0..polls {
+            app.poll_page_edit_reconciliation(&ctx);
+        }
+        let db = app.export_crop_db.as_ref().unwrap();
+        db.set(&other, crop(60)).unwrap();
+        app.publish_accepted_crop_page_edits(&other, Some(crop(60)));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.page_edit_snapshot.is_none() {
+            app.poll_page_edit_reconciliation(&ctx);
+            assert!(std::time::Instant::now() < deadline, "polls={polls}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(app.export_crop_page_settings.get(&0), Some(&crop(40)));
+        assert_eq!(app.export_crop_page_settings.get(&1), Some(&crop(60)));
+    }
+}

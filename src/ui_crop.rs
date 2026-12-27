@@ -1979,28 +1979,53 @@ mod tests {
 
     #[test]
     fn crop_drag_keeps_its_draft_until_release_while_page_edits_are_read() {
+        use crate::app::page_edit_snapshot::ReconcileStatus;
         let _test_epoch_scope = crate::page_edit_write_epoch::TestEpochScope::fresh();
-        for (existing, create) in [(false, true), (true, true), (true, false)] {
-            let (mut app, _, _, _, draft) = start_test_crop_drag(existing, create);
-            let key = app.page_path_key(0).unwrap();
-            let ctx = egui::Context::default();
+        let ctx = egui::Context::default();
+        let assert_waits = |app: &mut App| {
             app.schedule_row_page_edit_prepare(0, None);
             for _ in 0..3 {
                 app.poll_page_edit_reconciliation(&ctx);
             }
-            assert!(app.page_edit_overlay_drag_active());
-            assert!(app.page_edit_reconcile_pending.is_some());
-            assert_eq!(app.export_crop_for_idx(0, [100, 100]), Some(draft));
-
-            assert!(app.finish_export_crop_drag(OverlayDragEnd::Released));
+            // Any progress would have replaced the untouched request.
+            assert!(matches!(
+                app.page_edit_reconcile_pending,
+                Some(ReconcileStatus::Building(_))
+            ));
+        };
+        let settle = |app: &mut App| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            while app.page_edit_snapshot.is_none() {
+            while app.page_edit_reconcile_pending.is_some() || app.page_edit_snapshot.is_none() {
                 app.poll_page_edit_reconciliation(&ctx);
                 assert!(std::time::Instant::now() < deadline);
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
+        };
+        for (existing, create) in [(false, true), (true, true), (true, false)] {
+            let (mut app, _, _, _, draft) = start_test_crop_drag(existing, create);
+            let key = app.page_path_key(0).unwrap();
+            assert_waits(&mut app);
+            assert_eq!(app.export_crop_for_idx(0, [100, 100]), Some(draft));
+
+            assert!(app.finish_export_crop_drag(OverlayDragEnd::Released));
+            settle(&mut app);
             assert_eq!(app.export_crop_db.as_ref().unwrap().get(&key), Some(draft));
             assert_eq!(app.export_crop_page_settings.get(&0), Some(&draft));
+
+            app.sns_split_drag = Some(crate::app::SnsSplitDrag {
+                handle: CropHandle::SouthEast,
+                base: crate::sns_split::SnsSplitLayout::centered_max(
+                    crate::sns_split::SnsTarget::X,
+                    2,
+                    [100, 100],
+                ),
+                owner: app.capture_page_edit_owner(0).unwrap(),
+                press_frame: 0,
+            });
+            assert_waits(&mut app);
+            assert!(app.sns_split_drag.is_some());
+            assert!(app.finish_sns_split_drag(OverlayDragEnd::Released));
+            settle(&mut app);
         }
     }
 
