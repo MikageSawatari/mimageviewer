@@ -1850,3 +1850,139 @@ mod app_tests;
 
 #[path = "tests_stage5.rs"]
 mod stage5;
+
+#[test]
+fn operation_screen_yielded_default_owner_notice_matches_both_add_entry_points() {
+    let target = KeyAction::GridMinimizeWindow;
+    let media = KeyAction::ToggleOtherMediaPlayback;
+    let chord = Chord::shift(crate::keymap::KeyName::Space);
+    for from_input in [false, true] {
+        for owner_case in 0..3 {
+            let mut h = harness!("empty", egui::vec2(1400.0, 900.0), 1.0);
+            {
+                let fixture = &mut h.state_mut().0;
+                fixture.settings.keymap = crate::keymap::KeymapSettings::default();
+                match owner_case {
+                    1 => fixture
+                        .settings
+                        .keymap
+                        .set_override_chords(media, vec![chord]),
+                    2 => fixture
+                        .settings
+                        .keymap
+                        .set_override_chords(KeyAction::EraseToolBrush, vec![chord]),
+                    _ => {}
+                }
+                fixture.state.changed();
+                if from_input {
+                    fixture.state.tab = Tab::Input;
+                    fixture.state.input = model::Input::Keyboard;
+                    fixture.state.inspected = Some(chord);
+                } else {
+                    fixture.state.selected = Some(Target::Key(target));
+                    fixture.state.filters.name = row_owner::key_label(target);
+                }
+            }
+            h.run_steps(3);
+            if from_input {
+                h.get_by_label("このキーに操作を追加…").click();
+                h.run_steps(3);
+                let SmallWindow::ActionPick(d) = &mut h.state_mut().0.state.small else {
+                    panic!("action picker")
+                };
+                let label = d
+                    .rows
+                    .iter()
+                    .find(|r| r.owner == Some(target))
+                    .unwrap()
+                    .label
+                    .clone();
+                d.search = row_owner::key_label(target);
+                h.run_steps(3);
+                h.get_by_label(&format!("操作の候補: {label}")).click();
+                h.run_steps(3);
+            } else {
+                h.get_by_label("キーを追加…").click();
+                h.run_steps(3);
+                let SmallWindow::KeyPick(k) = &mut h.state_mut().0.state.small else {
+                    panic!("key picker")
+                };
+                k.select(chord.display_name());
+                h.run_steps(3);
+            }
+            let preview = match &h.state().0.state.small {
+                SmallWindow::KeyPick(k) => k.preview.as_ref().unwrap(),
+                SmallWindow::ActionPick(d) => d.key.as_ref().unwrap().preview.as_ref().unwrap(),
+                _ => panic!("add window"),
+            };
+            let owner = if owner_case == 2 {
+                KeyAction::EraseToolBrush
+            } else {
+                media
+            };
+            assert!(preview.owners.contains(&owner));
+            assert_eq!(
+                preview.relinquished_owners,
+                if owner_case == 0 { vec![media] } else { vec![] }
+            );
+            assert!(!preview.notices.iter().any(|n| {
+                preview
+                    .relinquished_owners
+                    .contains(&n.peer.unwrap_or(target))
+                    && n.chord == chord
+            }));
+            let name = controls::contextual_key_action_label(owner);
+            let lines: Vec<_> = h
+                .query_all_by_role(egui::accesskit::Role::Label)
+                .filter(|n| !n.accesskit_node().is_disabled())
+                .filter_map(|n| n.accesskit_node().value())
+                .collect();
+            if owner_case == 0 {
+                assert!(
+                    lines.contains(&format!("{name} (このキーは外れます)")),
+                    "{lines:?}"
+                );
+                assert!(name.contains("音楽・動画の再生 / 一時停止 (別ウィンドウも)"));
+            } else {
+                assert!(!lines.iter().any(|s| s.contains("(このキーは外れます)")));
+                if owner_case == 1 {
+                    assert!(
+                        preview
+                            .notices
+                            .iter()
+                            .any(|n| n.peer == Some(media) && n.chord == chord)
+                    );
+                    assert!(lines.iter().any(|s| s.starts_with(&format!("{name} - "))));
+                } else {
+                    assert!(lines.contains(&name));
+                    assert!(
+                        !preview
+                            .notices
+                            .iter()
+                            .any(|n| n.peer == Some(owner) && n.chord == chord)
+                    );
+                }
+            }
+            h.get_by_label("追加").click();
+            h.run_steps(3);
+            assert!(matches!(h.state().0.state.small, SmallWindow::None));
+            let keys = Keymap::for_assignment_preview(&h.state().0.settings.keymap);
+            assert!(keys.effective_chords(target).contains(&chord));
+            if owner_case == 0 {
+                assert!(!keys.effective_chords(media).contains(&chord));
+                assert!(keys.override_chords(media).is_none());
+                assert!(
+                    !h.state()
+                        .0
+                        .settings
+                        .keymap
+                        .overrides
+                        .iter()
+                        .any(|o| o.action == media.ini_name())
+                );
+            } else {
+                assert!(keys.effective_chords(owner).contains(&chord));
+            }
+        }
+    }
+}
