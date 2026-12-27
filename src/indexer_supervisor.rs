@@ -741,8 +741,6 @@ fn poll_derived_text_epoch(epoch: &AtomicU64, seen: &mut u64, reflect: impl FnOn
     }
 }
 
-const DERIVED_TEXT_REFLECTION_LIMIT: usize = 500;
-
 /// Pending rows belong to SQLite; only this supervisor's existing metadata range is read.
 #[allow(clippy::too_many_arguments)]
 fn reflect_derived_text(
@@ -818,50 +816,16 @@ fn reflect_derived_text_store(
             .collect(),
     }
     .sql_ranges();
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let pending = match db.pending_in_ranges(&ranges, DERIVED_TEXT_REFLECTION_LIMIT) {
-            Ok(pending) => pending,
-            Err(error) => {
-                crate::logger::log(format!(
-                    "indexer[{}]: derived text {kind:?} pending read failed: {error}",
-                    session.favorite_id
-                ));
-                break;
-            }
-        };
-        if pending.is_empty() {
-            break;
-        }
-        let mut ingest = Vec::new();
-        let mut delete = Vec::new();
-        let mut keys = std::collections::HashSet::new();
-        // A fresh spelling snapshot for each pending batch, never supervisor-wide.
-        let mut path_casing = crate::path_key::ExistingPathCasingCache::default();
-        for (key, _, _) in &pending {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            if !keys.insert(key) {
-                continue;
-            }
-            match build_candidate_from_path_with_cache(
-                std::path::Path::new(key),
-                key.clone(),
-                session.caption_db(),
-                &mut path_casing,
-            ) {
-                Ok(Some(candidate)) => ingest.push(candidate),
-                Ok(None) => delete.push(key.clone()),
-                Err(error) => {
-                    writer.report_failure("caption book candidate read", &error);
-                    return;
-                }
-            }
-        }
-        match session.apply(
+    if let Err(error) = crate::index_reflection::reflect_pending(
+        &db,
+        &ranges,
+        &session.favorite_root,
+        session.caption_db(),
+        excluded_roots,
+        cancel,
+        &crate::search_walker::FsWalkerIo,
+        &format!("indexer[{}] {kind:?}", session.favorite_id),
+        |ingest, delete| match session.apply(
             ingest,
             delete,
             writer,
@@ -873,31 +837,22 @@ fn reflect_derived_text_store(
             Ok(applied) => {
                 update_stats(stats, &applied);
                 mark_activity(stats);
-                if applied.cancelled
-                    || cancel.load(Ordering::Relaxed)
-                    || applied.ingested_failed > 0
-                    || applied.derived_text_read_errors > 0
-                {
-                    break;
-                }
+                !applied.cancelled
+                    && !cancel.load(Ordering::Relaxed)
+                    && applied.ingested_failed == 0
+                    && applied.derived_text_read_errors == 0
             }
             Err(error) => {
                 crate::logger::log(format!(
                     "indexer[{}]: derived text {kind:?} reflection apply failed: {error}",
                     session.favorite_id
                 ));
-                break;
+                false
             }
-        }
-        // apply has completed every commit/reload and metadata write. A later revision
-        // cannot be acknowledged by this batch, including delete/reinsert and key swaps.
-        if let Err(error) = db.mark_reflected(&pending) {
-            crate::logger::log(format!(
-                "indexer[{}]: derived text {kind:?} acknowledgement failed: {error}",
-                session.favorite_id
-            ));
-            break;
-        }
+        },
+    ) {
+        writer.report_failure("caption book candidate read", &error);
+        return;
     }
     progress.clear();
 }
@@ -1287,95 +1242,42 @@ fn apply_single_change(
         }
     }
 
-    match kind {
-        ChangeKind::Remove => {
-            let ingest_stats = match session.apply(
-                vec![],
-                vec![key],
-                writer,
-                io_sem,
-                IoPriority::Normal,
-                cancel,
-                Some(progress),
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    crate::logger::log(format!(
-                        "indexer[{}]: delete apply failed: {e}",
-                        session.favorite_id
-                    ));
-                    return;
-                }
-            };
-            update_stats(stats, &ingest_stats);
+    let decision = crate::index_candidate::before_delete(
+        &session.favorite_root,
+        &path,
+        key.clone(),
+        false,
+        session.caption_db(),
+        excluded_roots,
+        &mut path_casing,
+        &crate::search_walker::FsWalkerIo,
+    );
+    let (ingest, delete) = match decision {
+        Ok(crate::index_candidate::DeleteDecision::Ingest(candidate)) => (vec![candidate], vec![]),
+        Ok(crate::index_candidate::DeleteDecision::Delete) => (vec![], vec![key]),
+        Ok(
+            crate::index_candidate::DeleteDecision::Keep
+            | crate::index_candidate::DeleteDecision::Uncertain,
+        ) => return,
+        Err(error) => {
+            writer.report_failure("watcher delete eligibility", &error);
+            return;
         }
-        ChangeKind::Upsert => {
-            // Walker と違って単一 path に対する apply → CandidateFile を直接組み立てる。
-            // ファイル種別・mtime/size は現時点の FS から取得。
-            //
-            // **保険のフォールバック** (docs/search-test-plan.md rename バグ):
-            // candidate が作れない (= ファイルが存在しない) ケースは
-            //   - rename 元 (search_watcher が From を Remove にマップし損ねた場合)
-            //   - Upsert 直後に削除された race
-            //   - ファイル種別が対象外 (非画像/PDF/動画 — ZIP もここに含む §3.2)
-            // のいずれか。前 2 者では旧エントリを残すと索引がゴミになる。
-            // 安全側に倒し、候補が作れなければ Remove 経路にフォールバックする。
-            // (種別外は通常 DB に行が無く delete 空振りだが、ZIP は旧版が入れた
-            //  行をこの経路で掃除できる)。
-            let candidate = match build_candidate_from_path_with_cache(
-                &path,
-                key.clone(),
-                session.caption_db(),
-                &mut path_casing,
-            ) {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    writer.report_failure("watcher caption book read", &error);
-                    return;
-                }
-            };
-            let Some(cand) = candidate else {
-                let ingest_stats = match session.apply(
-                    vec![],
-                    vec![key],
-                    writer,
-                    io_sem,
-                    IoPriority::Normal,
-                    cancel,
-                    Some(progress),
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        crate::logger::log(format!(
-                            "indexer[{}]: upsert→remove fallback apply failed: {e}",
-                            session.favorite_id
-                        ));
-                        return;
-                    }
-                };
-                update_stats(stats, &ingest_stats);
-                return;
-            };
-            let ingest_stats = match session.apply(
-                vec![cand],
-                vec![],
-                writer,
-                io_sem,
-                IoPriority::Normal,
-                cancel,
-                Some(progress),
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    crate::logger::log(format!(
-                        "indexer[{}]: upsert apply failed: {e}",
-                        session.favorite_id
-                    ));
-                    return;
-                }
-            };
-            update_stats(stats, &ingest_stats);
-        }
+    };
+    match session.apply(
+        ingest,
+        delete,
+        writer,
+        io_sem,
+        IoPriority::Normal,
+        cancel,
+        Some(progress),
+    ) {
+        Ok(applied) => update_stats(stats, &applied),
+        Err(error) => crate::logger::log(format!(
+            "indexer[{}]: {kind:?} apply failed: {error}",
+            session.favorite_id
+        )),
     }
 }
 
@@ -1451,81 +1353,19 @@ fn build_candidate_from_path_with_cache(
     captions: Option<&crate::ai_caption_db::CaptionDb>,
     path_casing: &mut crate::path_key::ExistingPathCasingCache,
 ) -> rusqlite::Result<Option<CandidateFile>> {
-    if crate::folder_tree::is_apple_double(abs_path) {
-        return Ok(None);
-    }
-    // notify やサイドカー逆引き、caption の保存キーは実ファイルと大小文字が異なり得る。
-    // 表示/open 用 path の復元は候補生成で共有し、照合 key と論理 path は保持する。
-    let restored = path_casing.restore(abs_path);
-    let abs_path = restored.as_deref().unwrap_or(abs_path);
-    if let Some(captions) = captions
-        && let search_walker::BookCandidateDecision::Include(kind) =
-            search_walker::caption_book_candidate(abs_path, captions)?
-    {
-        return Ok(search_walker::book_candidate_file(abs_path, kind));
-    }
-    let Some(metadata) = std::fs::metadata(abs_path).ok() else {
-        return Ok(None);
-    };
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    let mtime = metadata
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let file_size = metadata.len() as i64;
-    let ext = abs_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    // ZIP はアイテム索引の対象外 (§3.2)。ext==zip は None を返し、呼び出し側の
-    // upsert→remove フォールバックで既存 ZIP doc が索引から掃除される。
-    // `is_recognized_image_ext` は Susie プラグイン申告の拡張子も拾うため、
-    // アーカイブ系 Susie プラグインが "zip" を申告しても確実に弾けるよう、
-    // 拡張子分類より前に明示的に reject する (Codex P2)。
-    if ext == "zip" {
-        return Ok(None);
-    }
-    let kind = if crate::folder_tree::is_paged_document_path(abs_path) {
-        search_walker::CandidateKind::Pdf
-    } else if crate::folder_tree::SUPPORTED_VIDEO_EXTENSIONS.contains(&ext.as_str()) {
-        search_walker::CandidateKind::Video
-    } else if crate::folder_tree::is_audio_ext(&ext) {
-        search_walker::CandidateKind::Audio
-    } else if crate::folder_tree::is_recognized_image_ext(&ext) {
-        search_walker::CandidateKind::Image
-    } else {
-        // 非対応ファイルは無視 (typography 違い / notify が .tmp 等を拾う場合)
-        return Ok(None);
-    };
-    // Apple Double 除外
-    if crate::folder_tree::is_apple_double(abs_path) {
-        return Ok(None);
-    }
-    // 差分用署名: 画像はサイドカー (同名 .json/.txt) を織り込む (walker と同じロジック、
-    // docs/sidecar-metadata-ingest.md §14-3/§14-4)。これで fts_meta にサイドカー込みの
-    // 署名が保存され、次回起動の walker FS/SQLite comparison と整合する。
-    let (diff_mtime, diff_size) = if kind == search_walker::CandidateKind::Image {
-        match crate::external_metadata::sidecar_signature(abs_path) {
-            Some(sig) => (mtime.max(sig.mtime), file_size + sig.fingerprint),
-            None => (mtime, file_size),
-        }
-    } else {
-        (mtime, file_size)
-    };
-    Ok(Some(CandidateFile {
-        abs_path: abs_path.to_path_buf(),
-        key,
-        kind,
-        mtime,
-        file_size,
-        diff_mtime,
-        diff_size,
-    }))
+    Ok(
+        match crate::index_candidate::observe_candidate(
+            abs_path,
+            key,
+            captions,
+            path_casing,
+            &crate::search_walker::FsWalkerIo,
+        )? {
+            crate::index_candidate::CandidateObservation::Eligible(candidate) => Some(candidate),
+            crate::index_candidate::CandidateObservation::Excluded
+            | crate::index_candidate::CandidateObservation::Uncertain => None,
+        },
+    )
 }
 
 fn update_stats(stats: &Mutex<SupervisorStats>, s: &IngestStats) {

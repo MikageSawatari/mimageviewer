@@ -127,18 +127,7 @@ pub fn caption_book_candidate(
     let Some(metadata) = std::fs::metadata(path).ok() else {
         return Ok(BookCandidateDecision::Exclude);
     };
-    let kind = if metadata.is_dir() {
-        BookIndexKind::Folder
-    } else if metadata.is_file()
-        && path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                crate::archive_converter::ArchiveFormat::nested_from_extension(ext).is_some()
-            })
-    {
-        BookIndexKind::Archive
-    } else {
+    let Some(kind) = crate::index_candidate::book_kind(path, &metadata) else {
         return Ok(BookCandidateDecision::Exclude);
     };
     Ok(
@@ -535,14 +524,14 @@ fn scan_with_io_and_captions(
             Some(row) => {
                 // 差分判定は **差分用** 署名 (画像 + サイドカーを織り込んだ値) で行う。
                 // fts_meta には ingest_worker が diff_mtime/diff_size を保存している。
-                if row.status == 0
-                    && row.kind == cand.kind.index_kind()
-                    && row.favorite_id == favorite_id.to_string()
-                    && crate::metadata_ownership::root_key(Path::new(&row.favorite_root))
-                        == scope.root
-                    && row.mtime == cand.diff_mtime
-                    && row.file_size == cand.diff_size
-                {
+                if crate::index_list_compare::stamp_matches(
+                    row,
+                    cand.kind.index_kind(),
+                    cand.diff_mtime,
+                    cand.diff_size,
+                    favorite_id,
+                    &scope.root,
+                ) {
                     result.unchanged += 1;
                 } else {
                     // 変化あり (本体 or サイドカーの追加/編集/削除) → 再 ingest

@@ -1,8 +1,4 @@
-//! Shared absence boundary for inventory and the later index-side deletion check.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "inventory observation is connected in T2")
-)]
+//! Shared absence boundary for inventory and index-side deletion checks.
 use std::path::Path;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Presence {

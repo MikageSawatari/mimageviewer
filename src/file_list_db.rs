@@ -44,7 +44,7 @@ fn visit_rows<T>(
     scope: &OwnedRange,
     columns: &str,
     decode: impl Fn(&rusqlite::Row<'_>, String) -> rusqlite::Result<T>,
-    mut visit: impl FnMut(T),
+    mut visit: impl FnMut(T) -> std::ops::ControlFlow<()>,
 ) -> rusqlite::Result<()> {
     let parent = split_key(&scope.root).map_or(scope.root.as_str(), |(p, _)| p);
     let mut stmt = conn.prepare_cached(&format!(
@@ -58,8 +58,8 @@ fn visit_rows<T>(
     ])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        if scope.contains(&path) {
-            visit(decode(row, path)?);
+        if scope.contains(&path) && visit(decode(row, path)?).is_break() {
+            break;
         }
     }
     Ok(())
@@ -203,6 +203,15 @@ impl FileListDb {
             rows
         })
     }
+    /// A candidate batch can resolve stored spelling in the active visit snapshot
+    /// without opening a nested transaction or adding columns to ListStamp.
+    pub(crate) fn real_path(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let (folder, name) = split_key(key)?;
+        self.conn
+            .prepare_cached("SELECT CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END FROM folders f JOIN list_files l ON l.folder_id=f.id WHERE f.path=?1 AND l.name=?2")?
+            .query_row(params![folder,name], |r| r.get::<_, Option<String>>(0))
+            .optional().map(Option::flatten)
+    }
 
     pub(crate) fn delete_file(&self, path: &Path) -> rusqlite::Result<usize> {
         let key = normalize_path(path);
@@ -267,7 +276,18 @@ impl FileListDb {
     pub(crate) fn visit_range(
         &self,
         scope: &OwnedRange,
-        visit: impl FnMut(ListStamp),
+        mut visit: impl FnMut(ListStamp),
+    ) -> rusqlite::Result<()> {
+        self.visit_range_until(scope, |row| {
+            visit(row);
+            std::ops::ControlFlow::Continue(())
+        })
+    }
+
+    pub(crate) fn visit_range_until(
+        &self,
+        scope: &OwnedRange,
+        visit: impl FnMut(ListStamp) -> std::ops::ControlFlow<()>,
     ) -> rusqlite::Result<()> {
         self.read(|tx| {
             visit_rows(
@@ -294,7 +314,7 @@ impl FileListDb {
             visit_rows(tx, scope, "CASE WHEN f.real_path IS NOT NULL AND l.real_name IS NOT NULL THEN f.real_path || '/' || l.real_name END,l.kind,l.sig_mtime,l.sig_size,l.body_mtime_ms,l.body_size", |r,path| Ok(ListFile {
                     path, real_path: r.get(1)?, kind: IndexKind::from_i64(r.get(2)?),
                     sig_mtime: r.get(3)?, sig_size: r.get(4)?, body_mtime_ms: r.get(5)?, body_size: r.get(6)?,
-                }), |file| out.push(file))?;
+                }), |file| {out.push(file);std::ops::ControlFlow::Continue(())})?;
             Ok(out)
         })
     }
