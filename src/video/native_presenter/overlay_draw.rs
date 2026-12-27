@@ -5195,7 +5195,6 @@ pub(super) fn draw_native_top_bar(
                     m.video_codec,
                     crate::video_jump::format_playback_position(
                         position_secs,
-                        duration_secs,
                         show_millis,
                         format_overlay_time
                     )
@@ -5205,7 +5204,6 @@ pub(super) fn draw_native_top_bar(
                     "{} / {}",
                     crate::video_jump::format_playback_position(
                         position_secs,
-                        duration_secs,
                         show_millis,
                         format_overlay_time
                     ),

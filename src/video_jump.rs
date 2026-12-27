@@ -32,54 +32,57 @@ pub(crate) fn format_time_millis(secs: f64) -> String {
     }
 }
 
-// Quantize before formatting so cache identity and the visible value agree. Cap at
-// the last whole millisecond only when the source duration is known.
-pub(crate) fn playback_position_millis(position: f64, duration: f64) -> u64 {
-    let position = (finite_nonnegative(position) * 1000.0).round() as u64;
-    if duration.is_finite() && duration > 0.0 {
-        position.min((duration * 1000.0).floor() as u64)
-    } else {
-        position
-    }
+// Quantize before formatting so cache identity and the visible value agree.
+pub(crate) fn playback_position_millis(position: f64) -> u64 {
+    (finite_nonnegative(position) * 1000.0).round() as u64
 }
 
 pub(crate) fn format_playback_position(
     position: f64,
-    duration: f64,
     show_millis: bool,
     legacy: impl FnOnce(f64) -> String,
 ) -> String {
     if show_millis {
-        format_time_millis(playback_position_millis(position, duration) as f64 / 1000.0)
+        format_time_millis(playback_position_millis(position) as f64 / 1000.0)
     } else {
         legacy(position)
     }
 }
 
-// Reserve by duration, not the current position. HUD digits use a fixed family;
-// measure all repeated digits to cover proportional digits as well as hour growth.
+// Reserve the longer time shape using the widest digit of the current HUD font.
+// Only two layout jobs are needed; egui reuses them while the digit counts agree.
 pub(crate) fn playback_time_widths(
+    painter: &egui::Painter,
+    position: f64,
     duration: f64,
     duration_label: &str,
-    measure: impl Fn(&str) -> f32,
 ) -> (f32, f32) {
-    let template = format_time_millis(duration);
-    (0..=9).fold((0.0_f32, 0.0_f32), |(full, short), digit| {
-        let text: String = template
-            .chars()
-            .map(|c| {
-                if c.is_ascii_digit() {
-                    char::from(b'0' + digit)
-                } else {
-                    c
-                }
+    let font = crate::ui_fonts::hud_text_font(14.0);
+    let widest = painter.ctx().fonts_mut(|fonts| {
+        ('0'..='9')
+            .max_by(|a, b| {
+                fonts
+                    .glyph_width(&font, *a)
+                    .total_cmp(&fonts.glyph_width(&font, *b))
             })
-            .collect();
-        (
-            full.max(measure(&format!("{text} / {duration_label}"))),
-            short.max(measure(&text)),
-        )
-    })
+            .unwrap()
+    });
+    let replace_digits = |text: &str| {
+        text.chars()
+            .map(|c| if c.is_ascii_digit() { widest } else { c })
+            .collect::<String>()
+    };
+    let short = replace_digits(&format_time_millis(
+        finite_nonnegative(position).max(finite_nonnegative(duration)),
+    ));
+    let full = format!("{short} / {}", replace_digits(duration_label));
+    let measure = |text| {
+        painter
+            .layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    (measure(full), measure(short))
 }
 
 pub(crate) fn format_jump_entry_time(
@@ -107,30 +110,65 @@ mod tests {
 
     #[test]
     fn time_millis_1354_unknown_duration_keeps_position() {
-        for duration in [0.0, -1.0, f64::NAN] {
-            for (position, expected) in [(83.678, "1:23.678"), (5025.678, "1:23:45.678")] {
-                assert_eq!(
-                    format_playback_position(position, duration, true, format_time),
-                    expected
-                );
-            }
+        for (position, expected) in [
+            (83.678, "1:23.678"),
+            (5025.678, "1:23:45.678"),
+            (83.4568, "1:23.457"),
+        ] {
+            assert_eq!(
+                format_playback_position(position, true, format_time),
+                expected
+            );
         }
     }
 
     #[test]
-    fn time_millis_1354_format_rounding_and_duration_cap() {
-        for (position, duration, expected) in [
+    fn time_millis_1354_widths_cover_positions_and_reuse_digit_shapes() {
+        let ctx = egui::Context::default();
+        crate::ui_fonts::configure_fonts(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let measure = |text: String| {
+                ui.painter()
+                    .layout_no_wrap(
+                        text,
+                        crate::ui_fonts::hud_text_font(14.0),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x
+            };
+            for duration in [0.0, 30.0, 9296.0] {
+                let duration_label = format_time(duration);
+                for position in [71.111, 528.888, 599.0, 600.0, 3600.0, 5025.678] {
+                    let (full, short) =
+                        playback_time_widths(ui.painter(), position, duration, &duration_label);
+                    let label = format_time_millis(position);
+                    assert!(short >= measure(label.clone()));
+                    assert!(full >= measure(format!("{label} / {duration_label}")));
+                }
+                assert_eq!(
+                    playback_time_widths(ui.painter(), 71.111, duration, &duration_label),
+                    playback_time_widths(ui.painter(), 528.888, duration, &duration_label),
+                );
+            }
+        });
+        crate::egui_output::discard_headless_output(output);
+    }
+
+    #[test]
+    fn time_millis_1354_format_rounding_and_positions_beyond_duration() {
+        for (position, _recorded_duration, expected) in [
             (0.0, 300.0, "0:00.000"),
             (59.9996, 300.0, "1:00.000"),
             (5025.678, 9296.0, "1:23:45.678"),
             (83.456, 83.456, "1:23.456"),
-            (83.4568, 83.4568, "1:23.456"),
-            (84.0, 83.4568, "1:23.456"),
+            (83.4568, 83.4568, "1:23.457"),
+            (84.0, 83.4568, "1:24.000"),
             (-1.0, 300.0, "0:00.000"),
             (f64::NAN, 300.0, "0:00.000"),
         ] {
             assert_eq!(
-                format_playback_position(position, duration, true, format_time),
+                format_playback_position(position, true, format_time),
                 expected
             );
         }
@@ -140,15 +178,12 @@ mod tests {
     fn time_millis_1354_off_preserves_legacy_and_jump_entries() {
         for value in [0.0, 59.9996, 5025.678, -1.0, f64::NAN] {
             assert_eq!(
-                format_playback_position(value, 10.0, false, format_time),
+                format_playback_position(value, false, format_time),
                 format_time(value)
             );
             // Each caller retains its own legacy rounding, even beyond duration.
             let floor = |s: f64| format!("{}", s.max(0.0).floor() as u64);
-            assert_eq!(
-                format_playback_position(value, 10.0, false, floor),
-                floor(value)
-            );
+            assert_eq!(format_playback_position(value, false, floor), floor(value));
         }
         assert_eq!(format_jump_entry_time(80.0, [80.0, 80.04]), "1:20.000");
         assert_eq!(format_jump_entry_time(80.04, [80.0, 80.04]), "1:20.040");

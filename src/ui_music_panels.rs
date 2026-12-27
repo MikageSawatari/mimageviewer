@@ -690,7 +690,13 @@ mod time_millis_1354_tests {
                     .size()
                     .x
             };
-            for (position, expected) in [(83.678, "1:23.678"), (5025.678, "1:23:45.678")] {
+            for (position, expected) in [
+                (83.678, "1:23.678"),
+                (599.0, "9:59.000"),
+                (600.0, "10:00.000"),
+                (3600.0, "1:00:00.000"),
+                (5025.678, "1:23:45.678"),
+            ] {
                 chrome.position_secs = position;
                 let metrics = measure_music_hud_row(ui, &chrome, &[]);
                 assert_eq!(metrics.short_time, expected);
@@ -1073,7 +1079,6 @@ fn measure_music_hud_row(
         "{} / {}",
         crate::video_jump::format_playback_position(
             chrome.position_secs,
-            chrome.duration_secs,
             chrome.video_time_show_millis,
             format_hms
         ),
@@ -1081,19 +1086,15 @@ fn measure_music_hud_row(
     );
     let short = crate::video_jump::format_playback_position(
         chrome.position_secs,
-        chrome.duration_secs,
         chrome.video_time_show_millis,
         format_hms,
     );
     let (time_width, short_width) = if chrome.video_time_show_millis {
-        let (full, position) = crate::video_jump::playback_time_widths(
+        crate::video_jump::playback_time_widths(
+            ui.painter(),
+            chrome.position_secs,
             chrome.duration_secs,
             &format_hms(chrome.duration_secs),
-            |text| measure(text, 14.0),
-        );
-        (
-            full.max(measure(&text, 14.0)),
-            position.max(measure(&short, 14.0)),
         )
     } else {
         (measure(&text, 14.0), measure(&short, 14.0))

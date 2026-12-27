@@ -12507,6 +12507,22 @@ impl MusicChromeViewState {
     }
 }
 
+#[cfg(test)]
+mod time_millis_1354_active_music_tests {
+    #[test]
+    fn time_millis_1354_active_music_chrome_receives_setting() {
+        let mut app = crate::app::setup_app_for_test();
+        for enabled in [false, true] {
+            app.settings.video_time_show_millis = enabled;
+            let chrome =
+                app.active_music_chrome_view_state(0, "Music".into(), 83.678, 30.0, false, true);
+            assert_eq!(chrome.video_time_show_millis, enabled);
+            assert_eq!(chrome.position_secs, 83.678);
+            assert_eq!(chrome.duration_secs, 30.0);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn draw_music_top_chrome_surface(
     ui: &mut egui::Ui,
@@ -26401,7 +26417,6 @@ impl App {
             if info.duration_secs > 0.0 {
                 let position = crate::video_jump::format_playback_position(
                     info.position_secs,
-                    info.duration_secs,
                     self.settings.video_time_show_millis,
                     format_duration_mm_ss,
                 );

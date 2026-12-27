@@ -17,7 +17,6 @@ enum LabelKey {
 pub(super) struct TextCache {
     font_identity: Option<Arc<Galley>>,
     labels: [Option<(LabelKey, Arc<Galley>)>; 6],
-    time_widths: Option<(u64, (f32, f32))>,
     fitted_time: Option<(Arc<Galley>, egui::Vec2, Option<Arc<Galley>>)>,
     #[cfg(test)]
     pub(super) label_layouts: usize,
@@ -76,7 +75,6 @@ impl TextCache {
         {
             self.labels = Default::default();
             self.fitted_time = None;
-            self.time_widths = None;
             self.font_identity = Some(identity);
         }
         let seconds = |value: f64| {
@@ -87,7 +85,7 @@ impl TextCache {
             }
         };
         let p = if show_millis {
-            crate::video_jump::playback_position_millis(position, duration)
+            crate::video_jump::playback_position_millis(position)
         } else {
             seconds(position)
         };
@@ -97,7 +95,6 @@ impl TextCache {
                 "{} / {}",
                 crate::video_jump::format_playback_position(
                     position,
-                    duration,
                     show_millis,
                     super::overlay_draw::format_overlay_time
                 ),
@@ -107,7 +104,6 @@ impl TextCache {
         let short = self.label(painter, 1, LabelKey::Position(show_millis, p), 14.0, || {
             crate::video_jump::format_playback_position(
                 position,
-                duration,
                 show_millis,
                 super::overlay_draw::format_overlay_time,
             )
@@ -136,28 +132,12 @@ impl TextCache {
             strip,
         );
         if show_millis {
-            let key = duration.to_bits();
-            let widths = match self.time_widths {
-                Some((old, widths)) if old == key => widths,
-                _ => {
-                    let widths = crate::video_jump::playback_time_widths(
-                        duration,
-                        &super::overlay_draw::format_overlay_time(duration),
-                        |text| {
-                            painter
-                                .layout_no_wrap(
-                                    text.into(),
-                                    crate::ui_fonts::hud_text_font(14.0),
-                                    Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x
-                        },
-                    );
-                    self.time_widths = Some((key, widths));
-                    widths
-                }
-            };
+            let widths = crate::video_jump::playback_time_widths(
+                painter,
+                position,
+                duration,
+                &super::overlay_draw::format_overlay_time(duration),
+            );
             metrics.widths[Item::Time as usize] =
                 Some(widths.0.max(metrics.time.size().x).max(132.0));
             metrics.short_width = widths.1.max(metrics.short.size().x);
@@ -281,7 +261,13 @@ mod tests {
         crate::ui_fonts::configure_fonts(&ctx);
         let output = ctx.run_ui(Default::default(), |ui| {
             let mut cache = TextCache::default();
-            for (position, expected) in [(83.678, "1:23.678"), (5025.678, "1:23:45.678")] {
+            for (position, expected) in [
+                (83.678, "1:23.678"),
+                (599.0, "9:59.000"),
+                (600.0, "10:00.000"),
+                (3600.0, "1:00:00.000"),
+                (5025.678, "1:23:45.678"),
+            ] {
                 let metrics = cache.measure(
                     ui.painter(),
                     28.0,
