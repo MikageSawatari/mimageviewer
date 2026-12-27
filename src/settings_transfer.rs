@@ -613,6 +613,9 @@ preferences_policy! {
         thumb_video_hover_preview: bool => @prefs("動画サムネイルの音声なし再生", "thumbnail/video-hover-preview", |_, _| true, plain, plain);
         music_bass_analysis: MusicBassAnalysis => @prefs("音楽のベースと調の解析", "parallelism/music_bass", |_, _| true, plain, plain);
         video_speed_cycle: Vec<f64> => @prefs("速度の順送り", "video/speed-cycle", |v: &Vec<f64>, _| *v == crate::settings::sanitized_video_speed_cycle(v), plain, plain);
+        video_frame_jump_small_frames: u32 => @prefs("複数フレーム移動の数 (小)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
+        video_frame_jump_medium_frames: u32 => @prefs("複数フレーム移動の数 (中)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
+        video_frame_jump_large_frames: u32 => @prefs("複数フレーム移動の数 (大)", "video/frame-jump-steps", |v, _raw| (VIDEO_FRAME_JUMP_MIN..=VIDEO_FRAME_JUMP_MAX).contains(v), plain, plain);
         video_time_show_millis: bool => @prefs("再生時間を小数点以下 3 桁まで表示する", "video/time-millis", |_, _| true, plain, plain);
         video_click_toggles_playback: bool => @prefs("動画・音楽の画面のクリックで再生 / 一時停止する", "video/click-play-pause", |_, _| true, plain, plain);
         auto_tag_threshold_general: f32 => @prefs("一般のしきい値", "ai-tagging/threshold-general", |v, raw| (AUTO_TAG_THRESHOLD_MIN..=AUTO_TAG_THRESHOLD_MAX).contains(v) && raw_range(raw, AUTO_TAG_THRESHOLD_MIN, AUTO_TAG_THRESHOLD_MAX), plain, plain);
@@ -1615,6 +1618,58 @@ mod tests {
     }
 
     #[test]
+    fn frame_jump_1354_transfer_and_range_rejection() {
+        let source = Settings {
+            video_frame_jump_small_frames: 7,
+            video_frame_jump_medium_frames: 23,
+            video_frame_jump_large_frames: 111,
+            ..Settings::default()
+        };
+        let exported = export_preferences(&source).unwrap();
+        let mut dest = Settings::default();
+        assert!(
+            parse_preferences(&exported.json)
+                .unwrap()
+                .apply_to(&mut dest)
+                .issues
+                .is_empty()
+        );
+        assert_eq!(
+            (
+                dest.video_frame_jump_small_frames,
+                dest.video_frame_jump_medium_frames,
+                dest.video_frame_jump_large_frames
+            ),
+            (7, 23, 111)
+        );
+        for key in [
+            "video_frame_jump_small_frames",
+            "video_frame_jump_medium_frames",
+            "video_frame_jump_large_frames",
+        ] {
+            let rows = capture_stage1(&dest, false, false);
+            assert!(rows.iter().any(|r| r.key == key));
+            assert!(STAGE1_MARKED_ANCHORS.contains(&(key, "video/frame-jump-steps")));
+            for value in [0, 301] {
+                let changes = json!({key: value});
+                assert!(stage1_validate(&dest, changes.as_object().unwrap()).is_err());
+                let report = parse_preferences(&document(json!({key: value})))
+                    .unwrap()
+                    .apply_to(&mut dest);
+                assert_eq!(report.issues.len(), 1);
+                assert_eq!(
+                    (
+                        dest.video_frame_jump_small_frames,
+                        dest.video_frame_jump_medium_frames,
+                        dest.video_frame_jump_large_frames
+                    ),
+                    (7, 23, 111)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn time_millis_1354_transfer_reset_mcp_and_override() {
         let source = Settings {
             video_time_show_millis: true,
@@ -2609,6 +2664,23 @@ mod tests {
         );
         settings.video_click_toggles_playback = false;
         settings.video_time_show_millis = !settings.video_time_show_millis;
+        settings.video_frame_jump_small_frames = if settings.video_frame_jump_small_frames == 300 {
+            1
+        } else {
+            300
+        };
+        settings.video_frame_jump_medium_frames = if settings.video_frame_jump_medium_frames == 300
+        {
+            1
+        } else {
+            300
+        };
+        settings.video_frame_jump_large_frames = if settings.video_frame_jump_large_frames == 300 {
+            1
+        } else {
+            300
+        };
+
         settings.video_volume = if settings.video_volume == VIDEO_VOLUME_MAX {
             0.0
         } else {
@@ -3622,13 +3694,13 @@ mod tests {
             );
             assert!(!wire_keys().contains(&key));
         }
-        assert_eq!(entries.len(), 573); // Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(entries.len(), 576); // §1.1354 adds three frame jump settings. Includes video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert_eq!(
             entries
                 .iter()
                 .filter(|(_, reason)| reason.is_none())
                 .count(),
-            204 // Includes video_time_show_millis (§1.1354).
+            207 // §1.1354 adds three frame jump settings. Includes video_time_show_millis (§1.1354).
         );
         assert_eq!(
             entries
@@ -3721,7 +3793,7 @@ mod tests {
             );
         }
         // Three still-chrome fields are grouped into one wire key.
-        assert_eq!(wire.len(), 202); // 204 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
+        assert_eq!(wire.len(), 205); // §1.1354: 207 - 3 + 1, including video_speed_cycle (§1.1141), thumb_video_hover_preview (§1.1079), fullscreen_manual_nav_advance_backward (§1.1069) and music_bass_analysis (§1.1162).
         assert!(wire.contains(&"video_speed_cycle"));
         assert_eq!(wire.iter().collect::<HashSet<_>>().len(), wire.len());
         let exported = export_preferences(&Settings::default()).unwrap();
@@ -5638,6 +5710,9 @@ mod tests {
                 (0.0).to_string().parse().unwrap(),
                 (VIDEO_VOLUME_MAX).to_string().parse().unwrap(),
             ),
+            ("video_frame_jump_small_frames", 1.0, 300.0),
+            ("video_frame_jump_medium_frames", 1.0, 300.0),
+            ("video_frame_jump_large_frames", 1.0, 300.0),
             (
                 "video_seek_small_secs",
                 (VIDEO_SEEK_SECONDS_MIN).to_string().parse().unwrap(),
@@ -5704,6 +5779,9 @@ mod tests {
                     | "continuous_reading_wheel_scroll_percent"
                     | "continuous_reading_key_scroll_percent"
                     | "continuous_reading_gamepad_scroll_percent_per_sec"
+                    | "video_frame_jump_small_frames"
+                    | "video_frame_jump_medium_frames"
+                    | "video_frame_jump_large_frames"
                     | "video_seek_small_secs"
                     | "video_seek_medium_secs"
                     | "video_seek_large_secs"

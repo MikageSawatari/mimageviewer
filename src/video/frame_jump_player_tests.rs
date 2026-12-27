@@ -351,3 +351,35 @@ fn frame_jump_1354_crossing_repeat_boundaries_matches_paused_seek() {
         }
     }
 }
+
+thread_local! {
+    static FRAME_MOVES: std::cell::RefCell<Option<Vec<(i32, usize)>>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn record_frame_move(direction: i32, count: usize) -> bool {
+    FRAME_MOVES.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(moves) = slot.as_mut() {
+            moves.push((direction, count));
+            true
+        } else {
+            false
+        }
+    })
+}
+pub(crate) fn capture_frame_moves(f: impl FnOnce()) -> Vec<(i32, usize)> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FRAME_MOVES.with(|s| {
+                s.borrow_mut().take();
+            });
+        }
+    }
+    FRAME_MOVES.with(|s| {
+        assert!(s.borrow().is_none());
+        *s.borrow_mut() = Some(Vec::new());
+    });
+    let _reset = Reset;
+    f();
+    FRAME_MOVES.with(|s| s.borrow_mut().take().unwrap())
+}

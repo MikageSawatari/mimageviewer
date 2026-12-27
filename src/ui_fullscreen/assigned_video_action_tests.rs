@@ -143,6 +143,12 @@ fn assigned_video_music_rejects_video_only_tools_and_preserves_no_repeat_policy(
     for action in [
         KeyAction::VideoRotateCw,
         KeyAction::VideoFrameStepForward,
+        KeyAction::VideoFrameJumpBackSmall,
+        KeyAction::VideoFrameJumpForwardSmall,
+        KeyAction::VideoFrameJumpBackMedium,
+        KeyAction::VideoFrameJumpForwardMedium,
+        KeyAction::VideoFrameJumpBackLarge,
+        KeyAction::VideoFrameJumpForwardLarge,
         KeyAction::VideoPerfOverlay,
         KeyAction::VideoSeekStripToggle,
         KeyAction::VideoAnime4kRemeasure,
@@ -176,7 +182,7 @@ fn key_event(repeat: bool) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
-crate::test_parts::in_parts!(assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_key_handler => video_egui_owner_matrix [p0 p1 p2 p3 p4 p5]);
+crate::test_parts::in_parts!(assigned_video_egui_text_ime_modal_front_menu_and_normalize_matrix_matches_key_handler => video_egui_owner_matrix [p0 p1 p2 p3 p4 p5 p6]);
 fn video_egui_owner_matrix(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let mut failures = Vec::new();
@@ -782,7 +788,7 @@ fn assigned_video_audio_mode_exit_reports_rebase() {
     .drop_without_applying_deltas();
     assert_eq!(app.video_audio_mode, None);
 }
-crate::test_parts::in_parts!(assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects => video_public_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9]);
+crate::test_parts::in_parts!(assigned_video_public_keyboard_buttons_browser_middle_ring_gesture_and_pad_match_table_effects => video_public_entries [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10]);
 fn video_public_entries(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(1, 1, true);
@@ -1235,5 +1241,80 @@ fn assigned_video_inventory_uses_actual_screen_canonical_results() {
         .map(|key| key.ini_name())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, documented);
-    assert_eq!(actual.len(), 84);
+    assert_eq!(actual.len(), 90);
+}
+
+crate::test_parts::in_parts!(frame_jump_1354_egui_all_inputs_and_music_rejection => frame_jump_egui_part [p0 p1 p2 p3 p4 p5]);
+fn frame_jump_egui_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for (action, direction, configured) in crate::test_parts::rows_of(
+        [
+            (KeyAction::VideoFrameJumpBackSmall, -1, 7),
+            (KeyAction::VideoFrameJumpForwardSmall, 1, 7),
+            (KeyAction::VideoFrameJumpBackMedium, -1, 19),
+            (KeyAction::VideoFrameJumpForwardMedium, 1, 19),
+            (KeyAction::VideoFrameJumpBackLarge, -1, 43),
+            (KeyAction::VideoFrameJumpForwardLarge, 1, 43),
+        ]
+        .to_vec(),
+        part,
+        parts,
+    ) {
+        for route in [0, 1, 6, 7, 8] {
+            for surface in 0..3 {
+                for single in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut app = public_fixture(&ctx, action, surface);
+                    (
+                        app.settings.video_frame_jump_small_frames,
+                        app.settings.video_frame_jump_medium_frames,
+                        app.settings.video_frame_jump_large_frames,
+                    ) = if single { (1, 1, 1) } else { (7, 19, 43) };
+                    let count = if single { 1 } else { configured };
+                    let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+                        public_entry(&mut app, &ctx, route);
+                    });
+                    assert_eq!(
+                        moves,
+                        if surface == 0 {
+                            vec![(direction, count)]
+                        } else {
+                            vec![]
+                        },
+                        "{action:?} route={route} surface={surface}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frame_jump_1354_egui_single_frame_preserved_and_seconds_suppressed() {
+    let _serial = crate::key_input::lock_test_input();
+    for (action, direction, count) in [
+        (KeyAction::VideoFrameStepBack, -1, 1),
+        (KeyAction::VideoFrameStepForward, 1, 1),
+        (KeyAction::VideoFrameJumpForwardSmall, 1, 7),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = public_fixture(&ctx, action, 0);
+        app.settings.video_frame_jump_small_frames = 7;
+        app.settings.video_frame_jump_medium_frames = 300;
+        app.settings.video_frame_jump_large_frames = 300;
+        app.keymap.set_override_chords(
+            KeyAction::VideoSeekForwardSmall,
+            vec![crate::keymap::Chord::key(crate::keymap::KeyName::F16)],
+        );
+        let serial = app.fs_video_player(1).unwrap().current_seek_serial();
+        let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+            public_entry(&mut app, &ctx, 0);
+        });
+        assert_eq!(moves, vec![(direction, count)]);
+        assert_eq!(
+            app.fs_video_player(1).unwrap().current_seek_serial(),
+            serial
+        );
+    }
 }

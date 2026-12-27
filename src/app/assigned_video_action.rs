@@ -130,6 +130,16 @@ impl App {
                 self.step_video_frame(ctx, fs_idx, 1);
                 NativeVideoKeyOutcome::Action(KeyAction::VideoFrameStepForward)
             }
+            KeyAction::VideoFrameJumpBackSmall
+            | KeyAction::VideoFrameJumpForwardSmall
+            | KeyAction::VideoFrameJumpBackMedium
+            | KeyAction::VideoFrameJumpForwardMedium
+            | KeyAction::VideoFrameJumpBackLarge
+            | KeyAction::VideoFrameJumpForwardLarge => {
+                let (direction, step) = action.video_frame_jump().expect("frame jump action");
+                self.step_video_frames(ctx, fs_idx, direction, step);
+                NativeVideoKeyOutcome::Action(action)
+            }
             KeyAction::VideoSeekBackSmall => {
                 let result = self.execute_video_key_action(
                     ctx,
@@ -648,6 +658,12 @@ impl App {
                 action,
                 KeyAction::VideoFrameStepBack
                     | KeyAction::VideoFrameStepForward
+                    | KeyAction::VideoFrameJumpBackSmall
+                    | KeyAction::VideoFrameJumpForwardSmall
+                    | KeyAction::VideoFrameJumpBackMedium
+                    | KeyAction::VideoFrameJumpForwardMedium
+                    | KeyAction::VideoFrameJumpBackLarge
+                    | KeyAction::VideoFrameJumpForwardLarge
                     | KeyAction::VideoVolumeUp
                     | KeyAction::VideoVolumeDown
                     | KeyAction::VideoPrevFile

@@ -736,6 +736,12 @@
 # VideoSeekForwardLarge = Ctrl+Right ; 動画・音声を大シークで進める
 # VideoFrameStepBack = Ctrl+Shift+Left ; 動画を1フレーム戻す
 # VideoFrameStepForward = Ctrl+Shift+Right ; 動画を1フレーム進める
+# VideoFrameJumpBackSmall = none ; 動画を複数フレーム戻す (小)
+# VideoFrameJumpForwardSmall = none ; 動画を複数フレーム進める (小)
+# VideoFrameJumpBackMedium = none ; 動画を複数フレーム戻す (中)
+# VideoFrameJumpForwardMedium = none ; 動画を複数フレーム進める (中)
+# VideoFrameJumpBackLarge = none ; 動画を複数フレーム戻す (大)
+# VideoFrameJumpForwardLarge = none ; 動画を複数フレーム進める (大)
 # VideoVolumeUp = Shift+Up ; 動画音量を上げる
 # VideoVolumeDown = Shift+Down ; 動画音量を下げる
 # VideoNextFile = Down ; 次のファイルへ移動する

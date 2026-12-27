@@ -1248,7 +1248,7 @@ keymap 対象にする。`Esc` とCtrl+ホイールは固定入力。閲覧の�
 この追加 4 action に既定 chord はなく、ユーザーが `[FsVideo]` で任意に割り当てる。
 長さ情報が無い、または場面 index が疎すぎて strip material unavailable と確定した動画では、
 これら 5 action は film button / 上ドラッグと同じく設定状態を変更しない no-op とする。
-動画専用の `VideoTileMode` / `VideoCapture` / `VideoFrameStep` / `VideoPin` は音楽ビューでは無効
+動画専用の `VideoTileMode` / `VideoCapture` / `VideoFrameStep` / `VideoFrameJump` / `VideoPin` は音楽ビューでは無効
 (キャプチャパレット / コマ送り UI を出さない)。`VideoAdjustSlot1..10` も映像が隠れている通常の
 音声モードでは無効だが、VST GUI 表示で presenter が再表示され映像が見えている間は有効。
 `[Rating]` グループは静止画・動画と同じく
@@ -2147,6 +2147,7 @@ SNS 中の通常 `FsExport` は案内だけを表示し、枠の確定・取消�
 | 既定キーなし | 中シーク (既定 5 秒) | Action: `VideoSeekBackMedium` / `VideoSeekForwardMedium`。固定矢印以外にも割り当て可能 |
 | <kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | 大シーク (既定 30 秒) | Action: `VideoSeekBackLarge` / `VideoSeekForwardLarge` |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd> | 1 フレーム戻る / 進む | Action: `VideoFrameStepBack` / `VideoFrameStepForward` |
+| 既定キーなし | 複数フレーム戻す / 進める (小・中・大) | Action: `VideoFrameJumpBackSmall/ForwardSmall`・`VideoFrameJumpBackMedium/ForwardMedium`・`VideoFrameJumpBackLarge/ForwardLarge`。FsVideo / Press、環境設定の数（既定 5・10・30、1〜300）で移動後に一時停止。操作カスタマイズで割り当てる。1 フレーム操作は維持 |
 | <kbd>V</kbd> | 表示モードを切り替える | Action: `FsPanorama`。360 候補の動画では 360 度表示、それ以外の通常動画では拡大・縮小表示を ON / OFF にする。表示中はホイールでfit比10%〜1600%の範囲を拡大縮小し、左ドラッグで移動する。上バーには倍率とリセットボタンを表示し、項目を切り替えると表示モードを終了する |
 | <kbd>T</kbd> | 動画の拡大方法を OS に任せる → 標準（補間あり）→ ニアレスト（補間なし）→ シャープ拡大 → アニメ塗り拡大の順に切り替える | Action: `VideoScaleFilterNext`。一時停止中も現在フレームへ即時反映し、設定へ保存する。反映完了後に右上へ選択を表示し、表示サイズの上限で適用できない場合は「OS に任せる」で表示することも併記する |
 | 割り当てなし | 動画のアニメ塗り拡大の性能をもう一度測定する | Action: `VideoAnime4kRemeasure`。再生位置と現在表示を維持し、完了後だけモデルを再選択する |

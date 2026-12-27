@@ -473,3 +473,68 @@ fn operation_screen_reset_all_and_save_preserve_preferences_owned_menus() {
     assert_eq!(persisted.menu_layout, menu);
     assert_eq!(persisted.context_menu_layout, context_menu);
 }
+
+#[cfg(windows)]
+#[test]
+fn frame_jump_1354_edit_ok_and_execute() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::app::setup_app_for_test();
+    let state = preferences_state_for_test(&app.settings);
+    let mut h = crate::test_ui::builder()
+        .with_context_setup(crate::ui_fonts::configure_fonts)
+        .with_size(egui::vec2(800.0, 400.0))
+        .build_ui_state(
+            |ui, state: &mut PreferencesState| {
+                pages::draw_video_frame_jump_settings(ui, &mut state.settings);
+            },
+            state,
+        );
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "小")
+        .focus();
+    h.run();
+    h.get_by_label("小").type_text("17");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let mut state = preferences_state_for_test(&app.settings);
+    state.settings = h.state().settings.clone();
+    app.pref_state = Some(Box::new(state));
+    app.apply_preferences_dialog(&h.ctx);
+    assert_eq!(app.settings.video_frame_jump_small_frames, 17);
+    assert_eq!(Settings::load().video_frame_jump_small_frames, 17);
+    let player = crate::video::VideoPlayer::stream_ready_disconnected_for_test(
+        app.tmp.path().join("jump.mp4"),
+    );
+    app.items = vec![crate::grid_item::GridItem::Video(player.path().clone())];
+    app.rebuild_page_identities_for_test();
+    app.fullscreen_idx = Some(0);
+    app.fs_cache.insert(
+        0,
+        crate::fs_animation::FsCacheEntry::Video {
+            player: Box::new(player),
+            load_seq: 0,
+        },
+    );
+    let execution_ctx = egui::Context::default();
+    let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+        use crate::app::assigned_action::{AssignedPress, AssignedSurface, RingScriptPhase};
+        let result = app.run_assigned_native_video_action(
+            &execution_ctx,
+            AssignedPress {
+                screen: crate::keymap::OperationScreenId::Video,
+                surface: AssignedSurface::NativeVideo,
+                action: crate::keymap::KeyAction::VideoFrameJumpForwardSmall,
+                operation_id: None,
+                repeat: false,
+                source: "frame_jump_1354_preferences",
+            },
+            RingScriptPhase::BeforeRender,
+        );
+        assert!(!matches!(
+            result,
+            crate::app::assigned_action::AssignedOutcome::Rejected(_)
+        ));
+    });
+    assert_eq!(moves, vec![(1, 17)]);
+}

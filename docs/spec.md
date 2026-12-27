@@ -2104,9 +2104,11 @@ F12 は F11 のフルスクリーン / ウィンドウ内選択を変更せず�
 `Space`/`Enter` 再生・一時停止、`W` 先頭、`Shift+←`/`Shift+→` 1 秒シーク、`Ctrl+←`/`Ctrl+→`
 30 秒シーク、`Shift+↑`/`Shift+↓` 音量、`↑`/`↓` 前後ファイル、`M` ミュート、`L` ループ切替、
 `J`/`K` ブックマーク移動、`B` ブックマーク追加、`Z` 音声モード切替。動画専用の
-`VideoTileMode` (S) / `VideoCapture` (Ctrl+S) / `VideoFrameStep` / `VideoPin` (P) は音楽ビューでは
+`VideoTileMode` (S) / `VideoCapture` (Ctrl+S) / `VideoFrameStep` / `VideoFrameJump` / `VideoPin` (P) は音楽ビューでは
 無効で、動画キャプチャパレットとコマ送り UI は表示しない。`VideoLoop` は音楽ループモード、
 `VideoBookmark` は音楽ブックマーク、`VideoMarkerPrev/Next` はブックマークジャンプへ翻訳される。
+
+動画の複数フレームの移動は小・中・大の戻す／進める 6 操作。環境設定「動画」で既定 5・10・30 を各 1〜300 フレームに変更できる。既定キーはなく、操作カスタマイズで割り当てる。移動後は一時停止し、端で不足すれば行ける所まで動く。既存の 1 フレーム操作・バーのボタンは 1 コマ固定のまま。
 
 #### 再生・ブックマーク・連続再生
 

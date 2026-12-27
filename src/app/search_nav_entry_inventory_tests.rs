@@ -615,6 +615,12 @@ fn key_entry(action: KeyAction) -> Entry {
         | VideoSeekForwardLarge
         | VideoFrameStepBack
         | VideoFrameStepForward
+        | VideoFrameJumpBackSmall
+        | VideoFrameJumpForwardSmall
+        | VideoFrameJumpBackMedium
+        | VideoFrameJumpForwardMedium
+        | VideoFrameJumpBackLarge
+        | VideoFrameJumpForwardLarge
         | VideoVolumeUp
         | VideoVolumeDown
         | VideoMute

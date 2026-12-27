@@ -833,7 +833,7 @@ fn assigned_native_public_browser_repeats_match_native_key_policy() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
-crate::test_parts::in_parts!(assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold => native_public_table_effects [p0 p1 p2 p3]);
+crate::test_parts::in_parts!(assigned_native_public_table_effects_and_requests_match_keys_without_seek_hold => native_public_table_effects [p0 p1 p2 p3 p4]);
 fn native_public_table_effects(part: usize, parts: usize) {
     let _serial = crate::key_input::lock_test_input();
     let _foreground = crate::test_native_focus::scoped(0x1234, 0x1234, true);
@@ -1352,10 +1352,10 @@ fn assigned_native_rejected_body_preserves_hud_activity_request() {
     assert!(observed.load(std::sync::atomic::Ordering::Relaxed) > 0);
 }
 
-crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27]);
+crate::test_parts::in_parts!(assigned_native_canonical_table_never_returns_detached_close_owner => canonical_close_part [p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15 p16 p17 p18 p19 p20 p21 p22 p23 p24 p25 p26 p27 p28 p29]);
 fn canonical_close_part(part: usize, parts: usize) {
     let keys = public_keys();
-    assert_eq!(keys.len(), 84);
+    assert_eq!(keys.len(), 90);
     let mut failures = Vec::new();
     for action in crate::test_parts::rows_of(keys, part, parts) {
         let mut app = super::super::section1463_close_route_tests::fixture_for(
@@ -1433,5 +1433,77 @@ fn assigned_native_browser_ingress_overrides_hidden_presenter_once_and_restores_
         )
         .drop_without_applying_deltas();
         assert_eq!(app.video_perf_overlay_visible, !before);
+    }
+}
+
+crate::test_parts::in_parts!(frame_jump_1354_native_all_public_inputs => frame_jump_native_part [p0 p1 p2 p3 p4 p5]);
+fn frame_jump_native_part(part: usize, parts: usize) {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for (action, direction, configured) in crate::test_parts::rows_of(
+        [
+            (KeyAction::VideoFrameJumpBackSmall, -1, 7),
+            (KeyAction::VideoFrameJumpForwardSmall, 1, 7),
+            (KeyAction::VideoFrameJumpBackMedium, -1, 19),
+            (KeyAction::VideoFrameJumpForwardMedium, 1, 19),
+            (KeyAction::VideoFrameJumpBackLarge, -1, 43),
+            (KeyAction::VideoFrameJumpForwardLarge, 1, 43),
+        ]
+        .to_vec(),
+        part,
+        parts,
+    ) {
+        for entry in [0, 1, 6, 7, 8] {
+            for counts in [(7, 19, 43), (1, 1, 1)] {
+                let ctx = egui::Context::default();
+                let mut app = public_ready(action, false);
+                (
+                    app.settings.video_frame_jump_small_frames,
+                    app.settings.video_frame_jump_medium_frames,
+                    app.settings.video_frame_jump_large_frames,
+                ) = counts;
+                let count = if counts.0 == 1 { 1 } else { configured };
+                let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+                    public_pass(&mut app, &ctx, entry, false);
+                });
+                assert_eq!(moves, vec![(direction, count)], "{action:?} entry={entry}");
+            }
+        }
+    }
+}
+#[test]
+fn frame_jump_1354_native_single_frame_and_bar_preserved() {
+    let _serial = crate::key_input::lock_test_input();
+    let _foreground = crate::test_native_focus::scoped(1, 1, true);
+    for action in [
+        KeyAction::VideoFrameStepBack,
+        KeyAction::VideoFrameStepForward,
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = public_ready(action, false);
+        app.settings.video_frame_jump_small_frames = 300;
+        let direction = if action == KeyAction::VideoFrameStepBack {
+            -1
+        } else {
+            1
+        };
+        let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+            public_pass(&mut app, &ctx, 0, false);
+        });
+        assert_eq!(moves, vec![(direction, 1)]);
+        let epoch = app
+            .fs_video_player(0)
+            .unwrap()
+            .native_source_epoch()
+            .unwrap();
+        let moves = crate::video::frame_jump_player_tests::capture_frame_moves(|| {
+            app.handle_native_video_output_event(
+                &ctx,
+                0,
+                epoch,
+                crate::video::NativeVideoOutputEvent::FrameStep { direction },
+            );
+        });
+        assert_eq!(moves, vec![(direction, 1)]);
     }
 }

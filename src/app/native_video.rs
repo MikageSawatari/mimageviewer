@@ -14021,6 +14021,12 @@ impl App {
         for action in [
             KeyAction::VideoFrameStepBack,
             KeyAction::VideoFrameStepForward,
+            KeyAction::VideoFrameJumpBackSmall,
+            KeyAction::VideoFrameJumpForwardSmall,
+            KeyAction::VideoFrameJumpBackMedium,
+            KeyAction::VideoFrameJumpForwardMedium,
+            KeyAction::VideoFrameJumpBackLarge,
+            KeyAction::VideoFrameJumpForwardLarge,
             KeyAction::VideoSeekBackSmall,
             KeyAction::VideoSeekForwardSmall,
             KeyAction::VideoSeekBackMedium,
@@ -14563,6 +14569,16 @@ impl App {
                     ctx,
                     fs_idx,
                     resolved_action.expect("resolved native action"),
+                    close_owner,
+                    &mut hud_activity,
+                )
+                .outcome
+            }
+            _ if resolved_action.is_some_and(|a| a.video_frame_jump().is_some()) => {
+                self.execute_native_video_resolved_action(
+                    ctx,
+                    fs_idx,
+                    resolved_action.expect("frame jump action"),
                     close_owner,
                     &mut hud_activity,
                 )

@@ -233,7 +233,7 @@ fn input_assignment_1212_exhaustive_routes_and_canonical() {
             }
         }
     }
-    assert_eq!(count, 706);
+    assert_eq!(count, 712);
     assert_eq!(
         canonical(
             RingActionId::Key(KeyAction::FsZoomMode),
@@ -1143,6 +1143,12 @@ fn input_assignment_1212_complete_condition_inventory() {
         VideoPin,
         VideoFrameStepBack,
         VideoFrameStepForward,
+        VideoFrameJumpBackSmall,
+        VideoFrameJumpForwardSmall,
+        VideoFrameJumpBackMedium,
+        VideoFrameJumpForwardMedium,
+        VideoFrameJumpBackLarge,
+        VideoFrameJumpForwardLarge,
         VideoTileMode,
         VideoRotateCw,
         VideoRotateCcw,

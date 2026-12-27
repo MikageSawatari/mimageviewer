@@ -2092,6 +2092,12 @@ pub enum KeyAction {
     VideoSeekForwardLarge,
     VideoFrameStepBack,
     VideoFrameStepForward,
+    VideoFrameJumpBackSmall,
+    VideoFrameJumpForwardSmall,
+    VideoFrameJumpBackMedium,
+    VideoFrameJumpForwardMedium,
+    VideoFrameJumpBackLarge,
+    VideoFrameJumpForwardLarge,
     VideoVolumeUp,
     VideoVolumeDown,
     VideoNextFile,
@@ -2852,6 +2858,12 @@ const ALL_ACTIONS: &[KeyAction] = &[
     KeyAction::VideoSeekForwardLarge,
     KeyAction::VideoFrameStepBack,
     KeyAction::VideoFrameStepForward,
+    KeyAction::VideoFrameJumpBackSmall,
+    KeyAction::VideoFrameJumpForwardSmall,
+    KeyAction::VideoFrameJumpBackMedium,
+    KeyAction::VideoFrameJumpForwardMedium,
+    KeyAction::VideoFrameJumpBackLarge,
+    KeyAction::VideoFrameJumpForwardLarge,
     KeyAction::VideoVolumeUp,
     KeyAction::VideoVolumeDown,
     KeyAction::VideoNextFile,
@@ -4765,6 +4777,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoMute
@@ -6058,6 +6076,12 @@ impl KeyAction {
             VideoSeekForwardLarge => "VideoSeekForwardLarge",
             VideoFrameStepBack => "VideoFrameStepBack",
             VideoFrameStepForward => "VideoFrameStepForward",
+            VideoFrameJumpBackSmall => "VideoFrameJumpBackSmall",
+            VideoFrameJumpForwardSmall => "VideoFrameJumpForwardSmall",
+            VideoFrameJumpBackMedium => "VideoFrameJumpBackMedium",
+            VideoFrameJumpForwardMedium => "VideoFrameJumpForwardMedium",
+            VideoFrameJumpBackLarge => "VideoFrameJumpBackLarge",
+            VideoFrameJumpForwardLarge => "VideoFrameJumpForwardLarge",
             VideoVolumeUp => "VideoVolumeUp",
             VideoVolumeDown => "VideoVolumeDown",
             VideoNextFile => "VideoNextFile",
@@ -6981,6 +7005,12 @@ impl KeyAction {
             VideoSeekForwardLarge => "動画・音声を大シークで進める",
             VideoFrameStepBack => "動画を1フレーム戻す",
             VideoFrameStepForward => "動画を1フレーム進める",
+            VideoFrameJumpBackSmall => "動画を複数フレーム戻す (小)",
+            VideoFrameJumpForwardSmall => "動画を複数フレーム進める (小)",
+            VideoFrameJumpBackMedium => "動画を複数フレーム戻す (中)",
+            VideoFrameJumpForwardMedium => "動画を複数フレーム進める (中)",
+            VideoFrameJumpBackLarge => "動画を複数フレーム戻す (大)",
+            VideoFrameJumpForwardLarge => "動画を複数フレーム進める (大)",
             VideoVolumeUp => "動画音量を上げる",
             VideoVolumeDown => "動画音量を下げる",
             VideoNextFile => "次のファイルへ移動する",
@@ -7692,6 +7722,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoNextFile
@@ -8398,6 +8434,12 @@ impl KeyAction {
             | VideoSeekForwardLarge
             | VideoFrameStepBack
             | VideoFrameStepForward
+            | VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge
             | VideoVolumeUp
             | VideoVolumeDown
             | VideoNextFile
@@ -9121,6 +9163,12 @@ impl KeyAction {
             VideoSeekForwardLarge => ChordList::one(Chord::ctrl(Right)),
             VideoFrameStepBack => ChordList::one(Chord::ctrl_shift(Left)),
             VideoFrameStepForward => ChordList::one(Chord::ctrl_shift(Right)),
+            VideoFrameJumpBackSmall
+            | VideoFrameJumpForwardSmall
+            | VideoFrameJumpBackMedium
+            | VideoFrameJumpForwardMedium
+            | VideoFrameJumpBackLarge
+            | VideoFrameJumpForwardLarge => ChordList::EMPTY,
             VideoVolumeUp => ChordList::one(Chord::shift(Up)),
             VideoVolumeDown => ChordList::one(Chord::shift(Down)),
             VideoNextFile => ChordList::one(Chord::key(Down)),
@@ -22982,4 +23030,46 @@ pub fn operation_family(action: KeyAction) -> Option<usize> {
         })
         .get(&action)
         .copied()
+}
+
+impl KeyAction {
+    pub(crate) fn video_frame_jump(self) -> Option<(i32, crate::settings::VideoSeekStep)> {
+        use crate::settings::VideoSeekStep;
+        match self {
+            Self::VideoFrameJumpBackSmall => Some((-1, VideoSeekStep::Small)),
+            Self::VideoFrameJumpForwardSmall => Some((1, VideoSeekStep::Small)),
+            Self::VideoFrameJumpBackMedium => Some((-1, VideoSeekStep::Medium)),
+            Self::VideoFrameJumpForwardMedium => Some((1, VideoSeekStep::Medium)),
+            Self::VideoFrameJumpBackLarge => Some((-1, VideoSeekStep::Large)),
+            Self::VideoFrameJumpForwardLarge => Some((1, VideoSeekStep::Large)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_jump_1354_ini_defaults_order_and_contract() {
+    let actions = [
+        KeyAction::VideoFrameJumpBackSmall,
+        KeyAction::VideoFrameJumpForwardSmall,
+        KeyAction::VideoFrameJumpBackMedium,
+        KeyAction::VideoFrameJumpForwardMedium,
+        KeyAction::VideoFrameJumpBackLarge,
+        KeyAction::VideoFrameJumpForwardLarge,
+    ];
+    let start = KeyAction::all()
+        .iter()
+        .position(|a| *a == KeyAction::VideoFrameStepForward)
+        .unwrap()
+        + 1;
+    assert_eq!(&KeyAction::all()[start..start + 6], &actions);
+    for action in actions {
+        assert_eq!(KeyAction::parse_ini_name(action.ini_name()), Some(action));
+        assert_eq!(action.context(), KeyContext::FsVideo);
+        assert_eq!(action.trigger(), KeyTrigger::Press);
+        assert!(Keymap::default().effective_chords(action).is_empty());
+        let map = Keymap::from_ini_str(&format!("[FsVideo]\n{} = F16\n", action.ini_name()));
+        assert_eq!(map.effective_chords(action), vec![Chord::key(KeyName::F16)]);
+    }
 }

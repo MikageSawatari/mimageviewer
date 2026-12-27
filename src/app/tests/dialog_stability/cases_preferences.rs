@@ -1969,6 +1969,12 @@ fn preferences_video_case() -> Case {
         choice.occurrence = 0;
         case.choices.push(choice);
     }
+    // §1.1354: second Small/Medium/Large group follows relative seek.
+    for label in ["小", "中", "大"] {
+        let mut choice = Choice::click(Role::SpinButton, label);
+        choice.occurrence = 1;
+        case.choices.push(choice);
+    }
     // preferences/pages.rs:5765: uncommitted draft only.
     {
         let mut choice = Choice::click(Role::CheckBox, "再生時間を小数点以下 3 桁まで表示する");

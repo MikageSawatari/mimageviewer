@@ -5762,6 +5762,10 @@ pub(super) fn page_video(ui: &mut egui::Ui, state: &mut PreferencesState) {
             ui.small("キー、リング、マウスジェスチャ、ゲームパッド、動画の左右タップで選んだ小・中・大シークに共通です。");
         });
         ui.add_space(8.0);
+        anchored(ui, state, "video/frame-jump-steps", |ui, state| {
+            draw_video_frame_jump_settings(ui, &mut state.settings);
+        });
+        ui.add_space(8.0);
         anchored(ui, state, "video/time-millis", |ui, state| {
             ui.checkbox(
                 &mut state.settings.video_time_show_millis,
@@ -11874,4 +11878,27 @@ pub(super) fn draw_confirmations(ctx: &egui::Context, state: &mut PreferencesSta
             false,
         );
     }
+}
+
+pub(super) fn draw_video_frame_jump_settings(ui: &mut egui::Ui, s: &mut Settings) {
+    ui.label("複数フレーム移動の数");
+    ui.horizontal_wrapped(|ui| {
+        for (label, value) in [
+            ("小", &mut s.video_frame_jump_small_frames),
+            ("中", &mut s.video_frame_jump_medium_frames),
+            ("大", &mut s.video_frame_jump_large_frames),
+        ] {
+            let label = ui.label(label);
+            ui.add(
+                egui::DragValue::new(value)
+                    .range(
+                        crate::settings::VIDEO_FRAME_JUMP_MIN
+                            ..=crate::settings::VIDEO_FRAME_JUMP_MAX,
+                    )
+                    .suffix(" フレーム"),
+            )
+            .labelled_by(label.id);
+        }
+    });
+    ui.small("操作カスタマイズの「動画を複数フレーム戻す / 進める」の小・中・大で動く数です。最初はどのキーにも割り当てていません。1 フレームずつの移動は変わりません。");
 }
