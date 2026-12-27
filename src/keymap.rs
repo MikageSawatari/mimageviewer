@@ -14337,7 +14337,7 @@ mod tests {
         }
     }
 
-    fn cache_test_keyboard_owner(ctx: &egui::Context) {
+    pub(super) fn cache_test_keyboard_owner(ctx: &egui::Context) {
         let focused_widget = ctx.memory(|memory| memory.focused());
         let owner = crate::keyboard_input::decide_keyboard_owner(
             crate::keyboard_input::KeyboardOwnershipSnapshot {

@@ -114,6 +114,9 @@ fn shared_media_shift_space_yields_before_consumption_and_plain_space_stays_sepa
             ],
             ..Default::default()
         });
+        // Without an owner every action is refused, so the yield checks below would pass for free.
+        super::tests::cache_test_keyboard_owner(&ctx);
+        assert!(!crate::keyboard_input::keymap_owner_blocks_shortcuts(&ctx));
         assert!(!keymap.pressed_action(&ctx, KeyAction::ToggleOtherMediaPlayback));
         assert!(!keymap.consume_action_no_repeat(&ctx, KeyAction::ToggleOtherMediaPlayback));
         assert!(keymap.consume_action_no_repeat(&ctx, other));
