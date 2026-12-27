@@ -14273,9 +14273,9 @@ impl VideoPlayer {
         }
     }
 
-    pub(crate) fn pause_audio_output(&self) {
-        if let Some(audio) = &self.audio {
-            audio.pause_stream();
+    pub(crate) fn close_audio_output(&self) {
+        if let Some(request) = self.clock.audio_output_request.get() {
+            request.close();
         }
     }
 
@@ -17062,11 +17062,7 @@ impl VideoPlayer {
         #[cfg(windows)]
         self.cancel_dsp_acquisition();
         self.stop_video_output();
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        self.close_audio_output();
         self.audio.take();
         self.thumb_worker.take();
         #[cfg(windows)]
@@ -17078,14 +17074,9 @@ impl VideoPlayer {
         }
     }
 
-    /// Drop 前に明示的に呼ぶと、AudioOutput の停止 (cpal Stream pause/drop +
-    /// pump スレッド join) を Drop 順より早く実行できる。
-    ///
-    /// マウスホイール等で次の動画に瞬時に切り替わる時、 fs_cache 上の旧 entry の
-    /// Drop が「フィールド宣言順」(audio が後ろのため最後) で行われると、cpal stream
-    /// が止まるまでの数百 ms のあいだ前動画の音声が hardware buffer から流れ続ける
-    /// 現象が観測される。先に shutdown() を呼ぶことで、entry を
-    /// fs_cache から消す瞬間に音声が止まる。
+    /// Drop 前に明示的に呼ぶと、音声の要求を先に失効させて pump を終了できる。
+    /// 物理ストリームは audio-device スレッドが必要な無音を流してから解放する。
+    /// UI はその完了を待たず、次の動画の準備を進める。
     pub fn shutdown(&mut self) {
         self.engine.lock().unwrap().discard_playback_start();
         self.cancel
@@ -17098,13 +17089,8 @@ impl VideoPlayer {
             }
             native_drain_unpresented_queue(&mut self.future_frames);
         }
-        // AudioOutput を先に drop して cpal stream を止める。
-        // Drop で pump も join される。
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        // キューを消すより先に失効させ、以後の pump / callback を無音にする。
+        self.close_audio_output();
         self.audio.take();
     }
 }
@@ -17123,11 +17109,7 @@ impl Drop for VideoPlayer {
             }
             native_drain_unpresented_queue(&mut self.future_frames);
         }
-        self.pause_audio_output();
-        self.clear_audio_output_buffer();
-        if let Some(request) = self.clock.audio_output_request.get() {
-            request.close();
-        }
+        self.close_audio_output();
         self.audio.take();
         // decoder thread は cancel フラグを見て終了
     }
@@ -20473,9 +20455,7 @@ mod tests {
         use crate::video::audio_device::*;
         use std::sync::atomic::{AtomicBool, Ordering};
         struct FakeStream;
-        impl PhysicalOutput for FakeStream {
-            fn pause(&self) {}
-        }
+        impl PhysicalOutput for FakeStream {}
         for has_video in [false, true] {
             for lost_before_info in [false, true] {
                 let mut player =

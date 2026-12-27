@@ -58,10 +58,16 @@ struct Leased {
     stream: Option<PhysicalStream>,
     id: String,
     kind: BackendKind,
+    drain: Option<(Arc<Mutex<crate::video::audio::AudioBuffer>>, Duration)>,
 }
 impl PhysicalOutput for Leased {
-    fn pause(&self) {
-        self.stream.as_ref().unwrap().pause();
+    fn wait_for_silence(&self) -> &'static str {
+        match &self.drain {
+            Some((source, duration)) => {
+                crate::video::audio::wait_for_candidate_silence(source, *duration)
+            }
+            None => "skipped",
+        }
     }
 }
 impl Drop for Leased {
@@ -75,12 +81,21 @@ pub(in crate::video) fn lease(
     id: String,
     kind: BackendKind,
 ) -> PhysicalStream {
+    lease_with_drain(stream, id, kind, None)
+}
+pub(in crate::video) fn lease_with_drain(
+    stream: PhysicalStream,
+    id: String,
+    kind: BackendKind,
+    drain: Option<(Arc<Mutex<crate::video::audio::AudioBuffer>>, Duration)>,
+) -> PhysicalStream {
     assert!(running_rate::on_device_thread());
     LEDGER.with(|l| l.borrow_mut().add(&id, kind));
     Box::new(Leased {
         stream: Some(stream),
         id,
         kind,
+        drain,
     })
 }
 #[cfg(test)]

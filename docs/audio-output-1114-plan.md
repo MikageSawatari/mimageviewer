@@ -262,7 +262,8 @@ Closed               : player が閉じた
   Wall anchor を書く、`decoder.rs` 1694〜1697 行付近) ので、「旧時計は誰も読まない」には頼らない。失効の瞬間に機器へ渡し終えた
   分 (共有は機器のバッファ分。排他は §7.2 の実バッファ時間 (多くの機器で 40 ms 程度) と、render を終えて機器のバッファへまだ
   書いていない 1 回分) が鳴り得るのは割り切る (一時停止・シーク・曲送りの直後に、前の音が最大でその分だけ鳴る。2026-12-17、§7.2.1)。UI から callback の終わりを待つ仕組みは作らない。
-- service は `Release` を受けたら物理 stream を止めて破棄する。次の `Open` は FIFO でその後に処理されるので、同じ機器を排他・
+- service は `Release` を受けたら、**機器のバッファ + 50 ms の無音が書かれるまで待ってから**物理 stream を止めて破棄する (§1.1351、
+  [audio-close-drain-1351-plan.md](audio-close-drain-1351-plan.md)。前の音をバッファに残したまま止めない)。機器の喪失と service の停止では待たない。次の `Open` は FIFO でその後に処理されるので、同じ機器を排他・
   ASIO で取り直すときも順序が保たれる。
 - D7 の付け直しは、要求が `Ready` のときだけ行う。物理 stream には世代を持たせ、旧世代の遅延した通知 (エラー・リセット) が
   新しい世代を止めないようにする。
@@ -848,7 +849,7 @@ r4 の P1 6 件・P2 6 件は、どれも「実行中に mIV Sound を作り直�
 - render (callback) は今も `AudioBuffer` の `Mutex` を取る。service・描画スレッドは、機器の操作 (開く・閉じる・形式の問い合わせ)
   の間にこの lock を持たない。
 - perf event (`cat = "audio_out"`): `device_request` (要求の作成・待ち行列の待ち時間)、`device_open` (backend・機器・レート・形式・
-  所要 ms・成否・戻りの理由)、`output_ready` (要求から確定までの ms)、`output_revoke` (失効から物理的な解放までの ms)、
+  所要 ms・成否・戻りの理由)、`output_ready` (要求から確定までの ms)、`output_revoke` (失効から物理的な解放までの ms と、§1.1351 の流し切りの ms・結果・破棄の ms)、
   `device_lost` (理由)、`asio_reset` (同じレートで付け直したか)、`enumerate` (件数・ms)、各 stream の最初と最後の実サンプル消費の
   時刻 (曲間の無音を測る)。今の `stream_open` / `stream_end` と、`src/app/native_video.rs` 1963 行付近の `emit_audio_output_binding`
   (stream ID が未確定だと記録しない) は、非同期になっても同じ要求 ID で対応付けられるようにする。
