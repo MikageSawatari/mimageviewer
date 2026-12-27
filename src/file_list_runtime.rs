@@ -111,7 +111,7 @@ pub(crate) fn migration_needed(stores: &Stores) -> bool {
     };
     match FileListDb::open_recovering(&data.join("file_list.db"), |m| crate::logger::log(m)) {
         Ok(db) => db
-            .state("fts_inventory_migrated_v1")
+            .state(crate::file_list_migration::MIGRATED)
             .map_or(true, |v| v.is_none()),
         Err(e) => {
             crate::logger::log(format!("file list migration preflight: {e}"));

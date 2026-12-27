@@ -507,10 +507,12 @@ impl<'a, S: PlaceSink, F: WatchFactory, C: Clock, I: WalkerIo> Runtime<'a, S, F,
                 if path.to_string_lossy() == OVERFLOW_MARKER_PATH {
                     self.sink.event(PlaceEvent::Overflow);
                 } else {
+                    // A folder timestamp changes whenever a child does; only its
+                    // appearance or absence concerns the registrations inside it.
                     let directory = self
                         .io
                         .path_metadata(&path)
-                        .map(|m| m.is_dir())
+                        .map(|m| m.is_dir() && added_or_renamed)
                         .unwrap_or(true);
                     if directory || kind == ChangeKind::Remove {
                         self.sink.event(PlaceEvent::FolderChange {
