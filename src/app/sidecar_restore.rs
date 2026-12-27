@@ -1589,6 +1589,7 @@ impl App {
         self.pending_native_drag = None;
         self.fs_seek_drag_active = false;
         self.fs_seek_gesture = crate::ui_fullscreen::StillSeekGesture::Idle;
+        self.fs_seek_preview = Default::default();
         self.fullscreen_navigator_interaction
             .end_pointer_gesture_for_park();
         self.capture_region_selection = None;
