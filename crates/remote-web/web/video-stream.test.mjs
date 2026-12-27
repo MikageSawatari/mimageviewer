@@ -255,6 +255,7 @@ test("start response immediately updates the open controls page state", async ()
   const tracks = [{ stream_index: 0, label: "日本語" }, { stream_index: 2, label: "English" }];
   const viewer = {
     setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
+    adoptSeekResponse: VideoStreamViewer.prototype.adoptSeekResponse,
     destroyed: false, hasVideo: true, quality: "standard", volume: 1,
     address: { path: "C:/movie.m4a" }, abortController: { signal: null },
     clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
@@ -281,6 +282,7 @@ test("retained viewer binds progress to the new owner only after stream attachme
     currentPosition: () => 24,
     snapshotProgress: VideoStreamViewer.prototype.snapshotProgress,
     setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
+    adoptSeekResponse: VideoStreamViewer.prototype.adoptSeekResponse,
     clearPoll() {}, clearHealthTelemetry() {}, showNotice() {},
     transitionPlaybackControl() {}, updateAudioProcessing() {}, updateDiagnostics() {},
     seekInput: {}, menuState() { return {}; },
@@ -347,6 +349,7 @@ test("server state owns displayed remote audio track after switching", () => {
   let menuState;
   const viewer = {
     setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
+    adoptSeekResponse: VideoStreamViewer.prototype.adoptSeekResponse,
     hasVideo: true, generation: 1, duration: 20, bufferTargetSecs: 10,
     volume: 1, video: {}, encoder: "", codecs: "", playRequested: true,
     seekInput: {}, timelineAnchor: { generation: 1 },
@@ -558,6 +561,7 @@ function roundedLoopViewer(behavior = { kind: "loop", boundary_starts_secs: roun
     },
     currentPosition: VideoStreamViewer.prototype.currentPosition,
     setTimelineAnchor: VideoStreamViewer.prototype.setTimelineAnchor,
+    adoptSeekResponse: VideoStreamViewer.prototype.adoptSeekResponse,
     handlePlaybackBoundary: VideoStreamViewer.prototype.handlePlaybackBoundary,
     seekTo(target, preview) {
       seeks.push(target);
@@ -3017,6 +3021,74 @@ test("switch position: restart keeps 124 while the internal start seek is pendin
   await f.attach();
   await Promise.all([restarting, quality]);
 });
+
+for (const phase of ["attached", "switching"]) {
+  for (const restorePlaying of [true, false]) {
+    test(`switch position: stale start seek keeps generation 3 while ${phase}, restorePlaying=${restorePlaying}`, async (t) => {
+      const f = await switchingPositionViewer(t);
+      const post = f.viewer.apiPostJson;
+      let reply;
+      f.viewer.apiPostJson = async (path, body) => {
+        if (path === "/api/video/seek") return new Promise((resolve) => { reply = resolve; });
+        const result = await post(path, body);
+        return path.startsWith("/api/video/start")
+          ? { ...result, remote_session_id: "new-owner" } : result;
+      };
+      f.viewer.setPlaying = VideoStreamViewer.prototype.setPlaying;
+      f.viewer.playIfRequested = async () => {
+        if (f.viewer.playRequested) f.viewer.video.paused = false;
+      };
+      const polls = [], switches = [];
+      f.viewer.schedulePoll = (delay) => polls.push({ delay, generation: f.viewer.attachedMedia?.generation });
+      const switchGeneration = f.viewer.switchGeneration.bind(f.viewer);
+      f.viewer.switchGeneration = (target, options) => {
+        switches.push({ ...target });
+        return switchGeneration(target, options);
+      };
+      const restarting = f.viewer.restartAt(124, restorePlaying);
+      await f.flush();
+      const quality = f.viewer.setQuality("low");
+      await f.flush();
+      f.states.shift()(f.state(3, 124));
+      await f.flush();
+      if (phase === "attached") {
+        await f.attach();
+        await quality;
+        f.viewer.video.currentTime = 2;
+      }
+      const position = f.viewer.currentPosition();
+      const anchor = f.viewer.timelineAnchor;
+      reply({ generation: 2, playlist: "/obsolete-two" });
+      await f.flush();
+      assert.equal(f.viewer.generation, 3);
+      assert.equal(f.viewer.timelineAnchor, anchor);
+      assert.equal(f.viewer.currentPosition(), position);
+      assert.equal(f.viewer.snapshotProgress().positionSecs, position);
+      assert.ok(switches.every((target) => target.generation !== 2 && target.url !== "/obsolete-two"));
+      if (phase === "switching") {
+        assert.equal(f.viewer.progressRemoteSessionId, "remote", "start completion waits for attachment");
+        assert.deepEqual(polls, []);
+        await f.attach();
+      }
+      await Promise.all([restarting, quality]);
+      assert.equal(f.viewer.attachedMedia.generation, 3);
+      assert.equal(f.viewer.progressRemoteSessionId, "new-owner");
+      assert.deepEqual(polls, [{ delay: 0, generation: 3 }]);
+      assert.equal(f.viewer.playRequested, restorePlaying);
+      assert.equal(f.viewer.video.paused, !restorePlaying);
+      if (restorePlaying) {
+        for (const time of [3, 4]) {
+          f.viewer.video.currentTime = time;
+          assert.equal(f.viewer.currentPosition(), 124 + time);
+          assert.equal(f.viewer.snapshotProgress().positionSecs, 124 + time);
+        }
+      } else {
+        assert.equal(f.viewer.lastState.play_intent, false);
+        assert.equal(f.posts.at(-1).body.action, "pause");
+      }
+    });
+  }
+}
 
 test("switch position: late seek reply after poll attachment keeps playback advancing", async (t) => {
   const f = await switchingPositionViewer(t);

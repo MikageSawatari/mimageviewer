@@ -2381,7 +2381,9 @@ export class VideoStreamViewer {
     this.generation = started.generation;
     this.audioTracks = Array.isArray(started.audio_tracks) ? started.audio_tracks : [];
     this.audioTrack = started.audio_track ?? null;
-    let playlistUrl = started.playlist;
+    let playlistTarget = {
+      session: this.session, generation: this.generation, url: started.playlist,
+    };
     this.duration = Math.max(0, Number(started.duration_secs) || 0);
     this.bufferTargetSecs = hlsBufferConfig(started.buffer_target_secs).maxBufferLength;
     this.encoder = String(started.encoder ?? "");
@@ -2410,9 +2412,15 @@ export class VideoStreamViewer {
           { session: this.session, position_secs: startSeekTarget },
           this.abortController.signal
         ));
-        this.generation = sought.generation;
-        playlistUrl = sought.playlist;
-        this.setTimelineAnchor(this.generation, startSeekTarget);
+        if (this.adoptSeekResponse(started.session, sought, startSeekTarget)) {
+          playlistTarget = {
+            session: this.session, generation: sought.generation, url: sought.playlist,
+          };
+        } else {
+          // Quality/state may already own a newer stream. Join that attachment
+          // before completing start's progress owner and playback restoration.
+          playlistTarget = this.generationSwitch.currentTarget();
+        }
       } catch (error) {
         if (error?.name === "AbortError" || this.destroyed) return;
         this.showOperationalError(error, "同じ位置から再開できませんでした");
@@ -2420,11 +2428,7 @@ export class VideoStreamViewer {
       }
     }
 
-    const attached = await this.switchGeneration({
-      session: this.session,
-      generation: this.generation,
-      url: playlistUrl,
-    });
+    const attached = playlistTarget && await this.switchGeneration(playlistTarget);
     if (!attached || this.destroyed) return;
     // This is the owner attested by the successful stream start, not the app's current
     // session at report time. Keep the previous owner until the new stream is attached.
@@ -3230,13 +3234,11 @@ export class VideoStreamViewer {
     }
     if (this.destroyed || this.pendingRemoteSeek !== pending) return;
     this.pendingRemoteSeek = null;
-    if (pending.session === this.session && Number(sought.generation) < Number(this.generation)) {
+    if (!this.adoptSeekResponse(pending.session, sought, plan.positionSecs)) {
       this.cancelSeekPreview(request);
       return;
     }
-    this.generation = sought.generation;
     this.seekPreviewOwner.bindGeneration(request, sought.generation);
-    this.setTimelineAnchor(sought.generation, plan.positionSecs);
     try {
       const attached = await this.switchGeneration({
         session: this.session,
@@ -3359,6 +3361,13 @@ export class VideoStreamViewer {
     }
     if (operation !== this.audioTrackOperation || this.destroyed || this.session !== session) return;
     await this.refreshGeneration();
+  }
+
+  adoptSeekResponse(session, sought, positionSecs) {
+    if (session === this.session && Number(sought.generation) < Number(this.generation)) return false;
+    this.generation = sought.generation;
+    this.setTimelineAnchor(sought.generation, positionSecs);
+    return true;
   }
 
   setTimelineAnchor(generation, sourcePositionSecs, pendingPositionSecs = sourcePositionSecs) {
