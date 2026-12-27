@@ -30,16 +30,25 @@ fn comparison_rebuild_reservation_restores_inventory_rows_on_skipped_restart() {
     crate::index_list_compare::CompareError::IndexMetadata(error).report(&manager.writer);
     assert!(manager.meta_db.tantivy_rebuild_pending().unwrap());
     manager.runtime.shutdown();
+    // A real restart is another process. In this one, the finalizer still maps the
+    // old index files until every worker of the first manager has let them go.
+    let writer = Arc::downgrade(&manager.writer);
+    let fts = Arc::downgrade(&manager.fts);
     drop(manager);
-    let mut restarted = IndexerManager::new_at_with_options(
-        t.path(),
-        &[favorite.clone()],
-        Default::default(),
-        Arc::new(ActivityGate::new(0)),
-        vec![],
-        true,
-    )
-    .unwrap();
+    wait_until("store finalizer released", || {
+        writer.strong_count() == 0 && fts.strong_count() == 0
+    });
+    let (restarted, log) = crate::logger::capture_for_test(|| {
+        IndexerManager::new_at_with_options(
+            t.path(),
+            &[favorite.clone()],
+            Default::default(),
+            Arc::new(ActivityGate::new(0)),
+            vec![],
+            true,
+        )
+    });
+    let mut restarted = restarted.unwrap_or_else(|| panic!("restart failed: {log:#?}"));
     list_ready(&restarted);
     assert!(restarted.all_stats()[0].stats.initial_scan_skipped);
     assert!(restarted.meta_db.get(&key).unwrap().is_some());
