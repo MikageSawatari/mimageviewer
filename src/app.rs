@@ -20172,6 +20172,7 @@ pub struct App {
     /// gesture の途中で起きるため破棄してはならない。列 variant は開始時のレイアウト中心も
     /// 保持し、ページ切替で指の下の source page が変わらないようにする。
     pub(crate) fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture,
+    pub(crate) fs_seek_preview: crate::ui_fullscreen::StillSeekPreview,
     /// フルスクリーン下部シークバー / 混在サマリをこのフレームで表示しているか。
     /// 左下ステータスをバーの上へ逃がすために使う。
     pub(crate) fs_seek_overlay_visible: bool,
@@ -23705,6 +23706,7 @@ impl App {
             fs_vertical_scroll: 0.0,
             fs_seek_drag_active: false,
             fs_seek_gesture: crate::ui_fullscreen::StillSeekGesture::Idle,
+            fs_seek_preview: Default::default(),
             fs_seek_overlay_visible: false,
             fs_vertical_cache_keep_set: std::collections::HashSet::new(),
             pending_fs_page_turn_ready: None,
@@ -93341,6 +93343,7 @@ impl App {
         self.mouse_middle_click_start = None;
         self.fs_seek_drag_active = false;
         self.fs_seek_gesture = crate::ui_fullscreen::StillSeekGesture::Idle;
+        self.fs_seek_preview = Default::default();
         self.fs_seek_overlay_visible = false;
         self.clear_still_seek_thumbnail_requests();
         self.fs_context_menu_idx = None;
