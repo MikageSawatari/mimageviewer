@@ -1642,12 +1642,43 @@ pub(crate) mod tests {
                     .count(),
                 1
             );
+            let finished = events
+                .iter()
+                .filter_map(|e| match e {
+                    PlaceEvent::RangeFinished { range, origins, .. } => Some((range, origins)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(finished.len(), 2);
+            assert_eq!(finished[0].0.root, root_key(&inner));
+            assert_eq!(finished[1].0.root, root_key(&root));
+            assert!(
+                crate::index_list_compare::intersection(finished[0].0, finished[1].0).is_none()
+            );
+            let first = finished[0].1;
+            assert_eq!(first.len(), 2);
             assert_eq!(
-                events
+                first
                     .iter()
-                    .filter(|e| matches!(e, PlaceEvent::RangeFinished { .. }))
-                    .count(),
-                1
+                    .find(|o| o.range.root == root_key(&inner))
+                    .unwrap()
+                    .outcome,
+                Some(WalkOutcome::Complete)
+            );
+            assert!(
+                first
+                    .iter()
+                    .find(|o| o.range.root == root_key(&root))
+                    .unwrap()
+                    .outcome
+                    .is_none()
+            );
+            assert_eq!(finished[1].1.len(), 2);
+            assert!(
+                finished[1]
+                    .1
+                    .iter()
+                    .all(|o| o.outcome == Some(WalkOutcome::Complete))
             );
             assert_eq!(
                 runtime

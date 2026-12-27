@@ -1829,6 +1829,68 @@ mod tests {
     }
 
     #[test]
+    fn similar_configuration_after_the_empty_startup_round_starts_exactly_one_full() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("similar");
+        std::fs::create_dir(&root).unwrap();
+        let similar =
+            crate::similar_index::SimilarIndexManager::new(tmp.path().join("similar-data"));
+        let gate = Arc::new(ActivityGate::new(0));
+        let mut manager = IndexerManager::new_at_with_similar_for_test(
+            &tmp.path().join("metadata"),
+            gate.clone(),
+            similar.notifier(),
+            crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+        );
+        // Fix the schedule: the empty initial configuration has completed before
+        // the caller publishes any Similar root or password snapshot.
+        wait_until("empty startup round", || !manager.is_reconciling());
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (0, 0),
+            "{:?}",
+            similar.full_job_history_for_test()
+        );
+        let mut favorite = mk_fav("similar", &root, false);
+        favorite.auto_index_similar = true;
+        similar.configure(
+            &[favorite.clone()],
+            crate::pdf_passwords::PdfPasswordStore::empty_for_test(),
+            Some(gate),
+            vec![],
+        );
+        assert!(!similar.notifier().watch_is_ready_for_test(favorite.id));
+        manager.sync_with_favorites(&[favorite.clone()]);
+        wait_until("watch Ready", || {
+            similar.notifier().watch_is_ready_for_test(favorite.id)
+        });
+        wait_until_with(
+            || {
+                format!(
+                    "Complete; {:?}; Full starts {:?}",
+                    similar.progress(),
+                    similar.full_job_history_for_test()
+                )
+            },
+            || {
+                matches!(
+                    similar.progress(),
+                    crate::similar_index::IndexProgress::Complete(_)
+                )
+            },
+        );
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (1, 0),
+            "{:?}",
+            similar.full_job_history_for_test()
+        );
+        let history = similar.full_job_history_for_test();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].1, 1);
+    }
+
+    #[test]
     fn incremental_reconcile_uses_existing_supervisor_watcher_without_new_fulls() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("similar-only");
@@ -1885,7 +1947,12 @@ mod tests {
                 matches!(progress, crate::similar_index::IndexProgress::Complete(_))
             },
         );
-        assert_eq!(similar.reconcile_job_counts_for_test(), (1, 0));
+        assert_eq!(
+            similar.reconcile_job_counts_for_test(),
+            (1, 0),
+            "Full starts (reason, roots, config_epoch): {:?}",
+            similar.full_job_history_for_test()
+        );
 
         // 同じ supervisor の watcher が追加と変更を類似索引へ渡すことを確認する。
         // 類似索引用の watcher を別に作る実装では、この結合テストを満たせない。
@@ -1940,8 +2007,10 @@ mod tests {
         });
         let (full_jobs, delta_jobs) = similar.reconcile_job_counts_for_test();
         assert_eq!(
-            full_jobs, 1,
-            "ordinary shared-watcher events must not restart the full reconcile"
+            full_jobs,
+            1,
+            "ordinary shared-watcher events must not restart the full reconcile; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
         assert!(
             delta_jobs >= 2,
@@ -1972,7 +2041,8 @@ mod tests {
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
             2,
-            "one shared-watcher replacement owns exactly one repair Full"
+            "one shared-watcher replacement owns exactly one repair Full; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
     }
 
@@ -2064,7 +2134,8 @@ mod tests {
         assert_eq!(
             similar.reconcile_job_counts_for_test().0,
             3,
-            "initial, unavailable snapshot, and one recovered-gap Full are expected"
+            "initial, unavailable snapshot, and one recovered-gap Full are expected; Full starts: {:?}",
+            similar.full_job_history_for_test()
         );
     }
 
@@ -2326,4 +2397,5 @@ mod tests {
         }
     }
     include!("indexer_manager_list_tests.rs");
+    include!("index_list_failure_restart_tests.rs");
 }

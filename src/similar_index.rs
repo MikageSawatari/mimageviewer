@@ -593,6 +593,8 @@ impl SimilarIndexManager {
                 #[cfg(test)]
                 full_jobs_started: AtomicU64::new(0),
                 #[cfg(test)]
+                full_job_history: Mutex::new(Vec::new()),
+                #[cfg(test)]
                 delta_jobs_started: AtomicU64::new(0),
             }
         });
@@ -691,6 +693,11 @@ impl SimilarIndexManager {
             self.scheduler.full_jobs_started.load(Ordering::Acquire),
             self.scheduler.delta_jobs_started.load(Ordering::Acquire),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn full_job_history_for_test(&self) -> Vec<(String, usize, u64)> {
+        self.scheduler.full_job_history.lock().unwrap().clone()
     }
 
     #[cfg(test)]
@@ -2072,6 +2079,8 @@ struct SimilarIndexScheduler {
     #[cfg(test)]
     full_jobs_started: AtomicU64,
     #[cfg(test)]
+    full_job_history: Mutex<Vec<(String, usize, u64)>>,
+    #[cfg(test)]
     delta_jobs_started: AtomicU64,
 }
 
@@ -3201,6 +3210,14 @@ impl SimilarIndexScheduler {
             } else {
                 "scanned_or_delta"
             });
+            #[cfg(test)]
+            if let ReconcileJobKind::Full(intent) = plan.running.kind {
+                self.full_job_history.lock().unwrap().push((
+                    intent.reason.label().to_owned(),
+                    plan.config.roots.len(),
+                    plan.running.config_epoch,
+                ));
+            }
             #[cfg(test)]
             match plan.running.kind {
                 ReconcileJobKind::Full(_) if !reused_initial => {

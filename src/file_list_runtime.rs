@@ -136,6 +136,13 @@ pub(crate) fn plan(config: &Configuration) -> Places {
         .collect::<Vec<_>>();
     file_list_places::plan_places(&targets, &config.excluded, is_link)
 }
+fn extensions_for_places(places: &Places, load: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if places.list.is_empty() {
+        Vec::new()
+    } else {
+        load()
+    }
+}
 fn fingerprint(root: &str, config: &Configuration, extensions: &[String]) -> String {
     let mut excluded = config
         .excluded
@@ -256,7 +263,8 @@ impl Owner {
                 }
             }
         };
-        let extensions = crate::indexer_supervisor::fts_scan_extensions();
+        let extensions =
+            extensions_for_places(&places, crate::indexer_supervisor::fts_scan_extensions);
         let mut owner = Self {
             places: places.clone(),
             entries: vec![],
@@ -1073,6 +1081,36 @@ mod tests {
         crate::file_list_supervisor::tests::stop_held_sink_for_test(sink);
         assert!(matches!(rx.try_recv(), Ok(Event::Stop)));
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn extension_lookup_is_skipped_for_empty_and_watch_only_places() {
+        let t = tempfile::tempdir().unwrap();
+        let config = Configuration::new(&[], vec![]);
+        assert!(
+            extensions_for_places(&plan(&config), || panic!("empty preparation queried Susie"))
+                .is_empty()
+        );
+        let mut favorite =
+            crate::settings::FavoriteEntry::new("watch".into(), t.path().to_path_buf());
+        favorite.auto_index_metadata = false;
+        favorite.auto_index_similar = true;
+        assert!(
+            extensions_for_places(
+                &plan(&Configuration::new(&[favorite.clone()], vec![])),
+                || panic!("watch-only preparation queried Susie")
+            )
+            .is_empty()
+        );
+        favorite.auto_index_metadata = true;
+        let calls = std::cell::Cell::new(0);
+        assert_eq!(
+            extensions_for_places(&plan(&Configuration::new(&[favorite], vec![])), || {
+                calls.set(calls.get() + 1);
+                vec!["png".into()]
+            }),
+            vec!["png"]
+        );
+        assert_eq!(calls.get(), 1);
     }
     include!("file_list_runtime_fixes_tests.rs");
     include!("file_list_routing_review_tests.rs");

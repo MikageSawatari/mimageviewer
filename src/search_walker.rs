@@ -98,39 +98,6 @@ impl CandidateKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg(test)]
-pub enum BookCandidateDecision {
-    Include(BookIndexKind),
-    Exclude,
-}
-
-/// Worker-only eligibility boundary shared by Full, caption reflection and watcher.
-/// Directory identity takes precedence over its extension. Saved captions remain
-/// searchable when stale; only status, not the cover signature, controls admission.
-#[cfg(test)]
-pub fn caption_book_candidate(
-    path: &Path,
-    db: &crate::ai_caption_db::CaptionDb,
-) -> rusqlite::Result<BookCandidateDecision> {
-    let Some(metadata) = std::fs::metadata(path).ok() else {
-        return Ok(BookCandidateDecision::Exclude);
-    };
-    let Some(kind) = crate::index_candidate::book_kind(path, &metadata) else {
-        return Ok(BookCandidateDecision::Exclude);
-    };
-    Ok(
-        if db
-            .get(&normalize_path(path))?
-            .is_some_and(|row| row.status == crate::ai_caption_db::CaptionStatus::Ok)
-        {
-            BookCandidateDecision::Include(kind)
-        } else {
-            BookCandidateDecision::Exclude
-        },
-    )
-}
-
 #[cfg(test)]
 pub(crate) fn book_candidate_file(path: &Path, kind: BookIndexKind) -> Option<CandidateFile> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -462,6 +429,24 @@ fn scan_with_io_and_captions(
         },
         ..Default::default()
     };
+    let books = crate::index_book_candidates::collect(
+        &list,
+        db,
+        crate::index_book_candidates::BookScope {
+            owned: &scope,
+            place: &params.root,
+            favorite_root: &params.root,
+            favorite_id: params.favorite_id,
+            captions,
+            gate: activity_gate,
+            missing_only: false,
+            cancel: &params.cancel,
+        },
+        io_sem,
+        io,
+    )
+    .map_err(scan_comparison_error)?;
+    result.total_scanned += books.scanned;
     let comparison = crate::index_list_compare::compare(
         &list,
         db,
@@ -474,7 +459,7 @@ fn scan_with_io_and_captions(
             gate: activity_gate,
             captions,
             keep_existing_books: captions.is_none(),
-            observed_books: None,
+            observed_books: Some(&books.eligible),
             cancel: &params.cancel,
         },
         io,
@@ -488,39 +473,24 @@ fn scan_with_io_and_captions(
             })
         },
     )
-    .map_err(ScanError::Metadata)?;
+    .map_err(scan_comparison_error)?;
     if comparison.cancelled {
         return Err(ScanError::Cancelled);
     }
+    result.to_ingest.extend(books.changed);
     result.unchanged = result.total_scanned.saturating_sub(result.to_ingest.len());
-    if let Some(captions) = captions {
-        for key in captions
-            .ok_keys_in_ranges(&scope.sql_ranges())
-            .map_err(ScanError::Metadata)?
-        {
-            let path = Path::new(&key);
-            if let BookCandidateDecision::Include(kind) =
-                caption_book_candidate(path, captions).map_err(ScanError::Metadata)?
-            {
-                if let Some(c) = book_candidate_file(path, kind) {
-                    result.total_scanned += 1;
-                    if db.get(&key).map_err(ScanError::Metadata)?.is_some_and(|m| {
-                        crate::index_list_feed::matches_metadata(
-                            m,
-                            &c,
-                            params.favorite_id,
-                            &scope.root,
-                        )
-                    }) {
-                        result.unchanged += 1;
-                    } else {
-                        result.to_ingest.push(c);
-                    }
-                }
-            }
-        }
-    }
     Ok(result)
+}
+
+#[cfg(test)]
+fn scan_comparison_error(error: crate::index_list_compare::CompareError) -> ScanError {
+    use crate::index_list_compare::CompareError;
+    match error {
+        CompareError::Inventory(error)
+        | CompareError::IndexMetadata(error)
+        | CompareError::DerivedText(error) => ScanError::Metadata(error),
+        CompareError::ApplyAlreadyReported(_) => ScanError::Metadata(rusqlite::Error::InvalidQuery),
+    }
 }
 
 #[derive(Default)]

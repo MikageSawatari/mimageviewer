@@ -411,7 +411,6 @@ impl<'a> ScanSession<'a> {
             }
         }
         Ok(Some(FolderStep {
-            #[cfg(test)]
             path,
             #[cfg(test)]
             changed: _changed,

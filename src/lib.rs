@@ -3278,6 +3278,7 @@ pub use ui_dialogs::draw_help_ask_chat_snapshot_fixture;
 
 pub(crate) mod slideshow_shuffle;
 
+pub(crate) mod index_book_candidates;
 pub(crate) mod index_candidate;
 pub(crate) mod index_list_compare;
 pub(crate) mod index_reflection;

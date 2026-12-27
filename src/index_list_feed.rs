@@ -336,18 +336,35 @@ fn compare(
     let full = covers(range, own);
     let walked = reason.walked();
     let skipped_initial = reason == CompareReason::InitialSkipped;
-    let mut work = || -> Result<_, String> {
+    let mut work = || -> Result<_, crate::index_list_compare::CompareError> {
         if reason.cancelled() || cancel.load(Ordering::Relaxed) {
             return Ok(crate::index_list_compare::CompareResult {
                 cancelled: true,
                 ..Default::default()
             });
         }
-        let list = cache.get().map_err(|e| e.to_string())?;
+        let list = cache
+            .get()
+            .map_err(crate::index_list_compare::CompareError::Inventory)?;
         let mut books = if walked.is_some() || skipped_initial {
-            collect_books(session, &compared, list, skipped_initial, io, cancel)?
+            crate::index_book_candidates::collect(
+                list,
+                session.meta_db,
+                crate::index_book_candidates::BookScope {
+                    owned: &compared,
+                    place: &session.list_place,
+                    favorite_root: &session.favorite_root,
+                    favorite_id: session.favorite_id,
+                    captions: session.caption_db(),
+                    gate: session.activity_gate,
+                    missing_only: skipped_initial,
+                    cancel,
+                },
+                io,
+                &crate::search_walker::FsWalkerIo,
+            )?
         } else {
-            BookCandidates::default()
+            crate::index_book_candidates::BookCandidates::default()
         };
         books_scanned = books.scanned;
         let total = std::cell::Cell::new(0);
@@ -391,8 +408,7 @@ fn compare(
             &crate::search_walker::FsWalkerIo,
             |n| total.set(n + books.changed.len()),
             &mut apply,
-        )
-        .map_err(|e| e.to_string())?;
+        )?;
         let mut candidates = std::mem::take(&mut books.changed).into_iter();
         loop {
             if result.apply_failed || result.cancelled || cancel.load(Ordering::Relaxed) {
@@ -402,7 +418,8 @@ fn compare(
             if batch.is_empty() {
                 break;
             }
-            let applied = apply(batch, vec![]).map_err(|e| e.to_string())?;
+            let applied = apply(batch, vec![])
+                .map_err(crate::index_list_compare::CompareError::ApplyAlreadyReported)?;
             result.failed += applied.ingested_failed + applied.derived_text_read_errors;
             result.cancelled |= applied.cancelled;
         }
@@ -413,6 +430,7 @@ fn compare(
     };
     let outcome = match work() {
         Err(e) => {
+            e.report(writer);
             crate::logger::log(format!("index comparison: {e}"));
             FullScanOutcome::Failed
         }
@@ -437,81 +455,6 @@ fn compare(
     };
     supervisor::mark_activity(stats);
     (outcome, books_scanned)
-}
-
-#[derive(Default)]
-struct BookCandidates {
-    eligible: std::collections::HashSet<String>,
-    changed: Vec<crate::search_walker::CandidateFile>,
-    scanned: usize,
-}
-fn collect_books(
-    session: &IngestSession<'_>,
-    own: &OwnedRange,
-    list: &FileListDb,
-    missing_only: bool,
-    io: &crate::io_semaphore::GlobalIoSemaphore,
-    cancel: &AtomicBool,
-) -> Result<BookCandidates, String> {
-    let Some(captions) = session.caption_db() else {
-        return Ok(BookCandidates::default());
-    };
-    let keys = captions
-        .ok_keys_in_ranges(&own.sql_ranges())
-        .map_err(|e| e.to_string())?;
-    let mut cache = crate::path_key::ExistingPathCasingCache::default();
-    let mut books = BookCandidates::default();
-    for key in keys {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        if list.contains_file(&key).map_err(|e| e.to_string())? {
-            continue;
-        }
-        let previous = session.meta_db.get(&key).map_err(|e| e.to_string())?;
-        if missing_only && previous.is_some() {
-            continue;
-        }
-        // Only physical books; image captions already participated in the inventory comparison.
-        if crate::activity_gate::wait_and_check_cancel(session.activity_gate, cancel) {
-            break;
-        }
-        let Some(permit) = io.acquire_cancellable(crate::io_semaphore::IoPriority::Low, cancel)
-        else {
-            break;
-        };
-        let path = std::path::Path::new(&key);
-        if let crate::index_candidate::CandidateObservation::Eligible(c) =
-            crate::index_candidate::observe_candidate_in_place(
-                &session.list_place,
-                path,
-                key.clone(),
-                Some(captions),
-                &own.exclusions.iter().map(PathBuf::from).collect::<Vec<_>>(),
-                &mut cache,
-                &crate::search_walker::FsWalkerIo,
-            )
-            .map_err(|e| e.to_string())?
-        {
-            if matches!(c.kind, crate::search_walker::CandidateKind::Book(_)) {
-                books.scanned += 1;
-                books.eligible.insert(c.key.clone());
-                let same = previous.is_some_and(|m| {
-                    matches_metadata(
-                        m,
-                        &c,
-                        session.favorite_id,
-                        &root_key(&session.favorite_root),
-                    )
-                });
-                if !same {
-                    books.changed.push(c);
-                }
-            }
-        }
-        drop(permit);
-    }
-    Ok(books)
 }
 
 fn finish_initial(
@@ -1059,6 +1002,74 @@ mod tests {
     }
 
     #[test]
+    fn feed_ingests_an_image_typed_row_that_is_now_a_caption_book_only_once() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("photos");
+        let book = root.join("book");
+        std::fs::create_dir_all(&book).unwrap();
+        let stores = crate::metadata_reconfiguration::tests::stores(t.path());
+        let p = params(&root);
+        let key = crate::search_index_db::normalize_path(&book);
+        let captions = stores
+            .derived_text_paths
+            .path(crate::derived_text::DerivedTextKind::Caption);
+        crate::ai_caption_db::CaptionDb::open_at(captions).unwrap();
+        rusqlite::Connection::open(captions).unwrap().execute("INSERT INTO captions(item_key,mtime_ms,size,model_id,prompt_version,lang,caption,visible_text,keywords,cover_ref,status,created_at) VALUES(?1,0,0,'test',1,'ja','caption','','[]','','ok',0)",[&key]).unwrap();
+        // The caption was already acknowledged; only the old item kind needs repair.
+        rusqlite::Connection::open(captions)
+            .unwrap()
+            .execute("UPDATE captions SET indexed=1 WHERE item_key=?1", [&key])
+            .unwrap();
+        stores
+            .meta
+            .upsert_meta_ok(
+                &key,
+                p.favorite_id,
+                &root,
+                crate::fts_index::IndexKind::Image,
+                0,
+                0,
+            )
+            .unwrap();
+        FileListDb::open_at(&t.path().join("file_list.db")).unwrap();
+        let range = OwnedRange {
+            root: root_key(&root),
+            exclusions: vec![],
+        };
+        let stats = Mutex::new(SupervisorStats::default());
+        run_fixture_events(
+            &stores,
+            &p,
+            vec![
+                Event::Initial {
+                    range: range.clone(),
+                    walk: true,
+                    available: true,
+                },
+                Event::RangeFinished {
+                    range,
+                    finish: Some(OwnerFinish {
+                        outcome: WalkOutcome::Complete,
+                        total_scanned: 0,
+                        diag: Default::default(),
+                        full: true,
+                    }),
+                },
+            ],
+            &stats,
+        );
+        assert_eq!(stats.lock().unwrap().ingested_ok, 1);
+        assert_eq!(
+            stats.lock().unwrap().last_full_outcome,
+            Some(FullScanOutcome::Complete)
+        );
+        assert_eq!(
+            stores.meta.get(&key).unwrap().unwrap().kind,
+            crate::fts_index::IndexKind::Folder
+        );
+    }
+
+    #[test]
     fn matching_book_stamp_does_not_request_a_second_ingestion() {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("book.zip");
@@ -1093,4 +1104,5 @@ mod tests {
             &root_key(t.path())
         ));
     }
+    include!("index_list_failure_tests.rs");
 }

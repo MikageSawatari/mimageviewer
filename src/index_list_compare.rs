@@ -16,6 +16,40 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+/// A rebuild must never be reserved for an independent inventory failure.
+#[derive(Debug)]
+pub(crate) enum CompareError {
+    Inventory(rusqlite::Error),
+    IndexMetadata(rusqlite::Error),
+    DerivedText(rusqlite::Error),
+    ApplyAlreadyReported(tantivy::TantivyError),
+}
+impl std::fmt::Display for CompareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Inventory(e) => write!(f, "inventory: {e}"),
+            Self::IndexMetadata(e) => write!(f, "index metadata: {e}"),
+            Self::DerivedText(e) => write!(f, "derived text: {e}"),
+            Self::ApplyAlreadyReported(e) => write!(f, "apply: {e}"),
+        }
+    }
+}
+impl std::error::Error for CompareError {}
+impl From<rusqlite::Error> for CompareError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Inventory(e)
+    }
+}
+impl CompareError {
+    pub(crate) fn report(&self, writer: &crate::fts_writer_dispatcher::FtsWriterDispatcher) {
+        match self {
+            Self::IndexMetadata(e) => writer.report_failure("index comparison metadata read", e),
+            Self::DerivedText(e) => writer.report_failure("index comparison derived text read", e),
+            Self::Inventory(_) | Self::ApplyAlreadyReported(_) => {}
+        }
+    }
+}
+
 pub(crate) const BATCH: usize = 500;
 
 /// The exact legacy walker comparison, including owner/root and failed status.
@@ -88,7 +122,7 @@ pub(crate) fn compare<E: std::fmt::Display>(
     scope: CompareScope<'_>,
     io: &impl WalkerIo,
     apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
-) -> rusqlite::Result<CompareResult> {
+) -> Result<CompareResult, CompareError> {
     compare_with_total(list, meta, scope, io, |_| {}, apply)
 }
 
@@ -101,7 +135,7 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     io: &impl WalkerIo,
     mut total: impl FnMut(usize),
     mut apply: impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
-) -> rusqlite::Result<CompareResult> {
+) -> Result<CompareResult, CompareError> {
     let mut result = CompareResult::default();
     let empty_owned = !scope.owned.contains(&scope.owned.root);
     let physical = OwnedRange {
@@ -126,7 +160,8 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     }
     let favorite_key = root_key(scope.favorite_root);
     let mut remaining: HashMap<_, _> = meta
-        .list_range_files(&range)?
+        .list_range_files(&range)
+        .map_err(CompareError::IndexMetadata)?
         .into_iter()
         .map(|r| (r.path.clone(), r))
         .collect();
@@ -203,10 +238,9 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
     let mut cache = ExistingPathCasingCache::default();
     if running && !result.cancelled {
         for (key, row) in remaining {
-            if matches!(row.kind, IndexKind::Zip | IndexKind::Folder)
-                && scope
-                    .observed_books
-                    .is_some_and(|books| books.contains(&key))
+            if scope
+                .observed_books
+                .is_some_and(|books| books.contains(&key))
             {
                 continue;
             }
@@ -227,7 +261,9 @@ pub(crate) fn compare_with_total<E: std::fmt::Display>(
                 io,
                 scope.gate,
                 scope.cancel,
-            )? {
+            )
+            .map_err(CompareError::DerivedText)?
+            {
                 DeleteDecision::Delete => deletes.push(key),
                 DeleteDecision::Ingest(c) => {
                     result.recheck_paths.insert(c.abs_path.clone());
@@ -290,7 +326,7 @@ fn reread<E: std::fmt::Display>(
     io: &impl WalkerIo,
     result: &mut CompareResult,
     apply: &mut impl FnMut(Vec<CandidateFile>, Vec<String>) -> Result<IngestStats, E>,
-) -> rusqlite::Result<bool> {
+) -> Result<bool, CompareError> {
     let mut candidates = Vec::with_capacity(batch.len());
     let mut cache = ExistingPathCasingCache::default();
     for stamp in batch.drain(..) {
@@ -325,7 +361,9 @@ fn reread<E: std::fmt::Display>(
             &mut cache,
             io,
             has_sidecar,
-        )? {
+        )
+        .map_err(CompareError::DerivedText)?
+        {
             CandidateObservation::Eligible(c) => {
                 if c.kind.index_kind() != stamp.kind
                     || c.diff_mtime != stamp.sig_mtime

@@ -461,13 +461,17 @@ fn notification_backlog_is_bounded_and_does_not_starve_a_walk_or_stop() {
 
 #[test]
 fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
-    for has_list in [false, true] {
+    for (has_list, present) in [(false, false), (false, true), (true, false), (true, true)] {
         let t = tempfile::tempdir().unwrap();
         let db_path = t.path().join("unopenable");
         std::fs::create_dir(&db_path).unwrap();
         let (sink, events) = crossbeam_channel::unbounded();
         let mut factory = Factory::default();
-        factory.initial = Some(t.path().join("image.jpg"));
+        let path = t.path().join("image.jpg");
+        if present {
+            std::fs::write(&path, b"image").unwrap();
+        }
+        factory.initial = Some(path.clone());
         let control = spawn_using(
             db_path.clone(),
             config(t.path(), has_list),
@@ -490,6 +494,12 @@ fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
             PlaceEvent::WatchReady
         );
         control.commands.send(Command::Start).unwrap();
+        let change = events.recv_timeout(Duration::from_secs(5)).unwrap();
+        if present {
+            assert!(matches!(change,PlaceEvent::Change {path:p,..} if p==path));
+        } else {
+            assert!(matches!(change,PlaceEvent::FolderChange {path:p,..} if p==path));
+        }
         if has_list {
             assert!(matches!(
                 events.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -499,10 +509,6 @@ fn watch_only_and_failed_database_workers_still_prepare_and_deliver_changes() {
                 }
             ));
         }
-        assert!(matches!(
-            events.recv_timeout(Duration::from_secs(5)).unwrap(),
-            PlaceEvent::Change { .. }
-        ));
         assert!(control.join_until(Instant::now() + Duration::from_secs(5)));
     }
 }
